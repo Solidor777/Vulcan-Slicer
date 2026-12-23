@@ -70,6 +70,20 @@ impl Window {
         window
     }
 
+    /// Closes the program and starts it again over the same folders.
+    fn restart(&mut self) {
+        if let Some(app) = self.harness.state_mut().take() {
+            app.close();
+        }
+        let dirs = AppDirs {
+            config: self.folder.join("config"),
+            data: self.folder.join("data"),
+        };
+        let app = ShellApp::new(ShellConfig::new(dirs)).unwrap();
+        *self.harness.state_mut() = Some(app);
+        self.frames();
+    }
+
     fn app(&mut self) -> &mut ShellApp {
         self.harness
             .state_mut()
@@ -239,4 +253,26 @@ fn a_tool_is_turned_on_from_outside() {
     };
     assert!(window.call(request).is_ok());
     assert_eq!(window.app().tool(), other.id);
+}
+
+#[test]
+fn a_changed_shortcut_works_after_a_restart() {
+    let mut window = Window::new(None);
+    let chord = KeyChord::parse("Mod+J").unwrap();
+    let find = Action::Command(CommandId::parse("app.find").unwrap());
+    let ctx = window.harness.ctx.clone();
+    // What the settings page reports when the user binds the chord.
+    let bind = PrefsChange::Bind {
+        chord,
+        action: find,
+    };
+    window.app().apply_preference(&ctx, bind);
+    let app = window.app();
+    save_settings(&app.preferences_file, prefs::to_json(app.preferences()));
+
+    window.restart();
+    let keys = ControlRequest::Keys(KeysAction::Press(chord));
+    assert_eq!(window.call(keys), Ok(ControlAnswer::Done));
+    window.frames();
+    assert!(window.app().palette.is_some());
 }

@@ -1,14 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The session of the tests as a list of commands, and the records it must leave.
+//! The session of the tests as a list of commands, the records it must leave and the files it
+//! reads and writes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-/// The sizes of the two imported meshes and of the one that replaces the first.
+/// The folder of one test, which holds the test's files and goes to the recycle bin when the
+/// test ends.
+pub struct Folder(pub PathBuf);
+
+impl Folder {
+    pub fn new(test: &str) -> Folder {
+        let name = format!("vulcan-{test}-{}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        Folder(root)
+    }
+
+    pub fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = trash::delete(&self.0);
+    }
+}
+
+/// The sizes of the two imported meshes.
 pub const FIRST: [f64; 3] = [10.0, 20.0, 30.0];
 pub const SECOND: [f64; 3] = [10.0, 20.0, 30.0];
-pub const REPLACEMENT: [f64; 3] = [4.0, 6.0, 8.0];
 
 /// Where Import puts the two meshes on the default plate, side by side 5 mm apart.
 const FIRST_SHIFT: [f64; 3] = [130.348, 97.136, 0.0];
@@ -99,4 +122,38 @@ pub fn records() -> Value {
         { "id": 9, "kind": "step.place",
           "values": { "input": to(2), "turn": about([0.0, 0.0, quarter]) } },
     ])
+}
+
+/// Writes the tetrahedron of `size` as a binary STL file.
+pub fn write_stl(path: &Path, size: [f64; 3]) {
+    let faces = tetrahedron(size);
+    let mut bytes = vec![0_u8; 80];
+    bytes.extend(u32::try_from(faces.len()).unwrap().to_le_bytes());
+    for face in faces {
+        bytes.extend([0_u8; 12]);
+        for value in face.into_iter().flatten() {
+            bytes.extend((value as f32).to_le_bytes());
+        }
+        bytes.extend([0_u8; 2]);
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// Checks that the binary STL file at `path` has the corners `expected`, in any order, each
+/// within 1e-4 mm.
+pub fn assert_corners(path: &Path, mut expected: Vec<[f64; 3]>) {
+    let bytes = std::fs::read(path).unwrap();
+    let corners = bytes[84..].as_chunks::<50>().0.iter().flat_map(|face| {
+        face[12..48].as_chunks::<12>().0.iter().map(|corner| {
+            let at = |i: usize| f32::from_le_bytes(corner[4 * i..4 * i + 4].try_into().unwrap());
+            [0, 1, 2].map(|i| f64::from(at(i)))
+        })
+    });
+    for corner in corners {
+        let near = |wanted: &[f64; 3]| (0..3).all(|i| (wanted[i] - corner[i]).abs() <= 1e-4);
+        let found = expected.iter().position(near);
+        let found = found.unwrap_or_else(|| panic!("an unexpected corner {corner:?}"));
+        expected.swap_remove(found);
+    }
+    assert!(expected.is_empty(), "missing corners: {expected:?}");
 }

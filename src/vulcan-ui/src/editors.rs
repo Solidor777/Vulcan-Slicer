@@ -9,8 +9,9 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
+use egui::color_picker::{Alpha, color_edit_button_srgba};
 use egui::emath::round_to_decimals;
-use egui::{Checkbox, ComboBox, DragValue, Id, Key, Response, TextEdit, Ui};
+use egui::{Checkbox, Color32, ComboBox, DragValue, Id, Key, Response, TextEdit, Ui};
 use glam::DVec3;
 use vulcan_graph::{Catalog, ChoiceOption, GestureId, Object, ParamDef, ParamType, Unit, Value};
 
@@ -186,6 +187,9 @@ pub(crate) fn show_field_with(
         ParamType::Point3 => point3_editor(ui, name, value, env, suffix),
         ParamType::Rotation => rotation_editor(ui, name, value, env, suffix),
         ParamType::Bool => bool_editor(ui, name, value),
+        ParamType::Text { .. } if def.name.as_str() == "colour" => {
+            colour_editor(ui, name, value, env)
+        }
         ParamType::Text {
             multiline,
             max_chars,
@@ -241,14 +245,12 @@ fn list_item_text(item: &Value) -> String {
         Value::Int(int) => int.to_string(),
         Value::Number { value, unit } => to_display(*unit, *value).to_string(),
         Value::Choice(id) => id.clone(),
+        Value::Path(path) => path.display().to_string(),
         Value::Point3(point) => triple_text(*point, Unit::Millimetre),
         Value::Rotation(angles) => triple_text(*angles, Unit::Radian),
-        Value::Text(_)
-        | Value::Ref(_)
-        | Value::RefList(_)
-        | Value::Path(_)
-        | Value::Mesh(_)
-        | Value::List(_) => unreachable!("a list parameter holds no item of this type"),
+        Value::Text(_) | Value::Ref(_) | Value::RefList(_) | Value::Mesh(_) | Value::List(_) => {
+            unreachable!("a list parameter holds no item of this type")
+        }
     }
 }
 
@@ -298,6 +300,7 @@ fn parse_list_item(text: &str, ty: &ParamType) -> Option<Value> {
             })
         }
         ParamType::Choice { .. } => Some(Value::Choice(text.to_owned())),
+        ParamType::FilePath { .. } => (!text.is_empty()).then(|| Value::Path(text.into())),
         ParamType::Point3 => parse_triple(text, Unit::Millimetre).map(Value::Point3),
         ParamType::Rotation => parse_triple(text, Unit::Radian).map(Value::Rotation),
         _ => None,
@@ -594,11 +597,15 @@ fn drag_number(
         .speed(to_display(unit, look.speed))
         .clamp_existing_to_range(false)
         .update_while_editing(false)
-        .custom_formatter(|number, _| match (mixed, look.suffix) {
-            (false, Suffix::Hidden) => format!("{number:.*}", DECIMALS),
-            _ => {
-                let stored = (!mixed).then(|| from_display(unit, number));
-                number_text(stored, unit, env.strings)
+        .custom_formatter(|number, _| {
+            // Adding zero takes the sign off a value that rounds to nothing.
+            let number = round_to_decimals(number, DECIMALS) + 0.0;
+            match (mixed, look.suffix) {
+                (false, Suffix::Hidden) => format!("{number:.*}", DECIMALS),
+                _ => {
+                    let stored = (!mixed).then(|| from_display(unit, number));
+                    number_text(stored, unit, env.strings)
+                }
             }
         })
         .custom_parser(|text| parse_recording(text, &parse, &refused, mixed_text));
@@ -848,6 +855,48 @@ fn bool_editor(ui: &mut Ui, name: &str, value: &FieldValue) -> (Option<ParamChan
         .changed()
         .then(|| set(Value::Bool(mixed || checked)));
     (change, response.accessible_name(name))
+}
+
+/// The editor of a colour kept as `#rrggbb` text, empty for none: a swatch that opens a colour
+/// picker, followed by the colour's text, or "Automatic" when none is set. The changes of one
+/// drag in the picker share a gesture.
+fn colour_editor(
+    ui: &mut Ui,
+    name: &str,
+    value: &FieldValue,
+    env: &EditorEnv<'_>,
+) -> (Option<ParamChange>, Response) {
+    let text = match value {
+        FieldValue::Single(Value::Text(text)) => Some(text.as_str()),
+        _ => None,
+    };
+    let current = text.and_then(|text| Color32::from_hex(text).ok());
+    let mut colour = current.unwrap_or(Color32::GRAY);
+    ui.horizontal(|ui| {
+        let response = color_edit_button_srgba(ui, &mut colour, Alpha::Opaque);
+        let word = match text {
+            None => env.strings.text(Text::FieldMixed),
+            Some("") => env.strings.text(Text::FieldAutomatic),
+            Some(text) => text,
+        };
+        ui.weak(word);
+        let id = response.id.with("gesture");
+        let change = response.changed().then(|| {
+            let held = ui.data(|data| data.get_temp::<GestureId>(id));
+            let gesture = held.unwrap_or_else(GestureId::fresh);
+            ui.data_mut(|data| data.insert_temp(id, gesture));
+            let text = format!("#{:02x}{:02x}{:02x}", colour.r(), colour.g(), colour.b());
+            ParamChange {
+                edit: ParamEdit::Set(Value::Text(text)),
+                gesture: Some(gesture),
+            }
+        });
+        if !ui.input(|input| input.pointer.any_down()) {
+            ui.data_mut(|data| data.remove::<GestureId>(id));
+        }
+        (change, response.accessible_name(name))
+    })
+    .inner
 }
 
 /// A text field over `original`, limited to `limit` characters.

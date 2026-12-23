@@ -84,8 +84,8 @@ pub enum ParamType {
     Mesh,
     /// An ordered list of items of one type, with a length limit.
     ///
-    /// The item type is `Bool`, `Int`, `Number`, `Choice`, `Point3` or `Rotation`: no
-    /// references, so a list never names another object.
+    /// The item type is `Bool`, `Int`, `Number`, `Choice`, `Point3`, `Rotation`, `FilePath` or
+    /// `Mesh`: no references, so a list never names another object.
     List {
         /// The type of every item.
         item: Box<ParamType>,
@@ -151,6 +151,7 @@ impl ParamType {
                         | ParamType::Choice { .. }
                         | ParamType::Point3
                         | ParamType::Rotation
+                        | ParamType::FilePath { .. }
                         | ParamType::Mesh
                 ) =>
             {

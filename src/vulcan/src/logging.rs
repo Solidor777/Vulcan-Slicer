@@ -7,6 +7,8 @@ use std::sync::Mutex;
 
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
+#[cfg(feature = "profile")]
+use tracing_subscriber::filter::{FilterExt, filter_fn};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -30,11 +32,18 @@ fn subscriber<W>(writer: W) -> impl tracing::Subscriber + Send + Sync
 where
     W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
 {
-    let log = fmt::layer()
-        .with_ansi(false)
-        .with_writer(writer)
-        .with_filter(level_filter());
-    tracing_subscriber::registry().with(log)
+    let log = fmt::layer().with_ansi(false).with_writer(writer);
+    #[cfg(not(feature = "profile"))]
+    let log = log.with_filter(level_filter());
+    // The toolkit's timers are spans and frame marks for the profiler, not messages.
+    #[cfg(feature = "profile")]
+    let log = log.with_filter(
+        level_filter().and(filter_fn(|metadata| !vulcan_ui::is_toolkit_timer(metadata))),
+    );
+    let subscriber = tracing_subscriber::registry().with(log);
+    #[cfg(feature = "profile")]
+    let subscriber = subscriber.with(vulcan_ui::toolkit_timers());
+    subscriber
 }
 
 /// Installs the global subscriber that writes to `writer`. Records of the `log` crate are

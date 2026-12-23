@@ -8,21 +8,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use eframe::egui_wgpu::{CallbackResources, RenderState, WgpuConfiguration};
+use eframe::egui_wgpu::{RenderState, WgpuConfiguration};
 use eframe::wgpu;
 #[cfg(feature = "profile")]
 use vulcan_render::gpu_timer::{GpuTimer, timer_features};
 
 #[cfg(test)]
 mod tests;
-
-/// The format of the window's colour target, kept in the render state's callback resources so a
-/// paint callback can create a renderer that draws into it.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct GpuTarget {
-    /// The texture format of the window surface.
-    pub(crate) format: wgpu::TextureFormat,
-}
 
 /// Whether GPU drawing can be used. Every clone shares one flag, so a device callback on
 /// another thread turns it off for every reader.
@@ -86,20 +78,6 @@ pub(crate) fn wgpu_options() -> WgpuConfiguration {
     WgpuConfiguration::default()
 }
 
-/// Starts the GPU timing of a frame when `resources` hold a GPU timer: every paint callback
-/// calls this from its prepare step, and the first call of a frame adds the timer's commands to
-/// `encoder`.
-#[cfg(feature = "profile")]
-pub(crate) fn begin_timing(resources: &CallbackResources, encoder: &mut wgpu::CommandEncoder) {
-    if let Some(timer) = resources.get::<GpuTimer>() {
-        timer.begin_frame(encoder);
-    }
-}
-
-/// Starts the GPU timing of a frame. A build without the GPU timer has nothing to start.
-#[cfg(not(feature = "profile"))]
-pub(crate) fn begin_timing(_resources: &CallbackResources, _encoder: &mut wgpu::CommandEncoder) {}
-
 /// Puts a GPU timer into the callback resources of `state` when its device can time, and tells
 /// the scope recorder whether GPU time is measured.
 #[cfg(feature = "profile")]
@@ -125,9 +103,6 @@ pub(crate) fn attach(state: Option<&RenderState>) -> GpuHealth {
     let Some(state) = state else {
         return GpuHealth::unavailable();
     };
-    state.renderer.write().callback_resources.insert(GpuTarget {
-        format: state.target_format,
-    });
     #[cfg(feature = "profile")]
     attach_timer(state);
     let health = GpuHealth::available();

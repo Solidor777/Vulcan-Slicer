@@ -1,0 +1,57 @@
+---
+name: vulcan-codebase-window
+description: Use before reading, planning, writing or reviewing code under src/vulcan-ui/ (other than the 3D view) or src/vulcan/, or any work on Vulcan Slicer panels, menus, docking, dialogs, settings, the graph workspace, strings, themes, the profiler panel or simulated input. Says what lives where, the rules that bite and how to add a panel.
+---
+
+# Vulcan codebase: the window
+
+Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-ui:creative-editor-ux-design`) and `desktop-ui:egui-rust` for egui. Load `vulcan-codebase-view` for the 3D view and `vulcan-codebase-cmd` for commands.
+
+## What lives where (`src/vulcan-ui/src`)
+
+| Place | Holds |
+|---|---|
+| `app.rs` | `ShellApp`, `ShellConfig`, `run`, `default_slots`; applies what panels ask |
+| `ui_registry.rs` | `UiMod`, `UiRegistrar`, `UiRegistry`, `PanelView` |
+| `panel_context.rs` | `PanelContext` (what a panel reads and asks), `PanelEffect` |
+| `dock.rs` | The Prepare and Graph workspaces and their saved layouts |
+| `shell_mod.rs`, `shell_ui_mod.rs` | Window commands (`workspace`, `layout`, `app` namespaces), panel show and hide, the Settings panel |
+| `builtin_tree.rs`, `menu_skeleton.rs`, `menu.rs`, `sections.rs` | Menus |
+| `lists/` | Objects, Steps, History, Problems, Tasks (`ListsUiMod`) |
+| `graph.rs`, `graph/` | The graph workspace (`GraphUiMod`) |
+| `properties.rs`, `editors.rs`, `units.rs` | The settings form drawn from schemas, and display units |
+| `strings.rs` | `define_texts!`, `Strings` |
+| `theme.rs`, `icons.rs`, `prefs.rs`, `prefs_window.rs`, `settings_file.rs`, `dirs.rs` | Look, preferences and the files they are kept in |
+| `invoke.rs`, `recovery_ui.rs`, `palette.rs`, `shortcuts.rs` | Prompts and pickers, dialogs, command palette, keys |
+| `control/` | Simulated mouse and keys, the control list, window pictures |
+| `profiler/` | The profiler panel (`profile` feature only) |
+
+`src/vulcan` is the program: `main.rs`, the native file dialogs (`NativeFileDialogs`), logging and `serve`.
+
+## Rules that bite
+
+- Only `vulcan-ui` and `vulcan` use egui. Anything a person can do here, a script or MCP client can do too, so a change to a project is a command, never code in a view.
+- A panel never changes anything itself. It reads through `PanelContext` and queues `run_command`, `invoke`, `cancel_gesture` or `cancel_job`. `invoke` asks for missing settings first, as a menu does.
+- A drag is one history entry: one `GestureId` for all its runs, `cancel_gesture` on Escape.
+- The interface thread does not wait. Slow work goes to the pool (`PanelContext::pool`, `Queue::Interface`), as the graph layout does.
+- Fixed text is declared with `define_texts!` in the module that shows it; command labels and messages come from the registry. An error shown to a person is one plain sentence.
+- Outside programs find controls by name, so a control needs a name that says what it does.
+- `UiRegistry::build` takes one `UiMod` per namespace, and a mod gives views only to panels of its own namespace that the engine registry already holds.
+- A type that is both `vulcan_cmd::Mod` and `UiMod` (`ListsUiMod`, `View3dUiMod`, `ProfilerUiMod`) goes into both lists in `ShellApp::new`. `GraphUiMod` is only a `UiMod`; its panel `graph.view` is registered by `GraphMod` in `vulcan-cmd`.
+- Settings files are written through `SettingsFile`. Paths are built with `std::path` from `AppDirs`.
+- Times shown to a person are local time.
+
+## Add a panel
+
+1. In the mod of its namespace, register a `PanelDef` (`id`, `label`, `default_dock`, `build`) with `Registrar::panel`. `ListsUiMod` and its `PANELS` table are the pattern.
+2. Implement `PanelView::ui(ui, cx)`. State the view keeps between frames lives in the view; state of the project does not.
+3. Implement `UiMod::register_ui`: `panel_view(&id, factory)`, and `menu_item` for its commands.
+4. Add the mod to `mods` and `ui_mods` in `ShellApp::new`, or pass it with `ShellConfig::with_mod` and `with_ui_mod`.
+5. Give it a place in `default_slots` and a row in `TOGGLES` (`shell_mod.rs`) for its show and hide command.
+6. Test it with `PanelBench` from `fixtures.rs` (`new`, `import`, `run`) in the sibling `tests.rs`; whole-window behaviour goes in `app/tests.rs`.
+
+A window command (it changes what the window shows, not the project) lives in a mod of `shell_mod.rs`, which posts a `WindowRequest` for `ShellApp` to carry out.
+
+## Check
+
+`node scripts/limited-cargo.mjs cargo test -p vulcan-ui`, again with `--features profile` if the change touches timers or the profiler, then `pnpm gate:commit`. Look at the running window for anything visual: build `-p vulcan`, drive it over MCP and take pictures with the `picture` tool. Only one Vulcan window is driven at a time; close only the process you started.

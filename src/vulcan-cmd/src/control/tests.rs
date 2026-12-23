@@ -19,7 +19,7 @@ use super::{
     CommandInfo, CommandRan, ControlAnswer, ControlError, ControlInfo, ControlRequest,
     CrashedProject, FindPlace, FoundPlace, FoundState, KeysAction, MouseAction, MouseButton,
     ObjectChanges, ObjectFilter, Picture, Place, ProjectInfo, ProjectState, ResultInfo, Texts,
-    ToolInfo, ToolOn, WaitUntil, control_channel, object_changes,
+    ToolInfo, WaitUntil, control_channel, object_changes,
 };
 use crate::{CommandId, JobId, JobInfo, JobPart, JobState, KeyChord, Modifiers, PanelId, Problem};
 
@@ -868,11 +868,6 @@ fn every_answer_writes_the_json_a_caller_reads() {
                 },
                 objects: vec![object],
                 selection: vec![id],
-                tool: Some(ToolOn {
-                    id: "geo.t".into(),
-                    prompt: Some("Pick".into()),
-                }),
-                dialog: Some("save".into()),
                 status: "s".into(),
                 shown: [(oid(5), oid(6))].into(),
                 crashed: vec![CrashedProject {
@@ -891,8 +886,6 @@ fn every_answer_writes_the_json_a_caller_reads() {
                 "project": { "name": "a", "path": "dir/a.vulcan", "modified": true },
                 "objects": [{ "id": id.raw(), "kind": "geo.note", "values": { "text": { "text": "hi" } } }],
                 "selection": [id.raw()],
-                "tool": { "id": "geo.t", "prompt": "Pick" },
-                "dialog": "save",
                 "status": "s",
                 "shown": [{ "model": 5, "step": 6 }],
                 "crashed": [{ "id": "slot-1", "project": "b", "time_ms": 7 }],

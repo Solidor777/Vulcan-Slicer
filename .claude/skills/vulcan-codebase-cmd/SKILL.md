@@ -1,0 +1,57 @@
+---
+name: vulcan-codebase-cmd
+description: Use before reading, planning, writing or reviewing code under src/vulcan-cmd/ or src/vulcan-mcp/, or the vulcan serve program, or any work on Vulcan Slicer commands, mods, the registry, the session, jobs, the engine, outside control or MCP. Says what lives where, the rules that bite and how to add a command.
+---
+
+# Vulcan codebase: commands, engine and outside control
+
+Headless: no egui. Load `vulcan-codebase-graph` for the records that commands edit.
+
+## What lives where
+
+| Place in `src/` | Holds |
+|---|---|
+| `vulcan-cmd/src/registry.rs` | `Mod`, `Registrar`, `Registry`, `MessageDef` |
+| `vulcan-cmd/src/command.rs` | `CommandDef`, `CommandContext`, `CommandError`, prompts |
+| `vulcan-cmd/src/session.rs` | `Session`: project, selection, shown steps, view state, keymap |
+| `vulcan-cmd/src/engine.rs` | `Engine`: session, evaluator, jobs, autosave; the built-in mods |
+| `vulcan-cmd/src/jobs.rs` | `Jobs`, `JobStart`, `JobWork`, `JobFinish` |
+| `vulcan-cmd/src/{objects,steps,files.rs,camera.rs}` | The built-in commands |
+| `vulcan-cmd/src/control` | `ControlRequest`, `ControlAnswer`, their JSON form, the server trait |
+| `vulcan-mcp` | `McpServer`: the control functions as MCP tools over local HTTP |
+| `vulcan/src/serve.rs` | `vulcan serve [project]`, the program with no window |
+
+## Seams
+
+- `Mod` and `Registrar` are the one way to register kinds, commands, panels and messages; built-ins use it too. `Engine::new` lists the built-in mods and then `EngineConfig::mods`.
+- A project changes only through a command: `Engine::run(command, settings, gesture)`. Inside, `CommandContext::edit` is one history entry.
+- The owner of an `Engine` calls `pump` to finish jobs, take in results and save the recovery copy, and sets `set_waker` to learn when.
+- A job command returns `Ran::Job`. Its `JobWork` runs on a worker and yields a `JobFinish` that edits on the session's thread. A finish for a project that is no longer open changes nothing.
+- Every command is reachable from outside through `ControlRequest::RunCommand`, internal ones included. `Engine::answer` serves the requests that need no window.
+
+## Rules that bite
+
+- A mod registers ids only in its own namespace (the part before the dot), for kinds, commands, panels and messages alike.
+- Every command or kind with settings must have them grouped (`ParamSchema::with_groups` or `grouped_as_options`), else registration fails with `UngroupedParams`.
+- A command's id is also a message key and its label the English, so no message may share it. Labels are also history labels.
+- A refusal or error a person sees is one plain sentence, sent as `CommandError::Failed(Message)`. A `Message` is a key and arguments; register its English with `Registrar::message`.
+- A command that selects, shows a step or moves a camera makes no history entry.
+- A command reads shapes (frames, bounds) through the `Shapes` the engine passes; do not evaluate inside a command.
+- A setting a person cannot type (a gesture value, a list of positions) means the command is `internal()`: no menu, palette or keymap entry.
+- A setting's type is what outside programs see in `list_commands`. Give it the narrowest type that describes it.
+- A step or object is changed through its own command (`step.set`, `object.set` and their siblings), which hold the checks. Do not write records around them.
+- The session test `src/vulcan/tests/serve.rs` drives a whole session over MCP from the list in `tests/common`.
+- `McpServer` needs a key on every call and tries ports 47640 to 47649.
+
+## Add a command
+
+1. Pick the mod of its namespace: `object`, `edit`, `history`, `select` in `objects/`, `step` and `graph` in `steps/`, `file` in `files.rs`. A new namespace is a new `Mod`, added to the list in `Engine::new`; a window-only command belongs to a mod in `vulcan-ui` (see `vulcan-codebase-window`).
+2. Build a `CommandDef` with `CommandDef::new(id, label, run)`, or `CommandDef::job` for slow work (check `JobStart`, return `JobWork` with its `Queue`). Add `with_params`, `with_enabled` or `with_enabled_because`, `with_shortcut`, `internal` as needed. A default on a `ParamDef` means the prompt does not ask for it.
+3. Register it with `Registrar::command`, and its messages with `Registrar::message`.
+4. Place a built-in command in a menu in `register_builtin_tree` (`src/vulcan-ui/src/builtin_tree.rs`). A command that no mod placed and that is not internal shows in a namespace submenu of the Object menu.
+5. MCP and scripts need no change.
+6. Tests go in the sibling `tests.rs`.
+
+## Check
+
+`node scripts/limited-cargo.mjs cargo test -p vulcan-cmd` (also `-p vulcan-mcp` or `-p vulcan` when touched), then `pnpm gate:commit`.

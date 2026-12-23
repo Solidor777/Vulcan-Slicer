@@ -12,6 +12,7 @@ use super::{
     value,
 };
 use crate::panel_context::{follow_focus, scrolled_rows};
+use crate::theme;
 use crate::{Icon, PanelContext, PanelView};
 
 /// The dragged model or group.
@@ -33,6 +34,12 @@ struct Rows {
 
 impl PanelView for ObjectsPanel {
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+        theme::panel(ui, |ui| self.tree(ui, cx));
+    }
+}
+
+impl ObjectsPanel {
+    fn tree(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
         scrolled_rows(ui, |ui| {
             let document = cx.session().editor().document();
             let top = scene::members(document, None);
@@ -48,9 +55,7 @@ impl PanelView for ObjectsPanel {
             drop_dragged(ui, cx, rows.over);
         });
     }
-}
 
-impl ObjectsPanel {
     /// Draws a row with progress and Stop for each file being imported. True when any is.
     fn reading(&self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) -> bool {
         let mut any = false;
@@ -111,8 +116,20 @@ impl ObjectsPanel {
             swatch(ui, text_of(document, node, "colour"));
             ui.label(icon_text(if group { glyph::GROUP } else { Icon::CUBE }));
             let selected = session.selection().contains(node);
+            // The eyes of all rows stand in one column at the right.
+            let room = (ui.available_width() - 18.0 - ui.spacing().item_spacing.x).max(0.0);
+            let size = egui::vec2(room, ui.spacing().interact_size.y);
+            let side = egui::Layout::left_to_right(egui::Align::Center);
             let response = ui
-                .add(egui::Button::selectable(selected, name).sense(egui::Sense::click_and_drag()));
+                .allocate_ui_with_layout(size, side, |ui| {
+                    ui.set_min_width(room);
+                    ui.add(
+                        egui::Button::selectable(selected, name)
+                            .truncate()
+                            .sense(egui::Sense::click_and_drag()),
+                    )
+                })
+                .inner;
             follow_focus(&response);
             response.dnd_set_drag_payload(Dragged(node));
             if response.clicked() {

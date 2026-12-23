@@ -230,3 +230,5 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `tools/profile-viewer/parse.test.mjs` | Seamwright, `tools/profile-viewer/parse.test.mjs`, commit `503432f`, changed | GPL-3.0-only |
 | `tools/profile-viewer/viewer.css` | Seamwright, `tools/profile-viewer/viewer.css`, commit `503432f` | GPL-3.0-only |
 | `tools/profile-viewer/viewer.js` | Seamwright, `tools/profile-viewer/viewer.js`, commit `503432f`, changed | GPL-3.0-only |
+| `.claude/agents/vulcan-coder.md` | Seamwright, `.claude/agents/seamwright-coder.md`, `503432f`, changed | GPL-3.0-only |
+| `.claude/agents/vulcan-reviewer.md` | Seamwright, `.claude/agents/seamwright-code-reviewer.md`, `503432f`, changed | GPL-3.0-only |

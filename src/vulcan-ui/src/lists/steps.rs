@@ -12,7 +12,15 @@ use super::{
     select, switch, text_of, value,
 };
 use crate::panel_context::{follow_focus, scrolled_rows};
-use crate::{Icon, PanelContext, PanelView};
+use crate::{Icon, PanelContext, PanelView, Strings, theme};
+
+/// The widths of the columns of a row, in logical pixels.
+const NUMBER_WIDTH: f32 = 14.0;
+const SLOT_WIDTH: f32 = 18.0;
+const TIME_WIDTH: f32 = 44.0;
+
+/// The columns of `SLOT_WIDTH` after the time: three switches, the warning and the state.
+const SWITCHES: f32 = 5.0;
 
 /// How long a step runs before its row shows a spinner, in seconds.
 const BUSY_AFTER_S: f64 = 0.3;
@@ -46,10 +54,20 @@ impl PanelView for StepsPanel {
             .primary()
             .filter(|&id| is_kind(document, id, MODEL))
             .or_else(|| model_of(document, session.selected_step()?));
-        let Some(model) = model else {
-            ui.weak(cx.strings().text(ListText::NoModel));
-            return;
-        };
+        theme::panel(ui, |ui| {
+            let Some(model) = model else {
+                ui.weak(cx.strings().text(ListText::NoModel));
+                return;
+            };
+            self.chain(ui, cx, model);
+        });
+    }
+}
+
+impl StepsPanel {
+    /// Draws the rows of the chain of `model` and what can be done with it.
+    fn chain(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
+        let document = cx.session().editor().document();
         scrolled_rows(ui, |ui| {
             let name = text_of(document, model, "name");
             ui.strong(cx.strings().format(ListText::StepsOf, &[("name", name)]));
@@ -122,7 +140,9 @@ impl StepsPanel {
         let info = cx.evaluator().state(model, step);
         let number_text = number.to_string();
         let args = [("number", number_text.as_str())];
+        let mut indent = 0.0;
         let head = ui.horizontal(|ui| {
+            let left = ui.cursor().left();
             let grip = ui.add(
                 egui::Label::new(icon_text(glyph::GRIP).weak())
                     .selectable(false)
@@ -131,27 +151,41 @@ impl StepsPanel {
             let grip_name = cx.strings().format(ListText::Drag, &args);
             grip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &grip_name));
             grip.dnd_set_drag_payload(Dragged(step));
-            ui.label(&number_text);
+            cell(ui, NUMBER_WIDTH, egui::Align::Max, |ui| {
+                ui.label(&number_text);
+            });
             let import = is_kind(document, step, scene::IMPORT);
-            ui.label(icon_text(if import { Icon::OPEN } else { Icon::CUBE }));
+            cell(ui, SLOT_WIDTH, egui::Align::Center, |ui| {
+                ui.label(icon_text(if import { Icon::OPEN } else { Icon::CUBE }));
+            });
             let selected = session.selected_step() == Some(step);
-            let response = ui.add(
-                egui::Button::selectable(selected, step_name(document, cx, step))
-                    .sense(egui::Sense::click_and_drag()),
-            );
+            // The name takes what is left, so that the columns after it line up in every row.
+            let gap = ui.spacing().item_spacing.x;
+            let columns = TIME_WIDTH + SWITCHES * (SLOT_WIDTH + gap) + gap;
+            let room = (ui.available_width() - columns).max(SLOT_WIDTH);
+            indent = ui.cursor().left() - left;
+            let response = cell(ui, room, egui::Align::Min, |ui| {
+                ui.add(
+                    egui::Button::selectable(selected, step_name(document, cx, step))
+                        .truncate()
+                        .sense(egui::Sense::click_and_drag()),
+                )
+            });
             follow_focus(&response);
             response.dnd_set_drag_payload(Dragged(step));
             if response.clicked() {
                 select(cx, vec![model], Some(step));
             }
-            if let Some(time) = info.time {
-                let (key, amount) = if time < Duration::from_secs(1) {
-                    (ListText::Milliseconds, time.as_millis().to_string())
-                } else {
-                    (ListText::Seconds, format!("{:.1}", time.as_secs_f64()))
-                };
-                ui.weak(cx.strings().format(key, &[("time", &amount)]));
-            }
+            cell(ui, TIME_WIDTH, egui::Align::Max, |ui| {
+                if let Some(time) = info.time {
+                    let (key, amount) = if time < Duration::from_secs(1) {
+                        (ListText::Milliseconds, time.as_millis().to_string())
+                    } else {
+                        (ListText::Seconds, format!("{:.1}", time.as_secs_f64()))
+                    };
+                    ui.weak(cx.strings().format(key, &[("time", &amount)]));
+                }
+            });
             let hovered = ui.rect_contains_pointer(egui::Rect::from_x_y_ranges(
                 ui.clip_rect().x_range(),
                 ui.min_rect().y_range(),
@@ -205,7 +239,7 @@ impl StepsPanel {
             self.state_mark(ui, cx, step, &info);
         });
         let line = ui.horizontal(|ui| {
-            ui.add_space(36.0);
+            ui.add_space(indent);
             match &info.state {
                 StepState::Failed(why) => {
                     let colour = ui.visuals().error_fg_color;
@@ -240,6 +274,9 @@ impl StepsPanel {
     ) {
         let strings = cx.strings();
         let weak = ui.visuals().weak_text_color();
+        cell(ui, SLOT_WIDTH, egui::Align::Center, |ui| {
+            warning_mark(ui, strings, info);
+        });
         if !matches!(info.state, StepState::Running { .. }) {
             self.running_since.remove(&step);
         }
@@ -254,11 +291,13 @@ impl StepsPanel {
                 let since = *self.running_since.entry(step).or_insert(now);
                 if now - since >= BUSY_AFTER_S {
                     let word = strings.text(ListText::Busy);
-                    let response = ui.add(egui::Spinner::new());
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, word)
+                    cell(ui, SLOT_WIDTH, egui::Align::Center, |ui| {
+                        let response = ui.add(egui::Spinner::new());
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, word)
+                        });
+                        response.on_hover_text(word);
                     });
-                    response.on_hover_text(word);
                 } else {
                     let left = Duration::from_secs_f64(BUSY_AFTER_S - (now - since));
                     ui.ctx().request_repaint_after(left);
@@ -266,16 +305,43 @@ impl StepsPanel {
                 return;
             }
         };
-        mark(ui, icon, strings.text(word), colour);
-        if info.kept_is_old {
-            let colour = ui.visuals().warn_fg_color;
-            mark(ui, glyph::WARNING, strings.text(ListText::Outdated), colour);
-        }
-        for warning in &info.warnings {
-            let colour = ui.visuals().warn_fg_color;
-            mark(ui, glyph::WARNING, &strings.message(warning), colour);
-        }
+        cell(ui, SLOT_WIDTH, egui::Align::Center, |ui| {
+            mark(ui, icon, strings.text(word), colour);
+        });
     }
+}
+
+/// One glyph for everything that is amiss with a step's result, with a line for each.
+fn warning_mark(ui: &mut egui::Ui, strings: &Strings, info: &StepInfo) {
+    let outdated = info
+        .kept_is_old
+        .then(|| strings.text(ListText::Outdated).to_owned());
+    let warnings = info.warnings.iter().map(|warning| strings.message(warning));
+    let lines: Vec<String> = outdated.into_iter().chain(warnings).collect();
+    if !lines.is_empty() {
+        let colour = ui.visuals().warn_fg_color;
+        mark(ui, glyph::WARNING, &lines.join("\n"), colour);
+    }
+}
+
+/// Draws into a column of `width`, with its content at `align`, so that rows line up.
+fn cell<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    align: egui::Align,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    let layout = match align {
+        egui::Align::Max => egui::Layout::right_to_left(egui::Align::Center),
+        egui::Align::Min => egui::Layout::left_to_right(egui::Align::Center),
+        egui::Align::Center => egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+    };
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_min_size(size);
+        add(ui)
+    })
+    .inner
 }
 
 /// The step's own name, else the name of its type.

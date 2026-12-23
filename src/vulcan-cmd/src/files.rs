@@ -105,7 +105,14 @@ impl Mod for FileMod {
                 .with_params(schema(vec![def(
                     "paths",
                     "Files",
-                    ParamType::Any,
+                    ParamType::List {
+                        item: Box::new(ParamType::FilePath {
+                            save: false,
+                            extensions: vec!["stl".to_owned()],
+                        }),
+                        min_len: 0,
+                        max_len: usize::MAX,
+                    },
                     None,
                     "A list of STL files.",
                 )])),
@@ -189,10 +196,10 @@ impl Mod for StepFilesMod {
             "Step",
             ParamType::Ref {
                 kinds: Vec::new(),
-                optional: false,
+                optional: true,
             },
-            None,
-            "The Import step.",
+            Some(Value::Ref(None)),
+            "The Import step; empty for the selected one.",
         );
         registrar.command(
             job("step.replace_file", "Replace file", replace_file)
@@ -432,21 +439,18 @@ impl ReadMesh {
     }
 }
 
-/// The files a run names, as a list or one alone.
+/// The files a run names.
 fn paths(value: Option<&Value>) -> Option<Vec<PathBuf>> {
-    match value? {
-        Value::Path(path) => Some(vec![path.clone()]),
-        Value::Text(text) => Some(vec![PathBuf::from(text)]),
-        Value::List(items) => items
-            .iter()
-            .map(|item| match item {
-                Value::Path(path) => Some(path.clone()),
-                Value::Text(text) => Some(PathBuf::from(text)),
-                _ => None,
-            })
-            .collect(),
-        _ => None,
-    }
+    let Value::List(items) = value? else {
+        return None;
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            Value::Path(path) => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn import(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandError> {
@@ -538,7 +542,7 @@ fn replace_file(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, C
     let document = start.session.editor().document();
     let step = match params.get(&name("step")) {
         Some(&Value::Ref(Some(step))) => Some(step),
-        _ => None,
+        _ => start.session.selected_step(),
     }
     .filter(|&step| {
         document

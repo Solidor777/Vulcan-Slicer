@@ -18,7 +18,7 @@ use vulcan_cmd::control::server::{RemoteServer, RemoteServerError};
 use vulcan_cmd::control::{ControlHandle, ControlRequest, PendingCall, control_channel};
 use vulcan_cmd::engine::{Engine, EngineConfig, EngineError, Ran};
 use vulcan_cmd::{
-    Action, CommandError, CommandId, InterfaceSettings, JobId, JobState, Key, Mod, PanelId,
+    Action, CommandError, CommandId, InterfaceSettings, JobId, JobState, Key, Keymap, Mod, PanelId,
     Platform,
 };
 use vulcan_graph::{ChoiceOption, ParamName, ParamType, ParamValues, Value};
@@ -38,7 +38,7 @@ use crate::invoke::{
 use crate::menu::{MenuBar, choice_effect, open_recent_effect};
 use crate::palette::{Palette, PaletteAction, PaletteAnswer, entries};
 use crate::panel_context::{PanelEffect, PanelEnv};
-use crate::prefs::{self, PREFERENCES_FILE, PREFERENCES_TAG, Preferences};
+use crate::prefs::{self, KeymapOverrides, PREFERENCES_FILE, PREFERENCES_TAG, Preferences};
 use crate::prefs_window::{PrefsChange, PrefsWindow, RemoteView};
 use crate::recovery_ui::{
     DialogAnswer, Offer, RECENT_FILE, RECENT_TAG, RecentFiles, RecoveryDialog, recent_from_json,
@@ -65,7 +65,6 @@ define_texts! {
         SettingsUnusable => "shell.settings_unusable" = "{path} could not be read, so the defaults are used.",
         /// Placeholders: `name`.
         RecentMissing => "shell.recent_missing" = "{name} is no longer there, so it is off the list of recent projects.",
-        ShortcutsFixed => "shell.shortcuts_fixed" = "Shortcuts cannot be changed yet.",
         UnsavedTitle => "shell.unsaved_title" = "Unsaved changes",
         /// Placeholders: `name`.
         UnsavedLead => "shell.unsaved_lead" = "Save the changes to {name}?",
@@ -278,13 +277,15 @@ impl ShellApp {
         #[cfg(feature = "profile")]
         mods.push(Box::new(crate::ProfilerUiMod));
         mods.extend(config.mods);
-        let engine = Engine::new(EngineConfig {
+        let mut engine = Engine::new(EngineConfig {
             data: config.dirs.data.clone(),
             pool: PoolConfig::default(),
             memory_limit_bytes: preferences.memory_limit_bytes,
             mods,
             steps: Vec::new(),
         })?;
+        let registry = Arc::clone(engine.session().registry());
+        preferences.keymap.apply(engine.keymap_mut(), &registry);
         let strings = Strings::new(Arc::clone(engine.session().registry()));
 
         let mut ui_mods: Vec<&dyn UiMod> = vec![&ShellUiMod, &ListsUiMod, &view, &GraphUiMod];
@@ -907,11 +908,14 @@ impl ShellApp {
             }
             // The engine takes the limit when it starts.
             PrefsChange::MemoryLimit(limit) => self.core.preferences.memory_limit_bytes = limit,
-            // TODO: apply these, and the stored overrides at start, once the engine lends its
-            // session's keymap.
-            PrefsChange::Bind { .. } | PrefsChange::Unbind { .. } | PrefsChange::ResetKeymap => {
-                let text = self.core.strings.text(ShellText::ShortcutsFixed);
-                self.message = Some(text.to_owned());
+            PrefsChange::Bind { chord, action } => self.change_keymap(|keymap, _| {
+                keymap.bind(chord, action);
+            }),
+            PrefsChange::Unbind { chord, action } => self.change_keymap(|keymap, _| {
+                keymap.unbind(&chord, &action);
+            }),
+            PrefsChange::ResetKeymap => {
+                self.change_keymap(|keymap, defaults| keymap.clone_from(defaults));
             }
             PrefsChange::RemoteOn(true) => self.start_remote(),
             PrefsChange::RemoteOn(false) => self.stop_remote(ctx),
@@ -922,6 +926,16 @@ impl ShellApp {
             }
             PrefsChange::RenewKey => self.renew_remote_key(ctx),
         }
+    }
+
+    /// Changes the shortcuts with `change`, which also gets the shortcuts the program ships
+    /// with, and keeps in the preferences how they differ from those.
+    fn change_keymap(&mut self, change: impl FnOnce(&mut Keymap, &Keymap)) {
+        let registry = self.core.engine.session().registry();
+        let defaults = Keymap::from_registry(registry, self.core.platform).0;
+        let keymap = self.core.engine.keymap_mut();
+        change(keymap, &defaults);
+        self.core.preferences.keymap = KeymapOverrides::diff(&defaults, keymap);
     }
 
     /// Keeps the window open while the project has changes, and asks about them.

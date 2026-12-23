@@ -15,36 +15,33 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
 
-/// The folder of one test, which holds the program's per-user folders and the test's files. It
-/// goes to the recycle bin when the test ends.
-struct Folder(PathBuf);
+use crate::common::{Folder, assert_corners, write_stl};
 
-impl Folder {
-    fn new(test: &str) -> Folder {
-        let name = format!("vulcan-serve-{test}-{}", std::process::id());
-        let root = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&root).unwrap();
-        Folder(root)
-    }
+/// The size of the mesh that replaces the first one.
+const REPLACEMENT: [f64; 3] = [4.0, 6.0, 8.0];
 
-    fn file(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-
-    /// How many working folders the runs of the program have left.
-    fn runs(&self) -> usize {
-        let found = find(&self.0, "recovery").expect("the program made its data folder");
-        let entries = std::fs::read_dir(found).unwrap();
-        entries
-            .filter(|entry| entry.as_ref().unwrap().path().is_dir())
-            .count()
-    }
+/// How many working folders the runs of the program have left in `folder`.
+fn runs(folder: &Folder) -> usize {
+    let found = find(&folder.0, "recovery").expect("the program made its data folder");
+    let entries = std::fs::read_dir(found).unwrap();
+    entries
+        .filter(|entry| entry.as_ref().unwrap().path().is_dir())
+        .count()
 }
 
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = trash::delete(&self.0);
+/// Waits until the recovery copy holds `text` and is marked as one to recover.
+async fn wait_for_copy(folder: &Folder, text: &str) {
+    let slot = find(&folder.0, "slot-0").expect("the program made its working folder");
+    let holds = |file: &str, text: &str| {
+        std::fs::read_to_string(slot.join(file)).is_ok_and(|found| found.contains(text))
+    };
+    for _ in 0..600 {
+        if holds("graph.json", text) && holds("run.json", "\"changed\":true") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    panic!("no recovery copy within a minute");
 }
 
 /// The first folder named `name` under `root`.
@@ -204,40 +201,6 @@ fn interrupt(id: u32) {
     assert!(status.success(), "{status}");
 }
 
-/// Writes the tetrahedron of `size` as a binary STL file.
-fn write_stl(path: &Path, size: [f64; 3]) {
-    let faces = common::tetrahedron(size);
-    let mut bytes = vec![0_u8; 80];
-    bytes.extend(u32::try_from(faces.len()).unwrap().to_le_bytes());
-    for face in faces {
-        bytes.extend([0_u8; 12]);
-        for value in face.into_iter().flatten() {
-            bytes.extend((value as f32).to_le_bytes());
-        }
-        bytes.extend([0_u8; 2]);
-    }
-    std::fs::write(path, bytes).unwrap();
-}
-
-/// Checks that the binary STL file at `path` has the corners `expected`, in any order, each
-/// within 1e-4 mm.
-fn assert_corners(path: &Path, mut expected: Vec<[f64; 3]>) {
-    let bytes = std::fs::read(path).unwrap();
-    let corners = bytes[84..].as_chunks::<50>().0.iter().flat_map(|face| {
-        face[12..48].as_chunks::<12>().0.iter().map(|corner| {
-            let at = |i: usize| f32::from_le_bytes(corner[4 * i..4 * i + 4].try_into().unwrap());
-            [0, 1, 2].map(|i| f64::from(at(i)))
-        })
-    });
-    for corner in corners {
-        let near = |wanted: &[f64; 3]| (0..3).all(|i| (wanted[i] - corner[i]).abs() <= 1e-4);
-        let found = expected.iter().position(near);
-        let found = found.unwrap_or_else(|| panic!("an unexpected corner {corner:?}"));
-        expected.swap_remove(found);
-    }
-    assert!(expected.is_empty(), "missing corners: {expected:?}");
-}
-
 /// Checks that `project` holds the objects of `common::records` and shows the added step.
 fn assert_records(project: &Value) {
     let objects = project["objects"].as_array().unwrap();
@@ -256,12 +219,12 @@ fn assert_records(project: &Value) {
 
 #[tokio::test]
 async fn the_whole_session_runs_over_mcp() {
-    let folder = Folder::new("session");
+    let folder = Folder::new("serve-session");
     let (first, second) = (folder.file("first.stl"), folder.file("second.stl"));
     let replacement = folder.file("replacement.stl");
     write_stl(&first, common::FIRST);
     write_stl(&second, common::SECOND);
-    write_stl(&replacement, common::REPLACEMENT);
+    write_stl(&replacement, REPLACEMENT);
     let (saved, export) = (folder.file("kit.vulcan"), folder.file("kit.stl"));
     let export_group = json!({ "path": { "path": export }, "models": { "refs": [8] } });
 
@@ -289,13 +252,16 @@ async fn the_whole_session_runs_over_mcp() {
     served.run("file.export_stl", export_group.clone()).await;
     assert_corners(&export, common::exported(common::FIRST));
 
-    let replace = json!({ "step": { "ref": 2 }, "path": { "path": replacement } });
+    served
+        .run("select.set", json!({ "step": { "ref": 2 } }))
+        .await;
+    let replace = json!({ "path": { "path": replacement } });
     served.run("step.replace_file", replace).await;
     served.run("file.export_stl", export_group).await;
-    assert_corners(&export, common::exported(common::REPLACEMENT));
+    assert_corners(&export, common::exported(REPLACEMENT));
 
     served.stop();
-    assert_eq!(folder.runs(), 0, "closing removes the working folder");
+    assert_eq!(runs(&folder), 0, "closing removes the working folder");
 
     let served = Served::start(&folder, Some(&saved)).await;
     assert_records(&served.project().await);
@@ -304,7 +270,7 @@ async fn the_whole_session_runs_over_mcp() {
 
 #[tokio::test]
 async fn a_killed_program_is_recovered_at_the_next_start() {
-    let folder = Folder::new("recovery");
+    let folder = Folder::new("serve-recovery");
     let first = folder.file("first.stl");
     write_stl(&first, common::FIRST);
 
@@ -317,7 +283,7 @@ async fn a_killed_program_is_recovered_at_the_next_start() {
     served.run("object.rename", rename).await;
     let before = served.project().await;
     let history = served.history().await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    wait_for_copy(&folder, "Kept").await;
     drop(served);
 
     let served = Served::start(&folder, None).await;
@@ -333,7 +299,7 @@ async fn a_killed_program_is_recovered_at_the_next_start() {
     assert_eq!(served.history().await, history);
     served.stop();
     assert_eq!(
-        folder.runs(),
+        runs(&folder),
         0,
         "the recovered copy and this run's folder are gone"
     );

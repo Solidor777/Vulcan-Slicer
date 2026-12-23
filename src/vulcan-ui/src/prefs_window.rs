@@ -226,6 +226,8 @@ impl PrefsWindow {
             .id(egui::Id::unique(WINDOW_ID))
             .open(&mut open)
             .collapsible(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {

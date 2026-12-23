@@ -12,11 +12,14 @@ use vulcan_graph::Message;
 mod tests;
 
 /// One fixed string of the interface.
-pub trait TextKey: Copy {
+pub trait TextKey: Copy + 'static {
     /// The string's name: lower-case words joined by dots.
     fn key(self) -> &'static str;
     /// The string in English, with any `{name}` placeholders.
     fn english(self) -> &'static str;
+    /// Every variant, in declaration order.
+    #[cfg(test)]
+    const ALL: &'static [Self];
 }
 
 /// Declares an enum of fixed strings from one list of rows, each a variant, its key and its
@@ -31,13 +34,10 @@ macro_rules! define_texts {
             $($(#[doc = $doc])* $variant,)*
         }
 
-        impl $name {
-            /// Every variant, in declaration order.
-            #[cfg(test)]
-            $vis const ALL: &[$name] = &[$($name::$variant),*];
-        }
-
         impl $crate::TextKey for $name {
+            #[cfg(test)]
+            const ALL: &'static [Self] = &[$($name::$variant),*];
+
             fn key(self) -> &'static str {
                 match self {
                     $($name::$variant => $key,)*
@@ -74,6 +74,8 @@ define_texts! {
         FieldMesh => "field.mesh" = "Mesh",
         /// A field whose value differs between the selected objects.
         FieldMixed => "field.mixed" = "—",
+        /// A colour that is not set, so the program picks one.
+        FieldAutomatic => "field.automatic" = "Automatic",
         /// The name of the x field of a point. Placeholder: `param`.
         FieldPointX => "field.point_x" = "{param} X",
         /// The name of the y field of a point. Placeholder: `param`.

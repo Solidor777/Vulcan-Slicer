@@ -61,6 +61,8 @@ pub use prefs::{KeymapOverrides, Preferences, RemotePreferences, ThemeChoice};
 #[cfg(feature = "profile")]
 pub use profiler::ProfilerUiMod;
 pub use strings::{Strings, Text, TextKey};
+#[cfg(feature = "profile")]
+pub use toolkit_timers::{is_toolkit_timer, toolkit_timers};
 pub use top_bar::{BarEntries, BarEntriesFn, BarEntry, BarGroup, BarItem};
 pub use ui_registry::{
     Menu, MenuPlace, MenuSection, PanelEdge, PanelView, PanelViewFactory, UiMod, UiRegistrar,

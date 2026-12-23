@@ -2,6 +2,9 @@
 //! What stands around the picture: the tool rail, the number bar, the "Showing step" bar and the
 //! empty view.
 
+use std::path::Path;
+
+use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Color32, DragValue, Rect, Ui};
 use glam::DVec3;
 use vulcan_cmd::{ParamValues, Value};
@@ -22,6 +25,7 @@ define_texts! {
         DropFiles => "view3d.drop_files" = "Drop STL files here",
         Import => "view3d.import" = "Import",
         OpenProject => "view3d.open_project" = "Open project",
+        RecentProjects => "view3d.recent_projects" = "Recent projects",
         Updating => "view3d.updating" = "Updating",
         NoGraphics => "view3d.no_graphics" = "The 3D view needs a graphics card.",
         ToolHint => "view3d.tool_hint" = "{tool} ({key})",
@@ -34,10 +38,16 @@ define_texts! {
 /// The colour of the "Showing step" bar.
 const STEP_BAR: Color32 = Color32::from_rgb(30, 80, 160);
 
-/// The column of tool buttons.
+/// The width of the column of tool buttons, in logical pixels.
+const RAIL_WIDTH: f32 = 52.0;
+
+/// The column of tool buttons, all as wide as the column.
 pub(super) fn tool_rail(ui: &mut Ui, cx: &mut PanelContext<'_>, active: Tool) {
     let keys = ["V", "W", "E", "R"];
-    ui.vertical(|ui| {
+    let size = egui::vec2(RAIL_WIDTH, ui.available_height());
+    let justified = egui::Layout::top_down(egui::Align::Min).with_cross_justify(true);
+    ui.allocate_ui_with_layout(size, justified, |ui| {
+        ui.set_width(RAIL_WIDTH);
         for ((tool, id, label), key) in Tool::ALL.into_iter().zip(keys) {
             let hint = cx
                 .strings()
@@ -178,35 +188,104 @@ pub(super) fn number_bar(
     cx.run_command(command_id(command), values, Some(*gesture));
 }
 
-/// What a view with no model says and offers, in the middle of `rect`.
+/// The width and the heights, in logical pixels, of the card of an empty view: the card, its
+/// part without recent projects, the heading of the recent projects and one of them.
+const CARD_WIDTH: f32 = 380.0;
+const CARD_MARGIN: i8 = 20;
+const CARD_HEIGHT: f32 = 110.0;
+const RECENT_HEADING: f32 = 30.0;
+const RECENT_ROW: f32 = 44.0;
+
+/// The height of the card's two main buttons, in logical pixels.
+const BUTTON_HEIGHT: f32 = 32.0;
+
+/// What a view with no model says and offers, on a card in the middle of `rect`. The recent
+/// projects that fit the view are listed, newest first.
 pub(super) fn empty_view(ui: &mut Ui, cx: &mut PanelContext<'_>, rect: Rect) {
     let recent = cx.recent();
-    let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-    let size = egui::vec2(400.0, 70.0 + row * recent.len() as f32);
-    let middle = Rect::from_center_size(rect.center(), size);
+    let spare = (rect.height() - CARD_HEIGHT - RECENT_HEADING).max(0.0);
+    let shown = recent.len().min((spare / RECENT_ROW) as usize);
+    let list = if shown == 0 {
+        0.0
+    } else {
+        RECENT_HEADING + RECENT_ROW * shown as f32
+    };
+    let size = egui::vec2(CARD_WIDTH.min(rect.width()), CARD_HEIGHT + list);
     let builder = egui::UiBuilder::new()
-        .max_rect(middle)
-        .layout(egui::Layout::top_down(egui::Align::Center));
+        .max_rect(Rect::from_center_size(rect.center(), size))
+        .layout(egui::Layout::top_down(egui::Align::Min));
     ui.scope_builder(builder, |ui| {
-        ui.colored_label(Color32::WHITE, cx.strings().text(View3dText::DropFiles));
-        if ui.button(cx.strings().text(View3dText::Import)).clicked() {
-            cx.invoke(command_id("file.import_stl"));
-        }
-        if ui
-            .button(cx.strings().text(View3dText::OpenProject))
-            .clicked()
-        {
-            cx.invoke(command_id("file.open"));
-        }
-        for path in recent {
-            let file = path.file_name().unwrap_or_default().to_string_lossy();
-            let folder = path.parent().unwrap_or(path).display().to_string();
-            let args = [("name", file.as_ref()), ("folder", folder.as_str())];
-            let text = cx.strings().format(Text::MenuRecentEntry, &args);
-            if ui.add(egui::Button::new(text).truncate()).clicked() {
-                let settings = ParamValues::from([(name("path"), Value::Path(path.clone()))]);
-                cx.run_command(command_id("file.open"), settings, None);
+        egui::Frame::popup(ui.style())
+            .inner_margin(CARD_MARGIN)
+            .show(ui, |ui| {
+                ui.set_width(size.x - 2.0 * f32::from(CARD_MARGIN));
+                ui.vertical_centered(|ui| {
+                    ui.heading(cx.strings().text(View3dText::DropFiles));
+                });
+                ui.add_space(f32::from(CARD_MARGIN) / 2.0);
+                start_buttons(ui, cx);
+                if shown > 0 {
+                    ui.add_space(f32::from(CARD_MARGIN) / 2.0);
+                    ui.weak(cx.strings().text(View3dText::RecentProjects));
+                    for path in &recent[..shown] {
+                        recent_row(ui, cx, path);
+                    }
+                }
+            });
+    });
+}
+
+/// The two buttons of an empty view, side by side: import, which stands out, and open.
+fn start_buttons(ui: &mut Ui, cx: &mut PanelContext<'_>) {
+    ui.columns(2, |columns| {
+        let buttons = [
+            (View3dText::Import, "file.import_stl"),
+            (View3dText::OpenProject, "file.open"),
+        ];
+        for (ui, (text, command)) in columns.iter_mut().zip(buttons) {
+            let mut button = egui::Button::new(cx.strings().text(text));
+            if text == View3dText::Import {
+                button = button.fill(ui.visuals().selection.bg_fill);
+            }
+            let size = egui::vec2(ui.available_width(), BUTTON_HEIGHT);
+            if ui.add_sized(size, button).clicked() {
+                cx.invoke(command_id(command));
             }
         }
     });
+}
+
+/// A recent project: its name, and its folder below in quieter text.
+fn recent_row(ui: &mut Ui, cx: &mut PanelContext<'_>, path: &Path) {
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    let folder = path.parent().unwrap_or(path).display().to_string();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut words = LayoutJob::default();
+    let strong = ui.visuals().strong_text_color();
+    let weak = ui.visuals().weak_text_color();
+    words.append(&file, 0.0, TextFormat::simple(font.clone(), strong));
+    words.append(&format!("\n{folder}"), 0.0, TextFormat::simple(font, weak));
+    // Each of the two lines is cut where the card ends.
+    words.wrap.max_width = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+    words.wrap.max_rows = 2;
+    words.wrap.break_anywhere = true;
+    let words = ui.painter().layout_job(words);
+    let args = [("name", file.as_ref()), ("folder", folder.as_str())];
+    let name_of_row = cx.strings().format(Text::MenuRecentEntry, &args);
+    let justified = egui::Layout::top_down(egui::Align::Min).with_cross_justify(true);
+    let response = ui
+        .with_layout(justified, |ui| {
+            ui.add(
+                egui::Button::new(words)
+                    .frame_when_inactive(false)
+                    .truncate(),
+            )
+        })
+        .inner
+        .accessible_name(&name_of_row)
+        .on_hover_text(path.display().to_string());
+    if response.clicked() {
+        let settings = ParamValues::from([(name("path"), Value::Path(path.to_path_buf()))]);
+        cx.run_command(command_id("file.open"), settings, None);
+    }
 }

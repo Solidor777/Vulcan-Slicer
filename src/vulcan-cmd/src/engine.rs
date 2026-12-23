@@ -27,7 +27,7 @@ use crate::files::{self, FileMod, Runs, SharedRuns, StepFilesMod};
 use crate::objects::{EditMod, HistoryMod, ObjectMod, SelectMod};
 use crate::steps::{GraphMod, register_kind, register_messages};
 use crate::{
-    CommandError, CommandId, JobId, Jobs, Mod, Problem, Registrar, Registry, RegistryError,
+    CommandError, CommandId, JobId, Jobs, Keymap, Mod, Problem, Registrar, Registry, RegistryError,
     Session, Shapes,
 };
 
@@ -301,6 +301,11 @@ impl Engine {
         &self.session
     }
 
+    /// The session's keyboard shortcuts, to change them.
+    pub fn keymap_mut(&mut self) -> &mut Keymap {
+        self.session.keymap_mut()
+    }
+
     /// The results of the steps.
     pub fn evaluator(&self) -> &Evaluator {
         &self.evaluator
@@ -413,6 +418,11 @@ impl Engine {
         if let Some(saving) = self.saving.take() {
             // The folder goes next, so what the autosave wrote no longer matters.
             saving.task.wait();
+            self.recovered.extend(saving.recovered);
+        }
+        // A recovered copy that no autosave has replaced yet goes with the run's own folder.
+        for run in std::mem::take(&mut self.recovered) {
+            self.discard(&run);
         }
         Ok(self.folder.close()?)
     }

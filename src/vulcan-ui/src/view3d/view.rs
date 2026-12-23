@@ -23,6 +23,7 @@ use super::drag::HandleDrag;
 use super::picture::{Picture, Surroundings};
 use super::scene::{Bounds, Model, Target, models, plate_size, target};
 use super::{DRAWN, Request, Shared, Tool, command_id, lock, menu, name};
+use crate::theme;
 use crate::{NavAction, PanelContext, PanelView, WheelAction};
 
 /// The zoom factor per point of wheel travel, as its natural logarithm.
@@ -74,6 +75,8 @@ pub(super) struct View3dView {
     side: ViewCamera,
     /// The free camera while a side camera is looked through.
     free: Camera,
+    /// The camera of a project that holds none: the plate filling most of the view.
+    home: Camera,
     picture: Option<Picture>,
     bounds: Bounds,
     drag: Option<Drag>,
@@ -98,6 +101,70 @@ fn point(pos: Pos2, rect: Rect) -> DVec2 {
 
 fn size_of_rect(rect: Rect) -> DVec2 {
     DVec2::new(rect.width().into(), rect.height().into())
+}
+
+/// The share of the view's width or height the framed plate spans.
+const FILL: f64 = 0.9;
+
+/// The corners of the plate of size `plate`, in millimetres.
+fn plate_corners(plate: DVec3) -> [DVec3; 4] {
+    [
+        DVec3::ZERO,
+        DVec3::new(plate.x, 0.0, 0.0),
+        DVec3::new(0.0, plate.y, 0.0),
+        DVec3::new(plate.x, plate.y, 0.0),
+    ]
+}
+
+/// `camera` looking the same way, moved and centred so that `points` span `FILL` of a view of
+/// `aspect` in the direction that is tighter.
+///
+/// Source: the perspective divide solved for the eye. A point at offset `x` across and `f` along
+/// the view from the target is inside the half field of tangent `t` when `|x - s| <= (d + f) t`,
+/// for the sideways shift `s` and the distance `d`; the smallest `d` and its `s` follow from the
+/// largest `x - f t` and `-x - f t`.
+fn fit(camera: &Camera, points: &[DVec3], aspect: f64) -> Camera {
+    let forward = (camera.target - camera.eye).normalize();
+    let right = forward.cross(camera.up).normalize();
+    let up = right.cross(forward);
+    let origin = points.iter().copied().sum::<DVec3>() / points.len() as f64;
+    // The shift and the distance needed along one screen axis, for the half field `tangent`.
+    let axis = |across: DVec3, tangent: f64| {
+        let reach = |sign: f64| {
+            points
+                .iter()
+                .map(|&point| {
+                    let offset = point - origin;
+                    sign * offset.dot(across) - offset.dot(forward) * tangent
+                })
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        let (high, low) = (reach(1.0), reach(-1.0));
+        ((high - low) / 2.0, (high + low) / 2.0)
+    };
+    let (shift_right, shift_up, projection, distance) = match camera.projection {
+        Projection::Perspective { fov_y } => {
+            let tangent = (fov_y / 2.0).tan() * FILL;
+            let (x, width) = axis(right, tangent * aspect);
+            let (y, height) = axis(up, tangent);
+            let distance = (width / (tangent * aspect)).max(height / tangent);
+            (x, y, camera.projection, distance)
+        }
+        Projection::Orthographic { .. } => {
+            let (x, width) = axis(right, 0.0);
+            let (y, height) = axis(up, 0.0);
+            let height = 2.0 * height.max(width / aspect) / FILL;
+            let projection = Projection::Orthographic { height };
+            (x, y, projection, (camera.target - camera.eye).length())
+        }
+    };
+    let target = origin + right * shift_right + up * shift_up;
+    Camera {
+        eye: target - forward * distance,
+        target,
+        projection,
+        ..*camera
+    }
 }
 
 /// Where the pointer ray meets the plate's plane, else the camera's target.
@@ -164,6 +231,7 @@ impl View3dView {
             camera: Camera::fixed(),
             side: ViewCamera::Free,
             free: Camera::fixed(),
+            home: Camera::fixed(),
             picture: None,
             bounds: Bounds::default(),
             drag: None,
@@ -187,15 +255,23 @@ impl View3dView {
         if self.stored == Some(held) {
             return;
         }
-        let camera_of = |side| {
-            poses
-                .get(&side)
-                .map_or_else(Camera::fixed, Camera::from_pose)
-        };
+        let camera_of = |side| poses.get(&side).map_or(self.home, Camera::from_pose);
         self.side = active;
         self.free = camera_of(ViewCamera::Free);
         self.camera = camera_of(active);
         self.stored = Some(held);
+    }
+
+    /// Keeps the plate filling a view of `aspect` while the project holds no camera and the user
+    /// has not moved this one.
+    fn follow_shape(&mut self, plate: DVec3, aspect: f64) {
+        let home = fit(&Camera::fixed(), &plate_corners(plate), aspect);
+        let held = matches!(self.stored, Some((.., Some(_))));
+        if !held && self.drag.is_none() && self.camera == self.home {
+            self.camera = home;
+            self.free = home;
+        }
+        self.home = home;
     }
 
     /// Hands the camera to the session once no drag holds it, so that the project keeps it.
@@ -203,7 +279,7 @@ impl View3dView {
         let Some((project, side, pose)) = self.stored else {
             return;
         };
-        let held = pose.map_or_else(Camera::fixed, |pose| Camera::from_pose(&pose));
+        let held = pose.map_or(self.home, |pose| Camera::from_pose(&pose));
         let now = self.camera.to_pose(self.camera.target);
         if self.drag.is_some() || (self.side == side && now == held.to_pose(held.target)) {
             return;
@@ -260,8 +336,11 @@ impl View3dView {
             let (centre, radius) = self.around(models, plate, all);
             match request {
                 Request::Frame | Request::FrameAll => {
-                    self.camera =
-                        vulcan_render::navigate::frame(&self.camera, centre, radius, aspect);
+                    self.camera = if models.is_empty() {
+                        fit(&self.camera, &plate_corners(plate), aspect)
+                    } else {
+                        vulcan_render::navigate::frame(&self.camera, centre, radius, aspect)
+                    };
                 }
                 Request::Side(side) => {
                     if self.side == ViewCamera::Free {
@@ -600,6 +679,7 @@ impl View3dView {
             .objects()
             .any(|object| object.kind().to_string() == scene::MODEL);
         let viewport = size_of_rect(rect);
+        self.follow_shape(plate, viewport.x / viewport.y);
         self.follow_session(cx);
         self.follow_requests(models, plate, viewport.x / viewport.y);
         let gizmo = Self::gizmo(tool, target);
@@ -714,7 +794,7 @@ impl PanelView for View3dView {
         take_dropped_files(ui, cx);
         let tool = lock(&self.shared).tool;
         ui.horizontal_top(|ui| {
-            tool_rail(ui, cx, tool);
+            theme::panel(ui, |ui| tool_rail(ui, cx, tool));
             ui.vertical(|ui| {
                 let models = models(cx.session(), cx.evaluator());
                 let target = target(cx.session(), cx.evaluator(), &models, &mut self.bounds);

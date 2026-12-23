@@ -8,6 +8,7 @@ use vulcan_graph::{EntryId, History, Value};
 
 use super::{ListText, glyph, run, switch};
 use crate::panel_context::{follow_focus, scrolled_rows};
+use crate::theme;
 use crate::{PanelContext, PanelView};
 
 /// The History panel.
@@ -24,6 +25,12 @@ type Children = BTreeMap<Option<EntryId>, Vec<EntryId>>;
 
 impl PanelView for HistoryPanel {
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+        theme::panel(ui, |ui| self.list(ui, cx));
+    }
+}
+
+impl HistoryPanel {
+    fn list(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
         let history = cx.session().editor().history();
         let empty = history.entries().next().is_none();
         ui.add_enabled_ui(!empty, |ui| {
@@ -51,9 +58,7 @@ impl PanelView for HistoryPanel {
             }
         });
     }
-}
 
-impl HistoryPanel {
     /// Draws the fold of the branch that starts at `first`, and its entries when it is open.
     fn branch(
         &mut self,

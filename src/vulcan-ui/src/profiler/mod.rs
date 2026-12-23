@@ -16,6 +16,7 @@ use vulcan_task::PoolStats;
 use crate::panel_context::scrolled_rows;
 use crate::sections::FILE_MORE;
 use crate::strings::define_texts;
+use crate::theme;
 use crate::{PanelContext, PanelView, Strings, UiMod, UiRegistrar, UiRegistryError};
 
 define_texts! {
@@ -159,18 +160,20 @@ impl PanelView for ProfilerPanel {
         let env = cx.env();
         let strings = env.strings;
         let stats = env.engine.pool().stats();
-        scrolled_rows(ui, |ui| {
-            let save = egui::Button::new(strings.text(ProfilerText::Save));
-            if ui.add_enabled(profile.recording, save).clicked() {
-                cx.invoke(command_id());
-            }
-            if !profile.recording {
-                ui.label(strings.text(ProfilerText::NotRecording));
-            }
-            frames(ui, strings, &profile.frames);
-            workers(ui, strings, &stats);
-            queues(ui, strings, &stats);
-            slowest(ui, strings, profile);
+        theme::panel(ui, |ui| {
+            scrolled_rows(ui, |ui| {
+                let save = egui::Button::new(strings.text(ProfilerText::Save));
+                if ui.add_enabled(profile.recording, save).clicked() {
+                    cx.invoke(command_id());
+                }
+                if !profile.recording {
+                    ui.label(strings.text(ProfilerText::NotRecording));
+                }
+                frames(ui, strings, &profile.frames);
+                workers(ui, strings, &stats);
+                queues(ui, strings, &stats);
+                slowest(ui, strings, profile);
+            })
         });
     }
 }

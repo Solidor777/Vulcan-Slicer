@@ -156,8 +156,6 @@ impl Engine {
             },
             objects,
             selection: session.selection().ids().to_vec(),
-            tool: None,
-            dialog: None,
             status: String::new(),
             shown: session.shown().clone(),
             crashed,

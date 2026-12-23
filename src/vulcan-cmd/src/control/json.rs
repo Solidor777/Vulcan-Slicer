@@ -357,12 +357,15 @@ fn param_values(function: &str, field: &str, json: &Json) -> Result<ParamValues,
     for (name, value) in members {
         let at = format!("{field}.{name}");
         let key = ParamName::new(name).map_err(|error| bad(function, &at, &error.to_string()))?;
-        let value = value_from_json(value)
-            .ok_or_else(|| bad(function, &at, "must be a value such as {\"mm\": 25}"))?;
+        let value = value_from_json(value).ok_or_else(|| bad(function, &at, VALUE_FORM))?;
         values.insert(key, value);
     }
     Ok(values)
 }
+
+/// What a parameter value that cannot be read is told: values name their type.
+const VALUE_FORM: &str = "must be a one-key object naming its type, such as {\"mm\": 25}, \
+                          or {\"list\": [{\"path\": \"part.stl\"}]} for a list of files";
 
 /// Reads a place from the members, which hold either "at" or "control" and `extra` other members.
 fn place(
@@ -829,8 +832,6 @@ fn state_json(state: &ProjectState) -> Json {
         },
         "objects": state.objects.iter().map(object_json).collect::<Vec<_>>(),
         "selection": ids_json(&state.selection),
-        "tool": state.tool.as_ref().map(|tool| json!({ "id": tool.id, "prompt": tool.prompt })),
-        "dialog": state.dialog,
         "status": state.status,
         "shown": state
             .shown

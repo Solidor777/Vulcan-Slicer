@@ -16,6 +16,7 @@ use crate::editors::{
 use crate::icons::ICON_FAMILY;
 use crate::panel_context::{follow_focus, scrolled_rows};
 use crate::property_heading::rows_by_property;
+use crate::theme::{self, PANEL_MARGIN};
 use crate::units::{DECIMALS, display_number, suffix, to_display};
 use crate::{Icon, PanelContext, PanelView, Strings, Text};
 
@@ -46,7 +47,9 @@ impl PanelView for PropertiesView {
             Some(step) => vec![step],
             None => session.selection().ids().to_vec(),
         };
-        scrolled_rows(ui, |ui| object_fields(ui, cx, &shown));
+        theme::panel(ui, |ui| {
+            scrolled_rows(ui, |ui| object_fields(ui, cx, &shown));
+        });
     }
 }
 
@@ -126,6 +129,7 @@ fn default_text(def: &ParamDef, value: &Value, strings: &Strings) -> String {
         Value::Point3(vector) => triple(*vector, Unit::Millimetre),
         Value::Rotation(vector) => triple(*vector, Unit::Radian),
         Value::Text(text) if !text.is_empty() => text.clone(),
+        Value::Text(_) => strings.text(Text::FieldAutomatic).to_owned(),
         Value::Choice(id) => match &def.ty {
             ParamType::Choice { options } => options
                 .iter()
@@ -134,6 +138,76 @@ fn default_text(def: &ParamDef, value: &Value, strings: &Strings) -> String {
             _ => id.clone(),
         },
         _ => strings.text(Text::FieldNone).to_owned(),
+    }
+}
+
+/// The width of the revert arrow's column, in logical pixels.
+const ARROW_WIDTH: f32 = 24.0;
+
+/// The largest share of the panel's width the names of the settings take.
+const LABEL_SHARE: f32 = 0.45;
+
+/// The widths of the two columns of the form, in logical pixels.
+#[derive(Clone, Copy)]
+struct Columns {
+    label: f32,
+    field: f32,
+}
+
+impl Columns {
+    /// The columns of a form over the settings `properties` in the width of `ui`: the names as
+    /// wide as the widest of them, the fields all that is left beside the arrow.
+    fn of<G>(ui: &egui::Ui, strings: &Strings, properties: &[(G, Vec<&ParamDef>)]) -> Columns {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let widest = properties
+            .iter()
+            .flat_map(|(_, defs)| defs)
+            .map(|def| {
+                let colour = egui::Color32::PLACEHOLDER;
+                let text = shown_name(strings, def);
+                ui.painter()
+                    .layout_no_wrap(text, font.clone(), colour)
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max);
+        let available = ui.available_width();
+        let label = widest.ceil().min(available * LABEL_SHARE);
+        let gaps = 2.0 * ui.spacing().item_spacing.x;
+        let field = (available - label - gaps - ARROW_WIDTH).max(0.0);
+        Columns { label, field }
+    }
+}
+
+/// The name of a setting as its row writes it, with the unit of a point or a rotation.
+fn shown_name(strings: &Strings, def: &ParamDef) -> String {
+    let name = def.label.as_str();
+    let unit = match def.ty {
+        ParamType::Point3 => Unit::Millimetre,
+        ParamType::Rotation => Unit::Radian,
+        _ => return name.to_owned(),
+    };
+    let args = [("name", name), ("unit", suffix(unit))];
+    strings.format(Text::FieldRowUnit, &args)
+}
+
+/// Whether reverting to `default` means something to a person: empty text is no value to go back
+/// to, except for a colour, where it stands for the automatic one.
+fn goes_back(def: &ParamDef, default: &Value) -> bool {
+    !matches!(default, Value::Text(text) if text.is_empty()) || def.name.as_str() == "colour"
+}
+
+/// Makes the fields of a setting of type `ty` fill `width`.
+fn fill_width(ui: &mut egui::Ui, ty: &ParamType, width: f32) {
+    let spacing = ui.spacing_mut();
+    spacing.text_edit_width = width;
+    spacing.combo_width = width;
+    match ty {
+        ParamType::Number { .. } | ParamType::Int { .. } => spacing.interact_size.x = width,
+        ParamType::Point3 | ParamType::Rotation => {
+            spacing.interact_size.x = ((width - 2.0 * spacing.item_spacing.x) / 3.0).floor();
+        }
+        _ => {}
     }
 }
 
@@ -171,46 +245,49 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
         .map(|schema| rows_by_property(&schema.params, &shown))
         .unwrap_or_default();
     let headed = properties.len() > 1;
-    egui::Grid::new(("object_fields", first.id()))
-        .num_columns(3)
-        .show(ui, |ui| {
-            for (group, defs) in properties {
-                if headed {
-                    ui.weak(&group.label);
-                    ui.end_row();
+    let columns = Columns::of(ui, strings, &properties);
+    for (group, defs) in properties {
+        if headed {
+            ui.add_space(f32::from(PANEL_MARGIN) / 2.0);
+            ui.weak(&group.label);
+        }
+        for def in defs {
+            let writer = Writer::of(&objects, def.name.as_str());
+            let enabled = writer.is_some_and(|writer| session.is_enabled(&writer.command()));
+            let env = EditorEnv { strings, enabled };
+            let values: Vec<&Value> = objects
+                .iter()
+                .filter_map(|object| object.value(&def.name))
+                .collect();
+            let value = FieldValue::from_values(&values);
+            let default = def.default.as_ref().filter(|default| {
+                enabled && goes_back(def, default) && values.iter().any(|value| value != default)
+            });
+            let name = def.label.as_str();
+            let write = |cx: &mut PanelContext<'_>, edit: ParamEdit, gesture: Option<GestureId>| {
+                let current = values.first().copied();
+                if let (Some(writer), Some(value)) = (writer, edited(edit, current)) {
+                    let settings = writer.settings(&existing, &def.name, value);
+                    cx.run_command(writer.command(), settings, gesture);
                 }
-                for def in defs {
-                    let writer = Writer::of(&objects, def.name.as_str());
-                    let enabled =
-                        writer.is_some_and(|writer| session.is_enabled(&writer.command()));
-                    let env = EditorEnv { strings, enabled };
-                    let values: Vec<&Value> = objects
-                        .iter()
-                        .filter_map(|object| object.value(&def.name))
-                        .collect();
-                    let value = FieldValue::from_values(&values);
-                    let default = def
-                        .default
-                        .as_ref()
-                        .filter(|default| enabled && values.iter().any(|value| value != default));
-                    let name = def.label.as_str();
-                    let unit = match def.ty {
-                        ParamType::Point3 => Some(Unit::Millimetre),
-                        ParamType::Rotation => Some(Unit::Radian),
-                        _ => None,
-                    };
-                    let shown_name = unit.map_or_else(
-                        || name.to_owned(),
-                        |unit| {
-                            let args = [("name", name), ("unit", suffix(unit))];
-                            strings.format(Text::FieldRowUnit, &args)
-                        },
-                    );
-                    let mut text = egui::RichText::new(shown_name);
-                    if default.is_some() {
-                        text = text.strong();
-                    }
-                    let label = ui.label(text);
+            };
+            ui.horizontal_top(|ui| {
+                let height = ui.spacing().interact_size.y;
+                let mut text = egui::RichText::new(shown_name(strings, def));
+                if default.is_some() {
+                    text = text.strong();
+                }
+                let side = egui::Layout::left_to_right(egui::Align::Center);
+                let label = ui
+                    .allocate_ui_with_layout(egui::vec2(columns.label, height), side, |ui| {
+                        ui.set_min_width(columns.label);
+                        ui.add(egui::Label::new(text).truncate())
+                    })
+                    .inner;
+                let down = egui::Layout::top_down(egui::Align::Min);
+                ui.allocate_ui_with_layout(egui::vec2(columns.field, height), down, |ui| {
+                    ui.set_width(columns.field);
+                    fill_width(ui, &def.ty, columns.field);
                     let (change, response) = show_field_with(ui, def, &value, &env, Suffix::Hidden);
                     if !names_its_axes(&def.ty) {
                         response.clone().labelled_by(label.id).accessible_name(name);
@@ -220,36 +297,29 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
                         response.request_focus();
                         focus_wanted = false;
                     }
-                    let mut write = |edit: ParamEdit, gesture: Option<GestureId>| {
-                        let current = values.first().copied();
-                        if let (Some(writer), Some(value)) = (writer, edited(edit, current)) {
-                            let settings = writer.settings(&existing, &def.name, value);
-                            cx.run_command(writer.command(), settings, gesture);
-                        }
-                    };
                     if let Some(change) = change {
-                        write(change.edit, change.gesture);
+                        write(cx, change.edit, change.gesture);
                     }
                     if let Some(default) = default {
-                        ui.horizontal(|ui| {
-                            ui.weak(default_text(def, default, strings));
-                            let family = egui::FontFamily::Name(ICON_FAMILY.into());
-                            let arrow = egui::RichText::new(Icon::UNDO.0).family(family);
-                            let reset = strings.format(Text::PropertiesReset, &[("name", name)]);
-                            let response = ui
-                                .button(arrow)
-                                .on_hover_text(&reset)
-                                .accessible_name(&reset);
-                            follow_focus(&response);
-                            if response.clicked() {
-                                write(ParamEdit::Set(default.clone()), None);
-                            }
-                        });
+                        ui.weak(default_text(def, default, strings));
                     }
-                    ui.end_row();
+                });
+                if let Some(default) = default {
+                    let family = egui::FontFamily::Name(ICON_FAMILY.into());
+                    let arrow = egui::RichText::new(Icon::UNDO.0).family(family);
+                    let reset = strings.format(Text::PropertiesReset, &[("name", name)]);
+                    let response = ui
+                        .button(arrow)
+                        .on_hover_text(&reset)
+                        .accessible_name(&reset);
+                    follow_focus(&response);
+                    if response.clicked() {
+                        write(cx, ParamEdit::Set(default.clone()), None);
+                    }
                 }
-            }
-        });
+            });
+        }
+    }
     for gesture in take_cancelled_gestures(ui.ctx()) {
         cx.cancel_gesture(gesture);
     }

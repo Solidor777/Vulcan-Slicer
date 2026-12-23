@@ -352,10 +352,6 @@ pub struct ProjectState {
     pub objects: Vec<Object>,
     /// The selected objects, primary last.
     pub selection: Vec<ObjectId>,
-    /// The running tool, or else the 3D view mode that is on, if any.
-    pub tool: Option<ToolOn>,
-    /// The title of the open dialog, when one is open.
-    pub dialog: Option<String>,
     /// The status line text.
     pub status: String,
     /// The step each model is shown at, for the models not shown at their last step.
@@ -388,15 +384,6 @@ pub struct CrashedProject {
     pub project: String,
     /// When the run last recorded its project, in milliseconds of Unix time.
     pub time_ms: u64,
-}
-
-/// The running tool or the 3D view mode that is on.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ToolOn {
-    /// The tool's id.
-    pub id: String,
-    /// What the tool asks for next, as a person reads it.
-    pub prompt: Option<String>,
 }
 
 /// A named control of the interface.

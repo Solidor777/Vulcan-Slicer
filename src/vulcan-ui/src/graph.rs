@@ -153,21 +153,24 @@ impl GraphView {
     fn path(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
         let strings = cx.strings();
         let name = self.model.map(|model| level::name_of(cx, model));
-        ui.horizontal(|ui| {
-            let scene = strings.text(GraphText::Scene);
-            if ui.selectable_label(name.is_none(), scene).clicked() && name.is_some() {
-                self.open(None);
-            }
-            if let Some(name) = name {
-                ui.weak(strings.text(GraphText::Separator));
-                let _ = ui.selectable_label(true, name);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(strings.text(GraphText::Tidy)).clicked() {
-                    self.tidy(cx);
+        let row = |ui: &mut egui::Ui| {
+            ui.horizontal(|ui| {
+                let scene = strings.text(GraphText::Scene);
+                if ui.selectable_label(name.is_none(), scene).clicked() && name.is_some() {
+                    self.open(None);
                 }
-            });
-        });
+                if let Some(name) = name {
+                    ui.weak(strings.text(GraphText::Separator));
+                    let _ = ui.selectable_label(true, name);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(strings.text(GraphText::Tidy)).clicked() {
+                        self.tidy(cx);
+                    }
+                });
+            })
+        };
+        crate::theme::panel(ui, row);
     }
 
     /// Lets the automatic layout place every node of the level again and brings them into view.

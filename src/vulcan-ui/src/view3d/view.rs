@@ -1,0 +1,625 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The view of the panel: the camera, the mouse in the picture and what is drawn over it.
+
+use std::collections::BTreeSet;
+use std::f64::consts::FRAC_PI_4;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use eframe::egui::{
+    self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+};
+use glam::{DMat3, DVec2, DVec3};
+use vulcan_cmd::{ParamValues, Value};
+use vulcan_geom::Box3;
+use vulcan_geom::view::{Projection, ViewCamera};
+use vulcan_graph::{GestureId, ObjectId, scene};
+use vulcan_render::navigate::{orbit, pan, side_camera, zoom};
+use vulcan_render::screen::ScreenRect;
+use vulcan_render::{Camera, Gizmo, GizmoDrawing, GizmoMode, GizmoSnap};
+
+use super::bars::{View3dText, empty_view, number_bar, step_bar, tool_rail};
+use super::drag::HandleDrag;
+use super::picture::{Picture, Surroundings};
+use super::scene::{Bounds, Model, Target, models, plate_size, target};
+use super::{DRAWN, Request, Shared, Tool, command_id, lock, name};
+use crate::{NavAction, PanelContext, PanelView, WheelAction};
+
+/// The zoom factor per point of wheel travel, as its natural logarithm.
+const WHEEL_ZOOM: f64 = 0.002;
+
+/// The zoom factor per point of a zoom drag, as its natural logarithm.
+const DRAG_ZOOM: f64 = 0.01;
+
+/// A drag of the view's own camera.
+struct NavDrag {
+    action: NavAction,
+    button: egui::PointerButton,
+    start: Camera,
+    from: DVec2,
+    /// The point an orbit turns about, once known.
+    pivot: Option<DVec3>,
+}
+
+/// What the held mouse button is doing.
+enum Drag {
+    Handle(Box<HandleDrag>),
+    /// A rectangle from the point of the press.
+    Box(Pos2),
+    Nav(NavDrag),
+    /// Cancelled with Esc; nothing more until the button is let go.
+    Cancelled,
+}
+
+/// What a pick was asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    Hover,
+    Click { toggle: bool },
+    Box { add: bool },
+    Pivot,
+}
+
+pub(super) struct View3dView {
+    shared: Arc<Mutex<Shared>>,
+    camera: Camera,
+    side: ViewCamera,
+    /// The free camera while a side camera is looked through.
+    free: Camera,
+    picture: Option<Picture>,
+    bounds: Bounds,
+    drag: Option<Drag>,
+    wanted: Option<(Pick, ScreenRect)>,
+    pending: Option<Pick>,
+    /// The model under the pointer and the point of it seen there.
+    hover: Option<(ObjectId, DVec3)>,
+    /// Where the pointer and the camera were when the hover was last asked for.
+    asked: Option<(Pos2, Camera)>,
+    /// The drag of a number in the number bar.
+    number_gesture: GestureId,
+}
+
+fn point(pos: Pos2, rect: Rect) -> DVec2 {
+    let at = pos - rect.min;
+    DVec2::new(at.x.into(), at.y.into())
+}
+
+fn size_of_rect(rect: Rect) -> DVec2 {
+    DVec2::new(rect.width().into(), rect.height().into())
+}
+
+/// Where the pointer ray meets the plate's plane, else the camera's target.
+fn plate_point(camera: &Camera, at: DVec2, viewport: DVec2) -> DVec3 {
+    let ray = camera.ray(at, viewport);
+    let along = -ray.origin.z / ray.dir.z;
+    if along.is_finite() && along > 0.0 {
+        ray.at(along)
+    } else {
+        camera.target
+    }
+}
+
+/// The selection after a click on `hit`. With `toggle` the hit is added or, when already
+/// selected, removed, and a click on nothing keeps the selection.
+fn after_click(selection: &[ObjectId], hit: Option<ObjectId>, toggle: bool) -> Vec<ObjectId> {
+    let Some(id) = hit else {
+        return if toggle {
+            selection.to_vec()
+        } else {
+            Vec::new()
+        };
+    };
+    if !toggle {
+        return vec![id];
+    }
+    let mut kept: Vec<ObjectId> = selection.iter().copied().filter(|&o| o != id).collect();
+    if kept.len() == selection.len() {
+        kept.push(id);
+    }
+    kept
+}
+
+fn select(cx: &mut PanelContext<'_>, ids: Vec<ObjectId>) {
+    let values = ParamValues::from([(name("objects"), Value::RefList(ids.into_iter().collect()))]);
+    cx.run_command(command_id("select.set"), values, None);
+}
+
+/// Imports the STL files dropped on the window.
+fn take_dropped_files(ui: &Ui, cx: &mut PanelContext<'_>) {
+    let paths: Vec<Value> = ui.input(|input| {
+        input
+            .raw
+            .dropped_files
+            .iter()
+            .map(|file| file.path().to_path_buf())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("stl"))
+            })
+            .map(Value::Path)
+            .collect()
+    });
+    if !paths.is_empty() {
+        let values = ParamValues::from([(name("paths"), Value::List(paths))]);
+        cx.run_command(command_id("file.import_stl"), values, None);
+    }
+}
+
+impl View3dView {
+    pub(super) fn new(shared: Arc<Mutex<Shared>>) -> View3dView {
+        View3dView {
+            shared,
+            camera: Camera::fixed(),
+            side: ViewCamera::Free,
+            free: Camera::fixed(),
+            picture: None,
+            bounds: Bounds::default(),
+            drag: None,
+            wanted: None,
+            pending: None,
+            hover: None,
+            asked: None,
+            number_gesture: GestureId::fresh(),
+        }
+    }
+
+    /// The centre and radius of the sphere around the selected models, else all, else the plate.
+    fn around(&mut self, models: &[Model], plate: DVec3) -> (DVec3, f64) {
+        let any_selected = models.iter().any(|model| model.selected);
+        let around = models
+            .iter()
+            .filter(|model| model.selected || !any_selected)
+            .filter_map(|model| self.bounds.around(&model.parts))
+            .reduce(Box3::union)
+            .unwrap_or(Box3 {
+                min: DVec3::ZERO,
+                max: plate.with_z(0.0),
+            });
+        (around.centre(), (around.size().length() / 2.0).max(1.0))
+    }
+
+    fn follow_requests(&mut self, models: &[Model], plate: DVec3, aspect: f64) {
+        let requests = std::mem::take(&mut lock(&self.shared).requests);
+        for request in requests {
+            let (centre, radius) = self.around(models, plate);
+            match request {
+                Request::Frame => {
+                    self.camera =
+                        vulcan_render::navigate::frame(&self.camera, centre, radius, aspect);
+                }
+                Request::Side(side) => {
+                    if self.side == ViewCamera::Free {
+                        self.free = self.camera;
+                    }
+                    self.side = side;
+                    self.camera = side_camera(side, centre, radius, aspect).unwrap_or(self.free);
+                }
+                Request::Projection { perspective } => self.project_as(perspective),
+            }
+        }
+    }
+
+    /// Changes the projection, keeping what is seen at the target's depth the same size. A side
+    /// camera is always orthographic, so asking it for perspective hands over to the free one.
+    fn project_as(&mut self, perspective: bool) {
+        let camera = &mut self.camera;
+        let offset = camera.eye - camera.target;
+        match (camera.projection, perspective) {
+            (Projection::Orthographic { height }, true) => {
+                let distance = height / (2.0 * (FRAC_PI_4 / 2.0).tan());
+                camera.eye = camera.target + offset.normalize() * distance;
+                camera.projection = Projection::Perspective { fov_y: FRAC_PI_4 };
+                self.side = ViewCamera::Free;
+            }
+            (Projection::Perspective { fov_y }, false) => {
+                let height = 2.0 * offset.length() * (fov_y / 2.0).tan();
+                camera.projection = Projection::Orthographic { height };
+            }
+            _ => {}
+        }
+    }
+
+    /// Starts a camera drag when a press in the picture is one of the navigation gestures.
+    fn start_navigation(&mut self, ui: &Ui, cx: &PanelContext<'_>, rect: Rect) {
+        let started = ui.input(|input| {
+            let pos = input.pointer.interact_pos()?;
+            let buttons = [
+                egui::PointerButton::Primary,
+                egui::PointerButton::Middle,
+                egui::PointerButton::Secondary,
+            ];
+            buttons.into_iter().find_map(|button| {
+                if !input.pointer.button_pressed(button) {
+                    return None;
+                }
+                let action = NavAction::ALL.into_iter().find(|&action| {
+                    cx.navigation().gesture(action).is_some_and(|gesture| {
+                        gesture.is_pressed_by(
+                            button,
+                            input.modifiers,
+                            cx.platform(),
+                            &input.keys_down,
+                        )
+                    })
+                })?;
+                Some((action, button, pos))
+            })
+        });
+        let Some((action, button, pos)) = started else {
+            return;
+        };
+        if action == NavAction::Orbit && self.side != ViewCamera::Free {
+            if !cx.navigation().orbit_side_switches_free {
+                return;
+            }
+            self.side = ViewCamera::Free;
+        }
+        let from = point(pos, rect);
+        let mut pivot = None;
+        if action == NavAction::Orbit {
+            if self.picture.is_some() {
+                self.wanted = Some((Pick::Pivot, ScreenRect::spanning(from, from)));
+            } else {
+                pivot = Some(plate_point(&self.camera, from, size_of_rect(rect)));
+            }
+        }
+        self.drag = Some(Drag::Nav(NavDrag {
+            action,
+            button,
+            start: self.camera,
+            from,
+            pivot,
+        }));
+    }
+
+    fn wheel(&mut self, ui: &Ui, cx: &PanelContext<'_>, at: DVec2, viewport: DVec2) {
+        let (scroll, pinch) =
+            ui.input(|input| (input.smooth_scroll_delta(), f64::from(input.zoom_delta())));
+        let mut factor = pinch;
+        match cx.navigation().wheel {
+            WheelAction::Zoom => factor *= (f64::from(scroll.y) * WHEEL_ZOOM).exp(),
+            WheelAction::Pan => {
+                let moved = at + DVec2::new(scroll.x.into(), scroll.y.into());
+                self.camera = pan(&self.camera, at, moved, viewport);
+            }
+        }
+        if factor != 1.0 {
+            let hit = self.hover.map(|(_, point)| point);
+            self.camera = zoom(&self.camera, at, viewport, factor, hit);
+        }
+    }
+
+    /// The handles of the active tool on the selection.
+    fn gizmo(tool: Tool, target: Option<&Target>) -> Option<Gizmo> {
+        let mode = match tool {
+            Tool::Select => return None,
+            Tool::Move => GizmoMode::Move,
+            Tool::Turn => GizmoMode::Turn,
+            Tool::Scale => GizmoMode::Scale,
+        };
+        let target = target?;
+        Some(Gizmo {
+            mode,
+            centre: target.centre,
+            axes: if tool == Tool::Scale {
+                target.axes
+            } else {
+                DMat3::IDENTITY
+            },
+            snap: GizmoSnap::default(),
+        })
+    }
+
+    /// Follows the mouse and Esc.
+    fn interact(
+        &mut self,
+        ui: &Ui,
+        cx: &mut PanelContext<'_>,
+        response: &egui::Response,
+        gizmo: Option<Gizmo>,
+        target: Option<&Target>,
+    ) {
+        let rect = response.rect;
+        let viewport = size_of_rect(rect);
+        let pos = ui.input(|input| input.pointer.latest_pos());
+        let modifiers = ui.input(|input| input.modifiers);
+
+        if matches!(self.drag, Some(Drag::Handle(_) | Drag::Box(_)))
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+            && let Some(Drag::Handle(drag)) = self.drag.replace(Drag::Cancelled)
+        {
+            drag.cancel(cx);
+        }
+        if self.drag.is_none() && response.contains_pointer() {
+            self.start_navigation(ui, cx, rect);
+        }
+        if self.drag.is_none() && response.drag_started_by(egui::PointerButton::Primary) {
+            let press = ui.input(|input| input.pointer.press_origin());
+            if let Some(press) = press {
+                let from = point(press, rect);
+                let held =
+                    gizmo.and_then(|gizmo| Some((gizmo, gizmo.hit(&self.camera, viewport, from)?)));
+                self.drag = Some(match (held, target) {
+                    (Some((gizmo, handle)), Some(target)) => {
+                        Drag::Handle(Box::new(HandleDrag::new(gizmo, handle, from, target, cx)))
+                    }
+                    _ => Drag::Box(press),
+                });
+            }
+        }
+
+        let down = |button| ui.input(|input| input.pointer.button_down(button));
+        match &mut self.drag {
+            Some(Drag::Handle(drag)) => {
+                if let Some(pos) = pos {
+                    let ctrl = modifiers.command;
+                    drag.step(point(pos, rect), ctrl, &self.camera, viewport, cx);
+                }
+                if !down(egui::PointerButton::Primary) {
+                    self.drag = None;
+                }
+            }
+            Some(Drag::Box(from)) => {
+                if !down(egui::PointerButton::Primary) {
+                    if let Some(pos) = pos {
+                        let area = ScreenRect::spanning(point(*from, rect), point(pos, rect));
+                        let add = modifiers.command;
+                        self.wanted = Some((Pick::Box { add }, area));
+                    }
+                    self.drag = None;
+                }
+            }
+            Some(Drag::Nav(nav)) => {
+                if let Some(pos) = pos {
+                    let to = point(pos, rect);
+                    let moved = to - nav.from;
+                    match nav.action {
+                        NavAction::Pan => {
+                            self.camera = pan(&nav.start, nav.from, to, viewport);
+                        }
+                        NavAction::Zoom => {
+                            let factor = (-moved.y * DRAG_ZOOM).exp();
+                            self.camera = zoom(&nav.start, nav.from, viewport, factor, None);
+                        }
+                        NavAction::Orbit => {
+                            if let Some(pivot) = nav.pivot
+                                && moved != DVec2::ZERO
+                            {
+                                self.camera = orbit(&nav.start, pivot, moved);
+                            }
+                        }
+                    }
+                }
+                if !down(nav.button) {
+                    self.drag = None;
+                }
+            }
+            Some(Drag::Cancelled) => {
+                if !down(egui::PointerButton::Primary) {
+                    self.drag = None;
+                }
+            }
+            None => {
+                let at = pos.map(|pos| point(pos, rect));
+                if let Some(at) = at
+                    && response.contains_pointer()
+                {
+                    self.wheel(ui, cx, at, viewport);
+                }
+                let on_handle = at.is_some_and(|at| {
+                    gizmo.is_some_and(|g| g.hit(&self.camera, viewport, at).is_some())
+                });
+                if response.clicked_by(egui::PointerButton::Primary)
+                    && !on_handle
+                    && let Some(at) = at
+                {
+                    let toggle = modifiers.command;
+                    self.wanted = Some((Pick::Click { toggle }, ScreenRect::spanning(at, at)));
+                }
+            }
+        }
+    }
+
+    /// Takes the answer of the last pick and asks for the next.
+    fn pick(&mut self, ui: &Ui, cx: &mut PanelContext<'_>, rect: Rect) {
+        let Some(picture) = &mut self.picture else {
+            return;
+        };
+        let scale = f64::from(ui.ctx().pixels_per_point());
+        if let Some(hits) = picture.take_pick() {
+            let first = hits.first().map(|(id, hit)| (*id, hit.point));
+            let selection = cx.session().selection().ids();
+            match self.pending.take() {
+                Some(Pick::Hover) => self.hover = first,
+                Some(Pick::Click { toggle }) => {
+                    let ids = after_click(selection, first.map(|(id, _)| id), toggle);
+                    select(cx, ids);
+                }
+                Some(Pick::Box { add }) => {
+                    let mut ids: BTreeSet<ObjectId> = hits.iter().map(|(id, _)| *id).collect();
+                    if add {
+                        ids.extend(selection);
+                    }
+                    select(cx, ids.into_iter().collect());
+                }
+                Some(Pick::Pivot) => {
+                    let viewport = size_of_rect(rect);
+                    if let Some(Drag::Nav(nav)) = &mut self.drag {
+                        let plate = plate_point(&nav.start, nav.from, viewport);
+                        nav.pivot = Some(first.map_or(plate, |(_, point)| point));
+                    }
+                }
+                None => {}
+            }
+        }
+        let pointer = ui
+            .input(|input| input.pointer.hover_pos())
+            .filter(|pos| rect.contains(*pos));
+        if pointer.is_none() {
+            self.hover = None;
+            self.asked = None;
+        }
+        // A click or a box takes the place of a hover that is not answered yet.
+        if self.wanted.is_none()
+            && self.pending.is_none()
+            && self.drag.is_none()
+            && let Some(pos) = pointer
+            && self.asked != Some((pos, self.camera))
+        {
+            let at = point(pos, rect);
+            self.wanted = Some((Pick::Hover, ScreenRect::spanning(at, at)));
+            self.asked = Some((pos, self.camera));
+        }
+        if matches!(self.pending, None | Some(Pick::Hover))
+            && let Some((pick, area)) = self.wanted.take()
+        {
+            picture.request_pick(ScreenRect {
+                min: area.min * scale,
+                max: area.max * scale,
+            });
+            self.pending = Some(pick);
+        }
+        if self.pending.is_some() {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The picture and everything drawn over it.
+    fn view(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut PanelContext<'_>,
+        tool: Tool,
+        models: &[Model],
+        target: Option<&Target>,
+    ) {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        if rect.width() < 1.0 || rect.height() < 1.0 {
+            return;
+        }
+        let document = cx.session().editor().document();
+        let plate = plate_size(document);
+        let no_model = !document
+            .objects()
+            .any(|object| object.kind().to_string() == scene::MODEL);
+        let viewport = size_of_rect(rect);
+        self.follow_requests(models, plate, viewport.x / viewport.y);
+        let gizmo = Self::gizmo(tool, target);
+        self.interact(ui, cx, &response, gizmo, target);
+        *lock(&DRAWN) = Some((self.camera, rect));
+
+        let (gizmo, highlighted) = match &self.drag {
+            Some(Drag::Handle(drag)) => (Some(drag.gizmo()), Some(drag.handle)),
+            _ => {
+                let at = ui.input(|input| input.pointer.hover_pos());
+                let under = gizmo
+                    .zip(at)
+                    .and_then(|(gizmo, at)| gizmo.hit(&self.camera, viewport, point(at, rect)));
+                (gizmo, under)
+            }
+        };
+        let handles = gizmo.map_or_else(GizmoDrawing::default, |gizmo| {
+            gizmo.drawing(&self.camera, viewport, highlighted)
+        });
+
+        let painter = ui.painter_at(rect);
+        let text = |at: Pos2, align: Align2, words: &str| {
+            let galley = painter.layout_no_wrap(
+                words.to_owned(),
+                FontId::proportional(13.0),
+                Color32::WHITE,
+            );
+            let area = align.anchor_size(at, galley.size());
+            painter.rect_filled(area.expand(3.0), 3.0, Color32::from_black_alpha(180));
+            painter.galley(area.min, galley, Color32::WHITE);
+        };
+
+        let mut behind = models.iter().any(|model| !model.current);
+        if let Some(state) = cx.gpu() {
+            let picture = self.picture.get_or_insert_with(|| Picture::new(state));
+            let scale = ui.ctx().pixels_per_point();
+            let size = [rect.width() * scale, rect.height() * scale]
+                .map(|side| side.round().max(1.0) as u32);
+            let hovered = self.hover.map(|(id, _)| id);
+            let surroundings = Surroundings {
+                camera: &self.camera,
+                size,
+                plate,
+                handles: &handles,
+            };
+            let (texture, waiting) = picture.draw(cx.pool(), models, hovered, &surroundings);
+            behind |= waiting;
+            let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            painter.image(texture, rect, whole, Color32::WHITE);
+        } else {
+            painter.rect_filled(rect, 0.0, Color32::from_rgb(41, 43, 48));
+            let words = cx.strings().text(View3dText::NoGraphics);
+            text(
+                rect.left_bottom() + egui::vec2(8.0, -8.0),
+                Align2::LEFT_BOTTOM,
+                words,
+            );
+        }
+        self.pick(ui, cx, rect);
+
+        if behind {
+            let words = cx.strings().text(View3dText::Updating);
+            text(
+                rect.left_top() + egui::vec2(8.0, 8.0),
+                Align2::LEFT_TOP,
+                words,
+            );
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        match (&self.drag, pointer) {
+            (Some(Drag::Handle(drag)), Some(pos)) if !drag.readout.is_empty() => {
+                text(
+                    pos + egui::vec2(14.0, 14.0),
+                    Align2::LEFT_TOP,
+                    &drag.readout,
+                );
+            }
+            (Some(Drag::Box(from)), Some(pos)) => {
+                painter.rect(
+                    Rect::from_two_pos(*from, pos),
+                    0.0,
+                    Color32::from_white_alpha(20),
+                    Stroke::new(1.0, Color32::WHITE),
+                    StrokeKind::Inside,
+                );
+            }
+            (None, Some(pos)) if rect.contains(pos) => {
+                let under = self
+                    .hover
+                    .and_then(|(id, _)| models.iter().find(|model| model.id == id));
+                if let Some(model) = under {
+                    text(pos + egui::vec2(14.0, 14.0), Align2::LEFT_TOP, &model.name);
+                }
+            }
+            _ => {}
+        }
+        if no_model {
+            empty_view(ui, cx, rect);
+        }
+    }
+}
+
+impl PanelView for View3dView {
+    fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
+        take_dropped_files(ui, cx);
+        let tool = lock(&self.shared).tool;
+        ui.horizontal_top(|ui| {
+            tool_rail(ui, cx, tool);
+            ui.vertical(|ui| {
+                let models = models(cx.session(), cx.evaluator());
+                let target = target(cx.session(), cx.evaluator(), &models, &mut self.bounds);
+                if let Some(target) = &target {
+                    number_bar(ui, cx, tool, target, &mut self.number_gesture);
+                }
+                step_bar(ui, cx);
+                self.view(ui, cx, tool, &models, target.as_ref());
+            });
+        });
+    }
+}

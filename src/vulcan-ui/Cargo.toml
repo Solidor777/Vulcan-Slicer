@@ -34,6 +34,7 @@ egui = { workspace = true }
 egui_inspection = { workspace = true }
 egui_tiles = { workspace = true }
 glam = { workspace = true }
+jiff = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

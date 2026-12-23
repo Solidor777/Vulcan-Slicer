@@ -202,3 +202,14 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-ui/src/menu_skeleton/tests.rs` | Seamwright, `src/seamwright-ui/src/menu_skeleton/tests.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-ui/src/palette/tests.rs` | Seamwright, `src/seamwright-ui/src/palette/tests.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-ui/src/properties/tests.rs` | Seamwright, `src/seamwright-ui/src/properties/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/dock.rs` | Seamwright, `src/seamwright-ui/src/dock.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/dock/tests.rs` | Seamwright, `src/seamwright-ui/src/dock/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/invoke.rs` | Seamwright, `src/seamwright-ui/src/invoke.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/invoke/tests.rs` | Seamwright, `src/seamwright-ui/src/invoke/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/prefs_window.rs` | Seamwright, `src/seamwright-ui/src/prefs_window.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/prefs_window/tests.rs` | Seamwright, `src/seamwright-ui/src/prefs_window/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/recovery_ui.rs` | Seamwright, `src/seamwright-ui/src/recovery_ui.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/recovery_ui/tests.rs` | Seamwright, `src/seamwright-ui/src/recovery_ui/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/toolkit_timers.rs` | Seamwright, `src/seamwright-ui/src/toolkit_timers.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/toolkit_timers/tests.rs` | Seamwright, `src/seamwright-ui/src/toolkit_timers/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/view3d/view.rs` | Seamwright, `src/seamwright-ui/src/view3d/mod.rs`, `503432f`, changed (only `after_click` is copied) | GPL-3.0-only |

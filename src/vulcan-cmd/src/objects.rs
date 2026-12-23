@@ -13,6 +13,7 @@ mod tests;
 
 pub use edit::{EditMod, HistoryMod};
 pub use object::ObjectMod;
+pub(crate) use place::FACTORS;
 pub use place::{PlaceTarget, place_target};
 pub use select::SelectMod;
 

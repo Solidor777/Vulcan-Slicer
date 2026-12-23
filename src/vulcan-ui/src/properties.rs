@@ -54,9 +54,7 @@ impl PanelView for PropertiesView {
 #[derive(Clone, Copy)]
 enum Writer {
     Step(ObjectId),
-    Name(ObjectId),
-    Visible,
-    Colour,
+    Objects,
 }
 
 impl Writer {
@@ -66,9 +64,10 @@ impl Writer {
         match objects {
             [step] if is_step(step) => Some(Writer::Step(step.id())),
             _ if objects.iter().any(is_step) => None,
-            [object] if name == "name" => Some(Writer::Name(object.id())),
-            _ if name == "visible" => Some(Writer::Visible),
-            _ if name == "colour" => Some(Writer::Colour),
+            [_] => Some(Writer::Objects),
+            // An edit of one axis starts from one object's value, so only whole values are set
+            // on several.
+            _ if name == "visible" || name == "colour" => Some(Writer::Objects),
             _ => None,
         }
     }
@@ -76,9 +75,7 @@ impl Writer {
     fn command(self) -> CommandId {
         let id = match self {
             Writer::Step(_) => "step.set",
-            Writer::Name(_) => "object.rename",
-            Writer::Visible => "object.set_visible",
-            Writer::Colour => "object.set_colour",
+            Writer::Objects => "object.set",
         };
         CommandId::parse(id).expect("a built-in command id is valid")
     }
@@ -86,22 +83,17 @@ impl Writer {
     /// The settings of the command that gives `setting` of `objects` the value `value`.
     fn settings(self, objects: &[ObjectId], setting: &ParamName, value: Value) -> ParamValues {
         let param = |name: &str| ParamName::new(name).expect("a built-in name is valid");
-        let pairs = match self {
-            Writer::Step(step) => vec![
-                (param("step"), Value::Ref(Some(step))),
-                (param("name"), Value::Text(setting.as_str().to_owned())),
-                (param("value"), value),
-            ],
-            Writer::Name(object) => vec![
-                (param("object"), Value::Ref(Some(object))),
-                (setting.clone(), value),
-            ],
-            Writer::Visible | Writer::Colour => vec![
-                (param("objects"), Value::RefList(objects.to_vec())),
-                (setting.clone(), value),
-            ],
+        let target = match self {
+            Writer::Step(step) => (param("step"), Value::Ref(Some(step))),
+            Writer::Objects => (param("objects"), Value::RefList(objects.to_vec())),
         };
-        pairs.into_iter().collect()
+        [
+            target,
+            (param("name"), Value::Text(setting.as_str().to_owned())),
+            (param("value"), value),
+        ]
+        .into_iter()
+        .collect()
     }
 }
 

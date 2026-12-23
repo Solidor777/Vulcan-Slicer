@@ -12,8 +12,8 @@ use super::object::{BAD_CENTRE, UNEVEN_GROUP, refusal};
 use super::{is_kind, name, setting};
 use crate::{CommandContext, CommandError, Session, Shapes};
 
-/// The settings of a step or group that hold the three factors of a Place.
-const FACTORS: [&str; 3] = ["scale_x", "scale_y", "scale_z"];
+/// The settings of a Place step that hold its three factors.
+pub(crate) const FACTORS: [&str; 3] = ["scale_x", "scale_y", "scale_z"];
 
 /// The Place step a move, turn or scale of a model changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

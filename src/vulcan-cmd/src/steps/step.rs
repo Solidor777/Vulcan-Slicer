@@ -9,6 +9,7 @@ use super::{
     def, is_step_kind, kind_of, link, model_of_params, model_of_step, name, reference, refused,
     register_kind, register_messages, schema, text, text_of,
 };
+use crate::objects::FACTORS;
 use crate::{
     CommandContext, CommandDef, CommandError, CommandId, KeyChord, Mod, Registrar, RegistryError,
 };
@@ -294,7 +295,43 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     let Some(value) = params.get(&name("value")).cloned() else {
         return Ok(());
     };
-    context.edit(|tx| Ok(tx.set(step, &setting, value)?))
+    let others = linked_factors(context, step, setting.as_str(), &value);
+    context.edit(|tx| {
+        tx.set(step, &setting, value)?;
+        for (other, value) in others {
+            tx.set(step, &name(other), value)?;
+        }
+        Ok(())
+    })
+}
+
+/// The other two factors of a Place with linked scale, scaled as `value` scales the factor
+/// `setting`. Empty for any other setting.
+fn linked_factors(
+    context: &CommandContext<'_>,
+    step: ObjectId,
+    setting: &str,
+    value: &Value,
+) -> Vec<(&'static str, Value)> {
+    let document = context.session().editor().document();
+    let Some(object) = document.object(step) else {
+        return Vec::new();
+    };
+    let number = |factor: &str| match object.value(&name(factor)) {
+        Some(Value::Number { value, .. }) => Some(*value),
+        _ => None,
+    };
+    let linked = object.value(&name("scale_linked")) == Some(&Value::Bool(true));
+    let (true, true, Some(old), Value::Number { value: new, .. }) =
+        (linked, FACTORS.contains(&setting), number(setting), value)
+    else {
+        return Vec::new();
+    };
+    FACTORS
+        .into_iter()
+        .filter(|&factor| factor != setting)
+        .filter_map(|factor| Some((factor, Value::number(number(factor)? * new / old))))
+        .collect()
 }
 
 fn switch(context: &mut CommandContext<'_>, step: ObjectId, on: bool) -> Result<(), CommandError> {

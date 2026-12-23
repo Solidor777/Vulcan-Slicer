@@ -115,3 +115,37 @@ fn a_step_shown_puts_the_next_new_step_after_it() {
     let chain = scene::steps_of(session.editor().document(), model);
     assert_eq!(chain, [import, first, second, place]);
 }
+
+#[test]
+fn linked_scale_changes_all_three() {
+    let (mut session, _, [_, place]) = session();
+    let meshes = Arc::new(MeshStore::new(
+        std::env::temp_dir().join("vulcan-steps-test"),
+    ));
+    let set = |session: &mut Session, setting: &str, value: Value| {
+        let params = ParamValues::from([
+            (name("step"), Value::Ref(Some(place))),
+            (name("name"), Value::Text(setting.to_owned())),
+            (name("value"), value),
+        ]);
+        session
+            .run(&cmd("step.set"), &params, None, &NoShapes, &meshes)
+            .unwrap();
+    };
+    let factors = |session: &Session| {
+        let object = session.editor().document().object(place).unwrap();
+        ["scale_x", "scale_y", "scale_z"].map(|factor| object.value(&name(factor)).cloned())
+    };
+    let numbers = |values: [f64; 3]| values.map(|value| Some(Value::number(value)));
+
+    set(&mut session, "scale_linked", Value::Bool(false));
+    set(&mut session, "scale_y", Value::number(1.5));
+    set(&mut session, "scale_linked", Value::Bool(true));
+    assert_eq!(factors(&session), numbers([1.0, 1.5, 1.0]));
+    set(&mut session, "scale_x", Value::number(2.0));
+    assert_eq!(factors(&session), numbers([2.0, 3.0, 2.0]));
+
+    set(&mut session, "scale_linked", Value::Bool(false));
+    set(&mut session, "scale_x", Value::number(4.0));
+    assert_eq!(factors(&session), numbers([4.0, 3.0, 2.0]));
+}

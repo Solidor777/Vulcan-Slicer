@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The drawn picture: the renderer, the mesh blocks built on the Render queue, and the texture
+//! egui shows.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use eframe::egui;
+use eframe::egui_wgpu::{RenderState, wgpu};
+use glam::DVec3;
+use vulcan_geom::Mesh;
+use vulcan_graph::ObjectId;
+use vulcan_render::screen::ScreenRect;
+use vulcan_render::{
+    Camera, GizmoDrawing, MeshBlock, PickHit, SceneItem, ViewRenderer, build_block,
+};
+use vulcan_task::{Pool, Queue, Task, TaskEnd};
+
+use super::scene::{Model, Parts};
+
+/// How far the colour of the model under the pointer goes toward white, from 0 to 1.
+const HOVER_LIFT: f32 = 0.35;
+
+/// What is drawn around the models.
+pub(super) struct Surroundings<'a> {
+    pub(super) camera: &'a Camera,
+    /// The size of the picture, in pixels.
+    pub(super) size: [u32; 2],
+    /// The plate's width, depth and height, in millimetres.
+    pub(super) plate: DVec3,
+    pub(super) handles: &'a GizmoDrawing,
+}
+
+/// The renderer of one view and what it draws.
+pub(super) struct Picture {
+    state: RenderState,
+    renderer: ViewRenderer,
+    /// The blocks being built, by mesh address and block number.
+    building: HashMap<(usize, usize), (Arc<Mesh>, Task<MeshBlock>)>,
+    /// The newest parts of each model whose blocks are all on the graphics card.
+    ready: BTreeMap<ObjectId, Parts>,
+    /// The model of each object number of the last drawn picture.
+    numbers: Vec<ObjectId>,
+    /// The texture egui shows and its size in pixels.
+    texture: Option<(egui::TextureId, [u32; 2])>,
+}
+
+impl Picture {
+    pub(super) fn new(state: &RenderState) -> Picture {
+        Picture {
+            renderer: ViewRenderer::new(&state.device, &state.queue),
+            state: state.clone(),
+            building: HashMap::new(),
+            ready: BTreeMap::new(),
+            numbers: Vec::new(),
+            texture: None,
+        }
+    }
+
+    /// Draws `models` and returns the texture, and whether a model still shows an older picture.
+    pub(super) fn draw(
+        &mut self,
+        pool: &Pool,
+        models: &[Model],
+        hovered: Option<ObjectId>,
+        scene: &Surroundings<'_>,
+    ) -> (egui::TextureId, bool) {
+        let size = scene.size;
+        for (key, (mesh, task)) in &mut self.building {
+            match task.try_take() {
+                Some(TaskEnd::Done(block)) => self.renderer.add_block(mesh, key.1, block),
+                Some(TaskEnd::Panicked(error)) => {
+                    tracing::error!(%error, "building a mesh block failed");
+                }
+                Some(TaskEnd::Cancelled) | None => {}
+            }
+        }
+        let wanted: Vec<SceneItem> = models
+            .iter()
+            .flat_map(|model| items(&model.parts, 0))
+            .collect();
+        let missing = self.renderer.missing_blocks(&wanted);
+        let keys: HashSet<(usize, usize)> = missing
+            .iter()
+            .map(|(mesh, index)| (Arc::as_ptr(mesh).addr(), *index))
+            .collect();
+        self.building.retain(|key, _| keys.contains(key));
+        for (mesh, index) in missing {
+            let key = (Arc::as_ptr(&mesh).addr(), index);
+            self.building.entry(key).or_insert_with(|| {
+                let held = Arc::clone(&mesh);
+                let task = pool.submit(Queue::Render, "view.block", move |_| {
+                    build_block(&held, index)
+                });
+                (mesh, task)
+            });
+        }
+
+        let mut behind = false;
+        self.ready
+            .retain(|id, _| models.iter().any(|model| model.id == *id));
+        for model in models {
+            let complete = model.parts.iter().all(|(mesh, _)| {
+                let address = Arc::as_ptr(mesh).addr();
+                !keys.iter().any(|(held, _)| *held == address)
+            });
+            if complete {
+                self.ready.insert(model.id, model.parts.clone());
+            } else {
+                behind = true;
+            }
+        }
+
+        self.numbers.clear();
+        let mut drawn = Vec::new();
+        for model in models {
+            let Some(parts) = self.ready.get(&model.id) else {
+                continue;
+            };
+            let number = self.numbers.len() as u32;
+            self.numbers.push(model.id);
+            let lift = if hovered == Some(model.id) {
+                HOVER_LIFT
+            } else {
+                0.0
+            };
+            drawn.extend(items(parts, number).map(|item| SceneItem {
+                colour: model.colour.map(|part| part + (1.0 - part) * lift),
+                selected: model.selected,
+                ..item
+            }));
+        }
+        let view = self
+            .renderer
+            .draw(scene.camera, size, &drawn, scene.plate, scene.handles);
+        let mut egui = self.state.renderer.write();
+        let device = &self.state.device;
+        let texture = match self.texture {
+            Some((id, held)) => {
+                if held != size {
+                    egui.update_egui_texture_from_wgpu_texture(
+                        device,
+                        view,
+                        wgpu::FilterMode::Linear,
+                        id,
+                    );
+                }
+                id
+            }
+            None => egui.register_native_texture(device, view, wgpu::FilterMode::Linear),
+        };
+        self.texture = Some((texture, size));
+        (texture, behind)
+    }
+
+    pub(super) fn request_pick(&mut self, pixels: ScreenRect) {
+        self.renderer.request_pick(pixels);
+    }
+
+    /// The models seen by the last pick, nearest first, each with the point seen.
+    pub(super) fn take_pick(&mut self) -> Option<Vec<(ObjectId, PickHit)>> {
+        let hits = self.renderer.take_pick()?;
+        Some(
+            hits.into_iter()
+                .filter_map(|hit| Some((*self.numbers.get(hit.object as usize)?, hit)))
+                .collect(),
+        )
+    }
+}
+
+impl Drop for Picture {
+    fn drop(&mut self) {
+        if let Some((id, _)) = self.texture {
+            self.state.renderer.write().free_texture(&id);
+        }
+    }
+}
+
+fn items(parts: &Parts, object: u32) -> impl Iterator<Item = SceneItem> {
+    parts.iter().map(move |(mesh, placement)| SceneItem {
+        object,
+        mesh: Arc::downgrade(mesh),
+        placement: *placement,
+        colour: [0.0; 3],
+        selected: false,
+        faded: false,
+    })
+}

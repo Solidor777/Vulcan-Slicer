@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use glam::DAffine3;
-use vulcan_graph::scene::{self, GROUP, MODEL};
+use vulcan_graph::scene::{self, FOLD, GROUP, MODEL, PLATE};
 use vulcan_graph::{
     Document, KindId, Message, ObjectId, ParamDef, ParamType, ParamValues, QualifiedName,
     Transaction, Value,
@@ -23,14 +23,16 @@ const BAD_COLOUR: &str = "object.colour_form";
 pub(super) const UNEVEN_GROUP: &str = "object.group_uneven";
 pub(super) const BAD_CENTRE: &str = "object.centre_form";
 const BAD_PARENT: &str = "object.parent_form";
+const NOT_SETTABLE: &str = "object.not_settable";
 
-const TEXTS: [(&str, &str); 6] = [
+const TEXTS: [(&str, &str); 7] = [
     (NOTHING, "Select a model or group first."),
     (NO_NAME, "A name needs at least one character."),
     (BAD_COLOUR, "A colour is written as #rrggbb."),
     (UNEVEN_GROUP, "A group can only be scaled evenly."),
     (BAD_CENTRE, "A centre is three numbers."),
     (BAD_PARENT, "Only a model or a group can be a parent."),
+    (NOT_SETTABLE, "This setting cannot be set this way."),
 ];
 
 /// The refusal with the message `key`.
@@ -124,13 +126,75 @@ fn rename(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
     let object = given_ref(params, "object")
         .or_else(|| context.session().selection().primary())
         .ok_or_else(|| refusal(NOTHING))?;
-    let Some(text @ Value::Text(new)) = params.get(&name("name")) else {
-        return Err(refusal(NO_NAME));
-    };
-    if new.is_empty() {
-        return Err(refusal(NO_NAME));
-    }
+    let text = &params[&name("name")];
+    check_name(text)?;
     context.edit(|edit| Ok(edit.set(object, &name("name"), text.clone())?))
+}
+
+fn check_name(value: &Value) -> Result<(), CommandError> {
+    match value {
+        Value::Text(text) if !text.is_empty() => Ok(()),
+        _ => Err(refusal(NO_NAME)),
+    }
+}
+
+fn check_colour(value: &Value) -> Result<(), CommandError> {
+    let written_right = matches!(value, Value::Text(text) if text.is_empty()
+    || text.strip_prefix('#').is_some_and(|digits| {
+        digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+    }));
+    if written_right {
+        Ok(())
+    } else {
+        Err(refusal(BAD_COLOUR))
+    }
+}
+
+/// Stores one setting of the given records, or else of the selected ones. References and the
+/// offset to a parent follow from other commands and are refused.
+fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let given = given_objects(params);
+    let ids = if given.is_empty() {
+        context.session().selection().ids()
+    } else {
+        given
+    };
+    let editor = context.session().editor();
+    let records: Vec<_> = ids
+        .iter()
+        .filter_map(|&id| editor.document().object(id))
+        .filter(|object| {
+            [MODEL, GROUP, PLATE, FOLD]
+                .iter()
+                .any(|kind| is_kind(object, kind))
+        })
+        .collect();
+    if records.is_empty() {
+        return Err(refusal(NOTHING));
+    }
+    let Some(Value::Text(setting)) = params.get(&name("name")) else {
+        return Err(refusal(NOT_SETTABLE));
+    };
+    let settable = records.iter().all(|object| {
+        editor.catalog().kind(object.kind()).is_some_and(|kind| {
+            kind.params.defs().iter().any(|def| {
+                def.name.as_str() == setting
+                    && !matches!(def.ty, ParamType::Ref { .. })
+                    && setting != "offset"
+            })
+        })
+    });
+    if !settable {
+        return Err(refusal(NOT_SETTABLE));
+    }
+    let value = &params[&name("value")];
+    match setting.as_str() {
+        "name" => check_name(value)?,
+        "colour" => check_colour(value)?,
+        _ => {}
+    }
+    let ids: Vec<ObjectId> = records.iter().map(|object| object.id()).collect();
+    set_all(context, &ids, setting, value)
 }
 
 /// Deletes the chosen nodes and the contents of chosen groups, with the steps only they use.
@@ -288,13 +352,7 @@ fn set_visible(context: &mut CommandContext<'_>, params: &ParamValues) -> Result
 fn set_colour(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
     let nodes = chosen(context, params)?;
     let value = &params[&name("colour")];
-    let written_right = matches!(value, Value::Text(text) if text.is_empty()
-    || text.strip_prefix('#').is_some_and(|digits| {
-        digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
-    }));
-    if !written_right {
-        return Err(refusal(BAD_COLOUR));
-    }
+    check_colour(value)?;
     set_all(context, &nodes, "colour", value)
 }
 
@@ -425,6 +483,16 @@ impl Mod for ObjectMod {
             set_colour,
             vec![objects_setting(), colour],
         ))?;
+        let text = ParamType::Text {
+            multiline: false,
+            max_chars: 255,
+        };
+        let set_defs = vec![
+            objects_setting(),
+            setting("name", "Setting", text, None, "The name of the setting."),
+            setting("value", "Value", ParamType::Any, None, "Its new value."),
+        ];
+        registrar.command(command("object.set", "Change setting", set, set_defs).internal())?;
         registrar.command(command(
             "object.move",
             "Move",

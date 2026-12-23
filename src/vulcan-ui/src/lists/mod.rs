@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The list panels: Objects, Steps, History, Problems and Tasks, and what their rows share.
+
+use std::sync::Arc;
+
+use vulcan_cmd::{
+    CommandId, DockSide, Mod, PanelContent, PanelDef, PanelId, Registrar, RegistryError, Session,
+};
+use vulcan_graph::{Document, Message, ObjectId, ParamName, ParamValues, Value, scene};
+
+use crate::icons::ICON_FAMILY;
+use crate::strings::define_texts;
+use crate::{Icon, PanelContext, PanelView, UiMod, UiRegistrar, UiRegistryError};
+
+mod history;
+mod objects;
+mod problems;
+mod steps;
+mod tasks;
+
+/// The kind of a model record.
+const MODEL: &str = "scene.model";
+/// The kind of a group record.
+const GROUP: &str = "scene.group";
+
+define_texts! {
+    enum ListText {
+        /// The empty Objects panel.
+        DropFiles => "lists.drop_files" = "Drop STL files here",
+        /// An empty group.
+        DragModels => "lists.drag_models" = "Drag models here",
+        /// A file being read. Placeholders: `name`, `percent`.
+        Reading => "lists.reading" = "{name}  Reading {percent}%",
+        Stop => "lists.stop" = "Stop",
+        /// Placeholder: `name`.
+        Show => "lists.show" = "Show {name}",
+        /// Placeholder: `name`.
+        Hide => "lists.hide" = "Hide {name}",
+        /// Placeholder: `name`.
+        Expand => "lists.expand" = "Expand {name}",
+        /// Placeholder: `name`.
+        Collapse => "lists.collapse" = "Collapse {name}",
+        NoModel => "lists.no_model" = "Select a model to see its steps.",
+        /// Placeholder: `name`.
+        StepsOf => "lists.steps_of" = "Steps of {name}",
+        AddStep => "lists.add_step" = "Add step",
+        /// Placeholder: `number`.
+        Drag => "lists.drag" = "Drag step {number}",
+        /// Placeholder: `number`.
+        TurnOn => "lists.turn_on" = "Turn step {number} on",
+        /// Placeholder: `number`.
+        TurnOff => "lists.turn_off" = "Turn step {number} off",
+        /// Placeholder: `number`.
+        Freeze => "lists.freeze" = "Freeze step {number}",
+        /// Placeholder: `number`.
+        Unfreeze => "lists.unfreeze" = "Unfreeze step {number}",
+        /// Placeholder: `number`.
+        Preview => "lists.preview" = "Preview step {number}",
+        ShowFinal => "lists.show_final" = "Show final",
+        /// Placeholder: `step`.
+        WaitingFor => "lists.waiting_for" = "waiting for step {step}",
+        Ready => "lists.ready" = "Ready",
+        Busy => "lists.busy" = "Busy",
+        Waiting => "lists.waiting" = "Waiting",
+        Failed => "lists.failed" = "Failed",
+        Off => "lists.off" = "Off",
+        Unknown => "lists.unknown" = "Unknown step",
+        Outdated => "lists.outdated" = "What comes before this frozen step has changed.",
+        Seconds => "lists.seconds" = "{time} s",
+        Milliseconds => "lists.milliseconds" = "{time} ms",
+        Start => "lists.start" = "Start",
+        OneSideEdit => "lists.one_side_edit" = "1 edit on a side branch",
+        /// Placeholder: `count`.
+        SideEdits => "lists.side_edits" = "{count} edits on a side branch",
+        ClearHistory => "lists.clear_history" = "Clear history",
+        /// Placeholder: `size`.
+        ClearAsk => "lists.clear_ask" = "This removes every earlier state for good and frees {size} of disk space. The project stays as it is now.",
+        Cancel => "lists.cancel" = "Cancel",
+        NoProblems => "lists.no_problems" = "No problems",
+        /// Placeholder: `count`.
+        ProblemCount => "lists.problem_count" = "Problems ({count})",
+        /// Placeholders: `model`, `number`, `text`.
+        AtStep => "lists.at_step" = "{model}, step {number}: {text}",
+        /// Placeholders: `model`, `text`.
+        AtModel => "lists.at_model" = "{model}: {text}",
+        GoTo => "lists.go_to" = "Go to",
+        NoTasks => "lists.no_tasks" = "Nothing is running",
+        Done => "lists.done" = "Done",
+        Stopped => "lists.stopped" = "Stopped",
+        SaveAs => "lists.save_as" = "Save as",
+    }
+}
+
+mod glyph {
+    //! The glyphs the rows use, from the bundled icon font.
+
+    use crate::Icon;
+
+    pub(super) const EYE: Icon = Icon('\u{f06e}');
+    pub(super) const EYE_SLASH: Icon = Icon('\u{f070}');
+    pub(super) const POWER: Icon = Icon('\u{f011}');
+    pub(super) const SNOWFLAKE: Icon = Icon('\u{f2dc}');
+    pub(super) const GRIP: Icon = Icon('\u{f58e}');
+    pub(super) const CHECK: Icon = Icon('\u{f00c}');
+    pub(super) const HOURGLASS: Icon = Icon('\u{f254}');
+    pub(super) const FAILED: Icon = Icon('\u{f06a}');
+    pub(super) const WARNING: Icon = Icon('\u{f071}');
+    pub(super) const BAN: Icon = Icon('\u{f05e}');
+    pub(super) const QUESTION: Icon = Icon('\u{f059}');
+    pub(super) const CHEVRON_RIGHT: Icon = Icon('\u{f054}');
+    pub(super) const CHEVRON_DOWN: Icon = Icon('\u{f078}');
+    pub(super) const GROUP: Icon = Icon('\u{f247}');
+}
+
+/// The panels of this module: id, English name, the side they dock to and their view.
+type Panel = (
+    &'static str,
+    &'static str,
+    DockSide,
+    fn() -> Box<dyn PanelView>,
+);
+
+const PANELS: [Panel; 5] = [
+    ("lists.objects", "Objects", DockSide::Right, || {
+        Box::<objects::ObjectsPanel>::default()
+    }),
+    ("lists.steps", "Steps", DockSide::Right, || {
+        Box::<steps::StepsPanel>::default()
+    }),
+    ("lists.history", "History", DockSide::Right, || {
+        Box::<history::HistoryPanel>::default()
+    }),
+    ("lists.problems", "Problems", DockSide::Bottom, || {
+        Box::new(problems::ProblemsPanel)
+    }),
+    ("lists.tasks", "Tasks", DockSide::Bottom, || {
+        Box::new(tasks::TasksPanel)
+    }),
+];
+
+/// The Objects, Steps, History, Problems and Tasks panels. It is both the engine mod that
+/// registers them and the interface mod that draws them.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ListsUiMod;
+
+impl Mod for ListsUiMod {
+    fn namespace(&self) -> &str {
+        "lists"
+    }
+
+    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+        for (id, label, default_dock, _) in PANELS {
+            registrar.panel(PanelDef {
+                id: panel_id(id),
+                label: label.to_owned(),
+                default_dock,
+                build: Arc::new(|_: &Session| PanelContent { items: Vec::new() }),
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl UiMod for ListsUiMod {
+    fn namespace(&self) -> &str {
+        "lists"
+    }
+
+    fn register_ui(&self, registrar: &mut UiRegistrar<'_>) -> Result<(), UiRegistryError> {
+        for (id, _, _, view) in PANELS {
+            registrar.panel_view(&panel_id(id), Arc::new(view))?;
+        }
+        Ok(())
+    }
+}
+
+fn panel_id(id: &str) -> PanelId {
+    PanelId::parse(id).expect("a built-in panel id is valid")
+}
+
+/// Queues a run of the command `command` with the settings named.
+fn run(cx: &mut PanelContext<'_>, command: &str, settings: &[(&str, Value)]) {
+    let settings: ParamValues = settings
+        .iter()
+        .map(|(name, value)| (param(name), value.clone()))
+        .collect();
+    cx.run_command(command_id(command), settings, None);
+}
+
+fn command_id(id: &str) -> CommandId {
+    CommandId::parse(id).expect("a built-in command id is valid")
+}
+
+fn param(name: &str) -> ParamName {
+    ParamName::new(name).expect("a built-in setting name is valid")
+}
+
+/// Queues selecting `objects` and `step`.
+fn select(cx: &mut PanelContext<'_>, objects: Vec<ObjectId>, step: Option<ObjectId>) {
+    let settings = [
+        ("objects", Value::RefList(objects)),
+        ("step", Value::Ref(step)),
+    ];
+    run(cx, "select.set", &settings);
+}
+
+fn value<'a>(document: &'a Document, id: ObjectId, name: &str) -> Option<&'a Value> {
+    document.object(id)?.value(&param(name))
+}
+
+fn text_of<'a>(document: &'a Document, id: ObjectId, name: &str) -> &'a str {
+    match value(document, id, name) {
+        Some(Value::Text(text)) => text,
+        _ => "",
+    }
+}
+
+fn is_kind(document: &Document, id: ObjectId, kind: &str) -> bool {
+    document
+        .object(id)
+        .is_some_and(|object| object.kind().to_string() == kind)
+}
+
+/// The model whose chain holds `step`.
+fn model_of(document: &Document, step: ObjectId) -> Option<ObjectId> {
+    document
+        .objects()
+        .map(|object| object.id())
+        .filter(|&id| is_kind(document, id, MODEL))
+        .find(|&model| scene::steps_of(document, model).contains(&step))
+}
+
+fn message(cx: &PanelContext<'_>, key: &str) -> String {
+    let message = Message::parse(key).expect("a built-in message key is valid");
+    cx.strings().message(&message)
+}
+
+fn icon_text(icon: Icon) -> egui::RichText {
+    egui::RichText::new(icon.0).family(egui::FontFamily::Name(ICON_FAMILY.into()))
+}
+
+/// A square button that shows one glyph and is named `label`. The glyph is painted while
+/// `shown` holds or the button is hovered or has the keyboard focus, so a row stays quiet and
+/// every switch stays reachable. `on` is the state of a switch.
+fn switch(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    on: Option<bool>,
+    shown: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| match on {
+        Some(on) => egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, label),
+        None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, label),
+    });
+    if shown || response.hovered() || response.has_focus() {
+        let visuals = ui.style().interact(&response);
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                visuals.corner_radius,
+                visuals.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let font = egui::FontId::new(12.0, egui::FontFamily::Name(ICON_FAMILY.into()));
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon.0,
+            font,
+            visuals.text_color(),
+        );
+    }
+    response.on_hover_text(label)
+}
+
+/// A glyph that stands for a state, with the word for it as its tooltip and name.
+fn mark(ui: &mut egui::Ui, icon: Icon, word: &str, colour: egui::Color32) {
+    let response = ui.label(icon_text(icon).color(colour));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, word));
+    response.on_hover_text(word);
+}
+
+/// Says at the pointer why the drop under it is refused.
+fn refusal_at_pointer(ui: &egui::Ui, why: &str) {
+    ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+    egui::Tooltip::always_open(
+        ui.ctx().clone(),
+        ui.layer_id(),
+        ui.scope_id().with("refused"),
+        egui::PopupAnchor::Pointer,
+    )
+    .gap(12.0)
+    .show(|ui| {
+        ui.label(why);
+    });
+}

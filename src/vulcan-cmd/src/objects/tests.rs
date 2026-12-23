@@ -174,3 +174,30 @@ fn grouping_and_ungrouping_move_nothing() {
     still(frames(&project));
     assert_eq!(project.session.selection().ids(), models);
 }
+
+#[test]
+fn typing_a_group_position_moves_its_models() {
+    let mut project = Project::new();
+    let models = project.models;
+    project.session.set_selection(Selection::from_ids(models));
+    project.run("object.group", &[]);
+    let group = project.session.selection().ids()[0];
+    let ends = |project: &Project| models.map(|model| project.frames().end(model).translation);
+    let before = ends(&project);
+    let count = project.entries();
+
+    let by = DVec3::new(3.0, -4.0, 0.0);
+    project.run(
+        "object.set",
+        &[
+            ("objects", Value::RefList(vec![group])),
+            ("name", Value::Text("move".to_owned())),
+            ("value", Value::Point3(by)),
+        ],
+    );
+
+    for (after, before) in ends(&project).into_iter().zip(before) {
+        assert!(after.abs_diff_eq(before + by, 1e-9));
+    }
+    assert_eq!(project.entries(), count + 1);
+}

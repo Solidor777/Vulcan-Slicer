@@ -93,3 +93,28 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `scripts/check-binary-size.test.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |
 | `scripts/check-profile-compiled-out.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |
 | `scripts/check-profile-compiled-out.test.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-io/src/stl.rs` | Encrust, `crates/core-mesh-io/src/stl.rs` and `crates/core-mesh-io/src/export/stl.rs`, `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-io/src/error.rs` | Encrust, `crates/core-mesh-io/src/error.rs`, `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-graph/src/catalog.rs` | Seamwright, `src/seamwright-doc/src/catalog.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/catalog/tests.rs` | Seamwright, `src/seamwright-doc/src/catalog/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/document.rs` | Seamwright, `src/seamwright-doc/src/document.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/editor.rs` | Seamwright, `src/seamwright-doc/src/editor.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/history.rs` | Seamwright, `src/seamwright-doc/src/history.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/message.rs` | Seamwright, `src/seamwright-doc/src/message.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/name.rs` | Seamwright, `src/seamwright-doc/src/name.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/object.rs` | Seamwright, `src/seamwright-doc/src/object.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/schema.rs` | Seamwright, `src/seamwright-doc/src/schema.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/schema/tests.rs` | Seamwright, `src/seamwright-doc/src/schema/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/value.rs` | Seamwright, `src/seamwright-doc/src/value.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/value/tests.rs` | Seamwright, `src/seamwright-doc/src/value/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/editor/tests.rs` | Seamwright, `src/seamwright-doc/src/editor/tests.rs` and `fixtures.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-render/src/camera.rs` | Seamwright, `src/seamwright-render/src/view3d/camera.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-render/src/camera/tests.rs` | Seamwright, `src/seamwright-render/src/view3d/camera/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-render/src/navigate.rs` | Seamwright, `src/seamwright-render/src/view3d/navigate.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-render/src/navigate/tests.rs` | Seamwright, `src/seamwright-render/src/view3d/navigate/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-render/src/screen.rs` | Seamwright, `src/seamwright-render/src/view3d/screen.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-render/src/screen/tests.rs` | Seamwright, `src/seamwright-render/src/view3d/screen/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-render/src/gizmo.rs` | Seamwright, `src/seamwright-render/src/view3d/gizmo.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-render/src/gizmo/tests.rs` | Seamwright, `src/seamwright-render/src/view3d/gizmo/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-render/src/gpu_timer.rs` | Seamwright, `src/seamwright-render/src/gpu_timer.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-render/src/gpu_timer/tests.rs` | Seamwright, `src/seamwright-render/src/gpu_timer/tests.rs`, `503432f`, changed | GPL-3.0-only |

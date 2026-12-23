@@ -1,2 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The step graph: records, evaluation, results, history and the project file.
+
+mod bodies;
+mod catalog;
+mod document;
+mod editor;
+mod history;
+mod message;
+mod name;
+mod object;
+mod schema;
+mod value;
+
+pub use bodies::{Bodies, Body, BodyRole};
+pub use catalog::{Catalog, CatalogError};
+pub use document::{Document, DocumentContent};
+pub use editor::{EditError, Editor, Transaction};
+pub use history::{Entry, EntryId, GestureId, History};
+pub use message::Message;
+pub use name::{KindId, NameError, Namespace, ParamName, QualifiedName};
+pub use object::{Object, ObjectId};
+pub use schema::{
+    ChoiceOption, KindSchema, OPTIONS_GROUP, ParamDef, ParamGroup, ParamSchema, ParamType,
+    ParamValues, SchemaError,
+};
+pub use value::{Unit, Value};

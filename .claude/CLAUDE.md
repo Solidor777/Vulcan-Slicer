@@ -57,7 +57,7 @@
 
 ### Architectural Consent
 - Check non-trivial work against the design before starting.
-- New dependencies, crate layout and public interfaces need the owner's consent first, unless the approved design or plan names them.
+- The session that runs a milestone may approve its design, its plan and new libraries for the owner (see Owner's Standing Instructions). Record each such approval, with its reason, in the plan. Any other agent asks that session first.
 - Treat an empty result (blank view, empty layer) as a bug in the code until shown otherwise, not as a flaw in the design.
 
 ## Code Standards
@@ -108,6 +108,25 @@
 - No absolute local paths in tracked files.
 - Never edit `scripts/check-identity.mjs` to pass. Fix the content.
 
+## Owner's Standing Instructions
+- Go as far as possible without asking the owner. When a question below leaves doubt, consult an Opus or Fable agent. Pause for the owner only if the answer is still inconclusive.
+- Before building a feature, ask:
+  1. Did the owner ask for this, or do their words reasonably imply it? Use their words, not a reading of them. If not, what need does it fill, and why does that matter?
+  2. Does it follow the principles of the app that the owner laid out and confirmed?
+- When reviewing a design or plan, and again when reviewing a finished task, ask:
+  1. Does it follow best practice for code quality, re-use and modularity?
+  2. Does it follow best practice for UI, UX and usability?
+  3. Is it the best long-term solution, disregarding churn?
+- The owner cares about the end user's experience, not the particulars of the code. The code must be done well: no dead code, no bugs, nothing that fails to do its job.
+- Work in phases. Design and plan the milestone. Do all its tasks with several agents at once on as few branches as possible, each running only the tests for its own part. When all tasks are done, review them together. When the reviews pass, run all tests and go on to the next milestone.
+- Keep tests lean. Prove a thing once. Add another proof only for an edge case users are likely to meet.
+- For a technical problem you do not know how to solve, such as graphics or physics simulation, check the matching skill, then research online, before devising a solution.
+- At the end of every milestone, review the rules the session set for itself that the owner did not ask for. For each one, state:
+  1. The rule.
+  2. What prompted it, and what need it serves.
+  3. The effect it has had, and everything it has stopped the session from doing for the owner.
+  Keep it only if the need is real and the effects are neither harmful nor wasteful. Otherwise drop it at once, or revise it to fix the flaws. Put the review in the milestone report.
+
 ## Workflow
 
 ### Temporary Files
@@ -122,7 +141,7 @@
 - `pnpm install` sets up the git hooks. Never bypass them. An agent that cannot pass a gate stops and reports.
 
 ### Plans
-- Each milestone gets a design walkthrough with the owner, then its own task plan.
+- Each milestone gets a design, then its own task plan. Walk through them with the owner when they are present; otherwise the session approves them by the questions below.
 - Once a plan is approved, work through it without asking to continue.
 - The last step of a plan is updating `docs/PLAN.md`, `docs/TODO.md` and this file.
 

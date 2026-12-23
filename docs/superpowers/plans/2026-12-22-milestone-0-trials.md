@@ -13,7 +13,7 @@
 ## What the owner does, once
 
 1. **Agree to the pass lines marked "Proposed"** in the table below.
-2. **Pick the large job.** Suggested: your saved job with the most layers. From one Chitubox scene, export the plate as one STL, supports included, and save the `.pp1m`. If that fails, pick a job whose STL already had supports. Copy both files to `reference-samples/large/`.
+2. **Pick the large job.** (Done, see Decisions.) Suggested: your saved job with the most layers. From one Chitubox scene, export the plate as one STL, supports included, and save the `.pp1m`. If that fails, pick a job whose STL already had supports. Copy both files to `reference-samples/large/`.
 3. **Time that STL in Chitubox, twice,** with other programs closed. Note the time to open, slice and save, and the version.
 4. **Leave the computer alone** when asked, for the timing runs. Trial 3 takes 10 minutes; keep its window visible.
 
@@ -202,10 +202,28 @@ True answers come from each edit's own numbers, before any anchor code exists. T
 - [ ] **Step 4:** `pnpm gate:commit`; every gate must pass. Commit with the repository's own identity, no session link.
 - [ ] **Step 5:** Once the owner has read the results: `trash temp/milestone-0`.
 
-## Questions for the owner
+## Decisions
 
-1. **How does a support tip follow a model that an earlier step moves or scales?** The design does not say. This plan assumes the tip rides along; otherwise a move loses the tips. Recommended: agree, and Task 9 adds it to the design.
-2. **If the booleans fail, may we run the same cases through Manifold before switching?** It adds a C++ build. Recommended: yes, to know the switch helps.
-3. **Booleans with clearance are not tested.** Encrust has none. Recommended: leave them for milestone 4.
+The owner approved this plan on 2026-12-23 and gave the session authority to decide the rest.
 
-Execution method: to be chosen by the owner. Recommended: one task at a time with a review after each, because one wrong measurement would steer the design wrongly.
+- The pass lines marked "Proposed" stand as written.
+- A support tip rides along when an earlier step moves, turns or scales its model. Task 9 adds this to the design.
+- If the booleans fail, the same cases run through Manifold before any switch.
+- Booleans with clearance wait for milestone 4.
+- Job A and the large job are the same: a plate-filling job of 2829 layers whose STL and Chitubox file were already at hand. The two Chitubox timings are still the owner's to take; until then the speed target comes from Encrust alone.
+- The judges use libigl (Python) for nearest points and winding numbers: it is a proven library and independent of Encrust.
+
+Execution method: parallel, with one review of all trials at the end, as the owner asked.
+
+## Lanes
+
+| Lane | Tasks | Writes | Waits on |
+|---|---|---|---|
+| Output | 2, 3 | `output/` | 1 |
+| Anchors | 4, 5 | `anchors/` | 1 |
+| Queues | 6 | `queues/` | 1 |
+| Booleans | 8 | `booleans/` | 1 |
+| Speed | 7 | `speed/` | 2 |
+| Results | 9 | tracked documents | all |
+
+All lanes form one review group, reviewed at the end. Timing runs and heavy batches run one at a time.

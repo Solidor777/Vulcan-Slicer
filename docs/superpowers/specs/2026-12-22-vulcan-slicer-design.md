@@ -75,7 +75,7 @@ A step is a pure function: the same inputs and settings always give the same res
 
 **When a tool adds a step (my call).** Move, turn and scale share one "Place" step while it is the last one, so five drags do not make five steps. The edit history still records each drag. Every other tool adds a step. Clicking an existing step edits it.
 
-**Copies (my call).** Copies of a model share its steps; only placement belongs to each copy. Change a support on one and all change. "Make separate" splits one off.
+**Copies (my call).** Copies of a model share its steps; only its position on the plate and its turn about the vertical belong to each copy, because a different tilt would need different supports. Change a support on one and all change. "Make separate" splits one off.
 
 **Plates (my call).** A project can hold several plates, each with its own machine. The same model can sit on a resin plate and an FDM plate, and shared steps are used by both.
 

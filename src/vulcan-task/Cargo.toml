@@ -1,0 +1,19 @@
+[package]
+name = "vulcan-task"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vulcan Slicer worker pool, task queues and parallel loops"
+
+[lib]
+doctest = false
+
+[features]
+# Records scope times. Off in every shipping build.
+profile = ["vulcan-prof/profile"]
+
+[dependencies]
+vulcan-prof = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

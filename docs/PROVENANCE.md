@@ -3,7 +3,6 @@
 > Code and assets copied or translated from other projects, one row per file, with origin and licence.
 
 Seamwright is the owner's own public project, at commit `503432f442aaf81814ac06009831b9bc0d582bff`.
-
 | File | Origin | Licence |
 |---|---|---|
 | `.claude/hooks/comment-meta-guard.mjs` | Seamwright, same path | GPL-3.0-only |
@@ -61,3 +60,36 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `vitest.config.mjs` | Seamwright, same path | GPL-3.0-only |
 | `.claude/comment-scan-patterns.txt` | Seamwright, same path | GPL-3.0-only |
 | `.claude/doc-truthfulness-rules.md` | Seamwright, same path | GPL-3.0-only |
+| `src/vulcan-prof/src/lib.rs` | Seamwright, `src/seamwright-prof/src/lib.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-prof/src/off.rs` | Seamwright, `src/seamwright-prof/src/off.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-prof/src/off/tests.rs` | Seamwright, `src/seamwright-prof/src/off/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-prof/src/on/aggregate.rs` | Seamwright, `src/seamwright-prof/src/on/aggregate.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-prof/src/on/aggregate/tests.rs` | Seamwright, `src/seamwright-prof/src/on/aggregate/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-prof/src/on/fold.rs` | Seamwright, `src/seamwright-prof/src/on/fold.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-prof/src/on/mod.rs` | Seamwright, `src/seamwright-prof/src/on/mod.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-prof/src/on/tests.rs` | Seamwright, `src/seamwright-prof/src/on/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-prof/src/on/write.rs` | Seamwright, `src/seamwright-prof/src/on/write.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-prof/src/on/write/sample-profile.txt` | Seamwright, `src/seamwright-prof/src/on/write/sample-profile.txt`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-prof/src/on/write/tests.rs` | Seamwright, `src/seamwright-prof/src/on/write/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-prof/src/tests.rs` | Seamwright, `src/seamwright-prof/src/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-geom/src/view.rs` | Seamwright, `src/seamwright-doc/src/view/mod.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-geom/src/view/tests.rs` | Seamwright, `src/seamwright-doc/src/view/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-geom/src/mesh.rs` | Encrust, `crates/core-geometry/src/mesh.rs`, `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/mesh/tests.rs` | Encrust, `crates/core-geometry/src/mesh.rs`, `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/box3/tests.rs` | Encrust, `crates/core-geometry/src/mesh.rs`, `47b062e`, changed | AGPL-3.0-only |
+| `scripts/check-crate-deps.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |
+| `scripts/check-crate-deps.test.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |
+| `scripts/check-inline-tests.mjs` | Seamwright, same path, commit `503432f` | GPL-3.0-only |
+| `scripts/check-inline-tests.test.mjs` | Seamwright, same path, commit `503432f` | GPL-3.0-only |
+| `scripts/check-module-docs.mjs` | Seamwright, same path, commit `503432f` | GPL-3.0-only |
+| `scripts/check-module-docs.test.mjs` | Seamwright, same path, commit `503432f` | GPL-3.0-only |
+| `scripts/check-debug-code.mjs` | Seamwright, same path, commit `503432f` | GPL-3.0-only |
+| `scripts/check-debug-code.test.mjs` | Seamwright, same path, commit `503432f` | GPL-3.0-only |
+| `scripts/check-test-seams.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |
+| `scripts/check-test-seams.test.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |
+| `scripts/cargo-doc-strict.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |
+| `scripts/cargo-doc-strict.test.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |
+| `scripts/check-binary-size.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |
+| `scripts/check-binary-size.test.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |
+| `scripts/check-profile-compiled-out.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |
+| `scripts/check-profile-compiled-out.test.mjs` | Seamwright, same path, commit `503432f`, changed | GPL-3.0-only |

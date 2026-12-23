@@ -1,0 +1,21 @@
+[package]
+name = "vulcan-geom"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vulcan Slicer meshes, 3D boxes and camera types"
+
+[lib]
+doctest = false
+
+[features]
+# Records scope times. Off in every shipping build.
+profile = ["vulcan-prof/profile", "vulcan-task/profile"]
+
+[dependencies]
+vulcan-prof = { workspace = true }
+vulcan-task = { workspace = true }
+blake3 = { workspace = true }
+glam = { workspace = true }
+thiserror = { workspace = true }

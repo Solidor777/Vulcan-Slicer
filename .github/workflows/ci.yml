@@ -27,7 +27,85 @@ jobs:
       - run: pnpm lint:allowances
       - run: pnpm lint:file-size
       - run: pnpm lint:comments
+      - run: pnpm lint:module-docs
+      - run: pnpm lint:inline-tests
       - run: pnpm lint:settings-privacy
+      - run: pnpm lint:debug-code
+      - run: pnpm lint:test-seams
       - run: pnpm lint:license-headers
       - run: pnpm lint:identity
       - run: pnpm run test:scripts
+
+  # The Rust gates run as three jobs side by side, so none passes the job time limit on the slowest runner.
+  rust:
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: rustfmt, clippy
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: pnpm lint:crate-deps
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings -D missing-docs
+      - run: cargo test --all -- --skip timed_
+      - run: cargo test --all --tests timed_ -- --test-threads=1
+      - run: pnpm docs:api:rust
+
+  # The shipping build and the checks that read its binary.
+  rust-release:
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@1.99.0
+      - run: cargo build --release
+      - run: pnpm lint:binary-size
+      - run: pnpm lint:profile-compiled-out
+
+  # The build that records scope timers.
+  rust-profile:
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: clippy
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: cargo clippy --all-targets --features vulcan/profile -- -D warnings -D missing-docs
+      - run: cargo test --all --features vulcan/profile -- --skip timed_
+      - run: cargo test --all --tests --features vulcan/profile timed_ -- --test-threads=1

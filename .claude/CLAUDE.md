@@ -19,6 +19,7 @@
 
 ## Validation
 - Work is done only when `pnpm gate:commit` passes. Before a push, `pnpm gate:push` must pass on a clean tree; it runs the commit gates and records the receipt the push hook checks.
+- A change under `scripts/` also needs `pnpm run test:scripts` before its commit; otherwise those tests run at the push.
 - `scripts/gates.toml` lists every gate. A new CI step needs an entry there.
 
 | Gate | Fails when |

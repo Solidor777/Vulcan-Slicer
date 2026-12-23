@@ -73,4 +73,137 @@ tier = "commit"
 workflow = "ci.yml"
 job = "checks"
 command = "pnpm run test:scripts"
+tier = "push"
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm lint:module-docs"
 tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm lint:inline-tests"
+tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm lint:debug-code"
+tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm lint:test-seams"
+tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust"
+command = "pnpm install --frozen-lockfile"
+tier = "setup"
+reason = "Installs the node dependencies every later step imports."
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust"
+command = "sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers"
+tier = "setup"
+reason = "Installs the Mesa software Vulkan driver so the renderer tests find a GPU adapter on Linux runners."
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust"
+command = "pnpm lint:crate-deps"
+tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust"
+command = "cargo fmt --all -- --check"
+tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust"
+command = "cargo clippy --all-targets -- -D warnings -D missing-docs"
+tier = "push"
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust"
+command = "cargo test --all -- --skip timed_"
+tier = "push"
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust"
+command = "cargo test --all --tests timed_ -- --test-threads=1"
+tier = "ci-only"
+reason = "A timing test's verdict depends on how busy the machine is, and a developer machine in use is rarely quiet. CI runs these on every push, on a runner that does nothing else."
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust"
+command = "pnpm docs:api:rust"
+tier = "push"
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust-release"
+command = "pnpm install --frozen-lockfile"
+tier = "setup"
+reason = "Installs the node dependencies every later step imports."
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust-release"
+command = "cargo build --release"
+tier = "push"
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust-release"
+command = "pnpm lint:binary-size"
+tier = "push"
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust-release"
+command = "pnpm lint:profile-compiled-out"
+tier = "push"
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust-profile"
+command = "pnpm install --frozen-lockfile"
+tier = "setup"
+reason = "Installs the node dependencies every later step imports."
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust-profile"
+command = "sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers"
+tier = "setup"
+reason = "Installs the Mesa software Vulkan driver so the renderer tests find a GPU adapter on Linux runners."
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust-profile"
+command = "cargo clippy --all-targets --features vulcan/profile -- -D warnings -D missing-docs"
+tier = "push"
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust-profile"
+command = "cargo test --all --features vulcan/profile -- --skip timed_"
+tier = "push"
+
+[[gate]]
+workflow = "ci.yml"
+job = "rust-profile"
+command = "cargo test --all --tests --features vulcan/profile timed_ -- --test-threads=1"
+tier = "ci-only"
+reason = "A timing test's verdict depends on how busy the machine is, and a developer machine in use is rarely quiet. CI runs these on every push, on a runner that does nothing else."

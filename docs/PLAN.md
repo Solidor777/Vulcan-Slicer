@@ -38,7 +38,7 @@ The parts that are costly to add later.
 - App icon from `assets/icon/`: the window, the taskbar and the Windows program file.
 - Step list with drag to re-order, on/off, freeze and preview.
 - Graph workspace with both levels: scene and steps.
-- First steps: import STL, move, turn, scale, export STL.
+- First steps: import STL, move, turn, scale. Export STL is a command that works from any step.
 
 **Done when:** you can import models, group them, stack steps, re-order them, preview each one, jump through the edit history, save and reopen. The same session also runs from an MCP client with no window.
 

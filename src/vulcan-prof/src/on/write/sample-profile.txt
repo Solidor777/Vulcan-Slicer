@@ -1,0 +1,83 @@
+# vulcan profile 1
+# build release; groups all; scope cost 31 ns; gpu timing yes
+# frames 3; frames without spans 0; groups not seen none
+# sections: summary 6; slowest 22; frames 46; names 52; threads 62; spans 67
+
+# summary (ms): scope group calls total self mean min max worst-frame
+frame - 3 11.000 1.250 3.667 1.000 6.000 0
+  interface ui 3 8.250 4.250 2.750 1.000 4.250 0
+    draw ui 2 4.000 4.000 2.000 2.000 2.000 0
+  render render 2 1.500 0.400 0.750 0.500 1.000 0
+    view3d.prepare render 2 1.100 1.100 0.550 0.300 0.800 0
+  [vulcan-sim] - 2 23.000 0 11.500 9.000 14.000 0
+    physics sim 2 23.000 4.000 11.500 9.000 14.000 0
+      solver.step sim 2 19.000 19.000 9.500 7.000 12.000 0
+  [gpu] - 2 3.500 0 1.750 1.500 2.000 0
+    view3d.paint gpu 2 3.500 3.500 1.750 1.500 2.000 0
+  [not-covered] - 3 1.250 1.250 0.417 0 0.750 0
+none - 1 6.500 0 6.500 6.500 6.500 -
+  [main] - 1 6.500 0 6.500 6.500 6.500 -
+    io.load io 1 6.500 6.500 6.500 6.500 6.500 -
+
+# slowest frames (3): scope calls ms
+frame 0 6.000
+  interface 1 4.250
+    draw 1 2.000
+  render 1 1.000
+    view3d.prepare 1 0.800
+  [vulcan-sim] 2 23.000
+    physics 2 23.000
+      solver.step 2 19.000
+  [gpu] 1 2.000
+    view3d.paint 1 2.000
+  [not-covered] 1 0.750
+frame 1 4.000
+  interface 1 3.000
+    draw 1 2.000
+  render 1 0.500
+    view3d.prepare 1 0.300
+  [gpu] 1 1.500
+    view3d.paint 1 1.500
+  [not-covered] 1 0.500
+frame 2 1.000
+  interface 1 1.000
+  [not-covered] 1 0
+
+# frames (ms): frame start work wait, then the columns
+# columns: interface interface/draw render render/view3d.prepare [vulcan-sim] [vulcan-sim]/physics [vulcan-sim]/physics/solver.step [gpu] [gpu]/view3d.paint [not-covered]
+0 10.000000 6.000 14.000 4.250 2.000 1.000 0.800 23.000 23.000 19.000 2.000 2.000 0.750
+1 30.000000 4.000 16.000 3.000 2.000 0.500 0.300 0 0 0 1.500 1.500 0.500
+2 50.000000 1.000 19.000 1.000 0 0 0 0 0 0 0 0 0
+
+# names: id group name
+0 io io.load
+1 ui interface
+2 ui draw
+3 render render
+4 render view3d.prepare
+5 sim physics
+6 sim solver.step
+7 gpu view3d.paint
+
+# threads: id name
+0 main
+1 vulcan-sim
+2 gpu
+
+# spans: thread name depth start-delta-ns length-ns [sender]
+0 0 0 2000000 6500000
+0 1 0 8000000 4250000
+0 2 1 1000000 2000000
+0 3 0 4000000 1000000
+0 4 1 100000 800000
+0 1 0 14900000 3000000
+0 2 1 500000 2000000
+0 3 0 3000000 500000
+0 4 1 100000 300000
+0 1 0 16400000 1000000
+1 5 0 12000000 9000000
+1 6 1 1000000 7000000
+1 5 0 12000000 14000000
+1 6 1 1000000 12000000
+2 7 0 16000000 2000000
+2 7 0 20000000 1500000

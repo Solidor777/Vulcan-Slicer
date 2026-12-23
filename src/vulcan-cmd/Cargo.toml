@@ -1,0 +1,35 @@
+[package]
+name = "vulcan-cmd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vulcan Slicer commands, jobs, the engine, control requests and recovery"
+
+[lib]
+doctest = false
+
+[features]
+# Records scope times. Off in every shipping build.
+profile = [
+    "vulcan-prof/profile",
+    "vulcan-ops/profile",
+    "vulcan-graph/profile",
+    "vulcan-io/profile",
+    "vulcan-geom/profile",
+    "vulcan-task/profile",
+]
+
+[dependencies]
+vulcan-prof = { workspace = true }
+vulcan-ops = { workspace = true }
+vulcan-graph = { workspace = true }
+vulcan-io = { workspace = true }
+vulcan-geom = { workspace = true }
+vulcan-task = { workspace = true }
+glam = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+trash = { workspace = true }

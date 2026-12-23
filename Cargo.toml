@@ -1,0 +1,77 @@
+[workspace]
+resolver = "3"
+members = [
+    "src/vulcan-prof",
+    "src/vulcan-task",
+    "src/vulcan-geom",
+    "src/vulcan-io",
+    "src/vulcan-graph",
+    "src/vulcan-ops",
+    "src/vulcan-cmd",
+    "src/vulcan-mcp",
+    "src/vulcan-render",
+    "src/vulcan-ui",
+    "src/vulcan",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+vulcan-prof = { path = "src/vulcan-prof" }
+vulcan-task = { path = "src/vulcan-task" }
+vulcan-geom = { path = "src/vulcan-geom" }
+vulcan-io = { path = "src/vulcan-io" }
+vulcan-graph = { path = "src/vulcan-graph" }
+vulcan-ops = { path = "src/vulcan-ops" }
+vulcan-cmd = { path = "src/vulcan-cmd" }
+vulcan-mcp = { path = "src/vulcan-mcp" }
+vulcan-render = { path = "src/vulcan-render" }
+vulcan-ui = { path = "src/vulcan-ui" }
+
+base64 = "0.23"
+blake3 = "1.8.9"
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"] }
+egui = "0.38.1"
+egui_inspection = { version = "0.38.1", default-features = false, features = ["plugin"] }
+egui_kittest = "0.38.1"
+egui_tiles = { version = "0.19.0", features = ["serde"] }
+getrandom = "0.3"
+glam = "0.34"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+log = "0.4"
+profiling = { version = "1.0", default-features = false, features = ["profile-with-tracing"] }
+rfd = "0.18"
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-streamable-http-server"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+stl_io = "0.11.1"
+sysinfo = "0.40"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "net", "sync", "macros", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "tracing-log"] }
+trash = "5.4"
+wgpu = "30.0.2"
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+winresource = "0.1.34"
+zip = { version = "9.10", default-features = false }
+zstd = "0.14"
+
+# Optimised hashing and compression in the dev profile, so large meshes do not slow the tests.
+[profile.dev.package.blake3]
+opt-level = 3
+
+[profile.dev.package.zstd]
+opt-level = 3
+
+[profile.dev.package.zstd-safe]
+opt-level = 3
+
+[profile.dev.package.zstd-sys]
+opt-level = 3

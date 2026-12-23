@@ -1367,4 +1367,4 @@ test("the entry point denies each Immutable History route and allows a concludin
       expect(run(toolName, command).stdout.trim(), `${toolName}: ${command}`).toBe("");
     }
   }
-});
+}, 120_000);

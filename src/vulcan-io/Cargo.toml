@@ -1,0 +1,28 @@
+[package]
+name = "vulcan-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vulcan Slicer STL reading and writing and the mesh file format"
+
+[lib]
+doctest = false
+
+[features]
+# Records scope times. Off in every shipping build.
+profile = ["vulcan-prof/profile", "vulcan-geom/profile", "vulcan-task/profile"]
+
+[dependencies]
+vulcan-prof = { workspace = true }
+vulcan-geom = { workspace = true }
+vulcan-task = { workspace = true }
+blake3 = { workspace = true }
+glam = { workspace = true }
+stl_io = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+zstd = { workspace = true }
+
+[dev-dependencies]
+trash = { workspace = true }

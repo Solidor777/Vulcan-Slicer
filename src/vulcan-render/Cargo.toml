@@ -1,0 +1,23 @@
+[package]
+name = "vulcan-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vulcan Slicer camera, 3D drawing, picking and handles"
+
+[lib]
+doctest = false
+
+[features]
+# Records scope times. Off in every shipping build.
+profile = ["vulcan-prof/profile", "vulcan-geom/profile", "vulcan-task/profile"]
+
+[dependencies]
+vulcan-prof = { workspace = true }
+vulcan-geom = { workspace = true }
+vulcan-task = { workspace = true }
+glam = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+wgpu = { workspace = true }

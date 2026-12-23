@@ -1,0 +1,46 @@
+[package]
+name = "vulcan-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vulcan Slicer window, panels and simulated input"
+
+[lib]
+doctest = false
+
+[features]
+# Records scope times. Off in every shipping build.
+profile = [
+    "vulcan-prof/profile",
+    "vulcan-cmd/profile",
+    "vulcan-render/profile",
+    "vulcan-graph/profile",
+    "vulcan-geom/profile",
+    "vulcan-task/profile",
+    "dep:profiling",
+    "dep:tracing-subscriber",
+]
+
+[dependencies]
+vulcan-prof = { workspace = true }
+vulcan-cmd = { workspace = true }
+vulcan-render = { workspace = true }
+vulcan-graph = { workspace = true }
+vulcan-geom = { workspace = true }
+vulcan-task = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+egui_inspection = { workspace = true }
+egui_tiles = { workspace = true }
+glam = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+profiling = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+
+[dev-dependencies]
+egui_kittest = { workspace = true }
+trash = { workspace = true }

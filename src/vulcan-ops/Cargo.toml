@@ -1,0 +1,26 @@
+[package]
+name = "vulcan-ops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vulcan Slicer the operations that steps run"
+
+[lib]
+doctest = false
+
+[features]
+# Records scope times. Off in every shipping build.
+profile = ["vulcan-prof/profile", "vulcan-graph/profile", "vulcan-geom/profile"]
+
+[dependencies]
+vulcan-prof = { workspace = true }
+vulcan-graph = { workspace = true }
+vulcan-geom = { workspace = true }
+glam = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+trash = { workspace = true }

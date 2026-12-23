@@ -1,0 +1,38 @@
+[package]
+name = "vulcan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vulcan Slicer desktop application"
+
+[[bin]]
+name = "vulcan"
+path = "src/main.rs"
+
+[features]
+# Records scope times and writes them to a profile file. Off in every shipping build.
+profile = ["vulcan-prof/profile", "vulcan-ui/profile", "vulcan-mcp/profile", "vulcan-cmd/profile"]
+
+[dependencies]
+vulcan-prof = { workspace = true }
+vulcan-ui = { workspace = true }
+vulcan-mcp = { workspace = true }
+vulcan-cmd = { workspace = true }
+rfd = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { workspace = true }
+
+[dev-dependencies]
+egui_kittest = { workspace = true }
+log = { workspace = true }
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
+trash = { workspace = true }

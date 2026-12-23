@@ -200,7 +200,7 @@ How it works here:
 - First format: `.pp1m`, for your Anycubic Photon P1 Max (11520 x 8640, 24.8 micron pixels). Your own files confirm the model and the layer coding.
 - Then the other Anycubic files, `.goo`, plain `.ctb` and `.sl1`.
 - **Encrypted `.ctb` is left out (my call).** It needs a vendor's hidden keys and carries a notice against reverse engineering.
-- Known fix needed when copying: Encrust's profile sets the screen to 285.5 mm wide. The pixel grid is 285.696 mm (11520 x 24.8 microns); 285.5 mm is the usable area. Left alone, parts come out about 0.07% off in width.
+- Known fix needed when copying: Encrust's profile sets the screen to 285.5 mm wide. The pixel grid is 285.696 mm (11520 x 24.8 microns); 285.5 mm is the usable area. Its depth is wrong too: 214.0 mm, where the grid is 214.272 mm (8640 x 24.8 microns). Left alone, parts come out about 0.07% off in width and 0.13% off in depth.
 
 ## 7. FDM output
 

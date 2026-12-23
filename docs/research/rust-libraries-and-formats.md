@@ -10,7 +10,7 @@
 - **puffin_egui 0.30.0 requires egui ^0.33.3**, so it does not fit egui 0.38. https://crates.io/api/v1/crates/puffin_egui/0.30.0/dependencies
 - **wgpu default `max_texture_dimension_2d` is 8192**, less than 11520. https://docs.rs/wgpu/latest/wgpu/struct.Limits.html
 - **The crate `amf` is not Additive Manufacturing Format.** It is Adobe-style AMF. https://github.com/sile/amf
-- **Photon P1 Max files are `.pp1m`** (a ZIP with PNG layers), according to UVtools. See section 8.
+- **Photon P1 Max files are `.pp1m`** (a ZIP). The owner's real files hold `pw0Img` or `pwszImg` layers, not PNG; see `resin-formats-and-practice.md`.
 
 ## 1. Solid mesh booleans
 
@@ -144,7 +144,7 @@ Inferred: G-code holds tool paths, not the model. Possible: parse moves (G0/G1/G
 ## 8. Resin output format (outside the listed scope, but blocks resin-first)
 
 - UVtools added Photon P1 and P1 Max profiles in v6.0.2. https://github.com/sn4k3/UVtools/releases/tag/v6.0.2
-- The P1 Max file is `.pp1m`: a ZIP with one PNG per layer and a resin profile list. Issue #1176: the printer read the factory `default_resin` profile, so a 0.02 mm job ran with 0.05 mm settings and stopped early. A fix was committed 2026-12-20, not yet confirmed. https://github.com/sn4k3/UVtools/issues/1176
+- The P1 Max file is `.pp1m`: a ZIP with one image per layer (`pw0Img` or `pwszImg`, not PNG) and a resin profile list. Issue #1176: the printer read the factory `default_resin` profile, so a 0.02 mm job ran with 0.05 mm settings and stopped early. A fix was committed 2026-12-20, not yet confirmed. https://github.com/sn4k3/UVtools/issues/1176
 - UVtools is AGPL-3.0 (SPDX, https://api.github.com/repos/sn4k3/UVtools/license). Inferred: it is the format reference to translate. Unverified: the user's exact printer and firmware; ask for a known-good `.pp1m` file from Photon Workshop.
 
 ## 9. GPU, UI and layer rasterisation

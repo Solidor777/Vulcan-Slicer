@@ -88,6 +88,28 @@ define_texts! {
         FieldAngleZ => "field.angle_z" = "{param} Z",
         /// The hover text of a list field: how to type the items.
         FieldListHint => "field.list_hint" = "Separate items with semicolons. A point is three numbers: x y z.",
+        FieldOn => "field.on" = "On",
+        FieldOff => "field.off" = "Off",
+        FieldRowUnit => "field.row_unit" = "{name} ({unit})",
+        PropertiesNothingSelected => "properties.nothing_selected" = "Nothing selected",
+        PropertiesObjects => "properties.objects" = "{count} objects",
+        PropertiesReset => "properties.reset" = "Reset {name} to default",
+        MenuFile => "menu.file" = "File",
+        MenuEdit => "menu.edit" = "Edit",
+        MenuObject => "menu.object" = "Object",
+        MenuStep => "menu.step" = "Step",
+        MenuView => "menu.view" = "View",
+        MenuHelp => "menu.help" = "Help",
+        MenuOpenRecent => "menu.open_recent" = "Open Recent",
+        MenuNoRecent => "menu.no_recent" = "No recent projects",
+        MenuPanels => "menu.panels" = "Panels",
+        MenuUndoNamed => "menu.undo_named" = "Undo {label}",
+        MenuRedoNamed => "menu.redo_named" = "Redo {label}",
+        MenuRecentEntry => "menu.recent_entry" = "{name} — {folder}",
+        ToolbarTooltip => "toolbar.tooltip" = "{command} ({shortcut})",
+        ToolbarChoices => "toolbar.choices" = "{command} choices",
+        PaletteQuery => "palette.query" = "Find a command",
+        PaletteRecent => "palette.recent" = "Open {name}",
     }
 }
 

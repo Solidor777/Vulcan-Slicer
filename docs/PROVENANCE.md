@@ -186,3 +186,19 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-render/src/gpu/overlay.wgsl` | Seamwright, `src/seamwright-render/src/view3d/gpu/view3d.wgsl`, 503432f, changed | GPL-3.0-only |
 | `src/vulcan-render/src/gpu/fixtures.rs` | `src/vulcan-render/src/gpu_timer/tests.rs`, moved (itself from Seamwright 503432f) | GPL-3.0-only |
 | `src/vulcan/src/logging.rs` | Seamwright, `src/seamwright/src/logging.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/ui_registry.rs` | Seamwright, `src/seamwright-ui/src/ui_registry.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/sections.rs` | Seamwright, `src/seamwright-ui/src/sections.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/menu_skeleton.rs` | Seamwright, `src/seamwright-ui/src/menu_skeleton.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/menu.rs` | Seamwright, `src/seamwright-ui/src/menu.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/panel_context.rs` | Seamwright, `src/seamwright-ui/src/panel_context.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/slots.rs` | Seamwright, `src/seamwright-ui/src/slots.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/button_row.rs` | Seamwright, `src/seamwright-ui/src/button_row.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/top_bar.rs` | Seamwright, `src/seamwright-ui/src/top_bar.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/palette.rs` | Seamwright, `src/seamwright-ui/src/palette.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/property_heading.rs` | Seamwright, `src/seamwright-ui/src/property_heading.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/properties.rs` | Seamwright, `src/seamwright-ui/src/properties.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/generic_panel.rs` | Seamwright, `src/seamwright-ui/src/generic_panel.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/menu/tests.rs` | Seamwright, `src/seamwright-ui/src/menu/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/menu_skeleton/tests.rs` | Seamwright, `src/seamwright-ui/src/menu_skeleton/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/palette/tests.rs` | Seamwright, `src/seamwright-ui/src/palette/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/properties/tests.rs` | Seamwright, `src/seamwright-ui/src/properties/tests.rs`, `503432f`, changed | GPL-3.0-only |

@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! What a panel view is given each frame: the engine to read, and the effects it asks for.
+//!
+//! A view never changes the engine while it draws. It queues effects, and the window applies
+//! them after the frame.
+
+use std::collections::BTreeMap;
+
+use eframe::egui_wgpu::RenderState;
+use vulcan_cmd::engine::Engine;
+use vulcan_cmd::{
+    CheckKind, CommandId, InterfaceSettings, JobId, Jobs, PanelId, Platform, Problem, Session,
+};
+use vulcan_graph::eval::Evaluator;
+use vulcan_graph::{GestureId, ParamValues};
+use vulcan_task::Pool;
+
+use crate::slots::SlotState;
+use crate::{Icon, NavigationMap, Strings, labels, menu};
+
+/// One change a panel asks the window to make.
+#[derive(Debug, PartialEq)]
+pub(crate) enum PanelEffect {
+    /// Run a command with the given settings.
+    Run {
+        /// The command.
+        command: CommandId,
+        /// Its settings.
+        params: ParamValues,
+        /// The drag the run belongs to, so that one drag is one history entry.
+        gesture: Option<GestureId>,
+    },
+    /// Run a command as its menu entry does.
+    Invoke(CommandId),
+    /// Revert what a drag has done.
+    CancelGesture(GestureId),
+    /// Stop a running job.
+    CancelJob(JobId),
+}
+
+/// What every panel reads, the same for all of them in one frame.
+#[derive(Clone, Copy)]
+pub(crate) struct PanelEnv<'a> {
+    pub(crate) engine: &'a Engine,
+    pub(crate) strings: &'a Strings,
+    pub(crate) navigation: &'a NavigationMap,
+    pub(crate) toggles: &'a BTreeMap<CommandId, PanelId>,
+    pub(crate) platform: Platform,
+    pub(crate) gpu: Option<&'a RenderState>,
+    pub(crate) keys_blocked: bool,
+    pub(crate) interface: &'a InterfaceSettings,
+    pub(crate) slots: &'a SlotState,
+}
+
+impl<'a> PanelEnv<'a> {
+    pub(crate) fn session(&self) -> &'a Session {
+        self.engine.session()
+    }
+}
+
+/// Lays out rows in an area that scrolls both ways when they do not fit.
+pub(crate) fn scrolled_rows<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::ScrollArea::both()
+        .auto_shrink([false, false])
+        .min_scrolled_width(0.0)
+        .min_scrolled_height(0.0)
+        .show(ui, add)
+        .inner
+}
+
+/// Scrolls to a widget that has just taken the keyboard focus.
+pub(crate) fn follow_focus(response: &egui::Response) {
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+}
+
+/// Draws the menu entry of a command and says whether it was chosen.
+pub(crate) fn command_entry(ui: &mut egui::Ui, env: PanelEnv<'_>, command: &CommandId) -> bool {
+    command_row(ui, env, command).is_some_and(|row| row.clicked())
+}
+
+/// Draws the menu entry of a command; nothing for a command that is not registered.
+pub(crate) fn command_row(
+    ui: &mut egui::Ui,
+    env: PanelEnv<'_>,
+    command: &CommandId,
+) -> Option<egui::Response> {
+    let check = env.session().check_state(command);
+    entry_of(ui, env, command, check, None)
+}
+
+/// Draws the row of one member of a toolbar slot, marked when it is the slot's active one.
+pub(crate) fn slot_row(
+    ui: &mut egui::Ui,
+    env: PanelEnv<'_>,
+    member: &CommandId,
+    icon: Icon,
+    active: bool,
+) -> Option<egui::Response> {
+    let check = Some((CheckKind::Choice, active));
+    entry_of(ui, env, member, check, Some(icon))
+}
+
+fn entry_of(
+    ui: &mut egui::Ui,
+    env: PanelEnv<'_>,
+    command: &CommandId,
+    check: Option<(CheckKind, bool)>,
+    icon: Option<Icon>,
+) -> Option<egui::Response> {
+    let session = env.session();
+    let registry = session.registry();
+    let def = registry.command(command)?;
+    let text = labels::command_text(env.strings, registry, env.toggles, def);
+    let action = vulcan_cmd::Action::Command(command.clone());
+    let shortcut = labels::shortcut_text(session, &action, env.platform);
+    let reason = session
+        .disabled_reason(command)
+        .map(|message| env.strings.message(&message));
+    let look = menu::EntryLook {
+        text: &text,
+        shortcut: shortcut.as_deref(),
+        enabled: session.is_enabled(command),
+        check,
+        reason: reason.as_deref(),
+        gutter: false,
+        icon,
+    };
+    Some(menu::entry_response(ui, &look))
+}
+
+/// Where the keyboard stands for one panel.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PaneFocus {
+    /// The panel holds the keyboard focus.
+    pub(crate) focused: bool,
+    /// The panel is asked to take the focus.
+    pub(crate) requested: bool,
+}
+
+/// What a panel view reads and asks for while it draws.
+pub struct PanelContext<'a> {
+    env: PanelEnv<'a>,
+    panel: &'a PanelId,
+    focus: PaneFocus,
+    effects: &'a mut Vec<PanelEffect>,
+}
+
+impl<'a> PanelContext<'a> {
+    pub(crate) fn new(
+        env: PanelEnv<'a>,
+        panel: &'a PanelId,
+        focus: PaneFocus,
+        effects: &'a mut Vec<PanelEffect>,
+    ) -> PanelContext<'a> {
+        PanelContext {
+            env,
+            panel,
+            focus,
+            effects,
+        }
+    }
+
+    /// The panel being drawn.
+    pub fn panel(&self) -> &PanelId {
+        self.panel
+    }
+
+    /// The open project, the selection and the registry.
+    pub fn session(&self) -> &'a Session {
+        self.env.session()
+    }
+
+    /// The results of the steps.
+    pub fn evaluator(&self) -> &'a Evaluator {
+        self.env.engine.evaluator()
+    }
+
+    /// The jobs, running and ended.
+    pub fn jobs(&self) -> &'a Jobs {
+        self.env.engine.jobs()
+    }
+
+    /// What is wrong with the project now.
+    pub fn problems(&self) -> Vec<Problem> {
+        self.env.engine.problems()
+    }
+
+    /// The bytes of stored meshes that clearing the history frees.
+    pub fn clearable_bytes(&self) -> u64 {
+        self.env.engine.clearable_bytes()
+    }
+
+    /// The workers.
+    pub fn pool(&self) -> &'a Pool {
+        self.env.engine.pool()
+    }
+
+    /// The GPU to draw with, or `None` when there is none or it failed.
+    pub fn gpu(&self) -> Option<&'a RenderState> {
+        self.env.gpu
+    }
+
+    /// The texts of the interface.
+    pub fn strings(&self) -> &'a Strings {
+        self.env.strings
+    }
+
+    /// The mouse drags and wheel of the view.
+    pub fn navigation(&self) -> &'a NavigationMap {
+        self.env.navigation
+    }
+
+    /// The platform whose keys and names are shown.
+    pub fn platform(&self) -> Platform {
+        self.env.platform
+    }
+
+    /// Queues a run of `command`. Runs that share a `gesture` are one history entry.
+    pub fn run_command(
+        &mut self,
+        command: CommandId,
+        settings: ParamValues,
+        gesture: Option<GestureId>,
+    ) {
+        self.effects.push(PanelEffect::Run {
+            command,
+            params: settings,
+            gesture,
+        });
+    }
+
+    /// Queues a run of `command` as its menu entry runs it.
+    pub fn invoke(&mut self, command: CommandId) {
+        self.effects.push(PanelEffect::Invoke(command));
+    }
+
+    /// Queues reverting what the drag `gesture` has done.
+    pub fn cancel_gesture(&mut self, gesture: GestureId) {
+        self.effects.push(PanelEffect::CancelGesture(gesture));
+    }
+
+    /// Queues stopping the job `id`.
+    pub fn cancel_job(&mut self, id: JobId) {
+        self.effects.push(PanelEffect::CancelJob(id));
+    }
+
+    /// Draws the menu entry of `command` and invokes it when chosen.
+    pub fn command_menu_item(&mut self, ui: &mut egui::Ui, command: &CommandId) {
+        if command_entry(ui, self.env, command) {
+            self.invoke(command.clone());
+        }
+    }
+
+    pub(crate) fn env(&self) -> PanelEnv<'a> {
+        self.env
+    }
+
+    pub(crate) fn keys_blocked(&self) -> bool {
+        self.env.keys_blocked
+    }
+
+    pub(crate) fn interface(&self) -> &'a InterfaceSettings {
+        self.env.interface
+    }
+
+    pub(crate) fn command_name(&self, command: &CommandId) -> Option<String> {
+        let registry = self.session().registry();
+        let def = registry.command(command)?;
+        Some(labels::command_text(
+            self.env.strings,
+            registry,
+            self.env.toggles,
+            def,
+        ))
+    }
+
+    /// Whether this panel holds the keyboard focus.
+    pub fn has_panel_focus(&self) -> bool {
+        self.focus.focused
+    }
+
+    /// Whether the panel is asked to take the focus; true once.
+    pub fn take_focus_request(&mut self) -> bool {
+        std::mem::take(&mut self.focus.requested)
+    }
+}

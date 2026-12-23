@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The commands of the graph: wires, node positions and folds.
+
+use vulcan_graph::scene::{self, FOLD, GROUP, MODEL};
+use vulcan_graph::{Catalog, KindId, ObjectId, ParamType, ParamValues, Unit, Value};
+
+use super::{
+    def, is_step_kind, kind_of, link, links, model_of_step, name, reference, references, refused,
+    register_kind, register_messages, schema, text, text_of,
+};
+use crate::{CommandContext, CommandDef, CommandError, CommandId, Mod, Registrar, RegistryError};
+
+const TEXTS: [(&str, &str); 5] = [
+    ("graph.history_start", "Start of the project"),
+    (
+        "graph.steps_only",
+        "Only steps can be wired. Use Set parent for models and groups.",
+    ),
+    (
+        "graph.positions",
+        "Every moved node needs its starting position.",
+    ),
+    ("graph.neighbours", "Only neighbouring steps can be folded."),
+    ("graph.folded", "A step is already folded. Unfold it first."),
+];
+
+/// Registers the fold kind and the commands that work on the graph.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GraphMod;
+
+impl Mod for GraphMod {
+    fn namespace(&self) -> &str {
+        "graph"
+    }
+
+    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+        let mut catalog = Catalog::default();
+        scene::add_scene_kinds(&mut catalog).map_err(RegistryError::Catalog)?;
+        let fold = KindId::parse(FOLD).expect("a built-in kind id is valid");
+        if let Some(kind) = catalog.kind(&fold) {
+            register_kind(registrar, kind)?;
+        }
+        register_messages(registrar, &scene::TEXTS)?;
+        register_messages(registrar, &TEXTS)?;
+        register_messages(registrar, &vulcan_graph::eval::TEXTS)?;
+        for command in commands() {
+            registrar.command(command)?;
+        }
+        Ok(())
+    }
+}
+
+fn command(
+    id: &str,
+    label: &str,
+    run: fn(&mut CommandContext<'_>, &ParamValues) -> Result<(), CommandError>,
+) -> CommandDef {
+    let id = CommandId::parse(id).expect("a built-in command id is valid");
+    CommandDef::new(id, label, run)
+}
+
+fn commands() -> Vec<CommandDef> {
+    let numbers = |id: &str, label: &str, min_len, max_len, help: &str| {
+        let ty = ParamType::List {
+            item: Box::new(ParamType::Number {
+                unit: Unit::Dimensionless,
+                min: f64::MIN,
+                max: f64::MAX,
+            }),
+            min_len,
+            max_len,
+        };
+        def(id, label, ty, None, help)
+    };
+    let steps = || links("steps", "Steps", "The steps.");
+    vec![
+        command("graph.connect", "Connect steps", connect)
+            .with_params(schema(vec![
+                link("from", "From", "The step whose result is used."),
+                link("to", "To", "The step that takes it."),
+                text("input", "Input", "The name of the input."),
+            ]))
+            .internal(),
+        command("graph.move_nodes", "Move nodes", move_nodes)
+            .with_params(schema(vec![
+                links("nodes", "Nodes", "The nodes to move."),
+                numbers("by", "By", 2, 2, "How far, across and down."),
+                numbers(
+                    "from",
+                    "From",
+                    0,
+                    usize::MAX,
+                    "Where each node starts, two numbers each.",
+                ),
+            ]))
+            .internal(),
+        command("graph.tidy", "Tidy", tidy).with_params(schema(vec![link(
+            "model",
+            "Model",
+            "The model whose steps to lay out; empty for the scene.",
+        )])),
+        command("graph.fold", "Fold steps", fold).with_params(schema(vec![
+            steps(),
+            text("name", "Name", "What the fold is called."),
+        ])),
+        command("graph.unfold", "Unfold steps", unfold).with_params(schema(vec![steps()])),
+    ]
+}
+
+/// The numbers of the list setting `id`.
+fn numbers_of(params: &ParamValues, id: &str) -> Vec<f64> {
+    match params.get(&name(id)) {
+        Some(Value::List(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                Value::Number { value, .. } => Some(*value),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn connect(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = |id: &str| {
+        reference(params, id)
+            .filter(|&step| kind_of(context, step).is_some_and(is_step_kind))
+            .ok_or_else(|| refused("graph.steps_only"))
+    };
+    let (from, to) = (step("from")?, step("to")?);
+    let input = vulcan_graph::ParamName::new(text_of(params, "input"))
+        .map_err(|_| refused("graph.steps_only"))?;
+    let editor = context.session().editor();
+    scene::check_connect(editor.document(), editor.catalog(), from, to, &input)
+        .map_err(CommandError::Failed)?;
+    context.edit(|tx| Ok(tx.set(to, &input, Value::Ref(Some(from)))?))
+}
+
+fn move_nodes(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let nodes = references(params, "nodes");
+    let by = numbers_of(params, "by");
+    let from = numbers_of(params, "from");
+    if from.len() != 2 * nodes.len() {
+        return Err(refused("graph.positions"));
+    }
+    context.edit(|tx| {
+        for (&node, start) in nodes.iter().zip(from.as_chunks::<2>().0) {
+            let place = start.iter().zip(&by).map(|(a, b)| Value::number(a + b));
+            tx.set(node, &name("node"), Value::List(place.collect()))?;
+        }
+        Ok(())
+    })
+}
+
+fn tidy(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let document = context.session().editor().document();
+    let level: Vec<ObjectId> = match reference(params, "model") {
+        Some(model) => scene::steps_of(document, model),
+        None => document
+            .objects()
+            .filter(|object| [MODEL, GROUP].contains(&object.kind().to_string().as_str()))
+            .map(|object| object.id())
+            .collect(),
+    };
+    context.edit(|tx| {
+        for node in level {
+            tx.set(node, &name("node"), Value::List(Vec::new()))?;
+        }
+        Ok(())
+    })
+}
+
+/// The fold `step` belongs to.
+fn fold_of(context: &CommandContext<'_>, step: ObjectId) -> Option<ObjectId> {
+    let object = context.session().editor().document().object(step)?;
+    match object.value(&name("fold"))? {
+        Value::Ref(fold) => *fold,
+        _ => None,
+    }
+}
+
+fn fold(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let steps = references(params, "steps");
+    let apart = || refused("graph.neighbours");
+    let first = *steps.first().ok_or_else(apart)?;
+    let model = model_of_step(context.session(), first)?;
+    let chain = scene::steps_of(context.session().editor().document(), model);
+    let mut places = steps
+        .iter()
+        .map(|&step| chain.iter().position(|&id| id == step).ok_or_else(apart))
+        .collect::<Result<Vec<_>, _>>()?;
+    places.sort_unstable();
+    places.dedup();
+    if places.windows(2).any(|pair| pair[1] != pair[0] + 1) {
+        return Err(apart());
+    }
+    if steps.iter().any(|&step| fold_of(context, step).is_some()) {
+        return Err(refused("graph.folded"));
+    }
+    let kind = KindId::parse(FOLD).expect("a built-in kind id is valid");
+    let title = Value::Text(text_of(params, "name").to_owned());
+    context.edit(|tx| {
+        let fold = tx.insert(&kind, ParamValues::from([(name("name"), title)]))?;
+        for &step in steps {
+            tx.set(step, &name("fold"), Value::Ref(Some(fold)))?;
+        }
+        Ok(())
+    })
+}
+
+fn unfold(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let mut folds: Vec<ObjectId> = references(params, "steps")
+        .iter()
+        .filter_map(|&step| fold_of(context, step))
+        .collect();
+    folds.sort_unstable();
+    folds.dedup();
+    context.edit(|tx| {
+        for fold in folds {
+            let members: Vec<ObjectId> = tx
+                .document()
+                .objects()
+                .filter(|object| object.value(&name("fold")) == Some(&Value::Ref(Some(fold))))
+                .map(|object| object.id())
+                .collect();
+            for step in members {
+                tx.set(step, &name("fold"), Value::Ref(None))?;
+            }
+            tx.remove(fold)?;
+        }
+        Ok(())
+    })
+}

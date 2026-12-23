@@ -4,6 +4,7 @@
 
 Marks used below: **You asked** = in your request. **My call** = I chose it and you can change it. **Decided** = you ruled on it; see section 14.
 Facts come from the reports in `docs/research/`. The roadmap is `docs/PLAN.md`.
+Sections 2, 4.6, 5, 6, 11, 13 and 15 were changed on 2026-12-23 after the trials in `docs/research/milestone-0-results.md`. The session decided those changes under the authority you gave that day.
 
 ## 1. What we are building and why
 
@@ -35,13 +36,18 @@ What comes from where:
 
 | Source | What we take | Licence |
 |---|---|---|
-| Encrust | Mesh basics, booleans, slicing, rasterising, hollowing, resin supports, print checks, Anycubic files | AGPL-3.0-only |
+| Encrust | Mesh basics, slicing, rasterising, hollowing, resin supports, print checks, Anycubic files | AGPL-3.0-only |
+| Manifold | Booleans | not yet checked |
 | Seamwright (yours) | Scope profiler, MCP server, command registry, control layer, window shell, gizmos, camera | GPL-3.0-only |
 | support-fins | Fin placement and shape rules | MIT |
 | PrusaSlicer, OrcaSlicer | FDM walls, infill, supports, G-code, ironing, profile import | AGPL-3.0 |
 | pancakeslicer | Non-planar methods and printer-head shapes | AGPL-3.0 |
 | Blender | Ideas only: shared mesh data, tool layout | none copied |
 | mslicer | Ideas only: fast layer rasterising. Its own notes raise doubts about where some code came from | none copied |
+
+**Slicing is copied with its import step corrected.** The published code summed each shell's volume in 32-bit numbers about the world origin, turned small sound shells inside out and left material out. With a 64-bit sum about a corner of the shell, 195 missing regions in 200 layers became 1. That region and errors at thin parts and corners are still unexplained.
+
+**Booleans use the Manifold library, not Encrust's,** which lost material with no error on damaged meshes.
 
 ## 3. Licence
 
@@ -115,7 +121,10 @@ This is the hardest part of the design. A support tip points at a spot on the su
 - Lost items stay in the list with "Re-place" and "Remove" buttons. They never vanish or jump silently. Export asks you to confirm while any are lost (my call).
 - Automatic and hand supports are two steps. Re-running the automatic step keeps your hand edits, which are a list of add, move, resize and remove.
 - Each hand edit in that list can be turned off or re-ordered on its own.
-- Mesh operations pass on which original surface each new face came from.
+- A spot is stored as position and direction. Found again within 0.05 mm it is **held**, within 0.5 mm **moved**, else **lost**. Only faces within 30 degrees of the stored direction count.
+- A tip rides along when an earlier step moves, turns or scales its model.
+- Mesh operations pass on which original surface each new face came from. Faces made by later operations carry that label, so a tip does not settle on a new face.
+- "Moved" tips are always shown to you.
 
 ### 4.7 Two kinds of history
 
@@ -143,8 +152,8 @@ A ZIP holding readable JSON for the graph, edit history and settings, with sourc
 | Operation | How it works |
 |---|---|
 | Import / export | Any step that gives bodies can be exported, and a file can enter the graph anywhere. STL, OBJ, PLY, 3MF, AMF, FBX. G-code is covered below |
-| Repair | Stages: join points, drop bad faces, fix direction, fill holes, and an optional rebuild for badly broken meshes. Reports what it changed |
-| Boolean | Join, subtract, intersect, with a **clearance** amount. Cut a hole using a peg, set 0.2 mm, and the hole is 0.2 mm larger than the peg on every side, so the peg fits |
+| Repair | Stages: join points, drop bad faces, fix direction, fill holes, and an optional rebuild for badly broken meshes. Keeps hollow interiors. Reports what it changed; a mesh it cannot repair is refused with an error, never silently changed |
+| Boolean | Join, subtract, intersect, with a **clearance** amount. Cut a hole using a peg, set 0.2 mm, and the hole is 0.2 mm larger than the peg on every side, so the peg fits. Uses Manifold: a mesh goes in as it is, and repair runs only when Manifold refuses it |
 | Attach | Pick a point on each model and they join there. Turn and offset can be adjusted. The attached model follows when the other moves or changes. Points are stored like support tips (4.6), so they survive earlier edits |
 | Cut | Split a model with a plane you place in the view. Keep both halves or one. Each half becomes its own model in the scene and stays linked to the cut, so moving the plane updates both |
 | Skin | See below |
@@ -200,7 +209,7 @@ How it works here:
 - First format: `.pp1m`, for your Anycubic Photon P1 Max (11520 x 8640, 24.8 micron pixels). Your own files confirm the model and the layer coding.
 - Then the other Anycubic files, `.goo`, plain `.ctb` and `.sl1`.
 - **Encrypted `.ctb` is left out (my call).** It needs a vendor's hidden keys and carries a notice against reverse engineering.
-- Known fix needed when copying: Encrust's profile sets the screen to 285.5 mm wide. The pixel grid is 285.696 mm (11520 x 24.8 microns); 285.5 mm is the usable area. Its depth is wrong too: 214.0 mm, where the grid is 214.272 mm (8640 x 24.8 microns). Left alone, parts come out about 0.07% off in width and 0.13% off in depth.
+- The screen size is a machine profile value. Anycubic states both 24.8 micron pixels (285.696 x 214.272 mm) and 285.5 x 214 mm. Chitubox and Encrust use the second, UVtools the first. The two differ by 0.07% in width and 0.13% in depth. Files cannot settle which is right; a measured print does, in milestone 11.
 
 ## 7. FDM output
 
@@ -249,7 +258,8 @@ egui and wgpu, as in Seamwright, using the design rules in `docs/research/histor
 
 - One pool of workers and an ordered set of queues: **render, interface, live preview, slicing, background**.
 - A free worker takes from the first queue that has work, so later queues wait until earlier ones are empty.
-- Long work is cut into short pieces. A 5,000-layer slice never blocks a frame, because each worker looks at the render queue again between pieces.
+- Long work is cut into short pieces, and each worker looks at the render queue again between pieces.
+- Two workers are kept for the render and interface queues (one on small processors), and the rest run at lower priority. Queue order alone made frames stutter badly, because a running piece cannot be interrupted. With these two measures the trial still missed some frames, for a reason not yet known.
 - Every job can be cancelled. Out-of-date results are dropped.
 - Results do not depend on the number of workers. Tests compare one, two and seven workers exactly.
 
@@ -288,9 +298,11 @@ Start from `seamwright-prof`. Its rule against scopes inside tasks is dropped, b
 | `vulcan-ui` | Window and panels |
 | `vulcan` | The program, with or without a window |
 
+Slicing is copied from Encrust with the corrected import step (section 2).
+
 Only `vulcan-ui` and `vulcan` may use egui. Continuous integration checks this and runs every test on all three systems.
 
-Versions seen in December 2026: egui 0.38, which needs wgpu 30 rather than 31. FBX reading uses `ufbx`, a small C library, so a C compiler is needed to build. If we have to switch to the Manifold library for booleans, building also needs CMake and a C++ compiler.
+Versions seen in December 2026: egui 0.38, which needs wgpu 30 rather than 31. FBX reading uses `ufbx`, a small C library, so a C compiler is needed to build. Booleans use the Manifold library, so building also needs CMake and a C++ compiler.
 
 ## 14. Your decisions (2026-12-22)
 
@@ -312,8 +324,10 @@ Removed as a result: pegs and sockets, clearance test series, and the exposure t
 
 | Risk | How we find out early |
 |---|---|
-| Resin output does not print correctly, and we learn it late because test prints come last | Compare every layer with the same model sliced by Chitubox or Photon Workshop, pixel by pixel, from milestone 0 on. This finds format and shape errors. It cannot find problems with support strength or exposure |
-| Hand edits get lost when steps move | A trial with real models before the support tools are built |
-| Large models are slow | Measure your largest real job first, then set targets |
+| Resin output does not print correctly, and we learn it late because test prints come last | Compare every layer with the same model sliced by Chitubox or Photon Workshop, pixel by pixel, from milestone 0 on. This finds format and shape errors. It cannot find problems with support strength, exposure or the true screen size. The first trial found and fixed one shape error; small ones are left to explain |
+| Hand edits get lost when steps move | The trial passed, but no edit in it remeshed or smoothed a surface, and Manifold's face labels are untested. Test both when those operations are built |
+| Large models are slow | Target: your largest job from STL to saved file in 82 s or less on your computer, or Chitubox's time if faster (not yet timed) |
+| The screen stutters while slicing | Kept-back workers reduce it. Find where the main thread's time goes in the missed frames |
+| Repair fills a hollow part, or there is no repair that works | No repair in our language has passed yet, and the trial one filled cavities. Write our own, test it with a hollow box and a damaged dense mesh |
 | FDM looks right but prints badly, multi-material most of all | Marked experimental; needs a volunteer with a printer |
 | Encrust changes licence later | We copy one fixed commit, which stays AGPL-3.0 |

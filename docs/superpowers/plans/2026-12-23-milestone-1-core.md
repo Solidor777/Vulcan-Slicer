@@ -122,7 +122,7 @@ Tasks 7 to 26 rely on these names; their briefs carry this table. `node` is a li
 | `scene.group` | as model without `last`, plus `move` (mm), `turn` (rotation), `scale` (one factor, 1, from 0.0001 to 10000), `pivot` (mm) |
 | `scene.plate` | `name`; `size` point, default 285.696, 214.272, 300 mm. The plate covers x 0 to width, y 0 to depth, z = 0 |
 | every `step.*` | `label` text; `colour`; `on` yes; `fold` optional reference; `node`; `version` whole number; `frozen` no; `kept_meshes` list of meshes; `kept_frames` list of numbers (12 for the frame, then 12 per mesh); `kept_key` text; one optional reference per input, named as in `inputs()` (the first is `input`) |
-| `step.import` | `file_name` text; `mesh` mesh; `left_out` whole number. No inputs |
+| `step.import` | `file_name` text; `mesh` mesh; `left_out` whole number; `reference_point` (mm, in imported coordinates: the middle of the mesh's box, written at import, kept by "Replace file"; attached models follow it). No inputs |
 | `step.place` | `move` (mm); `turn` (rotation about X, then Y, then Z); `scale_x`, `scale_y`, `scale_z` (1, from 0.0001 to 10000); `scale_linked` yes; `pivot` (mm, in imported coordinates, so earlier steps carry it along) |
 | `graph.fold` | `name`, `colour` |
 

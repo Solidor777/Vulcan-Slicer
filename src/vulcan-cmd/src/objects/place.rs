@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Moving, turning and scaling: which Place step of a model is changed, and the settings that turn
+//! several objects about one centre.
+
+use std::collections::BTreeSet;
+
+use glam::{DMat3, DVec3, EulerRot};
+use vulcan_graph::scene::{self, GROUP, PLACE};
+use vulcan_graph::{Document, KindId, ObjectId, ParamDef, ParamType, ParamValues, Unit, Value};
+
+use super::object::{BAD_CENTRE, UNEVEN_GROUP, refusal};
+use super::{is_kind, name, setting};
+use crate::{CommandContext, CommandError, Session, Shapes};
+
+/// The settings of a step or group that hold the three factors of a Place.
+const FACTORS: [&str; 3] = ["scale_x", "scale_y", "scale_z"];
+
+/// The Place step a move, turn or scale of a model changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceTarget {
+    /// This Place step.
+    Edit(ObjectId),
+    /// A new Place step after this one, or first.
+    NewAfter(Option<ObjectId>),
+}
+
+/// The Place step of `model` to change: the shown step, else the selected step, if it is a Place;
+/// otherwise a new one after the shown step; with none shown, the last step if it is a Place, else
+/// a new one at the end. A Place that is off or frozen does not count, since changing it moves
+/// nothing.
+pub fn place_target(session: &Session, model: ObjectId) -> PlaceTarget {
+    let document = session.editor().document();
+    let steps = scene::steps_of(document, model);
+    let is_place = |step: ObjectId| {
+        document.object(step).is_some_and(|object| {
+            is_kind(object, PLACE)
+                && object.value(&name("on")) != Some(&Value::Bool(false))
+                && object.value(&name("frozen")) != Some(&Value::Bool(true))
+        })
+    };
+    let shown = session
+        .shown()
+        .get(&model)
+        .copied()
+        .filter(|step| steps.contains(step));
+    let selected = session.selected_step().filter(|step| steps.contains(step));
+    if let Some(step) = shown.or(selected).filter(|&step| is_place(step)) {
+        return PlaceTarget::Edit(step);
+    }
+    match (shown, steps.last().copied()) {
+        (Some(shown), _) => PlaceTarget::NewAfter(Some(shown)),
+        (None, Some(last)) if is_place(last) => PlaceTarget::Edit(last),
+        (None, last) => PlaceTarget::NewAfter(last),
+    }
+}
+
+/// What a command does to the placement of its objects.
+pub(super) enum Transform {
+    Move(DVec3),
+    Turn(DMat3, Option<DVec3>),
+    Scale(DVec3, Option<DVec3>),
+}
+
+impl Transform {
+    pub(super) fn moving(params: &ParamValues) -> Result<Transform, CommandError> {
+        Ok(Transform::Move(vector(params, "by")))
+    }
+
+    pub(super) fn turning(params: &ParamValues) -> Result<Transform, CommandError> {
+        let by = rotation(vector(params, "by"));
+        Ok(Transform::Turn(by, centre(params)?))
+    }
+
+    pub(super) fn scaling(params: &ParamValues) -> Result<Transform, CommandError> {
+        let factors = DVec3::from_array(["x", "y", "z"].map(|axis| number(params, axis, 1.0)));
+        Ok(Transform::Scale(factors, centre(params)?))
+    }
+}
+
+/// The `by` setting of a move or a turn.
+pub(super) fn by_setting(ty: ParamType, help: &str) -> ParamDef {
+    setting("by", "By", ty, None, help)
+}
+
+/// The `centre` setting of a turn or a scale: no numbers, or a point.
+pub(super) fn centre_setting() -> ParamDef {
+    let item = ParamType::Number {
+        unit: Unit::Millimetre,
+        min: f64::MIN,
+        max: f64::MAX,
+    };
+    let ty = ParamType::List {
+        item: Box::new(item),
+        min_len: 0,
+        max_len: 3,
+    };
+    setting(
+        "centre",
+        "Centre",
+        ty,
+        Some(Value::List(Vec::new())),
+        "The point that stays still; empty for the centre of the objects.",
+    )
+}
+
+/// The three factor settings of a scale.
+pub(super) fn factor_settings() -> [ParamDef; 3] {
+    [("x", "X"), ("y", "Y"), ("z", "Z")].map(|(id, label)| {
+        let ty = ParamType::Number {
+            unit: Unit::Dimensionless,
+            min: 0.0001,
+            max: 10000.0,
+        };
+        setting(
+            id,
+            label,
+            ty,
+            Some(Value::number(1.0)),
+            "Factor along the axis.",
+        )
+    })
+}
+
+fn centre(params: &ParamValues) -> Result<Option<DVec3>, CommandError> {
+    let Some(Value::List(items)) = params.get(&name("centre")) else {
+        return Ok(None);
+    };
+    let numbers: Vec<f64> = items
+        .iter()
+        .filter_map(|item| match item {
+            Value::Number { value, .. } => Some(*value),
+            _ => None,
+        })
+        .collect();
+    match numbers[..] {
+        [] => Ok(None),
+        [x, y, z] => Ok(Some(DVec3::new(x, y, z))),
+        _ => Err(refusal(BAD_CENTRE)),
+    }
+}
+
+fn vector(values: &ParamValues, setting: &str) -> DVec3 {
+    match values.get(&name(setting)) {
+        Some(Value::Point3(vector) | Value::Rotation(vector)) => *vector,
+        _ => DVec3::ZERO,
+    }
+}
+
+fn number(values: &ParamValues, setting: &str, default: f64) -> f64 {
+    match values.get(&name(setting)) {
+        Some(Value::Number { value, .. }) => *value,
+        _ => default,
+    }
+}
+
+/// The turn by `angles` about X, then Y, then Z.
+fn rotation(angles: DVec3) -> DMat3 {
+    DMat3::from_euler(EulerRot::ZYX, angles.z, angles.y, angles.x)
+}
+
+/// The angles of the turn `matrix`, about X, then Y, then Z.
+fn angles(matrix: DMat3) -> DVec3 {
+    let (z, y, x) = matrix.to_euler(EulerRot::ZYX);
+    DVec3::new(x, y, z)
+}
+
+/// The middle of the box around the models of `nodes` as shown, or `None` when none has a shape.
+pub(super) fn centre_of(
+    shapes: &dyn Shapes,
+    document: &Document,
+    nodes: &[ObjectId],
+) -> Option<DVec3> {
+    let mut waiting = nodes.to_vec();
+    let mut around = None;
+    while let Some(node) = waiting.pop() {
+        if document
+            .object(node)
+            .is_some_and(|object| is_kind(object, GROUP))
+        {
+            waiting.extend(scene::members(document, Some(node)));
+        } else if let Some(found) = shapes.world_box(node) {
+            around = Some(around.map_or(found, |around: vulcan_geom::Box3| around.union(found)));
+        }
+    }
+    around.map(vulcan_geom::Box3::centre)
+}
+
+/// Where the placement settings of one node are written.
+enum Record {
+    /// A group or an existing Place step.
+    Existing(ObjectId),
+    /// A new Place step of `model`.
+    New {
+        model: ObjectId,
+        after: Option<ObjectId>,
+    },
+}
+
+/// The placement of one node as it is before the command.
+struct Placed {
+    record: Record,
+    /// The pivot in its own coordinates.
+    pivot: DVec3,
+    /// The pivot in the plate, before the move.
+    at: DVec3,
+    moved: DVec3,
+    turn: DVec3,
+    /// The factors: one for a group, three for a Place.
+    scale: DVec3,
+}
+
+fn placed(context: &CommandContext<'_>, node: ObjectId) -> Placed {
+    let session = context.session();
+    let shapes = context.shapes();
+    let document = session.editor().document();
+    let is_group = document
+        .object(node)
+        .is_some_and(|object| is_kind(object, GROUP));
+    let (record, frame) = if is_group {
+        (Record::Existing(node), shapes.start_frame(node))
+    } else {
+        match place_target(session, node) {
+            PlaceTarget::Edit(step) => (Record::Existing(step), shapes.frame_before(node, step)),
+            PlaceTarget::NewAfter(after) => {
+                let steps = scene::steps_of(document, node);
+                let next = after
+                    .and_then(|after| steps.iter().position(|&step| step == after))
+                    .map_or(0, |index| index + 1);
+                let frame = match steps.get(next) {
+                    Some(&next) => shapes.frame_before(node, next),
+                    None => shapes.end_frame(node),
+                };
+                (Record::New { model: node, after }, frame)
+            }
+        }
+    };
+    let values = match record {
+        Record::Existing(id) => document.object(id).map(|object| object.values()),
+        Record::New { .. } => None,
+    };
+    let (pivot, moved, turn, scale) = match values {
+        Some(values) => {
+            let scale = if is_group {
+                DVec3::splat(number(values, "scale", 1.0))
+            } else {
+                DVec3::from_array(FACTORS.map(|factor| number(values, factor, 1.0)))
+            };
+            (
+                vector(values, "pivot"),
+                vector(values, "move"),
+                vector(values, "turn"),
+                scale,
+            )
+        }
+        None => {
+            // A new Place turns and scales about the middle of the imported mesh's box.
+            let import = scene::steps_of(document, node).first().copied();
+            let pivot = import
+                .and_then(|step| document.object(step))
+                .map_or(DVec3::ZERO, |step| vector(step.values(), "reference_point"));
+            (pivot, DVec3::ZERO, DVec3::ZERO, DVec3::ONE)
+        }
+    };
+    Placed {
+        record,
+        pivot,
+        at: frame.transform_point3(pivot),
+        moved,
+        turn,
+        scale,
+    }
+}
+
+/// Moves, turns or scales `nodes`, none of which moves with another of them.
+pub(super) fn transform(
+    context: &mut CommandContext<'_>,
+    nodes: &[ObjectId],
+    how: &Transform,
+) -> Result<(), CommandError> {
+    let document = context.session().editor().document();
+    let groups: BTreeSet<ObjectId> = nodes
+        .iter()
+        .copied()
+        .filter(|&node| {
+            document
+                .object(node)
+                .is_some_and(|object| is_kind(object, GROUP))
+        })
+        .collect();
+    if let Transform::Scale(factors, _) = how
+        && !groups.is_empty()
+        && (factors.x != factors.y || factors.y != factors.z)
+    {
+        return Err(refusal(UNEVEN_GROUP));
+    }
+    let placed: Vec<(bool, Placed)> = nodes
+        .iter()
+        .map(|&node| (groups.contains(&node), placed(context, node)))
+        .collect();
+    // One object turns about its own pivot, several about the middle of the box around them.
+    let common = match &placed[..] {
+        [(_, only)] => Some(only.at + only.moved),
+        _ => centre_of(context.shapes(), document, nodes),
+    };
+    let shown: Vec<bool> = nodes
+        .iter()
+        .map(|node| context.session().shown().contains_key(node))
+        .collect();
+    let mut done = BTreeSet::new();
+    let made = context.edit(|edit| {
+        let mut made = Vec::new();
+        for ((is_group, mut now), shown) in placed.into_iter().zip(shown) {
+            let pivot_now = now.at + now.moved;
+            match *how {
+                Transform::Move(by) => now.moved += by,
+                Transform::Turn(by, centre) => {
+                    let centre = centre.or(common).unwrap_or(pivot_now);
+                    now.turn = angles(by * rotation(now.turn));
+                    now.moved = centre + by * (pivot_now - centre) - now.at;
+                }
+                Transform::Scale(factors, centre) => {
+                    let centre = centre.or(common).unwrap_or(pivot_now);
+                    now.scale *= factors;
+                    now.moved = centre + factors * (pivot_now - centre) - now.at;
+                }
+            }
+            let mut values = ParamValues::from([
+                (name("move"), Value::Point3(now.moved)),
+                (name("turn"), Value::Rotation(now.turn)),
+            ]);
+            if is_group {
+                values.insert(name("scale"), Value::number(now.scale.x));
+            } else {
+                for (factor, value) in FACTORS.iter().zip(now.scale.to_array()) {
+                    values.insert(name(factor), Value::number(value));
+                }
+            }
+            match now.record {
+                Record::Existing(id) => {
+                    // A step two models share changes once.
+                    if done.insert(id) {
+                        for (setting, value) in values {
+                            edit.set(id, &setting, value)?;
+                        }
+                    }
+                }
+                Record::New { model, after } => {
+                    values.insert(name("pivot"), Value::Point3(now.pivot));
+                    let kind = KindId::parse(PLACE).expect("a built-in kind id is valid");
+                    let step = edit.insert(&kind, values)?;
+                    scene::insert_step(edit, model, step, after)?;
+                    // A model that shows a step goes on to show the new one, so the result of
+                    // the command is seen and the next run changes the same step.
+                    if shown {
+                        made.push((model, step));
+                    }
+                }
+            }
+        }
+        Ok(made)
+    })?;
+    for (model, step) in made {
+        context.show_step(model, Some(step));
+    }
+    Ok(())
+}

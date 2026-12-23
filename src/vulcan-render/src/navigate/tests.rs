@@ -45,7 +45,12 @@ fn orbit_keeps_the_distances_to_the_pivot() {
 
 #[test]
 fn orbit_right_turns_the_eye_toward_minus_x_from_the_front() {
-    let result = orbit(&Camera::fixed(), DVec3::ZERO, DVec2::new(50.0, 0.0));
+    let front = Camera {
+        eye: DVec3::new(0.0, -2000.0, 1000.0),
+        target: DVec3::ZERO,
+        ..Camera::fixed()
+    };
+    let result = orbit(&front, DVec3::ZERO, DVec2::new(50.0, 0.0));
     assert!(result.eye.x < 0.0);
 }
 
@@ -53,25 +58,25 @@ fn orbit_right_turns_the_eye_toward_minus_x_from_the_front() {
 fn orbit_down_raises_the_eye() {
     let start = Camera::fixed();
     let result = orbit(&start, DVec3::ZERO, DVec2::new(0.0, 30.0));
-    assert!(result.eye.y > start.eye.y);
+    assert!(result.eye.z > start.eye.z);
 }
 
 #[test]
 fn orbit_tilt_stops_one_degree_short_of_straight_down() {
     let result = orbit(&Camera::fixed(), DVec3::ZERO, DVec2::new(0.0, 100_000.0));
-    assert!((forward(&result).y + TILT_LIMIT.sin()).abs() < 1e-9);
+    assert!((forward(&result).z + TILT_LIMIT.sin()).abs() < 1e-9);
 }
 
 #[test]
 fn orbit_tilt_stops_one_degree_short_of_straight_up() {
     let result = orbit(&Camera::fixed(), DVec3::ZERO, DVec2::new(0.0, -100_000.0));
-    assert!((forward(&result).y - TILT_LIMIT.sin()).abs() < 1e-9);
+    assert!((forward(&result).z - TILT_LIMIT.sin()).abs() < 1e-9);
 }
 
 #[test]
-fn orbit_keeps_world_y_as_up() {
+fn orbit_keeps_world_z_as_up() {
     let result = orbit(&Camera::fixed(), DVec3::ZERO, DVec2::new(20.0, 20.0));
-    assert_eq!(result.up, DVec3::Y);
+    assert_eq!(result.up, DVec3::Z);
 }
 
 /// Pans `camera` from the viewport centre to (460, 250) and checks that the point at the
@@ -151,12 +156,12 @@ fn frame_fits_a_known_sphere_in_orthographic() {
 #[test]
 fn each_side_camera_looks_along_its_table_direction() {
     let table = [
-        (ViewCamera::Front, DVec3::NEG_Z, DVec3::Y),
-        (ViewCamera::Back, DVec3::Z, DVec3::Y),
-        (ViewCamera::Left, DVec3::X, DVec3::Y),
-        (ViewCamera::Right, DVec3::NEG_X, DVec3::Y),
-        (ViewCamera::Top, DVec3::NEG_Y, DVec3::NEG_Z),
-        (ViewCamera::Bottom, DVec3::Y, DVec3::Z),
+        (ViewCamera::Front, DVec3::Y, DVec3::Z),
+        (ViewCamera::Back, DVec3::NEG_Y, DVec3::Z),
+        (ViewCamera::Left, DVec3::X, DVec3::Z),
+        (ViewCamera::Right, DVec3::NEG_X, DVec3::Z),
+        (ViewCamera::Top, DVec3::NEG_Z, DVec3::Y),
+        (ViewCamera::Bottom, DVec3::Z, DVec3::NEG_Y),
     ];
     for (which, direction, up) in table {
         let camera = side_camera(which, DVec3::ZERO, 500.0, 4.0 / 3.0).unwrap();
@@ -164,6 +169,20 @@ fn each_side_camera_looks_along_its_table_direction() {
         assert!((camera.up - up).length() < 1e-12, "{which:?}");
         assert!(matches!(camera.projection, Projection::Orthographic { .. }));
     }
+}
+
+/// Z is up on the screen: with the default camera a point above the plate's middle appears higher
+/// than the middle, and in the Top view the back of the plate is at the top.
+#[test]
+fn up_on_the_screen_is_z_by_default_and_y_from_the_top() {
+    let camera = Camera::fixed();
+    let middle = camera.target;
+    let above = camera.project(middle + DVec3::Z * 100.0, VIEWPORT).unwrap();
+    assert!(above.y < camera.project(middle, VIEWPORT).unwrap().y);
+    let top = side_camera(ViewCamera::Top, middle, 500.0, 4.0 / 3.0).unwrap();
+    let back = top.project(middle + DVec3::Y * 100.0, VIEWPORT).unwrap();
+    let at = top.project(middle, VIEWPORT).unwrap();
+    assert!(back.y < at.y && (back.x - at.x).abs() < 1e-9);
 }
 
 #[test]

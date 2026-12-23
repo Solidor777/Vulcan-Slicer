@@ -40,19 +40,9 @@ pub struct Camera {
 }
 
 impl Camera {
-    /// The camera of the 3D view: eye (0, 1000, 2000) mm, looking at the origin, Y up, a 45
-    /// degree vertical field of view, near plane 10 mm and far plane 100 000 mm.
+    /// The camera of a new 3D view: that of [`CameraPose::free_default`].
     pub fn fixed() -> Camera {
-        Camera {
-            eye: DVec3::new(0.0, 1000.0, 2000.0),
-            target: DVec3::ZERO,
-            up: DVec3::Y,
-            projection: Projection::Perspective {
-                fov_y: std::f64::consts::FRAC_PI_4,
-            },
-            near: 10.0,
-            far: 100_000.0,
-        }
+        Camera::from_pose(&CameraPose::free_default())
     }
 
     /// The camera of a saved pose, with a near plane of 10 mm and a far plane of 100 000 mm.

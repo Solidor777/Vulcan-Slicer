@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The camera, 3D drawing, picking and handles.
 //!
-//! World space is millimetres, right-handed, Y up. Screen positions are points from the top-left
+//! World space is millimetres, right-handed, Z up: X runs right and Y to the back. Screen positions are points from the top-left
 //! corner of the viewport.
 
 mod camera;
 mod gizmo;
+pub mod gpu;
 #[cfg(feature = "profile")]
 pub mod gpu_timer;
 pub mod navigate;
@@ -16,3 +17,4 @@ pub use gizmo::{
     Axis, Gizmo, GizmoChange, GizmoDrawing, GizmoLine, GizmoMode, GizmoPointer, GizmoSnap,
     GizmoTriangle, Handle, Rgba,
 };
+pub use gpu::{MeshBlock, PickHit, SceneItem, ViewRenderer, block_count, build_block};

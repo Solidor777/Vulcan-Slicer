@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Renaming, deleting, grouping, linking and showing models and groups.
+
+use std::collections::BTreeSet;
+
+use glam::DAffine3;
+use vulcan_graph::scene::{self, GROUP, MODEL};
+use vulcan_graph::{
+    Document, KindId, Message, ObjectId, ParamDef, ParamType, ParamValues, QualifiedName,
+    Transaction, Value,
+};
+
+use super::place::{self, Transform};
+use super::{command_id, given_objects, given_ref, is_kind, is_node, link, name, schema, setting};
+use crate::{
+    CommandContext, CommandDef, CommandError, Key, KeyChord, MessageDef, Mod, Modifiers, Registrar,
+    RegistryError, Selection,
+};
+
+const NOTHING: &str = "object.nothing_chosen";
+const NO_NAME: &str = "object.name_empty";
+const BAD_COLOUR: &str = "object.colour_form";
+pub(super) const UNEVEN_GROUP: &str = "object.group_uneven";
+pub(super) const BAD_CENTRE: &str = "object.centre_form";
+const BAD_PARENT: &str = "object.parent_form";
+
+const TEXTS: [(&str, &str); 6] = [
+    (NOTHING, "Select a model or group first."),
+    (NO_NAME, "A name needs at least one character."),
+    (BAD_COLOUR, "A colour is written as #rrggbb."),
+    (UNEVEN_GROUP, "A group can only be scaled evenly."),
+    (BAD_CENTRE, "A centre is three numbers."),
+    (BAD_PARENT, "Only a model or a group can be a parent."),
+];
+
+/// The refusal with the message `key`.
+pub(super) fn refusal(key: &str) -> CommandError {
+    let key = QualifiedName::parse(key).expect("a built-in message key is valid");
+    CommandError::Failed(Message::new(key))
+}
+
+/// The models and groups a run acts on, each once: those it gave, or else the selected ones.
+fn chosen(
+    context: &CommandContext<'_>,
+    params: &ParamValues,
+) -> Result<Vec<ObjectId>, CommandError> {
+    let given = given_objects(params);
+    let ids = if given.is_empty() {
+        context.session().selection().ids()
+    } else {
+        given
+    };
+    let document = context.session().editor().document();
+    let nodes = Selection::from_ids(ids.iter().copied().filter(|&id| is_node(document, id)));
+    if nodes.is_empty() {
+        return Err(refusal(NOTHING));
+    }
+    Ok(nodes.ids().to_vec())
+}
+
+/// `nodes` without those that already move with another of them.
+fn topmost(document: &Document, nodes: &[ObjectId]) -> Vec<ObjectId> {
+    let chosen: BTreeSet<ObjectId> = nodes.iter().copied().collect();
+    let mut top = nodes.to_vec();
+    top.retain(|&node| {
+        !std::iter::successors(link(document, node, "parent"), |&id| {
+            link(document, id, "parent")
+        })
+        .any(|ancestor| chosen.contains(&ancestor))
+    });
+    top
+}
+
+/// A matrix as the numbers an `offset` holds.
+fn offset_value(offset: DAffine3) -> Value {
+    Value::List(offset.to_cols_array().map(Value::number).to_vec())
+}
+
+/// The offset that keeps a node starting at `start` in place under a parent passing `passed`.
+fn kept_offset(passed: Option<DAffine3>, start: DAffine3) -> Value {
+    offset_value(passed.map_or(start, |passed| passed.inverse() * start))
+}
+
+/// A node that gets a new parent and stays in place.
+struct Relink {
+    node: ObjectId,
+    parent: Option<ObjectId>,
+    offset: Value,
+}
+
+fn relink(context: &CommandContext<'_>, node: ObjectId, parent: Option<ObjectId>) -> Relink {
+    let shapes = context.shapes();
+    let passed = parent.map(|parent| shapes.passed_frame(parent));
+    Relink {
+        node,
+        parent,
+        offset: kept_offset(passed, shapes.start_frame(node)),
+    }
+}
+
+fn apply_links(edit: &mut Transaction<'_>, links: &[Relink]) -> Result<(), CommandError> {
+    for relink in links {
+        edit.set(relink.node, &name("parent"), Value::Ref(relink.parent))?;
+        edit.set(relink.node, &name("offset"), relink.offset.clone())?;
+    }
+    Ok(())
+}
+
+fn set_all(
+    context: &mut CommandContext<'_>,
+    nodes: &[ObjectId],
+    setting: &str,
+    value: &Value,
+) -> Result<(), CommandError> {
+    context.edit(|edit| {
+        for &node in nodes {
+            edit.set(node, &name(setting), value.clone())?;
+        }
+        Ok(())
+    })
+}
+
+fn rename(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let object = given_ref(params, "object")
+        .or_else(|| context.session().selection().primary())
+        .ok_or_else(|| refusal(NOTHING))?;
+    let Some(text @ Value::Text(new)) = params.get(&name("name")) else {
+        return Err(refusal(NO_NAME));
+    };
+    if new.is_empty() {
+        return Err(refusal(NO_NAME));
+    }
+    context.edit(|edit| Ok(edit.set(object, &name("name"), text.clone())?))
+}
+
+/// Deletes the chosen nodes and the contents of chosen groups, with the steps only they use.
+/// What moves with a deleted node is freed and stays in place.
+fn delete(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let mut waiting = chosen(context, params)?;
+    let document = context.session().editor().document();
+    let mut gone = BTreeSet::new();
+    while let Some(node) = waiting.pop() {
+        if gone.insert(node)
+            && document
+                .object(node)
+                .is_some_and(|object| is_kind(object, GROUP))
+        {
+            waiting.extend(scene::members(document, Some(node)));
+        }
+    }
+    let freed: Vec<Relink> = gone
+        .iter()
+        .flat_map(|&node| scene::members(document, Some(node)))
+        .filter(|member| !gone.contains(member))
+        .map(|member| relink(context, member, None))
+        .collect();
+    let mut used = BTreeSet::new();
+    let mut unused = Vec::new();
+    for object in document.objects().filter(|object| is_kind(object, MODEL)) {
+        let steps = scene::steps_of(document, object.id());
+        if gone.contains(&object.id()) {
+            unused.extend(steps.into_iter().rev());
+        } else {
+            used.extend(steps);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    unused.retain(|step| !used.contains(step) && seen.insert(*step));
+    context.edit(|edit| {
+        apply_links(edit, &freed)?;
+        for &node in &gone {
+            edit.remove(node)?;
+        }
+        for &step in &unused {
+            scene::remove_step(edit, step)?;
+        }
+        Ok(())
+    })
+}
+
+/// Puts the chosen nodes into a new group, under the parent they share, without moving them.
+fn group(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let nodes = chosen(context, params)?;
+    let document = context.session().editor().document();
+    let members = topmost(document, &nodes);
+    let first = members[0];
+    let shared = link(document, first, "parent");
+    let parent = shared.filter(|_| {
+        members
+            .iter()
+            .all(|&node| link(document, node, "parent") == shared)
+    });
+    let shapes = context.shapes();
+    // The new group has no offset and no move of its own, so it stands where its parent passes.
+    let start = parent.map_or(DAffine3::IDENTITY, |parent| shapes.passed_frame(parent));
+    let centre = place::centre_of(shapes, document, &members)
+        .map(|centre| start.inverse().transform_point3(centre));
+    let plate = link(document, first, "plate");
+    let links: Vec<(ObjectId, Value)> = members
+        .iter()
+        .map(|&node| (node, kept_offset(Some(start), shapes.start_frame(node))))
+        .collect();
+    let mut values = ParamValues::from([
+        (name("parent"), Value::Ref(parent)),
+        (name("plate"), Value::Ref(plate)),
+    ]);
+    if let Some(label) = params.get(&name("name")) {
+        values.insert(name("name"), label.clone());
+    }
+    if let Some(centre) = centre {
+        values.insert(name("pivot"), Value::Point3(centre));
+    }
+    let kind = KindId::parse(GROUP).expect("a built-in kind id is valid");
+    let made = context.edit(|edit| {
+        let made = edit.insert(&kind, values)?;
+        for (node, offset) in links {
+            edit.set(node, &name("parent"), Value::Ref(Some(made)))?;
+            edit.set(node, &name("offset"), offset)?;
+        }
+        Ok(made)
+    })?;
+    context.set_selection(Selection::from_ids([made]));
+    Ok(())
+}
+
+/// Removes the chosen groups. Their contents go to the nearest parent that stays, in place.
+fn ungroup(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let nodes = chosen(context, params)?;
+    let document = context.session().editor().document();
+    let groups: BTreeSet<ObjectId> = nodes
+        .into_iter()
+        .filter(|&node| {
+            document
+                .object(node)
+                .is_some_and(|object| is_kind(object, GROUP))
+        })
+        .collect();
+    let links: Vec<Relink> = groups
+        .iter()
+        .flat_map(|&group| scene::members(document, Some(group)))
+        .filter(|member| !groups.contains(member))
+        .map(|member| {
+            let parent = std::iter::successors(link(document, member, "parent"), |&id| {
+                link(document, id, "parent")
+            })
+            .find(|id| !groups.contains(id));
+            relink(context, member, parent)
+        })
+        .collect();
+    let freed: Vec<ObjectId> = links.iter().map(|relink| relink.node).collect();
+    context.edit(|edit| {
+        apply_links(edit, &links)?;
+        for &group in &groups {
+            edit.remove(group)?;
+        }
+        Ok(())
+    })?;
+    if !groups.is_empty() {
+        context.set_selection(Selection::from_ids(freed));
+    }
+    Ok(())
+}
+
+fn set_parent(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let nodes = chosen(context, params)?;
+    let parent = given_ref(params, "parent");
+    let document = context.session().editor().document();
+    if parent.is_some_and(|parent| !is_node(document, parent)) {
+        return Err(refusal(BAD_PARENT));
+    }
+    for &node in &nodes {
+        scene::check_parent(document, node, parent).map_err(CommandError::Failed)?;
+    }
+    let links: Vec<Relink> = nodes
+        .iter()
+        .filter(|&&node| link(document, node, "parent") != parent)
+        .map(|&node| relink(context, node, parent))
+        .collect();
+    context.edit(|edit| apply_links(edit, &links))
+}
+
+fn set_visible(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let nodes = chosen(context, params)?;
+    let value = &params[&name("visible")];
+    set_all(context, &nodes, "visible", value)
+}
+
+fn set_colour(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let nodes = chosen(context, params)?;
+    let value = &params[&name("colour")];
+    let written_right = matches!(value, Value::Text(text) if text.is_empty()
+    || text.strip_prefix('#').is_some_and(|digits| {
+        digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+    }));
+    if !written_right {
+        return Err(refusal(BAD_COLOUR));
+    }
+    set_all(context, &nodes, "colour", value)
+}
+
+fn transform(
+    context: &mut CommandContext<'_>,
+    params: &ParamValues,
+    how: fn(&ParamValues) -> Result<Transform, CommandError>,
+) -> Result<(), CommandError> {
+    let nodes = chosen(context, params)?;
+    let top = topmost(context.session().editor().document(), &nodes);
+    place::transform(context, &top, &how(params)?)
+}
+
+/// The `objects` setting of the object commands.
+fn objects_setting() -> ParamDef {
+    setting(
+        "objects",
+        "Objects",
+        ParamType::RefList { kinds: Vec::new() },
+        Some(Value::RefList(Vec::new())),
+        "The models and groups; empty for the selected ones.",
+    )
+}
+
+/// An optional reference setting.
+fn reference(id: &str, label: &str, help: &str) -> ParamDef {
+    let ty = ParamType::Ref {
+        kinds: Vec::new(),
+        optional: true,
+    };
+    setting(id, label, ty, Some(Value::Ref(None)), help)
+}
+
+fn name_setting(default: Option<Value>) -> ParamDef {
+    let ty = ParamType::Text {
+        multiline: false,
+        max_chars: 200,
+    };
+    setting("name", "Name", ty, default, "What it is called.")
+}
+
+/// The commands on models and groups.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ObjectMod;
+
+impl Mod for ObjectMod {
+    fn namespace(&self) -> &str {
+        "object"
+    }
+
+    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+        for (key, english) in TEXTS {
+            let key = QualifiedName::parse(key).expect("a built-in message key is valid");
+            registrar.message(MessageDef::new(key, english))?;
+        }
+        let command = |id: &str, label: &str, run: Run, defs: Vec<ParamDef>| {
+            CommandDef::new(command_id(id), label, run).with_params(schema(defs))
+        };
+        let chord = |text| KeyChord::parse(text).expect("a built-in shortcut is valid");
+        registrar.command(
+            command(
+                "object.rename",
+                "Rename",
+                rename,
+                vec![
+                    reference("object", "Object", "Empty for the one selected last."),
+                    name_setting(None),
+                ],
+            )
+            .with_shortcut(KeyChord {
+                key: Key::Function(2),
+                modifiers: Modifiers::default(),
+            }),
+        )?;
+        registrar.command(
+            command("object.delete", "Delete", delete, vec![objects_setting()])
+                .with_shortcut(chord("Delete")),
+        )?;
+        let group_name = name_setting(Some(Value::Text("Group".to_owned())));
+        registrar.command(
+            command(
+                "object.group",
+                "Group",
+                group,
+                vec![objects_setting(), group_name],
+            )
+            .with_shortcut(chord("Mod+G")),
+        )?;
+        registrar.command(
+            command(
+                "object.ungroup",
+                "Ungroup",
+                ungroup,
+                vec![objects_setting()],
+            )
+            .with_shortcut(chord("Mod+Shift+G")),
+        )?;
+        registrar.command(command(
+            "object.set_parent",
+            "Set parent",
+            set_parent,
+            vec![
+                objects_setting(),
+                reference("parent", "Parent", "The model or group to move with."),
+            ],
+        ))?;
+        let visible = setting("visible", "Visible", ParamType::Bool, None, "Draw it.");
+        registrar.command(command(
+            "object.set_visible",
+            "Show or hide",
+            set_visible,
+            vec![objects_setting(), visible],
+        ))?;
+        let colour_type = ParamType::Text {
+            multiline: false,
+            max_chars: 7,
+        };
+        let colour = setting(
+            "colour",
+            "Colour",
+            colour_type,
+            None,
+            "As #rrggbb; empty for none.",
+        );
+        registrar.command(command(
+            "object.set_colour",
+            "Set colour",
+            set_colour,
+            vec![objects_setting(), colour],
+        ))?;
+        registrar.command(command(
+            "object.move",
+            "Move",
+            |context, params| transform(context, params, Transform::moving),
+            vec![
+                objects_setting(),
+                place::by_setting(ParamType::Point3, "How far."),
+            ],
+        ))?;
+        registrar.command(command(
+            "object.turn",
+            "Turn",
+            |context, params| transform(context, params, Transform::turning),
+            vec![
+                objects_setting(),
+                place::by_setting(ParamType::Rotation, "About X, then Y, then Z."),
+                place::centre_setting(),
+            ],
+        ))?;
+        let mut scale = vec![objects_setting()];
+        scale.extend(place::factor_settings());
+        scale.push(place::centre_setting());
+        registrar.command(command(
+            "object.scale",
+            "Scale",
+            |context, params| transform(context, params, Transform::scaling),
+            scale,
+        ))
+    }
+}
+
+/// The body of one object command.
+type Run = fn(&mut CommandContext<'_>, &ParamValues) -> Result<(), CommandError>;

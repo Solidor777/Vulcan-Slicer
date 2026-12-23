@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The preferences as the body of a settings file.
+//!
+//! The body holds `theme`, `keymap`, `navigation`, `remote`, `frame_rate_cap` and
+//! `memory_limit_bytes`. A chord is written as `KeyChord`'s canonical text, and an action as
+//! `command:<id>` or `choice:<id>:<option>`.
+
+use serde_json::json;
+use serde_json::{Map, Value as Json};
+use vulcan_cmd::{Action, CommandId, Key, KeyChord, Modifiers};
+
+use super::{FRAME_RATE_CAP_RANGE, KeymapOverrides, Preferences, RemotePreferences, ThemeChoice};
+use crate::{DragGesture, NavigationMap, PointerButton, WheelAction};
+
+/// The name of the preferences file in the config folder.
+pub(crate) const PREFERENCES_FILE: &str = "preferences.json";
+
+/// The `format` field of the preferences file.
+pub(crate) const PREFERENCES_TAG: &str = "vulcan-preferences";
+
+/// Every theme choice.
+const THEMES: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
+
+/// Every pointer button.
+const BUTTONS: [PointerButton; 3] = [
+    PointerButton::Primary,
+    PointerButton::Middle,
+    PointerButton::Secondary,
+];
+
+/// Every wheel action.
+const WHEELS: [WheelAction; 2] = [WheelAction::Zoom, WheelAction::Pan];
+
+/// The name of `theme` in the file.
+fn theme_id(theme: ThemeChoice) -> &'static str {
+    match theme {
+        ThemeChoice::System => "system",
+        ThemeChoice::Light => "light",
+        ThemeChoice::Dark => "dark",
+    }
+}
+
+/// The name of `button` in the file.
+fn button_id(button: PointerButton) -> &'static str {
+    match button {
+        PointerButton::Primary => "primary",
+        PointerButton::Middle => "middle",
+        PointerButton::Secondary => "secondary",
+    }
+}
+
+/// The name of `wheel` in the file.
+fn wheel_id(wheel: WheelAction) -> &'static str {
+    match wheel {
+        WheelAction::Zoom => "zoom",
+        WheelAction::Pan => "pan",
+    }
+}
+
+/// `action` as `command:<id>` or `choice:<id>:<option>`.
+fn action_text(action: &Action) -> String {
+    match action {
+        Action::Command(id) => format!("command:{id}"),
+        Action::Choice { command, option } => format!("choice:{command}:{option}"),
+    }
+}
+
+/// The action written as `text`.
+fn action_from(text: &str) -> Option<Action> {
+    match text.split_once(':')? {
+        ("command", id) => CommandId::parse(id).ok().map(Action::Command),
+        ("choice", rest) => {
+            let (id, option) = rest.split_once(':')?;
+            Some(Action::Choice {
+                command: CommandId::parse(id).ok()?,
+                option: option.to_owned(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `gesture` as an object of its button, its four modifiers and its held key, or null.
+fn gesture_json(gesture: Option<&DragGesture>) -> Json {
+    let Some(gesture) = gesture else {
+        return Json::Null;
+    };
+    // A held key is written as the text of the chord of that key alone, which is the one
+    // public spelling of a key.
+    let held_key = gesture.held_key.map(|key| {
+        let alone = KeyChord {
+            key,
+            modifiers: Modifiers::default(),
+        };
+        alone.to_string()
+    });
+    json!({
+        "button": button_id(gesture.button),
+        "command": gesture.modifiers.command,
+        "control": gesture.modifiers.control,
+        "alt": gesture.modifiers.alt,
+        "shift": gesture.modifiers.shift,
+        "held_key": held_key,
+    })
+}
+
+/// The gesture in the field `field` of `navigation`: `Some(None)` for null, and `None` when
+/// the field is absent or has a value outside its set.
+fn gesture_from(navigation: &Map<String, Json>, field: &str) -> Option<Option<DragGesture>> {
+    let json = navigation.get(field)?;
+    if json.is_null() {
+        return Some(None);
+    }
+    let button = json.get("button")?.as_str()?;
+    let held = |modifier: &str| json.get(modifier)?.as_bool();
+    let held_key = match json.get("held_key")? {
+        Json::Null => None,
+        key => Some(key_from(key.as_str()?)?),
+    };
+    Some(Some(DragGesture {
+        button: BUTTONS.into_iter().find(|b| button_id(*b) == button)?,
+        modifiers: Modifiers {
+            command: held("command")?,
+            control: held("control")?,
+            alt: held("alt")?,
+            shift: held("shift")?,
+        },
+        held_key,
+    }))
+}
+
+/// The key written as `text`: the text of a chord with no modifiers.
+fn key_from(text: &str) -> Option<Key> {
+    let chord = KeyChord::parse(text).ok()?;
+    (chord.modifiers == Modifiers::default()).then_some(chord.key)
+}
+
+/// The body of a settings file that holds `preferences`.
+pub(crate) fn to_json(preferences: &Preferences) -> Map<String, Json> {
+    let Preferences {
+        theme,
+        keymap,
+        navigation,
+        remote,
+        frame_rate_cap,
+        memory_limit_bytes,
+    } = preferences;
+    let bound = keymap.bound.iter().map(
+        |(chord, action)| json!({ "chord": chord.to_string(), "action": action_text(action) }),
+    );
+    let unbound = keymap.unbound.iter().map(
+        |(chord, action)| json!({ "chord": chord.to_string(), "action": action_text(action) }),
+    );
+    let mut body = Map::new();
+    body.insert("theme".to_owned(), Json::from(theme_id(*theme)));
+    body.insert(
+        "keymap".to_owned(),
+        json!({
+            "bound": bound.collect::<Vec<_>>(),
+            "unbound": unbound.collect::<Vec<_>>(),
+        }),
+    );
+    body.insert(
+        "navigation".to_owned(),
+        json!({
+            "pan": gesture_json(navigation.pan.as_ref()),
+            "zoom": gesture_json(navigation.zoom.as_ref()),
+            "orbit": gesture_json(navigation.orbit.as_ref()),
+            "wheel": wheel_id(navigation.wheel),
+            "orbit_side_switches_free": navigation.orbit_side_switches_free,
+        }),
+    );
+    body.insert(
+        "remote".to_owned(),
+        json!({ "on": remote.on, "keep_on": remote.keep_on, "key": remote.key }),
+    );
+    body.insert("frame_rate_cap".to_owned(), Json::from(*frame_rate_cap));
+    body.insert("memory_limit_bytes".to_owned(), json!(memory_limit_bytes));
+    body
+}
+
+/// The theme in `body`.
+fn theme_from(body: &Map<String, Json>) -> Option<ThemeChoice> {
+    let id = body.get("theme")?.as_str()?;
+    THEMES.into_iter().find(|theme| theme_id(*theme) == id)
+}
+
+/// The keymap changes in `body`.
+fn keymap_from(body: &Map<String, Json>) -> Option<KeymapOverrides> {
+    let keymap = body.get("keymap")?;
+    let chord = |json: &Json| KeyChord::parse(json.as_str()?).ok();
+    let pair = |json: &Json| {
+        let action = action_from(json.get("action")?.as_str()?)?;
+        Some((chord(json.get("chord")?)?, action))
+    };
+    let list = |field: &str| {
+        let entries = keymap.get(field)?.as_array()?.iter().map(pair);
+        entries.collect::<Option<Vec<_>>>()
+    };
+    Some(KeymapOverrides {
+        bound: list("bound")?,
+        unbound: list("unbound")?,
+    })
+}
+
+/// The navigation mapping in `body`.
+fn navigation_from(body: &Map<String, Json>) -> Option<NavigationMap> {
+    let navigation = body.get("navigation")?.as_object()?;
+    let wheel = navigation.get("wheel")?.as_str()?;
+    Some(NavigationMap {
+        pan: gesture_from(navigation, "pan")?,
+        zoom: gesture_from(navigation, "zoom")?,
+        orbit: gesture_from(navigation, "orbit")?,
+        wheel: WHEELS.into_iter().find(|w| wheel_id(*w) == wheel)?,
+        orbit_side_switches_free: navigation.get("orbit_side_switches_free")?.as_bool()?,
+    })
+}
+
+/// The remote-control choices in `body`.
+fn remote_from(body: &Map<String, Json>) -> Option<RemotePreferences> {
+    let remote = body.get("remote")?;
+    let key = match remote.get("key")? {
+        Json::Null => None,
+        key => Some(key.as_str()?.to_owned()),
+    };
+    Some(RemotePreferences {
+        on: remote.get("on")?.as_bool()?,
+        keep_on: remote.get("keep_on")?.as_bool()?,
+        key,
+    })
+}
+
+/// The frame rate cap in `body`, in frames per second: `None` when it is not a whole number in
+/// `FRAME_RATE_CAP_RANGE`.
+fn frame_rate_cap_from(body: &Map<String, Json>) -> Option<u32> {
+    let cap = u32::try_from(body.get("frame_rate_cap")?.as_u64()?).ok()?;
+    FRAME_RATE_CAP_RANGE.contains(&cap).then_some(cap)
+}
+
+/// The memory limit in `body`, in bytes: `Some(None)` for null, and `None` when it is absent or
+/// not a whole number.
+fn memory_limit_from(body: &Map<String, Json>) -> Option<Option<u64>> {
+    match body.get("memory_limit_bytes")? {
+        Json::Null => Some(None),
+        limit => limit.as_u64().map(Some),
+    }
+}
+
+/// The preferences in the body of a settings file.
+///
+/// A field that is absent or has a value outside its set is an error that names the field.
+pub(crate) fn from_json(body: &Map<String, Json>) -> Result<Preferences, String> {
+    let refused = |field: &str| format!("the `{field}` field is absent or not a value it allows");
+    Ok(Preferences {
+        theme: theme_from(body).ok_or_else(|| refused("theme"))?,
+        keymap: keymap_from(body).ok_or_else(|| refused("keymap"))?,
+        navigation: navigation_from(body).ok_or_else(|| refused("navigation"))?,
+        remote: remote_from(body).ok_or_else(|| refused("remote"))?,
+        frame_rate_cap: frame_rate_cap_from(body).ok_or_else(|| refused("frame_rate_cap"))?,
+        memory_limit_bytes: memory_limit_from(body).ok_or_else(|| refused("memory_limit_bytes"))?,
+    })
+}

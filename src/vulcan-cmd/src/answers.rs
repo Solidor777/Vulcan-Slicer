@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Answering the control requests that need no window.
+
+use std::time::{Duration, Instant};
+
+use vulcan_geom::{Box3, placed_bounds};
+use vulcan_graph::eval::StepState;
+use vulcan_graph::history_list::{HistoryRow, history_rows};
+use vulcan_graph::scene::{self, MODEL};
+use vulcan_graph::{Message, ObjectId, ParamValues};
+
+use crate::control::{
+    CommandInfo, CommandRan, ControlAnswer, ControlError, ControlReply, ControlRequest,
+    CrashedProject, ObjectFilter, PendingCall, ProjectInfo, ProjectState, ResultInfo, Texts,
+    WaitUntil, object_changes,
+};
+use crate::engine::{Engine, Ran};
+use crate::engine::{project_name, unknown_step};
+use crate::{CommandId, JobId, JobState, Selection};
+
+/// A call that waits for a state.
+pub(crate) struct Waiting {
+    /// The state waited for.
+    until: WaitUntil,
+    /// When the wait was asked for.
+    since: Instant,
+    /// The longest wait.
+    limit: Duration,
+    /// Receives the reply.
+    on_reply: Box<dyn FnOnce(ControlReply) + Send>,
+}
+
+impl Engine {
+    /// Answers the call, at once or, for a wait, from a later `pump`. A call that needs a window
+    /// is handed back.
+    pub fn answer(&mut self, call: PendingCall) -> Option<PendingCall> {
+        if call.request.needs_window() {
+            return Some(call);
+        }
+        let PendingCall { request, on_reply } = call;
+        let reply = match request {
+            ControlRequest::ListCommands => Ok(ControlAnswer::Commands(self.command_list())),
+            ControlRequest::RunCommand { command, params } => self.run_answer(&command, &params),
+            ControlRequest::ReadProject { objects } => {
+                Ok(ControlAnswer::Project(self.project_state(&objects)))
+            }
+            ControlRequest::Select { objects } => self.select(objects),
+            ControlRequest::ListJobs => Ok(self.job_list()),
+            ControlRequest::CancelJob { job } => {
+                if self.cancel_job(JobId::from_raw(job)) {
+                    Ok(ControlAnswer::Done)
+                } else {
+                    Err(refused(format!("No job {job} is running.")))
+                }
+            }
+            ControlRequest::ReadHistory => Ok(self.history_list()),
+            ControlRequest::ReadResult { model, step } => self.result_info(model, step),
+            ControlRequest::Wait { until, limit_s } => {
+                self.start_wait(until, limit_s, on_reply);
+                return None;
+            }
+            // Every other request needs a window.
+            request => return Some(PendingCall { request, on_reply }),
+        };
+        on_reply(reply);
+        None
+    }
+
+    /// Every command, in registration order, with what can be run and why not.
+    fn command_list(&self) -> Vec<CommandInfo> {
+        let session = self.session();
+        let registry = session.registry();
+        let platform = session.keymap().platform();
+        session
+            .command_statuses()
+            .into_iter()
+            .filter_map(|status| {
+                let def = registry.command(&status.id)?;
+                let reason = session
+                    .disabled_reason(&status.id)
+                    .map(|message| registry.text(&message));
+                Some(CommandInfo {
+                    id: status.id.to_string(),
+                    label: status.label,
+                    params: def.params.clone(),
+                    shortcut: status.shortcut.map(|chord| chord.label(platform)),
+                    can_run: status.enabled,
+                    reason,
+                })
+            })
+            .collect()
+    }
+
+    /// Runs the command with exactly the values given and reports what it changed.
+    fn run_answer(&mut self, command: &CommandId, params: &ParamValues) -> ControlReply {
+        let editor = self.session().editor();
+        let before = editor.document().clone();
+        let depth = editor.history().undo_len();
+        let project = self.session().project();
+        let ran = self
+            .run(command, params, None)
+            .map_err(|error| refused(self.session().registry().text(&error.message())))?;
+        let editor = self.session().editor();
+        let history = editor.history();
+        let recorded = project == self.session().project() && history.undo_len() > depth;
+        let undo = history
+            .undo_label()
+            .filter(|_| recorded)
+            .map(|label| self.session().registry().text(label));
+        Ok(ControlAnswer::Ran(CommandRan {
+            undo,
+            changes: object_changes(&before, editor.document()),
+            status: String::new(),
+            job: match ran {
+                Ran::Done => None,
+                Ran::Job(id) => Some(id.raw()),
+            },
+        }))
+    }
+
+    /// The sentences of `messages`.
+    fn texts<'a>(&self, messages: impl IntoIterator<Item = &'a Message>) -> Texts {
+        Texts::of(self.session().registry(), messages)
+    }
+
+    /// The project, the objects `filter` lets through and what is wrong with it.
+    fn project_state(&self, filter: &ObjectFilter) -> ProjectState {
+        let session = self.session();
+        let objects = session
+            .editor()
+            .document()
+            .objects()
+            .filter(|object| match filter {
+                ObjectFilter::All => true,
+                ObjectFilter::Kind(kind) => object.kind() == kind,
+                ObjectFilter::Ids(ids) => ids.contains(&object.id()),
+            })
+            .cloned()
+            .collect();
+        let crashed = self
+            .crashed()
+            .iter()
+            .map(|run| CrashedProject {
+                id: run.id.clone(),
+                project: run.project.clone(),
+                time_ms: run.time_ms,
+            })
+            .collect();
+        let problems = self.problems();
+        let texts = self.texts(problems.iter().map(|problem| &problem.text));
+        ProjectState {
+            project: ProjectInfo {
+                name: project_name(session.path()),
+                path: session.path().map(ToOwned::to_owned),
+                modified: session.editor().is_modified(),
+            },
+            objects,
+            selection: session.selection().ids().to_vec(),
+            tool: None,
+            dialog: None,
+            status: String::new(),
+            shown: session.shown().clone(),
+            crashed,
+            problems,
+            texts,
+        }
+    }
+
+    /// Replaces the selection. Refused, with nothing changed, when an id names no object.
+    fn select(&mut self, objects: Vec<ObjectId>) -> ControlReply {
+        let document = self.session().editor().document();
+        let missing: Vec<String> = objects
+            .iter()
+            .filter(|&&id| document.object(id).is_none())
+            .map(ToString::to_string)
+            .collect();
+        if !missing.is_empty() {
+            let list = missing.join(", ");
+            return Err(refused(format!("There are no objects {list}.")));
+        }
+        self.session.set_selection(Selection::from_ids(objects));
+        Ok(ControlAnswer::Done)
+    }
+
+    fn job_list(&self) -> ControlAnswer {
+        let jobs: Vec<_> = self.jobs().iter().cloned().collect();
+        let texts = self.texts(jobs.iter().flat_map(|job| {
+            let failed = match &job.state {
+                JobState::Failed(reason) => Some(reason),
+                _ => None,
+            };
+            let parts = job.parts.iter().filter_map(|part| part.error.as_ref());
+            std::iter::once(&job.label).chain(failed).chain(parts)
+        }));
+        ControlAnswer::Jobs(jobs, texts)
+    }
+
+    /// The history list with every branch open.
+    fn history_list(&self) -> ControlAnswer {
+        let history = self.session().editor().history();
+        let open = history.entries().map(|entry| entry.id()).collect();
+        let rows = history_rows(history, &open);
+        let texts = self.texts(rows.iter().filter_map(|row| match row {
+            HistoryRow::Entry { label, .. } => Some(label),
+            HistoryRow::SideBranch { .. } => None,
+        }));
+        ControlAnswer::History(rows, texts)
+    }
+
+    fn result_info(&self, model: ObjectId, step: Option<ObjectId>) -> ControlReply {
+        let document = self.session().editor().document();
+        let steps = document
+            .object(model)
+            .filter(|object| object.kind().to_string() == MODEL)
+            .map(|_| scene::steps_of(document, model))
+            .ok_or_else(|| refused(format!("There is no model {model}.")))?;
+        let step = step
+            .or(steps.last().copied())
+            .filter(|step| steps.contains(step))
+            .ok_or_else(|| refused(format!("The model {model} has no such step.")))?;
+        let info = self.evaluator().state(model, step);
+        let bodies = self.evaluator().bodies(model, Some(step)).ok();
+        let bodies = bodies.as_ref().map_or(&[][..], |made| &made.bodies);
+        let size_mm = bodies
+            .iter()
+            .filter_map(|body| placed_bounds(&body.mesh, &body.placement))
+            .reduce(Box3::union)
+            .map(|around| around.size().to_array());
+        let error = match &info.state {
+            StepState::Failed(why) => Some(why.clone()),
+            StepState::Unknown => Some(unknown_step()),
+            _ => None,
+        };
+        let texts = self.texts(info.warnings.iter().chain(error.as_ref()));
+        Ok(ControlAnswer::Result(ResultInfo {
+            size_mm,
+            triangles: bodies.iter().map(|body| body.mesh.faces.len() as u64).sum(),
+            facts: info.facts,
+            time_ms: info.time.map(|time| time.as_secs_f64() * 1000.0),
+            up_to_date: matches!(info.state, StepState::Ready | StepState::Off),
+            warnings: info.warnings,
+            error,
+            texts,
+        }))
+    }
+
+    fn start_wait(
+        &mut self,
+        until: WaitUntil,
+        limit_s: f64,
+        on_reply: Box<dyn FnOnce(ControlReply) + Send>,
+    ) {
+        if let WaitUntil::JobDone(job) = until
+            && !self
+                .jobs()
+                .iter()
+                .any(|info| info.id == JobId::from_raw(job))
+        {
+            on_reply(Err(refused(format!("There is no job {job}."))));
+            return;
+        }
+        let since = Instant::now();
+        let limit = seconds(limit_s);
+        let due = match until {
+            WaitUntil::Seconds(wait) => limit.min(seconds(wait)),
+            _ => limit,
+        };
+        self.waits.push(Waiting {
+            until,
+            since,
+            limit,
+            on_reply,
+        });
+        self.wake_at(since + due);
+        self.answer_waits();
+    }
+
+    /// Replies to the waits whose state is reached or whose limit has passed.
+    pub(crate) fn answer_waits(&mut self) {
+        let mut next: Option<Instant> = None;
+        for wait in std::mem::take(&mut self.waits) {
+            let passed = wait.since.elapsed();
+            let reached = match wait.until {
+                // A wait that needs a window never gets here.
+                WaitUntil::InputDrawn => true,
+                WaitUntil::StepsReady => self.evaluator().is_settled(),
+                WaitUntil::JobDone(job) => !self
+                    .jobs()
+                    .iter()
+                    .any(|info| info.id == JobId::from_raw(job) && info.state == JobState::Running),
+                WaitUntil::Seconds(wait) => passed >= seconds(wait),
+            };
+            if reached || passed >= wait.limit {
+                (wait.on_reply)(Ok(ControlAnswer::Waited { reached }));
+                continue;
+            }
+            let due = match wait.until {
+                WaitUntil::Seconds(seconds_asked) => wait.limit.min(seconds(seconds_asked)),
+                _ => wait.limit,
+            };
+            let at = wait.since + due;
+            next = Some(next.map_or(at, |next| next.min(at)));
+            self.waits.push(wait);
+        }
+        if let Some(at) = next {
+            self.wake_at(at);
+        }
+    }
+}
+
+/// The duration of `seconds`, at most a day; none for a number that is not positive.
+fn seconds(seconds: f64) -> Duration {
+    Duration::try_from_secs_f64(seconds.min(86_400.0)).unwrap_or_default()
+}
+
+fn refused(text: String) -> ControlError {
+    ControlError::Refused(text)
+}

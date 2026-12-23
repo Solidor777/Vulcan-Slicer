@@ -1,6 +1,6 @@
 # Research
 
-Written 2026-12-22 for the design in `docs/superpowers/specs/2026-12-22-vulcan-slicer-design.md`. Each report marks what was read, inferred or not checked. No slicer was built or run.
+Written for the design in `docs/superpowers/specs/2026-12-22-vulcan-slicer-design.md`. The studies are from 2026-12-22 and no slicer was built or run for them; the milestone 0 results are from trials that did. Each report marks what was read, inferred or not checked.
 
 | Report | Covers |
 |---|---|
@@ -16,6 +16,7 @@ Written 2026-12-22 for the design in `docs/superpowers/specs/2026-12-22-vulcan-s
 | `history-and-ux.md` | Editable history, slicer complaints, window sketches, ironing settings |
 | `reference-images.md` | Chitubox support rules and the Houdini graph, from the owner |
 | `rust-libraries-and-formats.md` | Rust libraries, mesh formats, licences |
+| `milestone-0-results.md` | Trials of Encrust output, support anchors, task queues, speed and booleans |
 
 Where reports disagree, the design document holds the decision.
 

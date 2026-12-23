@@ -38,7 +38,7 @@ pub(super) fn object_id(json: &Json) -> Option<ObjectId> {
 }
 
 /// The JSON form of `value`.
-pub(super) fn value_to_json(value: &Value) -> Json {
+pub fn value_to_json(value: &Value) -> Json {
     match value {
         Value::Bool(flag) => json!({ "bool": flag }),
         Value::Int(int) => json!({ "int": int }),
@@ -67,7 +67,7 @@ pub(super) fn value_to_json(value: &Value) -> Json {
 }
 
 /// Reads a value from its one-key JSON form.
-pub(super) fn value_from_json(json: &Json) -> Option<Value> {
+pub fn value_from_json(json: &Json) -> Option<Value> {
     let form = json.as_object().filter(|form| form.len() == 1)?;
     let (key, inner) = form.iter().next()?;
     Some(match key.as_str() {

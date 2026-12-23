@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The session: the one open project, what is selected and shown in it, and the registry and
+//! key bindings it is worked with. It runs the commands.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use vulcan_geom::view::{CameraPose, ViewCamera};
+use vulcan_graph::project::{LoadWarning, ViewState};
+use vulcan_graph::{Editor, GestureId, Message, ObjectId, ParamValues};
+use vulcan_io::MeshStore;
+
+use crate::command::{SessionChanges, plain};
+use crate::{
+    Action, CheckKind, CommandBody, CommandContext, CommandDef, CommandError, CommandId,
+    CommandStatus, JobFinish, JobStart, JobWork, Keymap, KeymapConflict, PanelContent, PanelId,
+    Platform, Registry, Selection, Shapes,
+};
+
+/// One open project and what is done with it.
+#[derive(Debug)]
+pub struct Session {
+    /// What commands, kinds and panels exist.
+    registry: Arc<Registry>,
+    /// The project's records and history.
+    editor: Editor,
+    /// A number that differs for each project the session has held.
+    project: u64,
+    /// The project's file, once it has one.
+    path: Option<PathBuf>,
+    /// What could not be read when the project was opened.
+    load_warnings: Vec<LoadWarning>,
+    /// The selected objects.
+    selection: Selection,
+    /// The selected step.
+    selected_step: Option<ObjectId>,
+    /// The camera poses, shown steps and open folds.
+    view: ViewState,
+    /// The key bindings.
+    keymap: Keymap,
+    /// The default shortcuts that lost their chord to an earlier registration.
+    keymap_conflicts: Vec<KeymapConflict>,
+}
+
+impl Session {
+    /// A session with a new, empty project and the default key bindings.
+    pub fn new(registry: Arc<Registry>) -> Session {
+        let (keymap, keymap_conflicts) = Keymap::from_registry(&registry, Platform::current());
+        for conflict in &keymap_conflicts {
+            tracing::warn!(
+                chord = %conflict.chord,
+                kept = ?conflict.kept,
+                dropped = ?conflict.dropped,
+                "two default shortcuts share a chord; the first registered keeps it"
+            );
+        }
+        let editor = Editor::new(Arc::clone(registry.catalog()));
+        Session {
+            registry,
+            editor,
+            project: 0,
+            path: None,
+            load_warnings: Vec::new(),
+            selection: Selection::new(),
+            selected_step: None,
+            view: ViewState::default(),
+            keymap,
+            keymap_conflicts,
+        }
+    }
+
+    /// What commands, kinds and panels exist.
+    pub fn registry(&self) -> &Arc<Registry> {
+        &self.registry
+    }
+
+    /// The project's records and history.
+    pub fn editor(&self) -> &Editor {
+        &self.editor
+    }
+
+    /// The project's records and history, for changes a command makes.
+    pub(crate) fn editor_mut(&mut self) -> &mut Editor {
+        &mut self.editor
+    }
+
+    /// The number of the open project: a new one each time a project is created or opened.
+    pub fn project(&self) -> u64 {
+        self.project
+    }
+
+    /// Makes the project of `editor` the open one, with a new project number and nothing
+    /// selected.
+    pub fn set_project(
+        &mut self,
+        editor: Editor,
+        path: Option<PathBuf>,
+        view: ViewState,
+        load_warnings: Vec<LoadWarning>,
+    ) {
+        self.editor = editor;
+        self.project += 1;
+        self.path = path;
+        self.load_warnings = load_warnings;
+        self.selection = Selection::new();
+        self.selected_step = None;
+        self.view = view;
+        self.prune();
+    }
+
+    /// The file path of the project, if it has one.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Sets the file path of the project.
+    pub(crate) fn set_path(&mut self, path: PathBuf) {
+        self.path = Some(path);
+    }
+
+    /// What could not be read when the project was opened.
+    pub fn load_warnings(&self) -> &[LoadWarning] {
+        &self.load_warnings
+    }
+
+    /// The selected objects.
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// The selected step.
+    pub fn selected_step(&self) -> Option<ObjectId> {
+        self.selected_step
+    }
+
+    /// The camera poses, shown steps and open folds, as the project file keeps them.
+    pub fn view_state(&self) -> &ViewState {
+        &self.view
+    }
+
+    /// The step each model shows, from model to step. A model not listed shows as usual.
+    pub fn shown(&self) -> &BTreeMap<ObjectId, ObjectId> {
+        &self.view.shown
+    }
+
+    /// The folds drawn open.
+    pub fn open_folds(&self) -> &BTreeSet<ObjectId> {
+        &self.view.open_folds
+    }
+
+    /// The camera looked through.
+    pub fn active_camera(&self) -> ViewCamera {
+        self.view.active
+    }
+
+    /// Where each camera that has been used stands.
+    pub fn camera_poses(&self) -> &BTreeMap<ViewCamera, CameraPose> {
+        &self.view.cameras
+    }
+
+    /// Selects `selection`, without the ids of objects the project does not hold.
+    pub fn set_selection(&mut self, selection: Selection) {
+        self.selection = selection;
+        self.prune();
+    }
+
+    /// Selects the step `step`, or none.
+    pub fn select_step(&mut self, step: Option<ObjectId>) {
+        self.selected_step = step;
+        self.prune();
+    }
+
+    /// Makes `model` show `step`, or show as usual with `None`.
+    pub fn show_step(&mut self, model: ObjectId, step: Option<ObjectId>) {
+        self.put_shown(model, step);
+        self.prune();
+    }
+
+    /// Replaces the camera poses, shown steps and open folds. It records no history entry and
+    /// does not mark the project modified.
+    pub fn set_view_state(&mut self, view: ViewState) {
+        self.view = view;
+        self.prune();
+    }
+
+    /// Runs the command `id`.
+    ///
+    /// `given` is resolved against the command's parameter schema. A quick command finishes here
+    /// and returns `None`; edits of one run join one history entry, and runs that share a gesture
+    /// join too, while a run with no gesture gets one of its own. A job command returns its work,
+    /// for `Jobs::start`. What a quick run asks to change outside the records is applied only
+    /// when the run succeeds, and ids of objects that no longer exist are dropped either way.
+    pub fn run(
+        &mut self,
+        id: &CommandId,
+        given: &ParamValues,
+        gesture: Option<GestureId>,
+        shapes: &dyn Shapes,
+        meshes: &Arc<MeshStore>,
+    ) -> Result<Option<JobWork>, CommandError> {
+        vulcan_prof::scope!(crate::CMD, "command");
+        let registry = Arc::clone(&self.registry);
+        let command = registry
+            .command(id)
+            .ok_or_else(|| CommandError::UnknownCommand(id.clone()))?;
+        if let Some(reason) = self.disabled_reason(id) {
+            return Err(CommandError::Disabled {
+                command: id.clone(),
+                reason,
+            });
+        }
+        let params = command
+            .params
+            .resolve(given)
+            .map_err(CommandError::Params)?;
+        match &command.body {
+            CommandBody::Quick(run) => {
+                let context = CommandContext::new(self, shapes, id, gesture);
+                apply(context, |context| run(context, &params))?;
+                Ok(None)
+            }
+            CommandBody::Job(start) => {
+                let job = JobStart {
+                    session: self,
+                    shapes,
+                    meshes,
+                };
+                start(&job, &params).map(Some)
+            }
+        }
+    }
+
+    /// Runs the finish of a job of the command `command`. Its edits become one history entry of
+    /// their own.
+    pub fn finish(
+        &mut self,
+        command: &CommandId,
+        finish: JobFinish,
+        shapes: &dyn Shapes,
+    ) -> Result<(), CommandError> {
+        vulcan_prof::scope!(crate::CMD, "finish");
+        apply(CommandContext::new(self, shapes, command, None), finish)
+    }
+
+    /// Cancels the gesture `gesture`: when the newest history entry was recorded under it, that
+    /// entry is reverted and dropped with no redo step. Returns whether an entry was cancelled;
+    /// false too when the editor reports the history cannot be reverted.
+    pub fn cancel_gesture(&mut self, gesture: GestureId) -> bool {
+        let cancelled = self.editor.cancel_gesture(gesture);
+        self.prune();
+        cancelled.unwrap_or_else(|error| {
+            tracing::warn!(%error, "cancelling a gesture failed");
+            false
+        })
+    }
+
+    /// Whether the command `id` can run now. False for an id that is not registered.
+    pub fn is_enabled(&self, id: &CommandId) -> bool {
+        self.registry
+            .command(id)
+            .is_some_and(|command| (command.enabled)(self))
+    }
+
+    /// The kind of check the command `id` carries and whether it is on now, or `None` for an id
+    /// that is not registered or a command without a check. The check function runs on each call.
+    pub fn check_state(&self, id: &CommandId) -> Option<(CheckKind, bool)> {
+        let (kind, checked) = self.registry.command(id)?.checked.as_ref()?;
+        Some((*kind, checked(self)))
+    }
+
+    /// Why the command `id` cannot run now: its declared reason, or a general one. `None`
+    /// while it can run and for an id that is not registered.
+    pub fn disabled_reason(&self, id: &CommandId) -> Option<Message> {
+        let command = self.registry.command(id)?;
+        if (command.enabled)(self) {
+            return None;
+        }
+        Some(match &command.disabled_reason {
+            Some(key) => Message::new(key.clone()),
+            None => plain("This cannot be done now.".to_owned()),
+        })
+    }
+
+    /// What a menu or palette shows for every command, in registration order.
+    ///
+    /// The shortcut is the command's default one while the keymap still binds it to the
+    /// command, else the smallest chord bound to the command, else none.
+    pub fn command_statuses(&self) -> Vec<CommandStatus> {
+        let status = |command: &CommandDef| {
+            let action = Action::Command(command.id.clone());
+            let default = command
+                .default_shortcut
+                .map(|chord| chord.normalized(self.keymap.platform()))
+                .filter(|chord| {
+                    let limit = self.keymap.limit_of(&action);
+                    self.keymap.lookup(chord, limit) == Some(&action)
+                });
+            CommandStatus {
+                id: command.id.clone(),
+                label: command.label.clone(),
+                shortcut: default.or_else(|| self.keymap.chords_for(&action).first().copied()),
+                enabled: (command.enabled)(self),
+            }
+        };
+        self.registry.commands().map(status).collect()
+    }
+
+    /// The key bindings.
+    pub fn keymap(&self) -> &Keymap {
+        &self.keymap
+    }
+
+    /// The key bindings, for changes.
+    pub fn keymap_mut(&mut self) -> &mut Keymap {
+        &mut self.keymap
+    }
+
+    /// The default shortcuts that lost their chord to an earlier registration when the session
+    /// was made.
+    pub fn keymap_conflicts(&self) -> &[KeymapConflict] {
+        &self.keymap_conflicts
+    }
+
+    /// What the panel `id` shows now. `None` for an id that is not registered.
+    pub fn panel_content(&self, id: &PanelId) -> Option<PanelContent> {
+        Some((self.registry.panel(id)?.build)(self))
+    }
+
+    /// Shows `step` on `model`, or nothing in particular.
+    fn put_shown(&mut self, model: ObjectId, step: Option<ObjectId>) {
+        match step {
+            Some(step) => self.view.shown.insert(model, step),
+            None => self.view.shown.remove(&model),
+        };
+    }
+
+    /// Applies what a successful run asked to change.
+    fn take_changes(&mut self, changes: SessionChanges) {
+        if let Some(selection) = changes.selection {
+            self.selection = selection;
+        }
+        if let Some(step) = changes.selected_step {
+            self.selected_step = step;
+        }
+        if let Some(view) = changes.view {
+            self.view = view;
+        }
+        for (model, step) in changes.shown {
+            self.put_shown(model, step);
+        }
+    }
+
+    /// Drops the ids of objects that no longer exist from everything that names objects.
+    fn prune(&mut self) {
+        let document = self.editor.document();
+        let exists = |id: ObjectId| document.object(id).is_some();
+        self.selection.retain(exists);
+        self.selected_step = self.selected_step.filter(|&step| exists(step));
+        self.view
+            .shown
+            .retain(|&model, &mut step| exists(model) && exists(step));
+        self.view.open_folds.retain(|&fold| exists(fold));
+    }
+}
+
+/// Runs `run` in `context`, then updates the context's session.
+fn apply<'a>(
+    mut context: CommandContext<'a>,
+    run: impl FnOnce(&mut CommandContext<'a>) -> Result<(), CommandError>,
+) -> Result<(), CommandError> {
+    let result = run(&mut context);
+    let (session, changes) = context.into_parts();
+    if result.is_ok() {
+        session.take_changes(changes);
+    }
+    session.prune();
+    result
+}

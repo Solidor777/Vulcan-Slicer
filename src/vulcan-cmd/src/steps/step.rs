@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The commands of the steps of a model.
+
+use vulcan_graph::scene::{self, IMPORT};
+use vulcan_graph::step::StepTypes;
+use vulcan_graph::{Catalog, ObjectId, ParamType, ParamValues, Value};
+
+use super::{
+    def, is_step_kind, kind_of, link, model_of_params, model_of_step, name, reference, refused,
+    register_kind, register_messages, schema, text, text_of,
+};
+use crate::{
+    CommandContext, CommandDef, CommandError, CommandId, KeyChord, Mod, Registrar, RegistryError,
+};
+
+/// The settings all steps share, which `step.set` leaves to the commands made for them.
+const SHARED: [&str; 10] = [
+    "label",
+    "colour",
+    "on",
+    "fold",
+    "node",
+    "version",
+    "frozen",
+    "kept_meshes",
+    "kept_frames",
+    "kept_key",
+];
+
+const TEXTS: [(&str, &str); 8] = [
+    ("step.no_model", "Select a model first."),
+    ("step.no_step", "Select a step first."),
+    ("step.not_in_model", "That step is not part of this model."),
+    ("step.not_a_step", "That is not a step."),
+    ("step.kind", "That kind of step cannot be added."),
+    (
+        "step.import_stays",
+        "Import cannot be removed. Delete the model instead.",
+    ),
+    (
+        "step.import_on",
+        "Import cannot be off. Hide the model instead.",
+    ),
+    ("step.own_command", "This setting has its own command."),
+];
+
+/// Registers the step kinds and the commands that work on steps.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StepMod;
+
+impl Mod for StepMod {
+    fn namespace(&self) -> &str {
+        "step"
+    }
+
+    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+        let mut types = StepTypes::new();
+        vulcan_ops::register(&mut types);
+        let mut catalog = Catalog::default();
+        types
+            .add_kinds(&mut catalog)
+            .map_err(RegistryError::Catalog)?;
+        for step in types.iter() {
+            if let Some(kind) = catalog.kind(&step.schema().id) {
+                register_kind(registrar, kind)?;
+            }
+        }
+        register_messages(registrar, &TEXTS)?;
+        for command in commands() {
+            registrar.command(command)?;
+        }
+        Ok(())
+    }
+}
+
+fn command(
+    id: &str,
+    label: &str,
+    run: fn(&mut CommandContext<'_>, &ParamValues) -> Result<(), CommandError>,
+) -> CommandDef {
+    let id = CommandId::parse(id).expect("a built-in command id is valid");
+    CommandDef::new(id, label, run)
+}
+
+/// A command a key runs on the selected step.
+fn key_command(
+    id: &str,
+    label: &str,
+    chord: &str,
+    run: fn(&mut CommandContext<'_>, &ParamValues) -> Result<(), CommandError>,
+) -> CommandDef {
+    let reason = vulcan_graph::QualifiedName::parse("step.no_step")
+        .expect("a built-in message key is valid");
+    command(id, label, run)
+        .with_shortcut(KeyChord::parse(chord).expect("a built-in chord is valid"))
+        .with_enabled_because(|session| session.selected_step().is_some(), reason)
+}
+
+fn commands() -> Vec<CommandDef> {
+    let step = || link("step", "Step", "The step; empty for the selected one.");
+    let model = || link("model", "Model", "The model; empty for the selected one.");
+    let to = ParamType::Int {
+        min: 1,
+        max: i64::MAX,
+    };
+    vec![
+        command("step.add", "Add step", add).with_params(schema(vec![
+            model(),
+            text("kind", "Kind", "The kind of step to add."),
+            link(
+                "after",
+                "After",
+                "The step it follows; empty for the shown step, else the end.",
+            ),
+        ])),
+        command("step.remove", "Remove step", remove).with_params(schema(vec![step()])),
+        command("step.move", "Move step", move_to)
+            .with_params(schema(vec![
+                step(),
+                def("to", "To", to, None, "The new number of the step."),
+            ]))
+            .internal(),
+        key_command("step.up", "Move step up", "Alt+Up", up),
+        key_command("step.down", "Move step down", "Alt+Down", down),
+        command("step.set", "Change step setting", set)
+            .with_params(schema(vec![
+                step(),
+                text("name", "Setting", "The name of the setting."),
+                def("value", "Value", ParamType::Any, None, "Its new value."),
+            ]))
+            .internal(),
+        command("step.set_on", "Turn step on or off", set_on)
+            .with_params(schema(vec![
+                step(),
+                def("on", "On", ParamType::Bool, None, "Whether it runs."),
+            ]))
+            .internal(),
+        key_command("step.toggle", "Step on or off", "B", toggle),
+        command("step.freeze", "Freeze step", freeze).with_params(schema(vec![step()])),
+        command("step.unfreeze", "Unfreeze step", unfreeze).with_params(schema(vec![step()])),
+        command("step.show", "Show step", show)
+            .with_params(schema(vec![
+                model(),
+                link(
+                    "step",
+                    "Step",
+                    "The step to show; empty for the final result.",
+                ),
+            ]))
+            .internal(),
+        key_command("step.toggle_shown", "Show step or final", "P", toggle_shown),
+        command("step.rename", "Rename step", rename)
+            .with_params(schema(vec![step(), text("name", "Name", "Its new name.")])),
+        command("step.set_colour", "Colour step", set_colour).with_params(schema(vec![
+            step(),
+            text("colour", "Colour", "As #rrggbb; empty for none."),
+        ])),
+    ]
+}
+
+/// The step the setting `step` names, else the selected one.
+fn target(context: &CommandContext<'_>, params: &ParamValues) -> Result<ObjectId, CommandError> {
+    let step = reference(params, "step")
+        .or_else(|| context.session().selected_step())
+        .ok_or_else(|| refused("step.no_step"))?;
+    if !kind_of(context, step).is_some_and(is_step_kind) {
+        return Err(refused("step.not_a_step"));
+    }
+    Ok(step)
+}
+
+fn is_import(context: &CommandContext<'_>, step: ObjectId) -> bool {
+    kind_of(context, step).is_some_and(|kind| kind.id.to_string() == IMPORT)
+}
+
+/// Stores one setting of `step`.
+fn store(
+    context: &mut CommandContext<'_>,
+    step: ObjectId,
+    setting: &str,
+    value: Value,
+) -> Result<(), CommandError> {
+    context.edit(|tx| Ok(tx.set(step, &name(setting), value)?))
+}
+
+fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let session = context.session();
+    let model = model_of_params(session, params)?;
+    let chain = scene::steps_of(session.editor().document(), model);
+    let shown = session.shown().get(&model).copied();
+    let after = reference(params, "after")
+        .or(shown)
+        .or_else(|| chain.last().copied());
+
+    let catalog = session.editor().catalog();
+    let kind = vulcan_graph::KindId::parse(text_of(params, "kind"))
+        .ok()
+        .and_then(|id| catalog.kind(&id))
+        .filter(|kind| is_step_kind(kind) && kind.params.get(&name("input")).is_some())
+        .ok_or_else(|| refused("step.kind"))?;
+    let id = kind.id.clone();
+
+    // A pivot starts at the model's centre: the reference point of its first step, the Import, is
+    // the middle of the imported mesh's box.
+    let mut values = ParamValues::new();
+    let centre = chain
+        .first()
+        .and_then(|&import| session.editor().document().object(import))
+        .and_then(|import| import.value(&name("reference_point")));
+    if let Some(centre) = centre
+        && kind.params.get(&name("pivot")).is_some()
+    {
+        values.insert(name("pivot"), centre.clone());
+    }
+
+    let step = context.edit(|tx| {
+        let step = tx.insert(&id, values)?;
+        scene::insert_step(tx, model, step, after)?;
+        Ok(step)
+    })?;
+    if shown.is_some() && shown == after {
+        context.show_step(model, Some(step));
+    }
+    context.select_step(Some(step));
+    Ok(())
+}
+
+fn remove(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    if is_import(context, step) {
+        return Err(refused("step.import_stays"));
+    }
+    context.edit(|tx| Ok(scene::remove_step(tx, step)?))
+}
+
+/// Moves `step` to the place `to` gives for its present one, both counted from 0. A place past the
+/// end is the end.
+fn reorder(
+    context: &mut CommandContext<'_>,
+    step: ObjectId,
+    to: impl FnOnce(usize) -> usize,
+) -> Result<(), CommandError> {
+    let model = model_of_step(context.session(), step)?;
+    let editor = context.session().editor();
+    let mut chain = scene::steps_of(editor.document(), model);
+    let Some(from) = chain.iter().position(|&id| id == step) else {
+        return Err(refused("step.not_in_model"));
+    };
+    chain.remove(from);
+    let to = to(from).min(chain.len());
+    if to == from {
+        return Ok(());
+    }
+    let after = to.checked_sub(1).map(|index| chain[index]);
+    scene::check_move_step(editor.document(), editor.catalog(), step, after)
+        .map_err(CommandError::Failed)?;
+    context.edit(|tx| Ok(scene::insert_step(tx, model, step, after)?))
+}
+
+fn move_to(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let number = match params.get(&name("to")) {
+        Some(Value::Int(number)) => usize::try_from(*number).unwrap_or(usize::MAX),
+        _ => 1,
+    };
+    reorder(context, step, |_| number - 1)
+}
+
+fn up(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    reorder(context, step, |from| from.saturating_sub(1))
+}
+
+fn down(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    reorder(context, step, |from| from + 1)
+}
+
+fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let setting = text_of(params, "name");
+    let link = kind_of(context, step)
+        .and_then(|kind| {
+            kind.params
+                .defs()
+                .iter()
+                .find(|def| def.name.as_str() == setting)
+        })
+        .is_some_and(|def| matches!(def.ty, ParamType::Ref { .. }));
+    if link || SHARED.contains(&setting) {
+        return Err(refused("step.own_command"));
+    }
+    let setting = vulcan_graph::ParamName::new(setting).map_err(|_| refused("step.own_command"))?;
+    let Some(value) = params.get(&name("value")).cloned() else {
+        return Ok(());
+    };
+    context.edit(|tx| Ok(tx.set(step, &setting, value)?))
+}
+
+fn switch(context: &mut CommandContext<'_>, step: ObjectId, on: bool) -> Result<(), CommandError> {
+    if is_import(context, step) {
+        return Err(refused("step.import_on"));
+    }
+    store(context, step, "on", Value::Bool(on))
+}
+
+fn set_on(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let on = params.get(&name("on")) == Some(&Value::Bool(true));
+    switch(context, step, on)
+}
+
+fn toggle(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let document = context.session().editor().document();
+    let off = document
+        .object(step)
+        .is_some_and(|object| object.value(&name("on")) == Some(&Value::Bool(false)));
+    switch(context, step, off)
+}
+
+fn freeze(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let model = model_of_step(context.session(), step)?;
+    let kept = context
+        .shapes()
+        .kept(model, step)
+        .map_err(CommandError::Failed)?;
+    context.edit(|tx| {
+        for (setting, value) in kept {
+            tx.set(step, &setting, value)?;
+        }
+        Ok(tx.set(step, &name("frozen"), Value::Bool(true))?)
+    })
+}
+
+fn unfreeze(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    store(context, step, "frozen", Value::Bool(false))
+}
+
+fn show(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let model = model_of_params(context.session(), params)?;
+    let step = reference(params, "step");
+    let document = context.session().editor().document();
+    if step.is_some_and(|step| !scene::steps_of(document, model).contains(&step)) {
+        return Err(refused("step.not_in_model"));
+    }
+    context.show_step(model, step);
+    Ok(())
+}
+
+fn toggle_shown(
+    context: &mut CommandContext<'_>,
+    params: &ParamValues,
+) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let model = model_of_step(context.session(), step)?;
+    let shown = context.session().shown().get(&model) == Some(&step);
+    context.show_step(model, (!shown).then_some(step));
+    Ok(())
+}
+
+fn rename(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let label = text_of(params, "name").to_owned();
+    store(context, step, "label", Value::Text(label))
+}
+
+fn set_colour(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let colour = text_of(params, "colour").to_owned();
+    store(context, step, "colour", Value::Text(colour))
+}

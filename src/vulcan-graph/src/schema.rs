@@ -151,6 +151,7 @@ impl ParamType {
                         | ParamType::Choice { .. }
                         | ParamType::Point3
                         | ParamType::Rotation
+                        | ParamType::Mesh
                 ) =>
             {
                 Some("invalid_list_item")

@@ -2,7 +2,7 @@
 
 **Status: approved on 2026-12-23 by the running session, under the owner's authority of the same day.** Parent: `2026-12-22-vulcan-slicer-design.md` ("the approved design"). Roadmap: `docs/PLAN.md`, milestone 1.
 
-Marks: **[Q]** depends on the queue trial, **[A]** on the anchor trial; neither had reported at the time of writing. Labels: *measured*, *read*, *inferred*. Seamwright paths are relative to its `src/` folder at commit `503432f`; Encrust paths are relative to `crates/` at commit `47b062e`.
+**[Q]** and **[A]** mark what depended on the queue and anchor trials; both have reported (`docs/research/milestone-0-results.md`). [Q]: two workers are kept for the screen, the rest run at lower priority. [A]: no label per triangle in this milestone. Labels: *measured*, *read*, *inferred*. Seamwright paths are relative to its `src/` folder at commit `503432f`; Encrust paths are relative to `crates/` at commit `47b062e`.
 
 ## 1. What this milestone delivers
 

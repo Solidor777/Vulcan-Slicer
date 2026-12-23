@@ -3,7 +3,7 @@
 //!
 //! Every function takes the camera as it was at the start of the gesture and returns a new
 //! camera, so repeated steps never accumulate error. The maths is vector algebra over the
-//! right-handed, Y-up, millimetre world space; the look-at and orthographic matrices come from
+//! right-handed, Z-up, millimetre world space; the look-at and orthographic matrices come from
 //! glam's documented constructors in `Camera`.
 
 use std::f64::consts::PI;
@@ -22,17 +22,17 @@ pub const TILT_LIMIT: f64 = 89.0 * PI / 180.0;
 /// The camera after the pointer travelled `moved` points since the press, orbiting `pivot`
 /// (millimetres).
 ///
-/// Horizontal travel turns the eye and target about the world Y axis through the pivot by
+/// Horizontal travel turns the eye and target about the world Z axis through the pivot by
 /// `-moved.x * ORBIT_RADIANS_PER_POINT`. Vertical travel then turns them about the camera's right
 /// axis through the pivot so the elevation of the view direction changes by
 /// `-moved.y * ORBIT_RADIANS_PER_POINT` (pointer down raises the eye), held within
-/// ±`TILT_LIMIT`. The up direction becomes +Y and the distances from the pivot to the eye and
+/// ±`TILT_LIMIT`. The up direction becomes +Z and the distances from the pivot to the eye and
 /// to the target are kept.
 pub fn orbit(start: &Camera, pivot: DVec3, moved: DVec2) -> Camera {
-    let yaw = DQuat::from_axis_angle(DVec3::Y, -moved.x * ORBIT_RADIANS_PER_POINT);
+    let yaw = DQuat::from_axis_angle(DVec3::Z, -moved.x * ORBIT_RADIANS_PER_POINT);
     let forward = (start.target - start.eye).normalize();
     let right = (yaw * forward.cross(start.up).normalize()).normalize();
-    let elevation = forward.y.clamp(-1.0, 1.0).asin();
+    let elevation = forward.z.clamp(-1.0, 1.0).asin();
     let wanted = (elevation - moved.y * ORBIT_RADIANS_PER_POINT).clamp(-TILT_LIMIT, TILT_LIMIT);
     // A positive turn about the right axis raises the view direction.
     let tilt = DQuat::from_axis_angle(right, wanted - elevation);
@@ -40,7 +40,7 @@ pub fn orbit(start: &Camera, pivot: DVec3, moved: DVec2) -> Camera {
     Camera {
         eye: pivot + turn * (start.eye - pivot),
         target: pivot + turn * (start.target - pivot),
-        up: DVec3::Y,
+        up: DVec3::Z,
         ..*start
     }
 }
@@ -147,17 +147,18 @@ pub fn frame(camera: &Camera, centre: DVec3, radius: f64, aspect: f64) -> Camera
 /// The orthographic camera of a side view framed on a sphere (see [`frame`]), or `None` for
 /// `ViewCamera::Free`.
 ///
-/// Front looks toward -Z, Back toward +Z, Left toward +X and Right toward -X, all with up +Y; Top
-/// looks toward -Y with up -Z and Bottom toward +Y with up +Z.
+/// Front looks toward +Y, Back toward -Y, Left toward +X and Right toward -X, all with up +Z; Top
+/// looks toward -Z with up +Y and Bottom toward +Z with up -Y. X runs right on the screen in
+/// Front, Top and Bottom.
 pub fn side_camera(camera: ViewCamera, centre: DVec3, radius: f64, aspect: f64) -> Option<Camera> {
     let (direction, up) = match camera {
         ViewCamera::Free => return None,
-        ViewCamera::Front => (DVec3::NEG_Z, DVec3::Y),
-        ViewCamera::Back => (DVec3::Z, DVec3::Y),
-        ViewCamera::Left => (DVec3::X, DVec3::Y),
-        ViewCamera::Right => (DVec3::NEG_X, DVec3::Y),
-        ViewCamera::Top => (DVec3::NEG_Y, DVec3::NEG_Z),
-        ViewCamera::Bottom => (DVec3::Y, DVec3::Z),
+        ViewCamera::Front => (DVec3::Y, DVec3::Z),
+        ViewCamera::Back => (DVec3::NEG_Y, DVec3::Z),
+        ViewCamera::Left => (DVec3::X, DVec3::Z),
+        ViewCamera::Right => (DVec3::NEG_X, DVec3::Z),
+        ViewCamera::Top => (DVec3::NEG_Z, DVec3::Y),
+        ViewCamera::Bottom => (DVec3::Z, DVec3::NEG_Y),
     };
     let base = Camera {
         eye: centre - direction,

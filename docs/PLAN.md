@@ -12,18 +12,6 @@ Rules for every milestone:
 - We walk through its design together, then a task-by-task plan is written for that milestone only.
 - Copied code gets its `docs/PROVENANCE.md` line in the same commit.
 
-## Milestone 0: Answer the risky questions
-
-Throwaway trials and measurements. No product code is kept.
-
-1. **Is Encrust's output right for the P1 Max?** Build Encrust, slice a model, and compare it with the same model from Chitubox or Photon Workshop: every settings field, and every layer image. Open it in UVtools as a second check.
-2. **Do hand edits survive?** Place supports on three real models, change earlier steps, and count held, moved and lost. Pass: every loss is reported, and at least 95% survive when the surface under them did not change. If it fails, we design a guided re-placing tool before milestone 3.
-3. **Do the queues keep the screen smooth?** Slice a large model while turning the view. Record frame times and how long render tasks wait.
-4. **How fast is fast enough?** Time your largest real job in Chitubox and in Encrust. These set our speed targets.
-5. **Are the copied booleans strong enough?** Run a set of clean and broken meshes through them. If they fail too often, use the Manifold library instead.
-
-**Done when:** each question has a measured answer, and the design is updated to match.
-
 ## Milestone 1: The core
 
 The parts that are costly to add later.
@@ -47,11 +35,13 @@ The parts that are costly to add later.
 - **Formats:** OBJ, PLY, 3MF, AMF and FBX, in and out, from any step.
 - **Placement:** lay on face, arrange, drop to plate, copies, out-of-bounds warning.
 - **Machine and resin profiles:** edit, import, export, copy to another machine.
-- **Repair:** the basic stages, since slicing needs closed meshes.
+- **Repair:** the basic stages, since slicing needs closed meshes. Repair keeps hollow interiors (tested with a hollow box); a mesh it cannot repair is refused with an error.
 - **Slicing:** layers, anti-aliasing, exposure settings, `.pp1m` export.
 - **Preview workspace:** layer slider, layer image, cross-section, time and resin estimate.
+- **Every-layer comparison:** all layers against the other slicer's file, at its pixel pitch. Explain the remaining missing region and the errors at thin parts and corners, and settle the 11 settings differences (`docs/research/milestone-0-results.md`).
+- **Speed:** the large test job (11.7 million triangles, 2,829 layers) goes from STL to saved file in 82 s or less on the owner's computer, or in Chitubox's time if that is faster.
 
-**Done when:** a test set of models gives layer images that match your current slicer's within one pixel at the edges, and the files open correctly in UVtools and Photon Workshop.
+**Done when:** a test set of models gives layer images that match your current slicer's within one pixel at the edges, sliced for the same screen size, and the files open correctly in UVtools and Photon Workshop.
 
 ## Milestone 3: Resin supports
 
@@ -68,7 +58,7 @@ The parts that are costly to add later.
 
 - Hollowing, with infill inside the cavity.
 - Drain holes, with plugs and trapped-resin warnings.
-- Booleans with clearance.
+- Booleans with clearance, on Manifold.
 - Model attachment at chosen points.
 - Cut tool: split a model with a plane.
 - Skins: OrcaSlicer's fuzzy skin patterns, on whole models or painted areas. The painting tool is built here and reused by support rules and multi-material.
@@ -136,6 +126,7 @@ The parts that are costly to add later.
 
 - Resin prints on your P1 Max with your own profiles: size, supports, hollow and drained parts, clearance fits, skins and fins. Fix what they show.
 - Tune support sizes and the peel and suction limits from the results.
+- Measure a printed part to settle the screen size in the P1 Max profile.
 - Look for a volunteer with an FDM printer.
 - Installers for all three systems, with the app icon, and a user guide.
 

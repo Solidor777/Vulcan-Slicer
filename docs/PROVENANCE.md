@@ -127,3 +127,62 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-graph/src/project/values.rs` | Seamwright, `src/seamwright-doc/src/native/values.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-graph/src/project/records_json.rs` | Seamwright, `src/seamwright-doc/src/native/sections.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-graph/src/working_folder.rs` | Seamwright, `src/seamwright-cmd/src/recovery.rs` (and the recycle call of `retire.rs`), `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/lib.rs` | Seamwright, `src/seamwright-cmd/src/lib.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/command.rs` | Seamwright, `src/seamwright-cmd/src/command.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/registry.rs` | Seamwright, `src/seamwright-cmd/src/registry.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/session.rs` | Seamwright, `src/seamwright-cmd/src/session.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/ids.rs` | Seamwright, `src/seamwright-cmd/src/ids.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/keys.rs` | Seamwright, `src/seamwright-cmd/src/keys.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/keymap.rs` | Seamwright, `src/seamwright-cmd/src/keymap.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/panel.rs` | Seamwright, `src/seamwright-cmd/src/panel.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/selection.rs` | Seamwright, `src/seamwright-cmd/src/selection.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/delete.rs` | Seamwright, `src/seamwright-cmd/src/delete.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/retire.rs` | Seamwright, `src/seamwright-cmd/src/retire.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/fixtures.rs` | Seamwright, `src/seamwright-cmd/src/fixtures.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/keys/tests.rs` | Seamwright, `src/seamwright-cmd/src/keys/tests.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/keymap/tests.rs` | Seamwright, `src/seamwright-cmd/src/keymap/tests.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/registry/tests.rs` | Seamwright, `src/seamwright-cmd/src/registry/tests.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/control.rs` | Seamwright, `src/seamwright-cmd/src/control/mod.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/control/json.rs` | Seamwright, `src/seamwright-cmd/src/control/json.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/control/server.rs` | Seamwright, `src/seamwright-cmd/src/control/server.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-cmd/src/control/tests.rs` | Seamwright, `src/seamwright-cmd/src/control/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-mcp/src/lib.rs` | Seamwright, `src/seamwright-mcp/src/lib.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-mcp/src/serve.rs` | Seamwright, `src/seamwright-mcp/src/serve.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-mcp/src/tests.rs` | Seamwright, `src/seamwright-mcp/src/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/arithmetic/tests.rs` | Seamwright, `src/seamwright-ui/src/arithmetic/tests.rs`, commit 503432f | GPL-3.0-only |
+| `src/vulcan-ui/src/arithmetic.rs` | Seamwright, `src/seamwright-ui/src/arithmetic.rs`, commit 503432f | GPL-3.0-only |
+| `src/vulcan-ui/src/dirs/tests.rs` | Seamwright, `src/seamwright-ui/src/dirs/tests.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/dirs.rs` | Seamwright, `src/seamwright-ui/src/dirs.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/editors/tests.rs` | Seamwright, `src/seamwright-ui/src/editors/tests.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/editors.rs` | Seamwright, `src/seamwright-ui/src/editors.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/frame_pacer/tests.rs` | Seamwright, `src/seamwright-ui/src/frame_pacer/tests.rs`, commit 503432f | GPL-3.0-only |
+| `src/vulcan-ui/src/frame_pacer.rs` | Seamwright, `src/seamwright-ui/src/frame_pacer.rs`, commit 503432f | GPL-3.0-only |
+| `src/vulcan-ui/src/gpu/tests.rs` | Seamwright, `src/seamwright-ui/src/gpu/tests.rs`, commit 503432f | GPL-3.0-only |
+| `src/vulcan-ui/src/gpu.rs` | Seamwright, `src/seamwright-ui/src/gpu.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/icons/tests.rs` | Seamwright, `src/seamwright-ui/src/icons/tests.rs`, commit 503432f | GPL-3.0-only |
+| `src/vulcan-ui/src/icons.rs` | Seamwright, `src/seamwright-ui/src/icons.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/labels.rs` | Seamwright, `src/seamwright-ui/src/labels.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/navigation/tests.rs` | Seamwright, `src/seamwright-ui/src/navigation/tests.rs`, commit 503432f | GPL-3.0-only |
+| `src/vulcan-ui/src/navigation.rs` | Seamwright, `src/seamwright-ui/src/navigation.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/prefs/json.rs` | Seamwright, `src/seamwright-ui/src/prefs/json.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/prefs/tests.rs` | Seamwright, `src/seamwright-ui/src/prefs/tests.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/prefs.rs` | Seamwright, `src/seamwright-ui/src/prefs.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/prof.rs` | Seamwright, `src/seamwright-ui/src/prof.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/settings_file/tests.rs` | Seamwright, `src/seamwright-ui/src/settings_file/tests.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/settings_file.rs` | Seamwright, `src/seamwright-ui/src/settings_file.rs`, commit 503432f | GPL-3.0-only |
+| `src/vulcan-ui/src/shortcuts/tests.rs` | Seamwright, `src/seamwright-ui/src/shortcuts/tests.rs` (also all_keys and egui_key from src/seamwright-ui/src/fixtures.rs), commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/shortcuts.rs` | Seamwright, `src/seamwright-ui/src/shortcuts.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/status.rs` | Seamwright, `src/seamwright-ui/src/status.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/strings.rs` | Seamwright, `src/seamwright-ui/src/strings.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/theme/tests.rs` | Seamwright, `src/seamwright-ui/src/theme/tests.rs`, commit 503432f | GPL-3.0-only |
+| `src/vulcan-ui/src/theme.rs` | Seamwright, `src/seamwright-ui/src/theme.rs`, commit 503432f | GPL-3.0-only |
+| `src/vulcan-ui/src/units.rs` | Seamwright, `src/seamwright-ui/src/units.rs`, commit 503432f, changed | GPL-3.0-only |
+| `src/vulcan-ui/assets/font-awesome/fa-solid-900.otf` | Seamwright, `src/seamwright-ui/assets/font-awesome/fa-solid-900.otf`, commit 503432f | SIL OFL 1.1 (font), CC BY 4.0 (icons) |
+| `src/vulcan-ui/assets/font-awesome/LICENSE.txt` | Seamwright, `src/seamwright-ui/assets/font-awesome/LICENSE.txt`, commit 503432f | licence text |
+| `src/vulcan-ui/assets/noto-sans-symbols-2/NotoSansSymbols2-Regular.ttf` | Seamwright, `src/seamwright-ui/assets/noto-sans-symbols-2/NotoSansSymbols2-Regular.ttf`, commit 503432f | SIL OFL 1.1 |
+| `src/vulcan-ui/assets/noto-sans-symbols-2/OFL.txt` | Seamwright, `src/seamwright-ui/assets/noto-sans-symbols-2/OFL.txt`, commit 503432f | licence text |
+| `src/vulcan-cmd/src/answers.rs` | Seamwright, `src/seamwright-ui/src/control/{commands,read,wait}.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-render/src/gpu/overlay.rs` | Seamwright, `src/seamwright-render/src/view3d/gpu/mod.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-render/src/gpu/overlay.wgsl` | Seamwright, `src/seamwright-render/src/view3d/gpu/view3d.wgsl`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-render/src/gpu/fixtures.rs` | `src/vulcan-render/src/gpu_timer/tests.rs`, moved (itself from Seamwright 503432f) | GPL-3.0-only |
+| `src/vulcan/src/logging.rs` | Seamwright, `src/seamwright/src/logging.rs`, `503432f`, changed | GPL-3.0-only |

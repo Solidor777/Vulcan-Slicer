@@ -1,0 +1,738 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The engine: the session with the workers, the evaluator, the jobs and the working folder that
+//! one run of the program works with. It needs no window.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use glam::DAffine3;
+use vulcan_geom::{Box3, MeshHash, placed_bounds};
+use vulcan_graph::eval::{Evaluator, StepState, default_memory_limit};
+use vulcan_graph::project::{self, LoadWarning, ProjectError};
+use vulcan_graph::scene::{self, GROUP, MODEL, PLATE};
+use vulcan_graph::step::{StepType, StepTypes};
+use vulcan_graph::working_folder::{CrashedRun, FolderError, WorkingFolder};
+use vulcan_graph::{
+    Bodies, Catalog, Document, EntryId, GestureId, KindId, Message, ObjectId, ParamValues, Value,
+};
+use vulcan_io::MeshStore;
+use vulcan_task::{Pool, PoolConfig, Queue, Task, TaskEnd};
+
+use crate::answers::Waiting;
+use crate::command::plain;
+use crate::files::{self, FileMod, Runs, SharedRuns, StepFilesMod};
+use crate::objects::{EditMod, HistoryMod, ObjectMod, SelectMod};
+use crate::steps::{GraphMod, register_kind, register_messages};
+use crate::{
+    CommandError, CommandId, JobId, Jobs, Mod, Problem, Registrar, Registry, RegistryError,
+    Session, Shapes,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// The shortest time between two starts of an autosave.
+const AUTOSAVE_EVERY: Duration = Duration::from_secs(1);
+
+/// The folder of the working folders inside the data folder.
+const RUNS_FOLDER: &str = "recovery";
+
+/// What an engine is made with.
+pub struct EngineConfig {
+    /// The folder of the application's own data.
+    pub data: PathBuf,
+    /// The workers.
+    pub pool: PoolConfig,
+    /// The most bytes of results held in memory; `None` for a quarter of the computer's memory,
+    /// or no limit where its size cannot be read.
+    pub memory_limit_bytes: Option<u64>,
+    /// The mods besides the built-in ones.
+    pub mods: Vec<Box<dyn Mod>>,
+    /// The step types besides the built-in ones. Their kinds are registered by their mods.
+    pub steps: Vec<Arc<dyn StepType>>,
+}
+
+/// What running a command did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ran {
+    /// The command finished.
+    Done,
+    /// The command started this job.
+    Job(JobId),
+}
+
+/// Why an engine could not start, or could not close in order.
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    /// The mods do not fit together.
+    #[error("{0}")]
+    Registry(#[from] RegistryError),
+    /// The working folder could not be used.
+    #[error("{0}")]
+    Folder(#[from] FolderError),
+    /// A save that was running when the engine closed failed. The recovery copy is kept.
+    #[error("{0}")]
+    Save(String),
+}
+
+/// What tells whether the recovery copy is behind the project.
+#[derive(Debug, Clone, PartialEq)]
+struct SaveKey {
+    project: u64,
+    revision: u64,
+    entry: Option<EntryId>,
+    path: Option<PathBuf>,
+    modified: bool,
+}
+
+/// An autosave on its way.
+struct Saving {
+    task: Task<Result<(), ProjectError>>,
+    /// The project's name, file and whether it has changes, for the folder's manifest.
+    name: String,
+    original: Option<PathBuf>,
+    changed: bool,
+    /// The recovered runs whose project this save holds.
+    recovered: Vec<String>,
+}
+
+type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// One run of the program without its window.
+pub struct Engine {
+    pub(crate) session: Session,
+    evaluator: Evaluator,
+    jobs: Jobs,
+    pool: Pool,
+    meshes: Arc<MeshStore>,
+    folder: WorkingFolder,
+    crashed: Vec<CrashedRun>,
+    runs: SharedRuns,
+    /// What went wrong in the jobs of the open project, by the command that started each.
+    job_problems: Vec<(CommandId, Problem)>,
+    /// The project, document revision and shown steps the evaluator last took in.
+    seen: (u64, u64, BTreeMap<ObjectId, ObjectId>),
+    /// The steps and imported mesh of each model the evaluator last took in.
+    models: BTreeMap<ObjectId, (Vec<ObjectId>, Option<MeshHash>)>,
+    /// What the last started autosave holds.
+    saved: SaveKey,
+    saving: Option<Saving>,
+    last_save: Option<Instant>,
+    autosave_problem: Option<Message>,
+    /// The recovered runs that wait for the next autosave.
+    recovered: Vec<String>,
+    /// The calls that wait for a state.
+    pub(crate) waits: Vec<Waiting>,
+    waker: Mutex<Option<Waker>>,
+    /// When the earliest timer set so far wakes.
+    timer: Option<Instant>,
+}
+
+impl Engine {
+    /// An engine with a new project: its registry holds the built-in commands and kinds, then
+    /// those of the given mods.
+    pub fn new(config: EngineConfig) -> Result<Engine, EngineError> {
+        let (folder, crashed) = WorkingFolder::open(&config.data.join(RUNS_FOLDER))?;
+        let runs = SharedRuns::new(Mutex::new(Runs {
+            offered: crashed
+                .iter()
+                .map(|run| {
+                    let at = (run.path().to_owned(), run.original.clone());
+                    (run.id.clone(), at)
+                })
+                .collect(),
+            ..Runs::default()
+        }));
+        let files = FileMod {
+            runs: Arc::clone(&runs),
+        };
+        let built_in: [&dyn Mod; 9] = [
+            &SceneMod,
+            &OpsMod,
+            &ObjectMod,
+            &EditMod,
+            &HistoryMod,
+            &SelectMod,
+            &StepFilesMod,
+            &GraphMod,
+            &files,
+        ];
+        let given = config.mods.iter().map(|given| &**given);
+        let registry = Arc::new(Registry::from_mods(built_in.into_iter().chain(given))?);
+
+        let mut types = StepTypes::new();
+        vulcan_ops::register(&mut types);
+        for step in config.steps {
+            types.add(step);
+        }
+        let pool = Pool::new(config.pool);
+        let meshes = Arc::new(MeshStore::new(folder.meshes()));
+        let evaluator = Evaluator::new(
+            pool.clone(),
+            Arc::new(types),
+            Arc::clone(&meshes),
+            config
+                .memory_limit_bytes
+                .or_else(default_memory_limit)
+                .unwrap_or(u64::MAX),
+        );
+        let mut session = Session::new(Arc::clone(&registry));
+        let editor = files::new_editor(registry.catalog());
+        session.set_project(editor, None, Default::default(), Vec::new());
+        let saved = save_key(&session);
+        let mut engine = Engine {
+            session,
+            evaluator,
+            jobs: Jobs::default(),
+            pool,
+            meshes,
+            folder,
+            crashed,
+            runs,
+            job_problems: Vec::new(),
+            seen: (0, 0, BTreeMap::new()),
+            models: BTreeMap::new(),
+            saved,
+            saving: None,
+            last_save: None,
+            autosave_problem: None,
+            recovered: Vec::new(),
+            waits: Vec::new(),
+            waker: Mutex::new(None),
+            timer: None,
+        };
+        engine.sync();
+        Ok(engine)
+    }
+
+    /// Runs the command `command` with `settings`. Edits of runs that share a gesture join one
+    /// history entry. A job command returns at once with its job, which `pump` finishes.
+    pub fn run(
+        &mut self,
+        command: &CommandId,
+        settings: &ParamValues,
+        gesture: Option<GestureId>,
+    ) -> Result<Ran, CommandError> {
+        let shapes = EngineShapes {
+            evaluator: &self.evaluator,
+            meshes: &self.meshes,
+            models: &self.models,
+        };
+        let work = self
+            .session
+            .run(command, settings, gesture, &shapes, &self.meshes)?;
+        let ran = match work {
+            None => Ran::Done,
+            Some(work) => Ran::Job(self.jobs.start(
+                &self.pool,
+                self.session.project(),
+                command.clone(),
+                Message::new(command.name().clone()),
+                work,
+            )),
+        };
+        self.changed();
+        Ok(ran)
+    }
+
+    /// Finishes the ended jobs, takes in the evaluator's results, saves the recovery copy and
+    /// answers the waits that are over. True when something changed.
+    pub fn pump(&mut self) -> bool {
+        vulcan_prof::scope!(crate::CMD, "engine.pump");
+        let mut changed = false;
+        for (id, project, result) in self.jobs.take_ended() {
+            changed = true;
+            let Some(job) = self.jobs.iter().find(|job| job.id == id) else {
+                continue;
+            };
+            let command = job.command.clone();
+            let parts: Vec<Message> = job
+                .parts
+                .iter()
+                .filter_map(|part| part.error.clone())
+                .collect();
+            // A job of a project that is no longer open changes nothing.
+            let current = project == self.session.project();
+            let outcome = match result {
+                Ok(finish) if current => {
+                    let shapes = EngineShapes {
+                        evaluator: &self.evaluator,
+                        meshes: &self.meshes,
+                        models: &self.models,
+                    };
+                    self.session.finish(&command, finish, &shapes)
+                }
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
+            };
+            self.changed();
+            let mut problems = parts;
+            match outcome {
+                // A command that works again ends what it left to say.
+                Ok(()) => self.job_problems.retain(|(failed, _)| {
+                    *failed != command && !(is_save(failed) && is_save(&command))
+                }),
+                Err(error) => {
+                    self.jobs.fail(id, error.message());
+                    problems.push(error.message());
+                }
+            }
+            if current {
+                self.job_problems.extend(
+                    problems
+                        .into_iter()
+                        .map(|text| (command.clone(), problem(text, None, None))),
+                );
+            }
+        }
+        changed |= self.evaluator.pump();
+        changed |= self.autosave();
+        self.answer_waits();
+        changed
+    }
+
+    /// The open project.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// The results of the steps.
+    pub fn evaluator(&self) -> &Evaluator {
+        &self.evaluator
+    }
+
+    /// The running jobs and the last ended ones.
+    pub fn jobs(&self) -> &Jobs {
+        &self.jobs
+    }
+
+    /// The runs that ended in a crash and left a project to recover.
+    pub fn crashed(&self) -> &[CrashedRun] {
+        &self.crashed
+    }
+
+    /// The workers.
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
+    /// What is wrong with the project: what could not be read, the failed steps, and what went
+    /// wrong in jobs and autosaves.
+    pub fn problems(&self) -> Vec<Problem> {
+        let mut problems: Vec<Problem> = self
+            .session
+            .load_warnings()
+            .iter()
+            .map(load_problem)
+            .collect();
+        for (&model, (steps, _)) in &self.models {
+            for &step in steps {
+                let text = match self.evaluator.state(model, step).state {
+                    StepState::Failed(why) => why,
+                    StepState::Unknown => unknown_step(),
+                    _ => continue,
+                };
+                problems.push(problem(text, Some(model), Some(step)));
+            }
+        }
+        problems.extend(self.job_problems.iter().map(|(_, problem)| problem.clone()));
+        let autosave = self.autosave_problem.clone();
+        problems.extend(autosave.map(|text| problem(text, None, None)));
+        problems
+    }
+
+    /// Cancels the running job `id`. `false` when no such job is running.
+    pub fn cancel_job(&mut self, id: JobId) -> bool {
+        self.jobs.cancel(id)
+    }
+
+    /// Takes back the newest history entry if it was recorded under `gesture`.
+    pub fn cancel_gesture(&mut self, gesture: GestureId) -> bool {
+        let cancelled = self.session.cancel_gesture(gesture);
+        self.changed();
+        cancelled
+    }
+
+    /// The bytes of the mesh files that only the history needs, which clearing it would free.
+    pub fn clearable_bytes(&self) -> u64 {
+        let editor = self.session.editor();
+        let kept = editor.document().meshes();
+        editor
+            .history()
+            .meshes()
+            .difference(&kept)
+            .filter_map(|&hash| std::fs::metadata(self.meshes.file(hash)).ok())
+            .map(|file| file.len())
+            .sum()
+    }
+
+    /// Sets the function that is called, from any thread, when `pump` has something to do.
+    pub fn set_waker(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let wake: Waker = Arc::new(wake);
+        *self.waker.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&wake));
+        self.pool.set_waker(move || wake());
+    }
+
+    /// Ends the run in order: lets running saves finish, cancels every other job and moves the
+    /// working folder to the recycle bin.
+    pub fn close(mut self) -> Result<(), EngineError> {
+        let (saves, others): (Vec<_>, Vec<_>) = self
+            .jobs
+            .iter()
+            .filter(|job| job.state == crate::JobState::Running)
+            .map(|job| (job.id, is_save(&job.command)))
+            .partition(|&(_, is_save)| is_save);
+        for (id, _) in others {
+            self.jobs.cancel(id);
+        }
+        for (id, _) in saves {
+            loop {
+                self.pump();
+                let state = self
+                    .jobs
+                    .iter()
+                    .find(|job| job.id == id)
+                    .map(|job| &job.state);
+                match state {
+                    Some(crate::JobState::Running) => std::thread::sleep(Duration::from_millis(5)),
+                    Some(crate::JobState::Failed(why)) => {
+                        // The message promises a recovery copy of the project as it is now.
+                        let why = why.clone();
+                        self.write_recovery_copy();
+                        return Err(EngineError::Save(self.session.registry().text(&why)));
+                    }
+                    _ => break,
+                }
+            }
+        }
+        if let Some(saving) = self.saving.take() {
+            // The folder goes next, so what the autosave wrote no longer matters.
+            saving.task.wait();
+        }
+        Ok(self.folder.close()?)
+    }
+
+    /// Saves the recovery copy now and waits until it is written.
+    fn write_recovery_copy(&mut self) {
+        loop {
+            self.last_save = None;
+            self.autosave();
+            if self.saving.is_none() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Wakes the owner at `at`, unless a timer already wakes it before then.
+    pub(crate) fn wake_at(&mut self, at: Instant) {
+        let now = Instant::now();
+        if self.timer.is_some_and(|set| set > now && set <= at) {
+            return;
+        }
+        let waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(wake) = waker.clone() else {
+            return;
+        };
+        drop(waker);
+        self.timer = Some(at);
+        std::thread::spawn(move || {
+            std::thread::sleep(at.saturating_duration_since(now));
+            wake();
+        });
+    }
+
+    /// Takes in what a run changed.
+    pub(crate) fn changed(&mut self) {
+        self.sync();
+        let (discarded, recovered) = {
+            let mut runs = files::lock(&self.runs);
+            (
+                std::mem::take(&mut runs.discarded),
+                std::mem::take(&mut runs.recovered),
+            )
+        };
+        for run in discarded {
+            self.discard(&run);
+        }
+        self.recovered.extend(recovered);
+        self.autosave();
+    }
+
+    /// Moves the folder of the crashed run `run` to the recycle bin.
+    fn discard(&mut self, run: &str) {
+        let Some(at) = self.crashed.iter().position(|crashed| crashed.id == run) else {
+            return;
+        };
+        if let Err(error) = self.crashed.remove(at).discard() {
+            tracing::warn!(%error, "a recovery copy could not be discarded");
+        }
+    }
+
+    /// Gives the evaluator the document and shown steps when either has changed.
+    fn sync(&mut self) {
+        let project = self.session.project();
+        let document = self.session.editor().document();
+        let seen = (project, document.revision(), self.session.shown().clone());
+        if seen == self.seen {
+            return;
+        }
+        if project != self.seen.0 {
+            self.job_problems.clear();
+        }
+        self.evaluator.update(document, &seen.2);
+        self.models = model_steps(document);
+        self.seen = seen;
+    }
+
+    /// Takes in an ended autosave and starts the next one when the project has moved on. True
+    /// when one ended.
+    fn autosave(&mut self) -> bool {
+        let mut ended = false;
+        if let Some(mut saving) = self.saving.take() {
+            match saving.task.try_take() {
+                None => {
+                    self.saving = Some(saving);
+                    return false;
+                }
+                Some(end) => {
+                    ended = true;
+                    self.saved_recovery_copy(saving, end);
+                }
+            }
+        }
+        let key = save_key(&self.session);
+        if key == self.saved {
+            return ended;
+        }
+        if let Some(last) = self.last_save
+            && last.elapsed() < AUTOSAVE_EVERY
+        {
+            self.wake_at(last + AUTOSAVE_EVERY);
+            return ended;
+        }
+        let snapshot = files::snapshot(&self.session);
+        let meshes = Arc::clone(&self.meshes);
+        let folder = self.folder.path().to_owned();
+        let task = self
+            .pool
+            .submit(Queue::Background, "engine.autosave", move |_| {
+                meshes.write_waiting()?;
+                project::write_small_files(&folder, &snapshot)
+            });
+        let path = self.session.path();
+        self.saving = Some(Saving {
+            task,
+            name: project_name(path),
+            original: path.map(ToOwned::to_owned),
+            changed: key.modified,
+            recovered: std::mem::take(&mut self.recovered),
+        });
+        self.saved = key;
+        self.last_save = Some(Instant::now());
+        ended
+    }
+
+    /// Records in the folder's manifest what an ended autosave wrote.
+    fn saved_recovery_copy(&mut self, saving: Saving, end: TaskEnd<Result<(), ProjectError>>) {
+        let failed = match end {
+            TaskEnd::Done(Ok(())) => self
+                .folder
+                .set_project(&saving.name, saving.original.as_deref(), saving.changed)
+                .err()
+                .map(|error| error.to_string()),
+            TaskEnd::Done(Err(error)) => Some(error.to_string()),
+            TaskEnd::Cancelled => Some("it was stopped".to_owned()),
+            TaskEnd::Panicked(text) => Some(text),
+        };
+        match failed {
+            None => {
+                self.autosave_problem = None;
+                for run in saving.recovered {
+                    self.discard(&run);
+                }
+            }
+            Some(reason) => {
+                tracing::warn!(%reason, "the recovery copy could not be saved");
+                self.autosave_problem = Some(plain(format!(
+                    "Could not save the recovery copy: {}.",
+                    reason.trim_end_matches('.')
+                )));
+                self.recovered.extend(saving.recovered);
+            }
+        }
+    }
+}
+
+/// Whether `command` saves the project.
+fn is_save(command: &CommandId) -> bool {
+    [files::SAVE, files::SAVE_AS]
+        .iter()
+        .any(|id| command.to_string() == *id)
+}
+
+/// The name of the project saved in `path`.
+pub(crate) fn project_name(path: Option<&std::path::Path>) -> String {
+    path.and_then(std::path::Path::file_stem).map_or_else(
+        || "Untitled".to_owned(),
+        |stem| stem.to_string_lossy().into_owned(),
+    )
+}
+
+fn save_key(session: &Session) -> SaveKey {
+    let editor = session.editor();
+    SaveKey {
+        project: session.project(),
+        revision: editor.document().revision(),
+        entry: editor.history().current(),
+        path: session.path().map(ToOwned::to_owned),
+        modified: editor.is_modified(),
+    }
+}
+
+/// The steps and imported mesh of each model.
+fn model_steps(document: &Document) -> BTreeMap<ObjectId, (Vec<ObjectId>, Option<MeshHash>)> {
+    let kind = KindId::parse(MODEL).expect("a built-in kind id is valid");
+    let mesh = |step: ObjectId| {
+        let object = document.object(step)?;
+        let (_, value) = object
+            .values()
+            .iter()
+            .find(|(name, _)| name.as_str() == "mesh")?;
+        match value {
+            Value::Mesh(hash) => Some(*hash),
+            _ => None,
+        }
+    };
+    document
+        .objects_of_kind(&kind)
+        .map(|model| {
+            let steps = scene::steps_of(document, model.id());
+            let mesh = steps.first().copied().and_then(mesh);
+            (model.id(), (steps, mesh))
+        })
+        .collect()
+}
+
+fn problem(text: Message, model: Option<ObjectId>, step: Option<ObjectId>) -> Problem {
+    Problem { text, model, step }
+}
+
+/// What a person is told about a step whose type no loaded mod has.
+pub(crate) fn unknown_step() -> Message {
+    plain("This step was made by a mod that is not loaded.".to_owned())
+}
+
+fn load_problem(warning: &LoadWarning) -> Problem {
+    let (text, step) = match warning {
+        LoadWarning::UnknownStep(step) => (unknown_step(), Some(*step)),
+        LoadWarning::MeshMissing(_) => {
+            (plain("A mesh of this project is missing.".to_owned()), None)
+        }
+        LoadWarning::HistoryLost => (
+            plain("The history of this project could not be read.".to_owned()),
+            None,
+        ),
+        LoadWarning::ViewLost => (
+            plain("The view of this project could not be read.".to_owned()),
+            None,
+        ),
+    };
+    problem(text, None, step)
+}
+
+/// What the commands read from the evaluator.
+pub(crate) struct EngineShapes<'a> {
+    evaluator: &'a Evaluator,
+    meshes: &'a MeshStore,
+    models: &'a BTreeMap<ObjectId, (Vec<ObjectId>, Option<MeshHash>)>,
+}
+
+impl Shapes for EngineShapes<'_> {
+    fn world_box(&self, model: ObjectId) -> Option<Box3> {
+        if let Some(drawn) = self.evaluator.drawn(model).filter(|drawn| drawn.current) {
+            return drawn
+                .bodies
+                .bodies
+                .iter()
+                .filter_map(|body| placed_bounds(&body.mesh, &body.placement))
+                .reduce(Box3::union);
+        }
+        // Until the result is there, the imported mesh stands where the model ends up.
+        let (_, mesh) = self.models.get(&model)?;
+        let mesh = self.meshes.get((*mesh)?).ok()?;
+        placed_bounds(&mesh, &self.evaluator.frames().end(model))
+    }
+
+    fn start_frame(&self, node: ObjectId) -> DAffine3 {
+        self.evaluator.frames().start(node)
+    }
+
+    fn frame_before(&self, model: ObjectId, step: ObjectId) -> DAffine3 {
+        self.evaluator.frames().before(model, step)
+    }
+
+    fn end_frame(&self, model: ObjectId) -> DAffine3 {
+        self.evaluator.frames().end(model)
+    }
+
+    fn passed_frame(&self, node: ObjectId) -> DAffine3 {
+        self.evaluator.frames().passed(node)
+    }
+
+    fn kept(&self, model: ObjectId, step: ObjectId) -> Result<ParamValues, Message> {
+        self.evaluator.kept(model, step)
+    }
+
+    /// A step that cannot do its work, at or before `step`, gives its own reason.
+    fn bodies(&self, model: ObjectId, step: Option<ObjectId>) -> Result<Arc<Bodies>, Message> {
+        let steps = self.models.get(&model).map_or(&[][..], |(steps, _)| steps);
+        for &at in steps {
+            match self.evaluator.state(model, at).state {
+                StepState::Failed(why) => return Err(why),
+                StepState::Unknown => return Err(unknown_step()),
+                _ => {}
+            }
+            if Some(at) == step {
+                break;
+            }
+        }
+        self.evaluator.bodies(model, step)
+    }
+}
+
+/// Registers the model, group and plate kinds.
+struct SceneMod;
+
+impl Mod for SceneMod {
+    fn namespace(&self) -> &str {
+        "scene"
+    }
+
+    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+        let mut catalog = Catalog::default();
+        scene::add_scene_kinds(&mut catalog).map_err(RegistryError::Catalog)?;
+        for id in [MODEL, GROUP, PLATE] {
+            let id = KindId::parse(id).expect("a built-in kind id is valid");
+            if let Some(kind) = catalog.kind(&id) {
+                register_kind(registrar, kind)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Registers the message texts of the operations.
+struct OpsMod;
+
+impl Mod for OpsMod {
+    fn namespace(&self) -> &str {
+        "ops"
+    }
+
+    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+        register_messages(registrar, &vulcan_ops::TEXTS)
+    }
+}

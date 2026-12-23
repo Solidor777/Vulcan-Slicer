@@ -1,0 +1,995 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The JSON form of the control layer: the function list a remote program reads, the reading of a
+//! call's arguments into a `ControlRequest` and the writing of an answer.
+//!
+//! An enum with data is an object whose one key is the case in snake case; an enum without data is
+//! the case's name as a string. Values are the one-key objects of `value_to_json`, such as
+//! `{"mm": 25}`.
+
+use std::path::PathBuf;
+
+use glam::DVec3;
+use serde_json::{Map, Value as Json, json};
+
+use vulcan_graph::history_list::{HistoryRow, RowPlace};
+use vulcan_graph::project::{value_from_json, value_to_json};
+use vulcan_graph::{
+    KindId, Message, Object, ObjectId, ParamDef, ParamName, ParamSchema, ParamType, ParamValues,
+    Value,
+};
+
+use super::{
+    CommandInfo, ControlAnswer, ControlError, ControlInfo, ControlRequest, FindPlace, FoundState,
+    KeysAction, MouseAction, MouseButton, ObjectChanges, ObjectFilter, Place, ProjectState,
+    ResultInfo, Texts, ToolInfo, WaitUntil,
+};
+use crate::{CommandId, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem};
+
+/// The wait limit used when a call gives none, in seconds.
+const DEFAULT_LIMIT_S: f64 = 30.0;
+
+/// The longest wait limit a call may give, in seconds.
+const MAX_LIMIT_S: f64 = 600.0;
+
+/// One function a remote program can call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionDef {
+    /// The function's name, as `request_from_json` reads it.
+    pub name: &'static str,
+    /// What the function does, for a reader of the function list.
+    pub description: &'static str,
+    /// The JSON Schema of the function's arguments object.
+    pub input_schema: Json,
+}
+
+/// The JSON Schema of a place: a window position or a named control.
+fn place_schema() -> Json {
+    json!({
+        "type": "object",
+        "description": "Either {\"at\": [x, y]} in egui points from the content's top left, or {\"control\": name}.",
+        "properties": { "at": point2_schema(), "control": { "type": "string" } },
+    })
+}
+
+/// The JSON Schema of a window position: two numbers.
+fn point2_schema() -> Json {
+    json!({ "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 })
+}
+
+/// The JSON Schema of an object id list.
+fn ids_schema() -> Json {
+    json!({ "type": "array", "items": { "type": "integer", "minimum": 1 } })
+}
+
+/// The JSON Schema of a chord: text such as `Mod+Shift+Z`.
+fn chord_schema() -> Json {
+    json!({ "type": "string", "description": "A key chord such as Mod+Shift+Z." })
+}
+
+/// The JSON Schema of an object of parameter values.
+fn params_schema() -> Json {
+    json!({
+        "type": "object",
+        "description": "Parameter name to value, each value a one-key object such as {\"mm\": 25}.",
+        "additionalProperties": { "type": "object" },
+    })
+}
+
+/// Every function a remote program can call, in a fixed order.
+pub fn functions() -> Vec<FunctionDef> {
+    let nothing = || json!({ "type": "object", "properties": {} });
+    let button = json!({ "type": "string", "enum": ["primary", "middle", "secondary"], "default": "primary" });
+    let modifiers = json!({
+        "type": "array",
+        "items": { "type": "string", "enum": ["Mod", "Ctrl", "Alt", "Shift"] },
+        "default": [],
+    });
+    vec![
+        FunctionDef {
+            name: "list_commands",
+            description: "Lists every command with its label, parameters, shortcut and whether it can run now.",
+            input_schema: nothing(),
+        },
+        FunctionDef {
+            name: "run_command",
+            description: "Runs a command. The answer names the undo step and the objects added, changed and removed.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "command": { "type": "string" }, "params": params_schema() },
+                "required": ["command"],
+            }),
+        },
+        FunctionDef {
+            name: "list_tools",
+            description: "Lists the tool modes with their options and whether each is on.",
+            input_schema: nothing(),
+        },
+        FunctionDef {
+            name: "set_tool",
+            description: "Turns a tool mode on or off. A mode of which one is always on cannot be turned off: the call is refused; turn another one on instead.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "tool": { "type": "string" },
+                    "on": { "type": "boolean" },
+                    "options": params_schema(),
+                },
+                "required": ["tool", "on"],
+            }),
+        },
+        FunctionDef {
+            name: "read_project",
+            description: "Reads the project, its objects, the selection, the tool or 3D view mode that is on, the open dialog, the shown steps, the crashed runs and the problems.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "objects": {
+                        "description": "\"all\", {\"kind\": id} or {\"ids\": [...]}; default \"all\".",
+                        "default": "all",
+                    },
+                },
+            }),
+        },
+        FunctionDef {
+            name: "select",
+            description: "Replaces the selection.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "objects": ids_schema() },
+                "required": ["objects"],
+            }),
+        },
+        FunctionDef {
+            name: "list_controls",
+            description: "Lists the named controls the interface shows now, with their rectangles.",
+            input_schema: nothing(),
+        },
+        FunctionDef {
+            name: "mouse",
+            description: "Simulates mouse input through the interface: one of move, press, release, click, double_click, drag or wheel.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "move": place_schema(),
+                    "press": place_schema(),
+                    "release": place_schema(),
+                    "click": place_schema(),
+                    "double_click": place_schema(),
+                    "drag": {
+                        "type": "object",
+                        "properties": {
+                            "points": { "type": "array", "items": point2_schema(), "minItems": 2 },
+                        },
+                        "required": ["points"],
+                    },
+                    "wheel": {
+                        "description": "A place plus \"by\": [horizontal, vertical] in egui points.",
+                        "type": "object",
+                        "properties": {
+                            "at": point2_schema(),
+                            "control": { "type": "string" },
+                            "by": point2_schema(),
+                        },
+                        "required": ["by"],
+                    },
+                    "button": button,
+                    "modifiers": modifiers,
+                },
+            }),
+        },
+        FunctionDef {
+            name: "keys",
+            description: "Simulates keyboard input: press, down or up a chord, or type text.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "press": chord_schema(),
+                    "down": chord_schema(),
+                    "up": chord_schema(),
+                    "type": { "type": "string" },
+                },
+            }),
+        },
+        FunctionDef {
+            name: "find_point",
+            description: "Finds where a point of the world or a graph node shows in the window.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "world": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "node": { "type": "integer", "minimum": 1 },
+                },
+            }),
+        },
+        FunctionDef {
+            name: "picture",
+            description: "Takes a picture of the window, or of one panel.",
+            input_schema: json!({ "type": "object", "properties": { "panel": { "type": "string" } } }),
+        },
+        FunctionDef {
+            name: "wait",
+            description: "Waits until input is drawn, the steps are ready, a job is done, or some seconds have passed, up to a limit.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "until": {
+                        "description": "\"input_drawn\", \"steps_ready\", {\"job_done\": n} or {\"seconds\": n}.",
+                    },
+                    "limit_s": { "type": "number", "exclusiveMinimum": 0, "maximum": MAX_LIMIT_S, "default": DEFAULT_LIMIT_S },
+                },
+                "required": ["until"],
+            }),
+        },
+        FunctionDef {
+            name: "list_jobs",
+            description: "Lists the running jobs and the last ended ones, with their progress and parts.",
+            input_schema: nothing(),
+        },
+        FunctionDef {
+            name: "cancel_job",
+            description: "Cancels a running job.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "job": { "type": "integer", "minimum": 1 } },
+                "required": ["job"],
+            }),
+        },
+        FunctionDef {
+            name: "read_history",
+            description: "Reads the history list with every branch open.",
+            input_schema: nothing(),
+        },
+        FunctionDef {
+            name: "read_result",
+            description: "Reads the size in mm, triangle count, facts, time in ms, warnings and error of a model's result, and whether it is up to date.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "model": { "type": "integer", "minimum": 1 },
+                    "step": { "type": "integer", "minimum": 1 },
+                },
+                "required": ["model"],
+            }),
+        },
+    ]
+}
+
+/// The arguments object of one call, read member by member.
+struct Args<'a> {
+    /// The function's name, for error text.
+    function: &'a str,
+    /// The members not yet read.
+    members: Map<String, Json>,
+}
+
+impl<'a> Args<'a> {
+    /// The arguments of `function`; `json` must be an object.
+    fn new(function: &'a str, json: &Json) -> Result<Args<'a>, ControlError> {
+        let members = json
+            .as_object()
+            .ok_or_else(|| bad(function, "arguments", "must be an object"))?
+            .clone();
+        Ok(Args { function, members })
+    }
+
+    /// Removes and returns the member `key`.
+    fn take(&mut self, key: &str) -> Option<Json> {
+        self.members.remove(key)
+    }
+
+    /// Removes and returns the one member among `keys` that is present. Zero or several present
+    /// is a bad request naming the choices.
+    fn take_one_of(&mut self, keys: &[&'static str]) -> Result<(&'static str, Json), ControlError> {
+        let present: Vec<&'static str> = keys
+            .iter()
+            .copied()
+            .filter(|key| self.members.contains_key(*key))
+            .collect();
+        match present.as_slice() {
+            [key] => Ok((*key, self.members.remove(*key).unwrap_or(Json::Null))),
+            _ => Err(bad(
+                self.function,
+                &keys.join(" or "),
+                "needs exactly one of these",
+            )),
+        }
+    }
+
+    /// A bad request about `field` of this function.
+    fn bad(&self, field: &str, why: &str) -> ControlError {
+        bad(self.function, field, why)
+    }
+
+    /// Succeeds when every member was read; otherwise names the first one left over.
+    fn finish(self) -> Result<(), ControlError> {
+        match self.members.keys().next() {
+            None => Ok(()),
+            Some(key) => Err(bad(self.function, key, "is not a field of this function")),
+        }
+    }
+}
+
+/// A bad request about the field of the function.
+fn bad(function: &str, field: &str, why: &str) -> ControlError {
+    ControlError::BadRequest(format!("{function}: '{field}' {why}"))
+}
+
+/// Reads a list of two numbers.
+fn point2(function: &str, field: &str, json: &Json) -> Result<[f64; 2], ControlError> {
+    match json.as_array().map(Vec::as_slice) {
+        Some([x, y]) => match (x.as_f64(), y.as_f64()) {
+            (Some(x), Some(y)) => Ok([x, y]),
+            _ => Err(bad(function, field, "must hold numbers")),
+        },
+        _ => Err(bad(function, field, "must be a list of two numbers")),
+    }
+}
+
+/// Reads an object id.
+fn object_id(function: &str, field: &str, json: &Json) -> Result<ObjectId, ControlError> {
+    json.as_u64()
+        .and_then(ObjectId::from_raw)
+        .ok_or_else(|| bad(function, field, "must be a whole number above zero"))
+}
+
+/// Reads a list of object ids.
+fn object_ids(function: &str, field: &str, json: &Json) -> Result<Vec<ObjectId>, ControlError> {
+    json.as_array()
+        .ok_or_else(|| bad(function, field, "must be a list of object ids"))?
+        .iter()
+        .map(|id| object_id(function, field, id))
+        .collect()
+}
+
+/// Reads text.
+fn text(function: &str, field: &str, json: &Json) -> Result<String, ControlError> {
+    json.as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| bad(function, field, "must be text"))
+}
+
+/// Reads an object of parameter values.
+fn param_values(function: &str, field: &str, json: &Json) -> Result<ParamValues, ControlError> {
+    let members = json
+        .as_object()
+        .ok_or_else(|| bad(function, field, "must be an object"))?;
+    let mut values = ParamValues::new();
+    for (name, value) in members {
+        let at = format!("{field}.{name}");
+        let key = ParamName::new(name).map_err(|error| bad(function, &at, &error.to_string()))?;
+        let value = value_from_json(value)
+            .ok_or_else(|| bad(function, &at, "must be a value such as {\"mm\": 25}"))?;
+        values.insert(key, value);
+    }
+    Ok(values)
+}
+
+/// Reads a place from the members, which hold either "at" or "control" and `extra` other members.
+fn place(
+    function: &str,
+    field: &str,
+    members: &Map<String, Json>,
+    extra: usize,
+) -> Result<Place, ControlError> {
+    match (
+        members.get("at"),
+        members.get("control"),
+        members.len() == 1 + extra,
+    ) {
+        (Some(at), None, true) => Ok(Place::At(point2(function, field, at)?)),
+        (None, Some(name), true) => Ok(Place::Control(text(function, field, name)?)),
+        _ => Err(bad(function, field, "needs exactly one of at and control")),
+    }
+}
+
+/// Reads a mouse button name.
+fn button(function: &str, json: &Json) -> Result<MouseButton, ControlError> {
+    match json.as_str() {
+        Some("primary") => Ok(MouseButton::Primary),
+        Some("middle") => Ok(MouseButton::Middle),
+        Some("secondary") => Ok(MouseButton::Secondary),
+        _ => Err(bad(
+            function,
+            "button",
+            "must be primary, middle or secondary",
+        )),
+    }
+}
+
+/// Reads a list of modifier names.
+fn modifiers(function: &str, json: &Json) -> Result<Modifiers, ControlError> {
+    let names = json
+        .as_array()
+        .ok_or_else(|| bad(function, "modifiers", "must be a list of names"))?;
+    let mut held = Modifiers::default();
+    for name in names {
+        let name = name.as_str().map(str::to_ascii_lowercase);
+        match name.as_deref() {
+            Some("mod") => held.command = true,
+            Some("ctrl") => held.control = true,
+            Some("alt") => held.alt = true,
+            Some("shift") => held.shift = true,
+            _ => {
+                return Err(bad(
+                    function,
+                    "modifiers",
+                    "may hold Mod, Ctrl, Alt and Shift",
+                ));
+            }
+        }
+    }
+    Ok(held)
+}
+
+/// Reads a key chord from its text.
+fn chord(function: &str, field: &str, json: &Json) -> Result<KeyChord, ControlError> {
+    KeyChord::parse(&text(function, field, json)?)
+        .map_err(|error| bad(function, field, &error.to_string()))
+}
+
+/// Reads the mouse function.
+fn mouse(mut args: Args<'_>) -> Result<ControlRequest, ControlError> {
+    let button = match args.take("button") {
+        None => MouseButton::Primary,
+        Some(json) => button(args.function, &json)?,
+    };
+    let held = match args.take("modifiers") {
+        None => Modifiers::default(),
+        Some(json) => modifiers(args.function, &json)?,
+    };
+    let actions = [
+        "move",
+        "press",
+        "release",
+        "click",
+        "double_click",
+        "drag",
+        "wheel",
+    ];
+    let (name, payload) = args.take_one_of(&actions)?;
+    let members = payload
+        .as_object()
+        .ok_or_else(|| args.bad(name, "must be an object"))?;
+    let function = args.function;
+    let action = match name {
+        "move" => MouseAction::Move(place(function, name, members, 0)?),
+        "press" => MouseAction::Press(place(function, name, members, 0)?, button),
+        "release" => MouseAction::Release(place(function, name, members, 0)?, button),
+        "click" => MouseAction::Click(place(function, name, members, 0)?, button),
+        "double_click" => MouseAction::DoubleClick(place(function, name, members, 0)?, button),
+        "drag" => {
+            let points = members
+                .get("points")
+                .and_then(Json::as_array)
+                .filter(|points| members.len() == 1 && points.len() >= 2)
+                .ok_or_else(|| args.bad(name, "needs points, a list of at least two positions"))?;
+            let points = points
+                .iter()
+                .map(|point| point2(function, "drag.points", point))
+                .collect::<Result<_, _>>()?;
+            MouseAction::Drag { points, button }
+        }
+        _ => {
+            let by = members
+                .get("by")
+                .ok_or_else(|| args.bad(name, "needs by"))?;
+            MouseAction::Wheel {
+                at: place(function, name, members, 1)?,
+                by: point2(function, "wheel.by", by)?,
+            }
+        }
+    };
+    args.finish()?;
+    Ok(ControlRequest::Mouse {
+        action,
+        modifiers: held,
+    })
+}
+
+/// Reads the keys function.
+fn keys(mut args: Args<'_>) -> Result<ControlRequest, ControlError> {
+    let (name, payload) = args.take_one_of(&["press", "down", "up", "type"])?;
+    let function = args.function;
+    let action = match name {
+        "press" => KeysAction::Press(chord(function, name, &payload)?),
+        "down" => KeysAction::Down(chord(function, name, &payload)?),
+        "up" => KeysAction::Up(chord(function, name, &payload)?),
+        _ => KeysAction::Type(text(function, name, &payload)?),
+    };
+    args.finish()?;
+    Ok(ControlRequest::Keys(action))
+}
+
+/// Reads the find_point function.
+fn find_point(mut args: Args<'_>) -> Result<ControlRequest, ControlError> {
+    let (name, payload) = args.take_one_of(&["world", "node"])?;
+    let function = args.function;
+    let place = match name {
+        "world" => match payload.as_array().map(Vec::as_slice) {
+            Some([x, y, z]) => match (x.as_f64(), y.as_f64(), z.as_f64()) {
+                (Some(x), Some(y), Some(z)) => FindPlace::World([x, y, z]),
+                _ => return Err(args.bad(name, "must hold numbers")),
+            },
+            _ => return Err(args.bad(name, "must be a list of three numbers")),
+        },
+        _ => FindPlace::Node(object_id(function, name, &payload)?),
+    };
+    args.finish()?;
+    Ok(ControlRequest::FindPoint(place))
+}
+
+/// Reads the wait function.
+fn wait(mut args: Args<'_>) -> Result<ControlRequest, ControlError> {
+    let until = args
+        .take("until")
+        .ok_or_else(|| args.bad("until", "is required"))?;
+    let until = match &until {
+        Json::String(name) if name == "input_drawn" => WaitUntil::InputDrawn,
+        Json::String(name) if name == "steps_ready" => WaitUntil::StepsReady,
+        Json::Object(members) if members.len() == 1 && members.contains_key("job_done") => {
+            match members.get("job_done").and_then(Json::as_u64) {
+                Some(job) => WaitUntil::JobDone(job),
+                None => return Err(args.bad("until", "needs job_done, a whole number")),
+            }
+        }
+        Json::Object(members) if members.len() == 1 => {
+            match members.get("seconds").and_then(Json::as_f64) {
+                Some(seconds) if (0.0..=MAX_LIMIT_S).contains(&seconds) => {
+                    WaitUntil::Seconds(seconds)
+                }
+                _ => return Err(args.bad("until", "needs seconds, from 0 to 600")),
+            }
+        }
+        _ => {
+            return Err(args.bad(
+                "until",
+                "must be input_drawn, steps_ready, {\"job_done\": n} or {\"seconds\": n}",
+            ));
+        }
+    };
+    let limit_s = match args.take("limit_s") {
+        None => DEFAULT_LIMIT_S,
+        Some(json) => match json.as_f64() {
+            Some(limit) if limit > 0.0 && limit <= MAX_LIMIT_S => limit,
+            _ => return Err(args.bad("limit_s", "must be above 0 and at most 600")),
+        },
+    };
+    args.finish()?;
+    Ok(ControlRequest::Wait { until, limit_s })
+}
+
+/// Reads the arguments of the call to the function into a request.
+pub fn request_from_json(function: &str, arguments: &Json) -> Result<ControlRequest, ControlError> {
+    let mut args = Args::new(function, arguments)?;
+    let request = match function {
+        "list_commands" => ControlRequest::ListCommands,
+        "list_tools" => ControlRequest::ListTools,
+        "list_controls" => ControlRequest::ListControls,
+        "list_jobs" => ControlRequest::ListJobs,
+        "read_history" => ControlRequest::ReadHistory,
+        "cancel_job" => ControlRequest::CancelJob {
+            job: args
+                .take("job")
+                .and_then(|json| json.as_u64())
+                .ok_or_else(|| args.bad("job", "needs a whole number"))?,
+        },
+        "read_result" => {
+            let model = args
+                .take("model")
+                .ok_or_else(|| args.bad("model", "is required"))?;
+            let step = match args.take("step") {
+                None => None,
+                Some(json) => Some(object_id(function, "step", &json)?),
+            };
+            ControlRequest::ReadResult {
+                model: object_id(function, "model", &model)?,
+                step,
+            }
+        }
+        "run_command" => {
+            let command = args
+                .take("command")
+                .ok_or_else(|| args.bad("command", "is required"))?;
+            let command = CommandId::parse(&text(function, "command", &command)?)
+                .map_err(|error| args.bad("command", &error.to_string()))?;
+            let params = match args.take("params") {
+                None => ParamValues::new(),
+                Some(json) => param_values(function, "params", &json)?,
+            };
+            ControlRequest::RunCommand { command, params }
+        }
+        "set_tool" => {
+            let tool = args
+                .take("tool")
+                .ok_or_else(|| args.bad("tool", "is required"))?;
+            let on = args
+                .take("on")
+                .ok_or_else(|| args.bad("on", "is required"))?;
+            let options = match args.take("options") {
+                None => ParamValues::new(),
+                Some(json) => param_values(function, "options", &json)?,
+            };
+            ControlRequest::SetTool {
+                tool: text(function, "tool", &tool)?,
+                on: on
+                    .as_bool()
+                    .ok_or_else(|| args.bad("on", "must be true or false"))?,
+                options,
+            }
+        }
+        "read_project" => ControlRequest::ReadProject {
+            objects: match args.take("objects") {
+                None => ObjectFilter::All,
+                Some(json) => object_filter(function, &json)?,
+            },
+        },
+        "select" => {
+            let objects = args
+                .take("objects")
+                .ok_or_else(|| args.bad("objects", "is required"))?;
+            ControlRequest::Select {
+                objects: object_ids(function, "objects", &objects)?,
+            }
+        }
+        "mouse" => return mouse(args),
+        "keys" => return keys(args),
+        "find_point" => return find_point(args),
+        "picture" => ControlRequest::Picture {
+            panel: match args.take("panel") {
+                None => None,
+                Some(json) => Some(
+                    PanelId::parse(&text(function, "panel", &json)?)
+                        .map_err(|error| args.bad("panel", &error.to_string()))?,
+                ),
+            },
+        },
+        "wait" => return wait(args),
+        _ => return Err(ControlError::UnknownFunction(function.to_owned())),
+    };
+    args.finish()?;
+    Ok(request)
+}
+
+/// Reads an object filter: "all", {"kind": id} or {"ids": [...]}.
+fn object_filter(function: &str, json: &Json) -> Result<ObjectFilter, ControlError> {
+    let wrong = || {
+        bad(
+            function,
+            "objects",
+            "must be all, {\"kind\": id} or {\"ids\": [...]}",
+        )
+    };
+    match json {
+        Json::String(name) if name == "all" => Ok(ObjectFilter::All),
+        Json::Object(members) if members.len() == 1 => match members.iter().next() {
+            Some((key, value)) if key == "kind" => {
+                let kind = KindId::parse(&text(function, "objects.kind", value)?)
+                    .map_err(|error| bad(function, "objects.kind", &error.to_string()))?;
+                Ok(ObjectFilter::Kind(kind))
+            }
+            Some((key, value)) if key == "ids" => Ok(ObjectFilter::Ids(object_ids(
+                function,
+                "objects.ids",
+                value,
+            )?)),
+            _ => Err(wrong()),
+        },
+        _ => Err(wrong()),
+    }
+}
+
+/// The type tag of a parameter type: the `Value::type_name` token of its values, or "any" for the
+/// type that takes every form.
+fn type_tag(ty: &ParamType) -> &'static str {
+    ty.value_type_name().unwrap_or("any")
+}
+
+/// A value of this type with zero, empty or the first choice as its content, whose JSON form shows
+/// a caller how to write one. A mesh is named by its content and the any-type takes every form, so
+/// neither has a sample.
+fn sample_value(ty: &ParamType) -> Option<Value> {
+    Some(match ty {
+        ParamType::Bool => Value::Bool(false),
+        ParamType::Int { .. } => Value::Int(0),
+        ParamType::Number { unit, .. } => Value::Number {
+            value: 0.0,
+            unit: *unit,
+        },
+        ParamType::Text { .. } => Value::Text(String::new()),
+        ParamType::Choice { options } => Value::Choice(options.first()?.id.clone()),
+        ParamType::Point3 => Value::Point3(DVec3::ZERO),
+        ParamType::Rotation => Value::Rotation(DVec3::ZERO),
+        ParamType::Ref { .. } => Value::Ref(ObjectId::from_raw(1)),
+        ParamType::RefList { .. } => Value::RefList(ObjectId::from_raw(1).into_iter().collect()),
+        ParamType::FilePath { .. } => Value::Path(PathBuf::new()),
+        ParamType::List { item, .. } => Value::List(vec![sample_value(item)?]),
+        ParamType::Mesh | ParamType::Any => return None,
+    })
+}
+
+/// A parameter as JSON: its name, type tag, unit symbol (left out for a plain number), range,
+/// default, choices and the `write` form a value of it is written in.
+fn param_json(def: &ParamDef) -> Json {
+    let mut out = Map::new();
+    out.insert("name".into(), json!(def.name.as_str()));
+    out.insert("type".into(), json!(type_tag(&def.ty)));
+    match &def.ty {
+        ParamType::Int { min, max } => {
+            out.insert("min".into(), json!(min));
+            out.insert("max".into(), json!(max));
+        }
+        ParamType::Number { unit, min, max } => {
+            if !unit.symbol().is_empty() {
+                out.insert("unit".into(), json!(unit.symbol()));
+            }
+            out.insert("min".into(), json!(min));
+            out.insert("max".into(), json!(max));
+        }
+        ParamType::Text { max_chars, .. } => {
+            out.insert("max_chars".into(), json!(max_chars));
+        }
+        ParamType::Choice { options } => {
+            let choices: Vec<Json> = options
+                .iter()
+                .map(|option| json!({ "id": option.id, "label": option.label }))
+                .collect();
+            out.insert("choices".into(), Json::Array(choices));
+        }
+        ParamType::List {
+            item,
+            min_len,
+            max_len,
+        } => {
+            out.insert("item".into(), json!(type_tag(item)));
+            out.insert("min_len".into(), json!(min_len));
+            out.insert("max_len".into(), json!(max_len));
+        }
+        _ => {}
+    }
+    if let Some(sample) = sample_value(&def.ty) {
+        out.insert("write".into(), value_to_json(&sample));
+    }
+    out.insert(
+        "default".into(),
+        def.default.as_ref().map_or(Json::Null, value_to_json),
+    );
+    Json::Object(out)
+}
+
+/// The parameters of a schema as JSON.
+fn params_json(params: &ParamSchema) -> Json {
+    Json::Array(params.defs().iter().map(param_json).collect())
+}
+
+/// A list of object ids as JSON.
+fn ids_json(ids: &[ObjectId]) -> Json {
+    Json::Array(ids.iter().map(|id| json!(id.raw())).collect())
+}
+
+/// Object changes as JSON.
+fn changes_json(changes: &ObjectChanges) -> Json {
+    json!({
+        "added": ids_json(&changes.added),
+        "changed": ids_json(&changes.changed),
+        "removed": ids_json(&changes.removed),
+    })
+}
+
+/// An object as JSON: its id, kind and values.
+fn object_json(object: &Object) -> Json {
+    let values: Map<String, Json> = object
+        .values()
+        .iter()
+        .map(|(name, value)| (name.to_string(), value_to_json(value)))
+        .collect();
+    json!({ "id": object.id().raw(), "kind": object.kind().to_string(), "values": values })
+}
+
+/// A command as JSON.
+fn command_json(command: &CommandInfo) -> Json {
+    json!({
+        "id": command.id,
+        "label": command.label,
+        "params": params_json(&command.params),
+        "shortcut": command.shortcut,
+        "can_run": command.can_run,
+        "reason": command.reason,
+    })
+}
+
+/// A tool mode as JSON.
+fn tool_json(tool: &ToolInfo) -> Json {
+    json!({
+        "id": tool.id,
+        "label": tool.label,
+        "options": params_json(&tool.options),
+        "on": tool.on,
+    })
+}
+
+/// A control as JSON.
+fn control_json(control: &ControlInfo) -> Json {
+    json!({
+        "name": control.name,
+        "kind": control.kind,
+        "rect": control.rect,
+        "enabled": control.enabled,
+        "checked": control.checked,
+    })
+}
+
+/// A project state as JSON.
+fn state_json(state: &ProjectState) -> Json {
+    let project = &state.project;
+    json!({
+        "project": {
+            "name": project.name,
+            "path": project.path.as_ref().map(|path| path.to_string_lossy()),
+            "modified": project.modified,
+        },
+        "objects": state.objects.iter().map(object_json).collect::<Vec<_>>(),
+        "selection": ids_json(&state.selection),
+        "tool": state.tool.as_ref().map(|tool| json!({ "id": tool.id, "prompt": tool.prompt })),
+        "dialog": state.dialog,
+        "status": state.status,
+        "shown": state
+            .shown
+            .iter()
+            .map(|(model, step)| json!({ "model": model.raw(), "step": step.raw() }))
+            .collect::<Vec<_>>(),
+        "crashed": state
+            .crashed
+            .iter()
+            .map(|run| json!({ "id": run.id, "project": run.project, "time_ms": run.time_ms }))
+            .collect::<Vec<_>>(),
+        "problems": state
+            .problems
+            .iter()
+            .map(|problem| problem_json(problem, &state.texts))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// A message as JSON: its key and arguments, and its sentence when `texts` has one.
+fn message_json(message: &Message, texts: &Texts) -> Json {
+    let args: Map<String, Json> = message
+        .args()
+        .iter()
+        .map(|(name, value)| (name.to_string(), value_to_json(value)))
+        .collect();
+    let mut out = json!({ "key": message.key().to_string(), "args": args });
+    if let Some(text) = texts.get(message) {
+        out["text"] = json!(text);
+    }
+    out
+}
+
+/// A problem as JSON.
+fn problem_json(problem: &Problem, texts: &Texts) -> Json {
+    json!({
+        "text": message_json(&problem.text, texts),
+        "model": problem.model.map(ObjectId::raw),
+        "step": problem.step.map(ObjectId::raw),
+    })
+}
+
+/// A job as JSON.
+fn job_json(job: &JobInfo, texts: &Texts) -> Json {
+    let state = match &job.state {
+        JobState::Running => json!("running"),
+        JobState::Done => json!("done"),
+        JobState::Cancelled => json!("cancelled"),
+        JobState::Failed(reason) => json!({ "failed": message_json(reason, texts) }),
+    };
+    let parts: Vec<Json> = job
+        .parts
+        .iter()
+        .map(|part| {
+            json!({
+                "name": part.name,
+                "progress": part.progress,
+                "error": part.error.as_ref().map(|error| message_json(error, texts)),
+            })
+        })
+        .collect();
+    json!({
+        "job": job.id.raw(),
+        "command": job.command.to_string(),
+        "label": message_json(&job.label, texts),
+        "progress": job.progress,
+        "parts": parts,
+        "state": state,
+    })
+}
+
+/// A history row as JSON.
+fn history_row_json(row: &HistoryRow, texts: &Texts) -> Json {
+    match row {
+        HistoryRow::Entry {
+            id,
+            label,
+            time_ms,
+            place,
+        } => {
+            let place = match place {
+                RowPlace::Past => "past",
+                RowPlace::Current => "current",
+                RowPlace::Future => "future",
+                RowPlace::Side => "side",
+            };
+            json!({ "entry": {
+                "id": id.map(|id| id.raw()),
+                "label": message_json(label, texts),
+                "time_ms": time_ms,
+                "place": place,
+            }})
+        }
+        HistoryRow::SideBranch { first, count, open } => {
+            json!({ "side_branch": { "first": first.raw(), "count": count, "open": open } })
+        }
+    }
+}
+
+/// A result as JSON.
+fn result_json(result: &ResultInfo) -> Json {
+    json!({
+        "size_mm": result.size_mm,
+        "triangles": result.triangles,
+        "facts": result.facts,
+        "time_ms": result.time_ms,
+        "warnings": result
+            .warnings
+            .iter()
+            .map(|warning| message_json(warning, &result.texts))
+            .collect::<Vec<_>>(),
+        "error": result.error.as_ref().map(|error| message_json(error, &result.texts)),
+        "up_to_date": result.up_to_date,
+    })
+}
+
+impl ControlAnswer {
+    /// The answer as JSON. A picture shows only its width and height; its bytes travel apart.
+    pub fn to_json(&self) -> Json {
+        match self {
+            ControlAnswer::Done => json!({ "done": true }),
+            ControlAnswer::Commands(commands) => {
+                json!({ "commands": commands.iter().map(command_json).collect::<Vec<_>>() })
+            }
+            ControlAnswer::Ran(ran) => json!({
+                "undo": ran.undo,
+                "changes": changes_json(&ran.changes),
+                "status": ran.status,
+                "job": ran.job,
+            }),
+            ControlAnswer::Tools(tools) => {
+                json!({ "tools": tools.iter().map(tool_json).collect::<Vec<_>>() })
+            }
+            ControlAnswer::Project(state) => state_json(state),
+            ControlAnswer::Controls(controls) => {
+                json!({ "controls": controls.iter().map(control_json).collect::<Vec<_>>() })
+            }
+            ControlAnswer::Found(found) => {
+                let state = match found.state {
+                    FoundState::Visible => "visible",
+                    FoundState::Hidden => "hidden",
+                    FoundState::Covered => "covered",
+                    FoundState::Outside => "outside",
+                };
+                json!({ "at": found.at, "state": state })
+            }
+            ControlAnswer::Picture(picture) => {
+                json!({ "width": picture.width, "height": picture.height })
+            }
+            ControlAnswer::Waited { reached } => json!({ "reached": reached }),
+            ControlAnswer::Jobs(jobs, texts) => {
+                let jobs = jobs.iter().map(|job| job_json(job, texts));
+                json!({ "jobs": jobs.collect::<Vec<_>>() })
+            }
+            ControlAnswer::History(rows, texts) => {
+                let rows = rows.iter().map(|row| history_row_json(row, texts));
+                json!({ "rows": rows.collect::<Vec<_>>() })
+            }
+            ControlAnswer::Result(result) => result_json(result),
+        }
+    }
+}

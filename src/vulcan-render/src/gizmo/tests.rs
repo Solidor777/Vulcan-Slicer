@@ -11,9 +11,19 @@ use crate::navigate::side_camera;
 /// The viewport of every test, in points.
 const VIEWPORT: DVec2 = DVec2::new(800.0, 600.0);
 
+/// The camera of the tests: in front of the origin and above it, looking down and toward the
+/// back, so X runs right across the screen and the YZ plane at x = 0 is seen edge on.
+fn facing() -> Camera {
+    Camera {
+        eye: DVec3::new(0.0, -2000.0, 1000.0),
+        target: DVec3::ZERO,
+        ..Camera::fixed()
+    }
+}
+
 /// The screen position, in points, of a world point.
 fn screen(p: DVec3) -> DVec2 {
-    Camera::fixed().project(p, VIEWPORT).unwrap()
+    facing().project(p, VIEWPORT).unwrap()
 }
 
 /// A pointer movement between the screen positions of two world points.
@@ -27,7 +37,7 @@ fn between(from: DVec3, to: DVec3, ctrl: bool) -> GizmoPointer {
 
 /// Drags `handle` with the fixed camera.
 fn drag(gizmo: &Gizmo, handle: Handle, pointer: GizmoPointer) -> GizmoChange {
-    gizmo.drag(handle, pointer, &Camera::fixed(), VIEWPORT)
+    gizmo.drag(handle, pointer, &facing(), VIEWPORT)
 }
 
 /// The offset of a move.
@@ -105,9 +115,9 @@ fn radial(from: f64, to: f64, ctrl: bool) -> GizmoPointer {
 
 #[test]
 fn each_handle_is_hit_where_it_is_drawn() {
-    let camera = Camera::fixed();
+    let camera = facing();
     let unit = camera.pixel_size_at(DVec3::ZERO, VIEWPORT);
-    let ring_x = DVec3::new(0.0, 35.777_087_639_996_63, 71.554_175_279_993_27);
+    let ring_x = DVec3::new(0.0, -71.554_175_279_993_27, 35.777_087_639_996_63);
     let ring_diagonal = 80.0 * std::f64::consts::FRAC_1_SQRT_2;
     let cases = [
         (GizmoMode::Move, Handle::Arrow(Axis::X), DVec3::X * 60.0),
@@ -158,7 +168,7 @@ fn each_handle_is_hit_where_it_is_drawn() {
 /// A press within 12 points of the X arrow takes it; 13 points away it does not.
 #[test]
 fn a_press_within_twelve_points_of_a_handle_takes_it() {
-    let camera = Camera::fixed();
+    let camera = facing();
     let gizmo = world_gizmo(GizmoMode::Move, DVec3::ZERO);
     let unit = camera.pixel_size_at(DVec3::ZERO, VIEWPORT);
     let middle = screen(DVec3::X * 60.0 * unit);
@@ -175,7 +185,7 @@ fn a_press_within_twelve_points_of_a_handle_takes_it() {
 
 #[test]
 fn a_pointer_far_from_the_gizmo_hits_nothing() {
-    let camera = Camera::fixed();
+    let camera = facing();
     for mode in [GizmoMode::Move, GizmoMode::Turn, GizmoMode::Scale] {
         let gizmo = Gizmo {
             mode,
@@ -190,11 +200,11 @@ fn a_pointer_far_from_the_gizmo_hits_nothing() {
 
 #[test]
 fn the_gizmo_keeps_its_screen_size_at_any_distance() {
-    let camera = Camera::fixed();
-    for z in [0.0, -3000.0] {
+    let camera = facing();
+    for y in [0.0, 3000.0] {
         let gizmo = Gizmo {
             mode: GizmoMode::Move,
-            centre: DVec3::new(0.0, 0.0, z),
+            centre: DVec3::new(0.0, y, 0.0),
             axes: DMat3::IDENTITY,
             snap: GizmoSnap::default(),
         };
@@ -206,7 +216,7 @@ fn the_gizmo_keeps_its_screen_size_at_any_distance() {
             .unwrap();
         let from = camera.project(arrow.from, VIEWPORT).unwrap();
         let to = camera.project(arrow.to, VIEWPORT).unwrap();
-        assert!(((to - from).length() - 90.0).abs() < 0.5, "z = {z}");
+        assert!(((to - from).length() - 90.0).abs() < 0.5, "y = {y}");
     }
 }
 
@@ -218,7 +228,7 @@ fn the_highlighted_handle_is_drawn_in_the_highlight_colour() {
         axes: DMat3::IDENTITY,
         snap: GizmoSnap::default(),
     };
-    let drawing = gizmo.drawing(&Camera::fixed(), VIEWPORT, Some(Handle::Arrow(Axis::Y)));
+    let drawing = gizmo.drawing(&facing(), VIEWPORT, Some(Handle::Arrow(Axis::Y)));
     assert!(
         drawing
             .lines
@@ -240,20 +250,20 @@ fn an_arrow_moves_along_its_axis_only() {
 fn the_ground_square_moves_in_the_ground_plane() {
     let gizmo = world_gizmo(GizmoMode::Move, DVec3::ZERO);
     let pointer = between(
-        DVec3::new(30.0, 0.0, 30.0),
-        DVec3::new(80.0, 0.0, -20.0),
+        DVec3::new(30.0, 30.0, 0.0),
+        DVec3::new(80.0, -20.0, 0.0),
         false,
     );
-    let by = move_of(drag(&gizmo, Handle::Plane(Axis::Y), pointer));
-    assert_vec(by, DVec3::new(50.0, 0.0, -50.0));
+    let by = move_of(drag(&gizmo, Handle::Plane(Axis::Z), pointer));
+    assert_vec(by, DVec3::new(50.0, -50.0, 0.0));
 }
 
 #[test]
 fn a_ring_turns_about_its_axis() {
     let gizmo = world_gizmo(GizmoMode::Turn, DVec3::ZERO);
-    let turn = DMat3::from_rotation_y(30.0_f64.to_radians());
+    let turn = DMat3::from_rotation_z(30.0_f64.to_radians());
     let pointer = between(DVec3::X * 100.0, turn * (DVec3::X * 100.0), false);
-    assert_mat(turn_of(drag(&gizmo, Handle::Ring(Axis::Y), pointer)), turn);
+    assert_mat(turn_of(drag(&gizmo, Handle::Ring(Axis::Z), pointer)), turn);
 }
 
 #[test]
@@ -267,10 +277,10 @@ fn ctrl_snaps_a_move_to_a_millimetre() {
 #[test]
 fn ctrl_snaps_a_turn_to_15_degrees() {
     let gizmo = world_gizmo(GizmoMode::Turn, DVec3::ZERO);
-    let turn = DMat3::from_rotation_y(37.0_f64.to_radians());
+    let turn = DMat3::from_rotation_z(37.0_f64.to_radians());
     let pointer = between(DVec3::X * 100.0, turn * (DVec3::X * 100.0), true);
-    let want = DMat3::from_rotation_y(30.0_f64.to_radians());
-    assert_mat(turn_of(drag(&gizmo, Handle::Ring(Axis::Y), pointer)), want);
+    let want = DMat3::from_rotation_z(30.0_f64.to_radians());
+    assert_mat(turn_of(drag(&gizmo, Handle::Ring(Axis::Z), pointer)), want);
 }
 
 #[test]
@@ -309,7 +319,7 @@ fn a_scale_never_reaches_zero() {
 
 #[test]
 fn a_ray_parallel_to_the_arrow_changes_nothing() {
-    let camera = side_camera(ViewCamera::Front, DVec3::ZERO, 400.0, 4.0 / 3.0).unwrap();
+    let camera = side_camera(ViewCamera::Top, DVec3::ZERO, 400.0, 4.0 / 3.0).unwrap();
     let gizmo = world_gizmo(GizmoMode::Move, DVec3::ZERO);
     let pointer = GizmoPointer {
         from: DVec2::new(400.0, 300.0),
@@ -322,8 +332,8 @@ fn a_ray_parallel_to_the_arrow_changes_nothing() {
 
 #[test]
 fn the_axes_of_a_turned_model_carry_the_handles() {
-    let camera = Camera::fixed();
-    let axes = DMat3::from_rotation_y(FRAC_PI_4);
+    let camera = facing();
+    let axes = DMat3::from_rotation_z(FRAC_PI_4);
     let gizmo = configured_gizmo(GizmoMode::Move, axes, GizmoSnap::default());
     let unit = camera.pixel_size_at(DVec3::ZERO, VIEWPORT);
     let drawing = gizmo.drawing(&camera, VIEWPORT, None);
@@ -355,7 +365,7 @@ fn a_turn_is_about_the_turned_axis() {
 
 #[test]
 fn a_scale_box_scales_along_the_turned_axis_alone() {
-    let axes = DMat3::from_rotation_y(FRAC_PI_4);
+    let axes = DMat3::from_rotation_z(FRAC_PI_4);
     let gizmo = configured_gizmo(GizmoMode::Scale, axes, GizmoSnap::default());
     let pointer = between(axes.x_axis * 100.0, axes.x_axis * 200.0, false);
     let factors = scale_of(drag(&gizmo, Handle::ScaleBox(Axis::X), pointer));
@@ -383,10 +393,10 @@ fn turn_snaps_to_a_set_step() {
         ..GizmoSnap::default()
     };
     let gizmo = configured_gizmo(GizmoMode::Turn, DMat3::IDENTITY, snap);
-    let turn = DMat3::from_rotation_y(37.0_f64.to_radians());
+    let turn = DMat3::from_rotation_z(37.0_f64.to_radians());
     let pointer = between(DVec3::X * 100.0, turn * (DVec3::X * 100.0), false);
-    let want = DMat3::from_rotation_y(30.0_f64.to_radians());
-    assert_mat(turn_of(drag(&gizmo, Handle::Ring(Axis::Y), pointer)), want);
+    let want = DMat3::from_rotation_z(30.0_f64.to_radians());
+    assert_mat(turn_of(drag(&gizmo, Handle::Ring(Axis::Z), pointer)), want);
 }
 
 #[test]
@@ -409,15 +419,15 @@ fn scale_snap_counts_whole_steps_from_one_for_a_step_that_does_not_divide_one() 
 /// The gizmo centres of the edge-on tests: on the camera plane x = 0, slightly off it, and well
 /// off it.
 const EDGE_CENTRES: [DVec3; 3] = [
-    DVec3::new(0.0, 150.0, 0.0),
-    DVec3::new(100.0, 150.0, 0.0),
-    DVec3::new(600.0, 150.0, 300.0),
+    DVec3::new(0.0, 0.0, 150.0),
+    DVec3::new(100.0, 0.0, 150.0),
+    DVec3::new(600.0, -300.0, 150.0),
 ];
 
 /// The point at angle `angle` on the ring about X of radius `radius` around `c`, measured from
 /// the in-plane direction towards the camera.
 fn x_ring_point(c: DVec3, radius: f64, angle: f64) -> DVec3 {
-    let eye = Camera::fixed().eye - c;
+    let eye = facing().eye - c;
     let toward = DVec3::new(0.0, eye.y, eye.z).normalize();
     let side = DVec3::X.cross(toward);
     c + (toward * angle.cos() + side * angle.sin()) * radius
@@ -425,7 +435,7 @@ fn x_ring_point(c: DVec3, radius: f64, angle: f64) -> DVec3 {
 
 #[test]
 fn the_x_ring_turns_by_the_pointer_movement_at_any_centre() {
-    let camera = Camera::fixed();
+    let camera = facing();
     for c in EDGE_CENTRES {
         let gizmo = world_gizmo(GizmoMode::Turn, c);
         let radius = 80.0 * camera.pixel_size_at(c, VIEWPORT);
@@ -451,7 +461,7 @@ fn the_x_ring_turns_by_the_pointer_movement_at_any_centre() {
 fn an_edge_on_ring_turns_more_for_a_longer_pointer_movement() {
     let c = EDGE_CENTRES[0];
     let gizmo = world_gizmo(GizmoMode::Turn, c);
-    let radius = 80.0 * Camera::fixed().pixel_size_at(c, VIEWPORT);
+    let radius = 80.0 * facing().pixel_size_at(c, VIEWPORT);
     let turned = |degrees: f64| {
         let pointer = between(
             x_ring_point(c, radius, 0.0),
@@ -469,7 +479,7 @@ fn an_edge_on_ring_turns_more_for_a_longer_pointer_movement() {
 
 #[test]
 fn a_plane_square_seen_edge_on_takes_no_press() {
-    let camera = Camera::fixed();
+    let camera = facing();
     let c = EDGE_CENTRES[0];
     let gizmo = world_gizmo(GizmoMode::Move, c);
     let unit = camera.pixel_size_at(c, VIEWPORT);
@@ -486,7 +496,7 @@ fn a_plane_square_seen_edge_on_takes_no_press() {
 
 #[test]
 fn a_plane_square_that_takes_a_press_moves_in_its_plane() {
-    let camera = Camera::fixed();
+    let camera = facing();
     for c in EDGE_CENTRES {
         let gizmo = world_gizmo(GizmoMode::Move, c);
         let unit = camera.pixel_size_at(c, VIEWPORT);
@@ -506,7 +516,7 @@ fn a_plane_square_that_takes_a_press_moves_in_its_plane() {
 
 #[test]
 fn a_press_on_the_visible_part_of_the_y_arrow_drags_along_y() {
-    let camera = Camera::fixed();
+    let camera = facing();
     for c in EDGE_CENTRES {
         let gizmo = world_gizmo(GizmoMode::Move, c);
         let unit = camera.pixel_size_at(c, VIEWPORT);

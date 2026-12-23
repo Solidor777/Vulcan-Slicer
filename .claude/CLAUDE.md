@@ -5,7 +5,7 @@
 - Every operation is an editable step in a graph. Any step can be changed, re-ordered or previewed later.
 - Built to be driven by others: everything a person can do in the window, a script, a test or an MCP client can do too.
 - Stack: Rust, wgpu, egui. Licence: AGPL-3.0-only.
-- State: design approved, no Rust code. Update this line when the first crate exists.
+- State: milestone 0 done, milestone 1 (the core) in progress.
 
 ## Reference Docs
 | Doc | Role |

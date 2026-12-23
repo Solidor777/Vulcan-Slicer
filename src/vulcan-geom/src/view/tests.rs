@@ -10,9 +10,9 @@ use super::*;
 /// A valid orthographic pose looking down at the origin.
 fn ortho_pose() -> CameraPose {
     CameraPose {
-        eye: DVec3::new(0.0, 3000.0, 0.0),
+        eye: DVec3::new(0.0, 0.0, 3000.0),
         target: DVec3::ZERO,
-        up: DVec3::NEG_Z,
+        up: DVec3::Y,
         pivot: DVec3::ZERO,
         projection: Projection::Orthographic { height: 2000.0 },
     }
@@ -53,7 +53,7 @@ fn pose_check_names_each_fault() {
     );
     assert_eq!(
         faulty(CameraPose {
-            up: DVec3::new(0.0, -2.0, 0.0),
+            up: DVec3::new(0.0, 0.0, -2.0),
             ..base
         }),
         Err(PoseFault::BadUp)
@@ -72,7 +72,7 @@ fn pose_check_names_each_fault() {
     assert_eq!(height(-1.0).check(), Err(PoseFault::BadHeight));
     assert_eq!(
         faulty(CameraPose {
-            eye: DVec3::new(f64::NAN, 3000.0, 0.0),
+            eye: DVec3::new(f64::NAN, 0.0, 3000.0),
             ..base
         }),
         Err(PoseFault::NotFinite)

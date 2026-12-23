@@ -9,15 +9,16 @@ use super::Camera;
 const VIEWPORT: DVec2 = DVec2::new(800.0, 600.0);
 
 #[test]
-fn the_fixed_camera_sees_the_origin_at_the_viewport_centre() {
-    let at = Camera::fixed().project(DVec3::ZERO, VIEWPORT).unwrap();
+fn the_fixed_camera_sees_its_target_at_the_viewport_centre() {
+    let camera = Camera::fixed();
+    let at = camera.project(camera.target, VIEWPORT).unwrap();
     assert!((at - DVec2::new(400.0, 300.0)).length() < 1e-9);
 }
 
 #[test]
 fn a_ray_through_a_projected_point_passes_through_it() {
     let camera = Camera::fixed();
-    let p = DVec3::new(100.0, 50.0, -200.0);
+    let p = DVec3::new(100.0, 200.0, 50.0);
     let ray = camera.ray(camera.project(p, VIEWPORT).unwrap(), VIEWPORT);
     let along = (p - ray.origin).dot(ray.dir);
     assert!((ray.at(along) - p).length() < 1e-6);
@@ -25,16 +26,17 @@ fn a_ray_through_a_projected_point_passes_through_it() {
 
 #[test]
 fn a_point_behind_the_camera_does_not_project() {
-    let behind = DVec3::new(0.0, 1000.0, 3000.0);
-    assert_eq!(Camera::fixed().project(behind, VIEWPORT), None);
+    let camera = Camera::fixed();
+    let behind = camera.eye * 2.0 - camera.target;
+    assert_eq!(camera.project(behind, VIEWPORT), None);
 }
 
 #[test]
 fn pixel_size_grows_with_distance() {
     let camera = Camera::fixed();
     let view_direction = (camera.target - camera.eye).normalize();
-    let near = camera.pixel_size_at(DVec3::ZERO, VIEWPORT);
-    let far = camera.pixel_size_at(view_direction * 1000.0, VIEWPORT);
+    let near = camera.pixel_size_at(camera.target, VIEWPORT);
+    let far = camera.pixel_size_at(camera.target + view_direction * 1000.0, VIEWPORT);
     assert!(far > near);
 }
 
@@ -85,7 +87,7 @@ fn pose_round_trips_through_the_camera() {
     let orthographic = CameraPose {
         eye: DVec3::new(10.0, 20.0, 30.0),
         target: DVec3::new(-5.0, 0.0, 1.0),
-        up: DVec3::new(0.0, 1.0, 0.5),
+        up: DVec3::new(0.0, 0.5, 1.0),
         pivot: DVec3::new(1.0, 2.0, 3.0),
         projection: Projection::Orthographic { height: 1234.0 },
     };

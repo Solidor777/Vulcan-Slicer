@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+pub use values::{value_from_json, value_to_json};
 
 use vulcan_geom::MeshHash;
 use vulcan_geom::view::{CameraPose, ViewCamera};

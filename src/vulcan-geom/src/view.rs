@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The camera types: the seven cameras, their poses and how they project.
+//!
+//! World space is millimetres, right-handed, Z up: X runs right and Y to the back, and the plate
+//! lies on z = 0.
 
 use std::f64::consts::{FRAC_PI_4, PI};
 
@@ -118,14 +121,17 @@ pub struct CameraPose {
 }
 
 impl CameraPose {
-    /// The pose of a new free camera: eye (0, 1000, 2000) mm, target at the origin, up +Y, pivot at
-    /// the origin, a 45 degree vertical field of view.
+    /// The pose of a new free camera: it looks down from the front right at the middle of a
+    /// plate of the default size, (142.848, 107.136, 0) mm, which it also orbits. The eye is 400 mm
+    /// to the right, 400 mm to the front and 400 mm above, up is +Z and the vertical field of view
+    /// 45 degrees.
     pub fn free_default() -> CameraPose {
+        let middle = DVec3::new(142.848, 107.136, 0.0);
         CameraPose {
-            eye: DVec3::new(0.0, 1000.0, 2000.0),
-            target: DVec3::ZERO,
-            up: DVec3::Y,
-            pivot: DVec3::ZERO,
+            eye: middle + DVec3::new(400.0, -400.0, 400.0),
+            target: middle,
+            up: DVec3::Z,
+            pivot: middle,
             projection: Projection::Perspective { fov_y: FRAC_PI_4 },
         }
     }

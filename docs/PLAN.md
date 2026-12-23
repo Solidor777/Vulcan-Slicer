@@ -35,6 +35,7 @@ The parts that are costly to add later.
 - Scene graph with groups and parent links, step graph for each model, stored results, edit history with side branches, project file, autosave and crash recovery.
 - Command registry, job interface, MCP server, running with no window.
 - Window: docking, workspaces, 3D view, gizmos, command search, changeable keys.
+- App icon from `assets/icon/`: the window, the taskbar and the Windows program file.
 - Step list with drag to re-order, on/off, freeze and preview.
 - Graph workspace with both levels: scene and steps.
 - First steps: import STL, move, turn, scale, export STL.
@@ -136,7 +137,7 @@ The parts that are costly to add later.
 - Resin prints on your P1 Max with your own profiles: size, supports, hollow and drained parts, clearance fits, skins and fins. Fix what they show.
 - Tune support sizes and the peel and suction limits from the results.
 - Look for a volunteer with an FDM printer.
-- Installers for all three systems and a user guide.
+- Installers for all three systems, with the app icon, and a user guide.
 
 **Done when:** the resin prints pass, and the release says plainly what is still experimental.
 

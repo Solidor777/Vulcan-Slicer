@@ -1,3 +1,5 @@
+<img src="assets/icon/vulcan-slicer.svg" alt="Vulcan Slicer icon: a volcano made of print layers" width="128">
+
 # Vulcan Slicer
 
 Vulcan Slicer is an open-source slicer for resin and filament 3D printers, written in Rust for Windows, macOS and Linux.

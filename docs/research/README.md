@@ -1,0 +1,33 @@
+# Research
+
+Written 2026-12-22 for the design in `docs/superpowers/specs/2026-12-22-vulcan-slicer-design.md`. Each report marks what was read, inferred or not checked. No slicer was built or run.
+
+| Report | Covers |
+|---|---|
+| `encrust-and-mslicer.md` | Two Rust resin slicers as code sources |
+| `resin-formats-and-practice.md` | The Photon P1 Max, its file format, other resin formats, supports and profiles |
+| `prusaslicer-sla.md` | Resin printing in PrusaSlicer |
+| `fdm-pipeline.md` | FDM slicing in PrusaSlicer and OrcaSlicer |
+| `pancakeslicer-nonplanar.md` | Non-planar slicing |
+| `support-fins.md` | Support fins |
+| `flip-fixtures.md` | Print fixtures, from the video transcript |
+| `seamwright-reuse.md` | What to reuse from Seamwright |
+| `blender-graph-and-ui.md` | Node evaluation, caching and editor layout in Blender |
+| `history-and-ux.md` | Editable history, slicer complaints, window sketches, ironing settings |
+| `reference-images.md` | Chitubox support rules and the Houdini graph, from the owner |
+| `rust-libraries-and-formats.md` | Rust libraries, mesh formats, licences |
+
+Where reports disagree, the design document holds the decision.
+
+## Source versions
+
+| Source | Commit |
+|---|---|
+| gittrahan/support-fins | cdfa245dda444eba070980aa5263929c51744d97 |
+| prusa3d/PrusaSlicer | e45e1e9d08781ef3aac1bfaed6af4be1e14b23fb (3.0.0-beta1) |
+| OrcaSlicer/OrcaSlicer | 1a61ffd32ed215eb724ae706a20c9b139754b48e |
+| blender | f0e5cc322b7db46af1ebbfea0ffecbaa04959c52 |
+| zimengxiong/pancakeslicer | 703a3680f53aa2ab9114c4e8872f96ba36942a13 |
+| sn4k3/UVtools | 56aa4622a3b6d5f413853ac95762675ca30e4290 (scratch clone, removed) |
+| vvvlladimir/Encrust | 47b062e85194ca59650fcbbeedf2f1d7c7034636 (scratch clone, removed) |
+| connorslade/mslicer | 83cfcda62b0392e6dec52408bf9976a86db21e9a (scratch clone, removed) |

@@ -1,0 +1,4 @@
+.gitattributes text eol=lf
+scripts/git-hooks/* text eol=lf
+scripts/*.mjs text eol=lf
+scripts/lib/*.mjs text eol=lf

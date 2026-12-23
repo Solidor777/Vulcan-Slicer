@@ -1,0 +1,4 @@
+#!/bin/sh
+# Blocks a commit whose message carries identifying information (personal tokens, non-allowlisted
+# emails, account-linked session URLs or trailers). Not skipped mid-sequence: it is a fast text scan.
+exec node scripts/check-identity.mjs --message "$1"

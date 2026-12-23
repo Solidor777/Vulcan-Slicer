@@ -1,0 +1,36 @@
+# Exemptions from `pnpm lint:comments` (scripts/check-comment-refs.mjs). This file is the only
+# exemption that scan has.
+#
+# One [[allow]] table per exemption. Every table has `file` and `reason`, and exactly one of:
+#   text    = "<matched text>"   covers hits in that file whose matched text equals it exactly.
+#   fixture = "<CONSTANT>"       covers hits inside that top-level constant of a script.
+#   scope   = "file"             covers every hit in that test file.
+# A fixture or whole-file table is allowed only for a checker's own specimens, and its reason says
+# `specimen set for <checker path>`.
+#
+# Entries are keyed by file and exact text, fixture name or whole test file, never by line number.
+# An entry the scan no longer needs fails the scan.
+#
+# Every entry needs the repository owner's explicit approval. An entry written by an agent stays
+# open until the owner rules on it; open entries are listed under the pending rulings of the
+# deferral backlog.
+
+[[allow]]
+file = "scripts/check-comment-refs.mjs"
+fixture = "SELF_TEST_SPECIMENS"
+reason = "specimen set for scripts/check-comment-refs.mjs: the strings in this constant are the self-test input for that checker and hold banned forms on purpose; reading them as findings would make the self-test fail."
+
+[[allow]]
+file = "scripts/check-comment-refs.test.mjs"
+scope = "file"
+reason = "specimen set for scripts/check-comment-refs.mjs: the strings in this file are input text for that checker's tests and most hold a banned form on purpose; reading them as findings would defeat the tests."
+
+[[allow]]
+file = "scripts/comment-meta-guard.test.mjs"
+scope = "file"
+reason = "specimen set for .claude/hooks/comment-meta-guard.mjs: the strings in this file are the added text the hook is tested against, and most hold a banned form on purpose; reading them as findings would defeat the tests."
+
+[[allow]]
+file = "scripts/check-license-headers.mjs"
+text = "docs/PROVENANCE.md"
+reason = "the constant holds the location of the provenance list that the licence header gate opens and parses on every run; it is a path the program resolves, not a pointer left for a reader, and the gate cannot find the list without it."

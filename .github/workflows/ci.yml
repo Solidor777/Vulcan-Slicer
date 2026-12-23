@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # Full history: `pnpm lint:identity` inspects every commit's metadata and added lines.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:gate-manifest
+      - run: pnpm lint:allowances
+      - run: pnpm lint:file-size
+      - run: pnpm lint:comments
+      - run: pnpm lint:settings-privacy
+      - run: pnpm lint:license-headers
+      - run: pnpm lint:identity
+      - run: pnpm run test:scripts

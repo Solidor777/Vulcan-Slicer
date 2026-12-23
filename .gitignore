@@ -1,0 +1,17 @@
+node_modules/
+target/
+dist/
+debug/dumps/
+temp/
+graphify-out/
+reference-samples/
+.playwright-mcp/
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+.claude/worktrees/
+CLAUDE.local.md
+package-lock.json
+yarn.lock
+/claude_codemode_*.bat
+# Screenshots of other companies' programs, kept on the owner's machine for study only.
+docs/research/images/

@@ -1,0 +1,48 @@
+#!/bin/sh
+# Blocks a push whose tree has no green receipt from `pnpm gate:push`, then checks every outgoing
+# commit for identifying information.
+#
+# The push tier is too slow to run inside `git push`: an agent's shell tool caps a command, and a
+# killed push is the pressure that produces --no-verify. Verifying a receipt keeps the push
+# instant, at the cost of two residuals `run-gate-tier.mjs` documents at its receipt-writing
+# site: an edit reverted within one filesystem clock step is invisible to the mtime table a receipt
+# run checks, and this loop verifies exactly one receipt against exactly one ref's tree (see
+# LIMITATION below). The receipt is a tree-keyed local artifact under the operator's own authority,
+# not an unconditional guarantee; the remote's own branch protection and CI are the authoritative
+# backstop, and this hook is defense-in-depth in front of them.
+#
+# INVARIANT: a dirty working tree fails, because the receipt describes HEAD's tree and an unclean
+# tree means the gated content is not what the commit contains. The check covers the WHOLE working
+# directory, not the ref being pushed: pushing a committed ref other than the checked-out HEAD is
+# refused by the same check. This is deliberate and fail-closed: the worst outcome is an
+# inexplicable-looking refusal on a legitimate push, never an unverified push getting through.
+#
+# LIMITATION: only one receipt file exists (`.git/vulcan-gate-receipt`, one tree), but a
+# multi-ref push (`git push origin a b`, `--all`, `--mirror`, `--follow-tags`) feeds one line per
+# ref to the loop below. Each ref is checked against that same single receipt and the loop exits
+# on the FIRST mismatch, so a legitimate push of several refs is refused unless every one of them
+# shares the exact tree the last `pnpm gate:push` ran against. This is fail-closed, but it reads as
+# an inexplicable refusal rather than a real gate failure.
+#
+# The identity check receives the same ref lines on stdin and inspects the author, committer,
+# message and added lines of every commit in the pushed range.
+set -e
+
+if [ -n "$(git status --porcelain)" ]; then
+    echo "gate: refusing the push — the working tree is dirty. Commit or stash, then re-run \`pnpm gate:push\`." >&2
+    exit 1
+fi
+
+refs=$(cat)
+
+printf '%s\n' "$refs" | while read -r _local_ref local_sha _remote_ref _remote_sha; do
+    # An all-zero local sha is a branch deletion; there is no tree to gate.
+    case "$local_sha" in
+        *[!0]*) ;;
+        *) continue ;;
+    esac
+    tree=$(git rev-parse "$local_sha^{tree}")
+    node scripts/run-gate-tier.mjs --verify-receipt "$tree" || exit 1
+done
+
+printf '%s\n' "$refs" | node scripts/check-identity.mjs --push "$1"

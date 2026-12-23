@@ -1,0 +1,36 @@
+#!/bin/sh
+# Blocks a commit that has not passed the identity check and the manifest's commit tier.
+#
+# Runs against the WORKING TREE, not the staged index: several checkers resolve paths relative to
+# the repository root, and gating an exported index would silently change the corpus they scan.
+# The exact gate is the push receipt, which is keyed to the tree actually being pushed. One
+# consequence: "pre-commit passed" describes the working tree at commit time, not necessarily what
+# a partial `git add` committed; that commit is verified at push time, when the receipt's
+# tree-hash check covers exactly what gets pushed.
+#
+# EXEMPTION, reasoned rather than a convenience carve-out: the one place the tier is deliberately
+# skipped is while a rebase, cherry-pick, revert, or merge is GENUINELY unfinished: a queued step
+# still in that operation's own todo file, or an unresolved conflict sitting in the index. A
+# sequencer marker with neither (a clean `git merge --no-commit --no-ff` about to be concluded by
+# an ordinary `git commit`, or a cherry-pick/revert whose conflict is already resolved and staged)
+# is NOT exempted; that commit gates normally. While genuinely mid a multi-commit sequence, git can
+# invoke this hook once per replayed commit, multiplying the tier by the commit count. None of the
+# replayed commits is pushed in isolation, and `pre-push`'s tree-keyed receipt still gates the
+# eventual push, so skipping removes redundant intermediate work without letting anything
+# unverified reach the remote. `git-sequencer-state.mjs` validates the SHAPE of the git dir's
+# markers (resolvable object ids, sibling files git itself writes, remaining-work signals read from
+# files git writes) and prints a loud message naming the state and the command to conclude it
+# every time the skip fires. HONEST LIMIT: sequencer state is filesystem-trust-based, so the skip
+# cannot be unforgeable; an abandoned conflicted operation keeps skipping while it sits there.
+#
+# The identity check runs after the skip decision for the same reason; `pre-push` re-checks every
+# outgoing commit's metadata and added lines, so a skipped intermediate commit is still covered.
+set -e
+
+sequencer_state=$(node scripts/git-sequencer-state.mjs)
+if [ -n "$sequencer_state" ]; then
+    exit 0
+fi
+
+node scripts/check-identity.mjs --staged
+exec node scripts/run-gate-tier.mjs commit

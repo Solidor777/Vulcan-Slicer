@@ -1,0 +1,4 @@
+# Approved lint suppressions for `pnpm lint:allowances` (scripts/check-lint-allowances.mjs).
+# One entry per instance, each signed off by the repository owner in conversation. No agent adds,
+# edits, or retains an entry on its own authority. Keyed by file + item symbol, never line number.
+# A stale entry fails the gate in its own right.

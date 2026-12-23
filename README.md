@@ -1,0 +1,26 @@
+# Vulcan Slicer
+
+Vulcan Slicer is an open-source slicer for resin and filament 3D printers, written in Rust for Windows, macOS and Linux.
+
+**Status: design finished, no program yet.** There is nothing to download or run.
+
+## What it will do
+
+- Prepare models for resin and filament printers in one program, with the same infill, hollowing, holes and supports for both.
+- Keep every operation as an editable step. Go back to any step, change it, re-order it, or preview the model at that point.
+- Place supports by rules you write, then edit them by hand.
+- Let scripts and other programs do everything a person can do in the window.
+
+The full design is in `docs/superpowers/specs/2026-12-22-vulcan-slicer-design.md`, the order of work in `docs/PLAN.md`, and the studies behind them in `docs/research/`.
+
+## Working on it
+
+You need Node.js 22 and pnpm. `pnpm install` also sets up the git hooks. `pnpm gate:commit` runs every check.
+
+## Licence
+
+Vulcan Slicer is licensed `AGPL-3.0-only`. The full text is in `LICENSE`. You may use, sell and change it, and you must share the source of what you distribute or offer over a network.
+
+## Attribution
+
+`docs/PROVENANCE.md` lists every file copied or translated from another project, with its origin and licence. Copied files keep their original licence line. The checks under `scripts/` come from Seamwright, licensed `GPL-3.0-only`.

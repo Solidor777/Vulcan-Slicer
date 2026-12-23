@@ -1,0 +1,173 @@
+# Banned comment content for the repository comment scan and the write-time guard.
+#
+# Format: one entry per line, written LABEL => REGEX.
+# A label may end in the suffixes (identifier) and (case-sensitive), in either order.
+#   (identifier)      the entry is applied to identifiers instead of comment text.
+#   (case-sensitive)  the entry is compiled without the case-insensitive flag.
+# Matching is case-insensitive unless the label says otherwise.
+# Blank lines and lines starting with # are ignored.
+
+# A capital M, digits, an optional letter and an optional dashed number are one id shape: the
+# unsuffixed form carries no less process identity than the suffixed one. The spelled-out task
+# form is the same id written in full, so one entry covers both writers.
+# The word separator after the task word is a one-member class so the separator widening reaches
+# the hyphen and underscore writers too. The sub-number separator is not respelled: the group is
+# optional and its head already matches.
+milestone/task id (case-sensitive) => \bM\d+[a-z]?(?:-\d+)?\b|\bTask[\s]+\d+[a-z]?(?:-\d+)?\b
+
+# A capital D, I, T or W followed by digits: phase checkpoints, numbered invariants, tasks and
+# workstreams, all ids a process assigns. The T form collides with a generic type parameter only
+# where a comment names one without backticks; a comment naming a type cites it as a symbol
+# regardless, which resolves the collision.
+# The separated writers are alternatives, not a respelled separator: a class would be widened to
+# the space writer, where a single capital, a space and a quantity is ordinary English.
+phase / workstream / invariant id (case-sensitive) => \b[DITW]\d+\b|\b[DITW]-\d+\b|\b[DITW]_\d+\b
+
+# The same local-marker shape under a second letter set: a capital A, C, F, H, R or V and a
+# single digit, optionally hyphen-separated, optionally carrying a dashed sub-number. It is how a
+# review finding, a numbered fix pass or a version label gets written as an initial plus its
+# number, and it resolves only for a reader holding the artifact that assigned it.
+# Exactly one digit and that letter set, so a two-digit token sharing a first letter is not hit;
+# a versioned symbol is unaffected because the token boundary excludes a letter run before the V.
+# The optional hyphen keeps its single spelling: respelled as a class it would admit the space
+# writer, and an initial followed by a space and a digit is ordinary English.
+local letter+digit marker (case-sensitive) => \b[ACFHRV]-?\d(?:-\d+)?\b
+
+# Any pointer into the repository's documents. The tracking documents churn by design; the design
+# documents are referenced by symbol or restated as the constraint they impose.
+repo document pointer => docs\/[\w./-]+\.md|\b(?:TODO|OPEN_BUGS|CLOSED_BUGS|POST_WORK_FINDINGS|ARCHITECTURE|ENGINE_PRINCIPLES|PLAN|HISTORY)\.md
+
+# The same churn trackers named without the extension; the extension is a spelling, not the
+# referent. A pointer construction is required, not a bare occurrence: a preposition or
+# reference verb in front of the name is what turns it into a deferral to a document. The bare
+# deferral marker followed by a colon is a code marker and stays legal.
+extensionless tracker pointer (case-sensitive) => \b(?:see|in|per|from|under|logged[\s]+in|recorded[\s]+in|tracked[\s]+in|filed[\s]+in|listed[\s]+in|cites?|names?|references?)[\s]+(?:the[\s]+)?(?:TODO|OPEN_BUGS|CLOSED_BUGS|POST_WORK_FINDINGS|PLAN|HISTORY)\b(?!\.md)
+
+# The pathless forms of a design-document reference: nothing tells a reader which file to open.
+# The separator between the invariant keyword and its number is a one-member class so the
+# hyphenated and underscored writers reach the entry; the optional space before the section mark
+# is space in front of punctuation, not a word joiner.
+pathless durable document reference => ARCHITECTURE\s*[§#]|\binvariant[\s]*#?[\s]*\d+
+
+# A date's hyphens are its format, not a word separator, so they keep their single spelling here
+# and in the date stamp entry: widening them would read three spaced numbers as a date.
+dated plan/spec file (case-sensitive) => \b20\d\d-\d\d-\d\d[\w-]*\.md
+
+# A numbered constraint is the same bare-numbered-registry shape as a numbered invariant: it
+# names an item outside the line with no document to resolve it against.
+numbered constraint => \b(?:Global[\s]+)?Constraint[\s]*#?[\s]*\d+\b
+
+# A date stamps a comment with when someone wrote it, which is not behaviour. A match requires a
+# parenthesised or as-of form, because a bare ISO date also appears inside illustrative program
+# data (a backup path, a sample record) where it names a value, not a writing.
+date stamp => \(\s*20\d\d-\d\d-\d\d\s*\)|\bas of[ ]\d|\bas of[ ](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)
+
+# Prose describing a superseded state of the code. Only high-precision forms match: phrases that
+# overwhelmingly describe runtime data are left alone, because flagging them trains writers to
+# dodge the wording instead of dropping the narration. A clean run is therefore not evidence that
+# no narration remains; removing it stays a review obligation.
+# The compound forms name the same superseded state as the before-and-after phrase, so they are
+# banned alongside it. The used-to form is bound to an explicit subject pronoun: the unqualified
+# form is also the ordinary present-tense purpose construction.
+# Every word separator in the phrase and compound forms is a one-member class because each sits
+# next to a group boundary the bare-separator widening cannot read.
+history narration => \bpreviously\b|\bformerly\b|\bhistorically\b|\b(?:before|after)[ ]the[ ](?:fix|refactor|change|rewrite)\b|\bpre[-](?:fix|refactor)\b|\bpost[-](?:fix|refactor)\b|\b(?:it|this|that|which|they)\s+used to\b
+
+# Narration of a change or a repair: the comment reports an edit instead of stating what the code
+# does. Two constructions match: a repair verb followed by an article and a defect noun, and a
+# first-person verb of change. A passive of a change verb is deliberately not included because it
+# collides with runtime-data prose.
+change narration => \b(?:fixed|fixes|fixing|patched|resolved|worked[\s]+around)[\s]+(?:a|an|the)[\s]+(?:[\w-]+[\s]+){0,2}(?:bug|issue|regression|defect|crash|leak|flicker\w*|glitch)\b|\b(?:I|we)[\s]+(?:decided|chose|picked|bypassed|added|removed|changed|fixed|moved|renamed|replaced|rewrote|switched)\b
+
+# History narration by allusion: an incident named as though the reader already knows it. The
+# matched property is a construction, not a wordlist of incidents: a determiner, an observation
+# or reporting participle, and an incident noun, in that order.
+# Collision designed against: the same nouns name a code construct (a path, a handler, a mode). A
+# construct name is a bare determiner plus noun, never a reporting participle between them, and a
+# negative lookahead refuses a construct-noun suffix right after the incident noun.
+# Residual: the participle must sit directly between determiner and noun. A reordered allusion,
+# one with no participle, or an incident noun outside the set is invisible. The suffix guard is a
+# closed list, so a construct compound with a suffix outside it reads as a false positive; the
+# response to a genuine miss is to extend the suffix list, never to drop the participle
+# requirement.
+history narration by allusion => \b(?:the|that|this|these|those)\s+(?:reported|logged|observed|documented|noted|described|discovered|identified|known|flagged|surfaced|raised|witnessed|filed)\s+(?:panic|crash|bug|failure|incident|regression|outage|defect|deadlock|leak|corruption|exploit|vulnerability)s?\b(?!\s+(?:path|handler|mode|type|kind|variant|case))
+
+# An unnamed reference to a specification document is the same defect as a named one and harder
+# to resolve: the reader cannot tell which document went stale. The entry matches a document
+# reference, not the bare word, which is also a common parameter name and a test-file suffix.
+# The trailing-colon form excludes a doubled colon, a path segment separator. The whitespace
+# before the noun is not respelled as a class: hyphenated, the words form an adjectival compound
+# with a different referent.
+unnamed spec reference => \bspec\s*§|\b(?:the|this|design|parent|wire|per)\s+spec\b|\bspec'?d\b|\bspec\s*:(?!:)
+
+# A section pointer that names no document cannot be resolved from the code. A pointer prefixed
+# by a named public standard resolves for as long as that standard exists, so the ban is on the
+# unnamed form, not on the section symbol.
+# Nothing inside the negative lookbehind is widened: widening an exclusion makes the pattern
+# match strictly less.
+unnamed section pointer (case-sensitive) => (?<!\b(?:RFC|ISO|IEC|IEEE|ANSI|W3C|WHATWG|Unicode)[\s-]?\d{1,5}[,;:]?\s{0,3})§\s*\d|\bSection[\s]+\d+(?:\.\d+)*\b
+
+# The bare noun collides with prose describing what a brief is. The pointer construction is what
+# a genuine reference looks like: a possessive, or the determiner-plus-noun phrase acting as the
+# subject of a deferring verb. The noun on the other side of the verb stays unmatched.
+unnamed brief pointer => \b(?:the|this)[\s]+brief'?s\b|\b(?:the|this)[\s]+brief[\s]+(?:requires|says|specifies|states|calls for)\b
+
+# A joined plural writer, a hyphenated writer, a numbered severity word and a numbered remedy all
+# name a process-assigned review marker. The number is what makes the phrase point outside the
+# code, so the bare severity word is deliberately not matched.
+# The separator before each number is a one-member class: it sits next to an escape, which the
+# bare-separator widening cannot read.
+sweep / round / review marker => \b[Ss]weeps?[ -]\d+|\bfix[- ]round|\bbuddy-check|\bwhole-branch[- ]review|\bfinding[ ]\d+|\b(?:critical|important|major|minor|blocker|fix|issue|bug)[\s]*#?[\s]*\d+\b
+
+# A tracker or code-hosting identifier: a numbered ticket, epic or sprint, a request or issue
+# reference by hash number, a hosted-issue shorthand. All are ids assigned by a system the reader
+# may not have. A generic project-key shape (capital run, hyphen, digits) is deliberately not
+# matched: it collides with standards and encodings that a comment is required to cite.
+tracker or review id => \b(?:ticket|jira|epic|sprint)[-_\s]*#?\d+\b|\b(?:PR|pull[\s]+request|issue|bug)[\s]*#\d+\b|\bGH-\d+\b
+
+# Narration addressed to a reviewer or a review thread. Code comments are read by whoever
+# maintains the code, and the thread they reference is not retrievable from the code.
+review-thread narration => \bas[\s]+(?:discussed|agreed|requested|suggested)\b|\b(?:requested|suggested|asked|raised|flagged)[\s]+(?:by|in)[\s]+(?:the[\s]+)?(?:reviewer|review|PR|pull[\s]+request|thread|meeting)\b|\b(?:the|this|my|our)[\s]+(?:reviewer|PR|pull[\s]+request|code[\s]+review)\b|\b(?:in|from|during)[\s]+(?:the|this|a)[\s]+(?:PR|pull[\s]+request|code[\s]+review)\b|\bper[\s]+(?:the[\s]+)?(?:review|reviewer|PR)\b|\baddress(?:es|ed|ing)?[\s]+(?:review|reviewer)[\s]+(?:feedback|comments?)\b
+
+# Forward-looking markers carry exactly one form: the marker word, a colon, then the technical
+# work. A marker word not immediately followed by a colon covers the assignee-parenthetical
+# writer, the bare word and the bare word followed by prose. Case-sensitive on purpose: the
+# lowercase word is ordinary English.
+malformed deferral marker (case-sensitive) => \bTODO\b(?!:|\.md)
+
+# A well-formed marker still carries no assignee, date or ticket number: those are process
+# metadata the code cannot resolve. The window is bounded so the check reads the marker's own
+# text, not the rest of a long comment block.
+deferral marker carrying assignee, date or id (case-sensitive) => \bTODO:.{0,120}?(?:\B@[A-Za-z][\w-]*|\b20\d\d-\d\d-\d\d\b|#\d+\b)
+
+# A deferral written as prose instead of as a marker: the work is neither done nor recorded, so
+# nothing tracks it. A trailing temporal word that begins a phrase about the code's own structure
+# is not a deferral and is excluded.
+untracked deferral => \bdeferred[\s]+to[\s]+later\b|\b(?:fix|handle|address|revisit|refactor|implement|clean[\s]+up)(?:[\s]+[\w-]+){0,4}[\s]+later\b(?![\s]+(?:in|than|on|stages?|passes|pass|frames?)\b)
+
+# A dispatch brief, task or plan is scaffolding that stops existing once the work lands, so a
+# comment deferring to one leaves the reader an instruction they cannot retrieve.
+# The plan form stays broad even though a value of a plan-named type gets described the same way
+# in prose: a comment naming a value cites it as a symbol in backticks, which resolves the
+# collision at its source.
+# The separator before the noun sits next to a group boundary, so it is a one-member class.
+process marker => POST_WORK:|\b(?:task|dispatch)[ ]brief\b|\bthe plan\b
+
+# The entries below match declared identifiers and file names, not prose. A name has no spaces, so
+# each entry reads the word boundaries a name can carry: its start, a hyphen or underscore, and a
+# lower-to-upper case change.
+
+# A work-item id inside a name. The lowercase letter-and-digits form needs a letter suffix, so a
+# matrix element name of a letter and two digits is not matched.
+milestone or task id (identifier) (case-sensitive) => (?:^|[^A-Za-z0-9])(?:M\d+[a-z]?|m\d+[a-z]|[Tt]ask[-_]?\d+[a-z]?|[Mm]ilestone[-_]?\d+|[Pp]hase[-_]?\d+[a-z]?)(?![A-Za-z0-9])|(?<=[a-z])(?:M\d+[a-z]?|Task\d+[a-z]?|Milestone\d+|Phase\d+[a-z]?)(?![A-Za-z0-9])
+
+# A numbered review or tracker word inside a name. The number is required: the bare word is an
+# ordinary domain term.
+review or tracker marker (identifier) (case-sensitive) => (?:^|[^A-Za-z0-9])(?:[Ss]weep|[Ff]inding|[Tt]icket|[Ee]pic|[Ss]print|[Ff]ix[-_]?[Rr]ound)[-_]?\d+(?![A-Za-z0-9])|(?<=[a-z])(?:Sweep|Finding|Ticket|Epic|Sprint|FixRound)\d+(?![A-Za-z0-9])
+
+# An eight-digit calendar date inside a name, with or without separators between its parts.
+date (identifier) => (?<![0-9])20\d\d[-_]?(?:0[1-9]|1[0-2])[-_]?(?:0[1-9]|[12]\d|3[01])(?![0-9])
+
+# A name that describes a superseded state of the code. The compound forms need their second word,
+# so a name that only starts with one of the first words is not matched.
+history narration (identifier) (case-sensitive) => (?:^|[^A-Za-z0-9])(?:(?:before|after|pre|post)[-_](?:fix|refactor|rewrite)|previously|formerly)(?![A-Za-z0-9])|(?:^|(?<=[a-z0-9]))(?:before|after|pre|post|Before|After|Pre|Post)(?:Fix|Refactor|Rewrite)(?![a-z])

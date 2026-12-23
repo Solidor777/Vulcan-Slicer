@@ -1,0 +1,27 @@
+{
+  "name": "vulcan-slicer",
+  "version": "0.0.0",
+  "description": "Open source slicer for resin and filament 3D printers",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "packageManager": "pnpm@9.15.9",
+  "scripts": {
+    "prepare": "node scripts/install-git-hooks.mjs",
+    "lint:gate-manifest": "node scripts/check-gate-manifest.mjs",
+    "lint:allowances": "node scripts/check-lint-allowances.mjs",
+    "lint:file-size": "node scripts/check-file-lines.mjs",
+    "lint:comments": "node scripts/check-comment-refs.mjs",
+    "lint:settings-privacy": "node scripts/check-tracked-settings-privacy.mjs",
+    "lint:license-headers": "node scripts/check-license-headers.mjs",
+    "lint:identity": "node scripts/check-identity.mjs --all",
+    "test:scripts": "vitest run scripts/",
+    "gate:commit": "node scripts/run-gate-tier.mjs commit",
+    "gate:push": "node scripts/run-gate-tier.mjs push"
+  },
+  "type": "module",
+  "devDependencies": {
+    "trash": "^10.1.1",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
+  }
+}

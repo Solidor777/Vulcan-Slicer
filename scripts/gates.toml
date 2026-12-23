@@ -1,0 +1,76 @@
+# Classifies every `run:` step in every workflow under .github/workflows/ so a workflow step and
+# a manifest entry can be checked against each other rather than trusted to stay in sync by hand.
+# `pnpm lint:gate-manifest` (scripts/check-gate-manifest.mjs) enforces this: every step in every
+# workflow file needs exactly one entry here, keyed by (workflow, job, normalised command), and
+# every entry needs a step. A `setup` or `ci-only` entry additionally needs a non-empty `reason`.
+#
+# A `commit`/`push` entry is one the local tier runner executes VERBATIM, so it must be a plain
+# one-line `run:` with no `${{ }}` expression, no runner-injected `GITHUB_*`/`RUNNER_*` variable,
+# and no `env:` block on the step, its job, or the workflow — the runner applies no per-step
+# environment, so environment carried outside the command string is environment the local gate
+# silently drops. A step that needs any of those is extracted into a script both CI and the
+# local runner invoke, and the one-line invocation is what gets tiered.
+#
+# Tiers:
+#   setup    — not a gate: installs a toolchain or dependency set, or builds a prerequisite a
+#              later step consumes; `reason` names what it prepares.
+#   commit   — fast, deterministic, run before every commit.
+#   push     — slower or environment-sensitive; run before every push. Cost or flakiness never
+#              moves an entry out of this tier.
+#   ci-only  — not run by a local tier: the step cannot run on a developer machine, or its
+#              verdict depends on how busy the machine is (the timing tests); `reason` says which.
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm install --frozen-lockfile"
+tier = "setup"
+reason = "Installs the node dependencies every later step imports."
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm lint:gate-manifest"
+tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm lint:allowances"
+tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm lint:file-size"
+tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm lint:comments"
+tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm lint:settings-privacy"
+tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm lint:license-headers"
+tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm lint:identity"
+tier = "commit"
+
+[[gate]]
+workflow = "ci.yml"
+job = "checks"
+command = "pnpm run test:scripts"
+tier = "commit"

@@ -91,23 +91,35 @@ pub(crate) fn undo_all(ops: &[Op], document: &mut Document) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntryId(u64);
 
+impl EntryId {
+    /// The id with the number `raw`, or `None` for zero.
+    pub fn from_raw(raw: u64) -> Option<EntryId> {
+        (raw != 0).then_some(EntryId(raw))
+    }
+
+    /// The id's number.
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+}
+
 /// One entry of the history: a label and the operations that lead to it from its parent.
 #[derive(Debug, Clone)]
 pub struct Entry {
     /// The entry's number.
-    id: EntryId,
+    pub(crate) id: EntryId,
     /// The entry this one follows, or `None` for the start of the project.
-    parent: Option<EntryId>,
+    pub(crate) parent: Option<EntryId>,
     /// When the entry was recorded, in milliseconds of Unix time.
-    time_ms: u64,
+    pub(crate) time_ms: u64,
     /// The label of the first edit of the entry. It is stored and never rendered here.
-    label: Message,
+    pub(crate) label: Message,
     /// The operations, in application order.
-    ops: Vec<Op>,
+    pub(crate) ops: Vec<Op>,
     /// The child used last.
-    next: Option<EntryId>,
+    pub(crate) next: Option<EntryId>,
     /// The parent's child used last before this entry was recorded.
-    replaced_next: Option<EntryId>,
+    pub(crate) replaced_next: Option<EntryId>,
 }
 
 impl Entry {
@@ -172,13 +184,13 @@ impl Entry {
 #[derive(Debug, Clone, Default)]
 pub struct History {
     /// The entries by number, so in the order they were recorded.
-    entries: BTreeMap<EntryId, Entry>,
+    pub(crate) entries: BTreeMap<EntryId, Entry>,
     /// The entry whose state the document is in, or `None` at the start of the project.
-    current: Option<EntryId>,
+    pub(crate) current: Option<EntryId>,
     /// The child of the start of the project used last.
-    first: Option<EntryId>,
+    pub(crate) first: Option<EntryId>,
     /// The number of entries ever recorded.
-    recorded: u64,
+    pub(crate) recorded: u64,
 }
 
 impl History {
@@ -232,7 +244,7 @@ impl History {
     }
 
     /// The child of `at` that was used last.
-    fn next_of(&self, at: Option<EntryId>) -> Option<EntryId> {
+    pub(crate) fn next_of(&self, at: Option<EntryId>) -> Option<EntryId> {
         match at {
             Some(id) => self.entry(id).and_then(|entry| entry.next),
             None => self.first,

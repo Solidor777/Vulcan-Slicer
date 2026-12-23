@@ -4,6 +4,7 @@
 mod box3;
 mod mesh;
 pub mod view;
+pub mod weld;
 
 pub use box3::{Box3, placed_bounds};
 pub use mesh::{Mesh, MeshHash};

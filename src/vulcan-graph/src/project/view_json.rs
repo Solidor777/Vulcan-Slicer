@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The view entry to and from JSON.
+//!
+//! The entry is `{"active": "top", "cameras": {"free": POSE, ...}, "shown": [[model, step], ...],
+//! "open_folds": [fold, ...]}`. A pose is `{"eye": [x, y, z], "target": [x, y, z], "up": [x, y, z],
+//! "pivot": [x, y, z], "projection": "perspective", "fov": 0.78}` or the same with
+//! `"projection": "orthographic"` and `"height": 2000`. Points and `height` are millimetres and
+//! `fov` is radians.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Map, Value as Json, json};
+use vulcan_geom::view::{CameraPose, Projection, ViewCamera};
+
+use super::ViewState;
+use super::values::{object_id, point, point_from_json};
+use crate::ObjectId;
+
+/// The name of the view entry.
+pub(super) const ENTRY: &str = "view.json";
+
+/// The JSON form of one pose.
+fn pose_to_json(pose: &CameraPose) -> Json {
+    let (projection, key, value) = match pose.projection {
+        Projection::Perspective { fov_y } => ("perspective", "fov", fov_y),
+        Projection::Orthographic { height } => ("orthographic", "height", height),
+    };
+    json!({
+        "eye": point(pose.eye),
+        "target": point(pose.target),
+        "up": point(pose.up),
+        "pivot": point(pose.pivot),
+        "projection": projection,
+        key: value,
+    })
+}
+
+/// Reads one pose, or `None` when it cannot drive a camera.
+fn pose_from_json(json: &Json) -> Option<CameraPose> {
+    let projection = match json["projection"].as_str()? {
+        "perspective" => Projection::Perspective {
+            fov_y: json["fov"].as_f64()?,
+        },
+        "orthographic" => Projection::Orthographic {
+            height: json["height"].as_f64()?,
+        },
+        _ => return None,
+    };
+    let pose = CameraPose {
+        eye: point_from_json(&json["eye"])?,
+        target: point_from_json(&json["target"])?,
+        up: point_from_json(&json["up"])?,
+        pivot: point_from_json(&json["pivot"])?,
+        projection,
+    };
+    pose.check().ok()?;
+    Some(pose)
+}
+
+/// The JSON form of `view`.
+pub(super) fn to_json(view: &ViewState) -> Json {
+    let cameras: Map<String, Json> = view
+        .cameras
+        .iter()
+        .map(|(camera, pose)| (camera.id().to_owned(), pose_to_json(pose)))
+        .collect();
+    let shown: Vec<_> = view
+        .shown
+        .iter()
+        .map(|(model, step)| [model.raw(), step.raw()])
+        .collect();
+    let open_folds: Vec<_> = view.open_folds.iter().map(|fold| fold.raw()).collect();
+    json!({
+        "active": view.active.id(),
+        "cameras": cameras,
+        "shown": shown,
+        "open_folds": open_folds,
+    })
+}
+
+/// Reads a view, or `None` when it cannot be read.
+pub(super) fn from_json(json: &Json) -> Option<ViewState> {
+    let cameras = json["cameras"]
+        .as_object()?
+        .iter()
+        .map(|(id, pose)| Some((ViewCamera::from_id(id)?, pose_from_json(pose)?)))
+        .collect::<Option<BTreeMap<_, _>>>()?;
+    let shown = json["shown"]
+        .as_array()?
+        .iter()
+        .map(|pair| Some((object_id(&pair[0])?, object_id(&pair[1])?)))
+        .collect::<Option<BTreeMap<ObjectId, ObjectId>>>()?;
+    let open_folds = json["open_folds"]
+        .as_array()?
+        .iter()
+        .map(object_id)
+        .collect::<Option<BTreeSet<_>>>()?;
+    Some(ViewState {
+        active: ViewCamera::from_id(json["active"].as_str()?)?,
+        cameras,
+        shown,
+        open_folds,
+    })
+}

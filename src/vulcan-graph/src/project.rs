@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The project file: a document, its history and its view, saved and opened.
+//!
+//! A `.vulcan` file is a ZIP of `manifest.json`, `graph.json`, `history.json`, `view.json` and one
+//! `meshes/<hash>.mesh` entry per mesh. The same three JSON files on their own are what autosave
+//! writes to the working folder.
+//!
+//! The document is the person's work and the history and the view are not: a graph that cannot be
+//! read refuses the project, while a history or a view that cannot be read is dropped with a
+//! warning.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use vulcan_geom::MeshHash;
+use vulcan_geom::view::{CameraPose, ViewCamera};
+use vulcan_io::{MeshIoError, MeshStore};
+
+use crate::{Catalog, Document, History, ObjectId};
+
+mod container;
+mod history_json;
+mod manifest;
+mod records_json;
+mod values;
+mod view_json;
+
+#[cfg(test)]
+mod tests;
+
+vulcan_prof::group!(IO, "io");
+
+/// The file name extension of a project, without the dot.
+pub const FILE_EXTENSION: &str = "vulcan";
+
+/// What the views of a project show.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewState {
+    /// The camera looked through.
+    pub active: ViewCamera,
+    /// Where each camera that has been used stands.
+    pub cameras: BTreeMap<ViewCamera, CameraPose>,
+    /// The step each model shows, from model to step.
+    pub shown: BTreeMap<ObjectId, ObjectId>,
+    /// The folds drawn open.
+    pub open_folds: BTreeSet<ObjectId>,
+}
+
+impl Default for ViewState {
+    /// The free camera, with no pose stored, every model showing as usual and every fold closed.
+    fn default() -> ViewState {
+        ViewState {
+            active: ViewCamera::Free,
+            cameras: BTreeMap::new(),
+            shown: BTreeMap::new(),
+            open_folds: BTreeSet::new(),
+        }
+    }
+}
+
+/// Everything a project stores, as it is at one moment.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    /// The records.
+    pub document: Document,
+    /// The edits that led to the records.
+    pub history: History,
+    /// What the views show.
+    pub view: ViewState,
+}
+
+/// A project that was read, and what the person should know about the reading.
+#[derive(Debug)]
+pub struct Loaded {
+    /// The project.
+    pub snapshot: Snapshot,
+    /// What did not come through whole.
+    pub warnings: Vec<LoadWarning>,
+}
+
+/// Something a load could not bring through whole.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoadWarning {
+    /// The record is of a kind the catalog does not define. It is kept as stored.
+    UnknownStep(ObjectId),
+    /// The file holds no whole copy of the mesh.
+    MeshMissing(MeshHash),
+    /// The history could not be read, so it is empty.
+    HistoryLost,
+    /// The view could not be read, so it is the default one.
+    ViewLost,
+}
+
+/// Why a project could not be saved or opened. The text is one plain sentence for a person.
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectError {
+    /// The file's oldest reader is newer than this program.
+    #[error("This project needs a newer Vulcan.")]
+    Newer,
+    /// The file is not a project.
+    #[error("{file} is not a Vulcan project.")]
+    NotProject {
+        /// The file's name.
+        file: String,
+    },
+    /// A part the project cannot do without does not read.
+    #[error("The {part} part of this project cannot be read.")]
+    Damaged {
+        /// The name of the part.
+        part: &'static str,
+    },
+    /// Reading or writing failed.
+    #[error("{file} could not be used: {reason}.")]
+    Io {
+        /// The name of the file or folder.
+        file: String,
+        /// What went wrong.
+        reason: String,
+    },
+    /// A mesh could not be written to the working folder.
+    #[error(transparent)]
+    Mesh(#[from] MeshIoError),
+    /// The caller asked to stop.
+    #[error("Stopped.")]
+    Stopped,
+}
+
+impl ProjectError {
+    /// The `Io` error for a failure on `path`.
+    fn io(path: &Path, error: impl std::fmt::Display) -> ProjectError {
+        ProjectError::Io {
+            file: file_name(path),
+            reason: error.to_string(),
+        }
+    }
+}
+
+/// The last part of `path`, as a person knows the file.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Saves `project` to `path`, with every mesh the document or the history names that `meshes`
+/// has. A mesh the store lacks is one that was already missing when the project was opened, and is
+/// left out.
+///
+/// `step` is told the fraction of the mesh bytes written and stops the save by returning false.
+/// The file is written as `<name>.part` beside `path` and renamed to it, so on any failure `path`
+/// is as it was.
+pub fn save(
+    path: &Path,
+    project: &Snapshot,
+    meshes: &MeshStore,
+    step: &mut dyn FnMut(f32) -> bool,
+) -> Result<(), ProjectError> {
+    vulcan_prof::scope!(IO, "io.save");
+    meshes.write_waiting()?;
+    let mut files = Vec::new();
+    for hash in named_meshes(&project.document, &project.history) {
+        let file = meshes.file(hash);
+        if file.exists() {
+            files.push((hash, file));
+        } else {
+            tracing::warn!(mesh = %hash.to_hex(), "a missing mesh is left out of the save");
+        }
+    }
+    let mut entries = vec![(manifest::ENTRY, manifest::to_json())];
+    entries.extend(small_files(project));
+    write_beside(path, |out| {
+        container::write(out, path, &entries, &files, step)
+    })
+}
+
+/// Opens the project at `path` and copies its meshes into the folder of `meshes`.
+///
+/// `step` is told the fraction of the mesh bytes copied and stops the opening by returning false.
+pub fn open(
+    path: &Path,
+    catalog: &Catalog,
+    meshes: &MeshStore,
+    step: &mut dyn FnMut(f32) -> bool,
+) -> Result<Loaded, ProjectError> {
+    vulcan_prof::scope!(IO, "io.open");
+    let file = File::open(path).map_err(|error| ProjectError::io(path, error))?;
+    let mut archive = container::Reader::new(file, path)?;
+    let manifest = archive
+        .entry(manifest::ENTRY)
+        .ok_or_else(|| ProjectError::NotProject {
+            file: file_name(path),
+        })?;
+    manifest::check(&manifest, path)?;
+    let mut loaded = read_parts(
+        archive.entry(records_json::ENTRY),
+        archive.entry(history_json::ENTRY),
+        archive.entry(view_json::ENTRY),
+        catalog,
+    )?;
+    let named = named_meshes(&loaded.snapshot.document, &loaded.snapshot.history);
+    let missing = archive.copy_meshes(&named, meshes, step)?;
+    // The mesh warnings come before those about the history and the view.
+    let at = loaded
+        .warnings
+        .iter()
+        .take_while(|warning| matches!(warning, LoadWarning::UnknownStep(_)))
+        .count();
+    loaded
+        .warnings
+        .splice(at..at, missing.into_iter().map(LoadWarning::MeshMissing));
+    Ok(loaded)
+}
+
+/// Writes `graph.json`, `history.json` and `view.json` of `project` into `folder`, each written
+/// beside its file and swapped with it.
+pub fn write_small_files(folder: &Path, project: &Snapshot) -> Result<(), ProjectError> {
+    vulcan_prof::scope!(IO, "io.write_small_files");
+    for (name, content) in small_files(project) {
+        let path = folder.join(name);
+        write_beside(&path, |out| {
+            out.write_all(&content)
+                .map_err(|error| ProjectError::io(&path, error))
+        })?;
+    }
+    Ok(())
+}
+
+/// Reads the project that [`write_small_files`] wrote into `folder`.
+pub fn read_small_files(folder: &Path, catalog: &Catalog) -> Result<Loaded, ProjectError> {
+    vulcan_prof::scope!(IO, "io.read_small_files");
+    let graph = folder.join(records_json::ENTRY);
+    let graph = fs::read(&graph).map_err(|error| ProjectError::io(&graph, error))?;
+    read_parts(
+        Some(graph),
+        fs::read(folder.join(history_json::ENTRY)).ok(),
+        fs::read(folder.join(view_json::ENTRY)).ok(),
+        catalog,
+    )
+}
+
+/// The names and bytes of the three JSON parts of `project`.
+fn small_files(project: &Snapshot) -> [(&'static str, Vec<u8>); 3] {
+    [
+        (
+            records_json::ENTRY,
+            values::bytes(&records_json::to_json(&project.document)),
+        ),
+        (
+            history_json::ENTRY,
+            values::bytes(&history_json::to_json(&project.history)),
+        ),
+        (
+            view_json::ENTRY,
+            values::bytes(&view_json::to_json(&project.view)),
+        ),
+    ]
+}
+
+/// The project of the three JSON parts, each `None` when it could not be read.
+fn read_parts(
+    graph: Option<Vec<u8>>,
+    history: Option<Vec<u8>>,
+    view: Option<Vec<u8>>,
+    catalog: &Catalog,
+) -> Result<Loaded, ProjectError> {
+    let document = graph
+        .and_then(|bytes| records_json::from_json(&values::parse(&bytes)?, catalog))
+        .ok_or(ProjectError::Damaged {
+            part: records_json::ENTRY,
+        })?;
+    let mut warnings: Vec<LoadWarning> = document
+        .objects()
+        .filter(|object| catalog.kind(object.kind()).is_none())
+        .map(|object| LoadWarning::UnknownStep(object.id()))
+        .collect();
+    let history = history
+        .and_then(|bytes| history_json::from_json(&values::parse(&bytes)?, catalog))
+        // The parts are swapped in one at a time, so a crash can leave a history that does not
+        // lead to the document. Walking it back to the start shows that.
+        .filter(|history| history.clone().jump(None, &mut document.clone()).is_ok())
+        .unwrap_or_else(|| {
+            warnings.push(LoadWarning::HistoryLost);
+            History::default()
+        });
+    let view = view
+        .and_then(|bytes| view_json::from_json(&values::parse(&bytes)?))
+        .unwrap_or_else(|| {
+            warnings.push(LoadWarning::ViewLost);
+            ViewState::default()
+        });
+    Ok(Loaded {
+        snapshot: Snapshot {
+            document,
+            history,
+            view,
+        },
+        warnings,
+    })
+}
+
+/// The meshes the document or the history names, in hash order.
+fn named_meshes(document: &Document, history: &History) -> Vec<MeshHash> {
+    let mut named: Vec<MeshHash> = document
+        .meshes()
+        .union(&history.meshes())
+        .copied()
+        .collect();
+    named.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    named
+}
+
+/// `<name>.part` beside `path`.
+fn part_of(path: &Path) -> PathBuf {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    PathBuf::from(part)
+}
+
+/// Writes the file as `<name>.part` beside `path`, flushes it to the disk and renames it to
+/// `path`. On failure the part file goes to the recycle bin.
+fn write_beside(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> Result<(), ProjectError>,
+) -> Result<(), ProjectError> {
+    let part = part_of(path);
+    let failed = |error: io::Error| ProjectError::io(path, error);
+    let mut out = File::create(&part).map_err(failed)?;
+    let written = write(&mut out).and_then(|()| out.sync_all().map_err(failed));
+    drop(out);
+    written
+        .and_then(|()| fs::rename(&part, path).map_err(failed))
+        .inspect_err(|_| discard(&part))
+}
+
+/// Moves a half-written file to the recycle bin. A failure is logged, since the error that left
+/// the file there is the one to report.
+fn discard(part: &Path) {
+    if let Err(error) = trash::delete(part) {
+        tracing::warn!(file = %part.display(), %error, "a part file could not be removed");
+    }
+}

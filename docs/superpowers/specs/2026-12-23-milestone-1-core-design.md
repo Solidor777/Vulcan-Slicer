@@ -307,7 +307,7 @@ Seamwright's 12 functions carry over (commands, tools, project, selection, contr
 
 The slicing queue joins between the last two in milestone 2, with the slicer.
 
-- Long work is cut into pieces of a few milliseconds. The trial decides the size, and whether one worker is kept for rendering.
+- Long work is cut into pieces of a few milliseconds. Two workers are kept for the render and interface queues (one on small processors), and the others run at a lower operating-system priority. In the queue trial this cut missed frames from about one in eight to one in two hundred while slicing.
 - **Parallel loops** split a list into fixed chunks, each writing its own slot. The caller works on its own chunks while it waits, so a loop inside a task cannot lock up the pool. Chunk borders never depend on the worker count, so results do not either.
 - Cancel is checked between pieces.
 - The main thread keeps window events, the egui pass, the final draw and all project edits. The MCP server has its own small thread.

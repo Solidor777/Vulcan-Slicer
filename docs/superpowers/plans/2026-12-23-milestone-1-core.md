@@ -66,7 +66,7 @@ Review timing of every group: phase end.
 |---|---|---|---|---|---|---|
 | 1 Workspace, profiler, basic shapes | a | 1 | root cargo files, `src/*/Cargo.toml`, `src/*/src/lib.rs`, `src/vulcan-prof`, `src/vulcan-geom` | none | Base | no |
 | 2 Rust gates and CI | b | 1 | `scripts/`, `package.json`, `.github/` | none | Scripts | no |
-| 3 Worker pool, corner joining **[Q]** | a | 2 | `src/vulcan-task`, `src/vulcan-geom/src/weld*` | 1 | Base | yes |
+| 3 Worker pool, corner joining | a | 2 | `src/vulcan-task`, `src/vulcan-geom/src/weld*` | 1 | Base | yes |
 | 4 STL and mesh files | b | 2 | `src/vulcan-io` | 1 | Base | no |
 | 5 Records and history | c | 2 | `src/vulcan-graph` | 1 | Graph | no |
 | 6 Camera and handle maths | d | 2 | `src/vulcan-render` | 1 | View | no |
@@ -97,7 +97,7 @@ Shared resource: the running Vulcan window, used only by task 28. Longest chain:
 
 | Stop | Where | Kind |
 |---|---|---|
-| Result of the queue trial missing | before task 3 | stops this lane |
+| None left: both trials have reported | | |
 
 **Lines the session adds before each wave** (and strips to a plain `mod` afterwards):
 
@@ -173,16 +173,19 @@ pub mod view { ViewCamera, Projection, PoseFault, CameraPose }
 
 ## Wave 2
 
-### Task 3: Worker pool and corner joining **[Q]**
+### Task 3: Worker pool and corner joining
 
-**[Q], filled in by the session before launch:** render workers kept back (default 0); piece length for loops (default: aim at 2 to 4 ms); wake rule if the trial changed it.
+**Result of the queue trial:** ordered queues alone dropped about one frame in eight, because long pieces held every worker. Keeping workers back for the screen and running the others at a lower operating-system priority brought it to about one in two hundred. So:
+- `screen_workers` take only Render and Interface work, at normal priority. Default: 2 with 8 or more workers in all, 1 with 2 to 7, 0 with a single worker.
+- All other workers read every queue in order and run at below-normal thread priority (crate `thread-priority` 3, already in the manifest). When the system refuses the change, log it once and go on.
+- Pieces of 2 to 4 ms are still the aim for loops, so that cancel and the queue order act quickly.
 **Files:** create `vulcan-task/src/{lib,pool,task,loops,stats}.rs`, `vulcan-geom/src/weld.rs` and tests.
 **Copy:** Encrust `core-geometry/src/weld.rs`, only `point_key`, `first_copies` and the face renumbering. The trial's `temp/milestone-0/queues/src/pool.rs` is throwaway code: ideas only.
 
 **Produces:**
 ```rust
 pub enum Queue { Render, Interface, LivePreview, Background }  // the order workers read them
-pub struct PoolConfig { pub workers: usize, pub render_workers: usize }  // default: processors - 1, at least 1
+pub struct PoolConfig { pub workers: usize, pub screen_workers: usize }  // default: processors - 1, at least 1
 #[derive(Clone)] pub struct Pool;
 impl Pool {
     pub fn new(config: PoolConfig) -> Pool;
@@ -208,7 +211,7 @@ pub fn join_equal_corners(soup: &Mesh, context: &TaskContext) -> Result<Joined, 
 - [ ] Write the tests, see them fail, then the code:
   - `render_work_starts_before_waiting_background_work`: one worker held busy; submit ten Background, then ten Render; the first ten to start are Render.
   - `loops_give_the_same_bytes_on_any_worker_count`: `map_chunks` and `join_equal_corners` on a generated soup of 200,000 triangles, with 1, 2 and 7 workers; `assert_eq!` on results and on `mesh.hash()`.
-  - `a_loop_inside_a_task_finishes_on_one_worker`; `a_panic_in_a_task_leaves_the_worker_alive` (the end is `Panicked`, the next task runs); `cancel_stops_a_loop_between_chunks`.
+  - `a_loop_inside_a_task_finishes_on_one_worker`; `a_panic_in_a_task_leaves_the_worker_alive` (the end is `Panicked`, the next task runs); `cancel_stops_a_loop_between_chunks`; `a_screen_worker_leaves_background_work_alone`: with two workers of which one is kept back and the other held busy, a Background task waits while a Render task runs.
   - `a_triangle_with_two_equal_corners_is_left_out`: `left_out == 1`, and `-0.0` joins with `0.0`.
 - [ ] Loops: the caller claims chunks from an atomic counter and works on them itself. Helpers are extra tasks in the caller's queue; each registers under a lock and leaves at once if the loop has closed. The caller closes the loop and waits for registered helpers before it returns or passes on a panic. That wait makes the one `unsafe` lifetime cast sound; its `SAFETY` comment says so. Chunk borders depend only on `chunk`.
 - [ ] A dropped `Task` is cancelled. Each task opens a profiler scope and records its wait and run time.

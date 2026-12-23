@@ -99,7 +99,18 @@ impl Document {
         }
     }
 
-    /// Sets the revision back to `revision`, after a set of operations was applied and reverted.
+    /// The id the next inserted object gets.
+    pub(crate) fn next_id(&self) -> ObjectId {
+        self.next_id
+    }
+
+    /// Sets the id the next inserted object gets to the one a stored document recorded.
+    pub(crate) fn restore_next_id(&mut self, id: ObjectId) {
+        self.next_id = id;
+    }
+
+    /// Sets the revision back to `revision`, after a set of operations was applied and reverted or
+    /// a stored document was read.
     pub(crate) fn restore_revision(&mut self, revision: u64) {
         self.revision = revision;
     }

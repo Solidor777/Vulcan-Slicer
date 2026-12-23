@@ -118,3 +118,12 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-render/src/gizmo/tests.rs` | Seamwright, `src/seamwright-render/src/view3d/gizmo/tests.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-render/src/gpu_timer.rs` | Seamwright, `src/seamwright-render/src/gpu_timer.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-render/src/gpu_timer/tests.rs` | Seamwright, `src/seamwright-render/src/gpu_timer/tests.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-geom/src/weld.rs` | Encrust, `crates/core-geometry/src/weld.rs`, `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-graph/src/project.rs` | Seamwright, `src/seamwright-doc/src/file.rs`, `src/seamwright-doc/src/native/mod.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/project/container.rs` | Seamwright, `src/seamwright-doc/src/native/container.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/project/manifest.rs` | Seamwright, `src/seamwright-doc/src/native/manifest.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/project/history_json.rs` | Seamwright, `src/seamwright-doc/src/native/history_json.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/project/view_json.rs` | Seamwright, `src/seamwright-doc/src/native/view_json.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/project/values.rs` | Seamwright, `src/seamwright-doc/src/native/values.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/project/records_json.rs` | Seamwright, `src/seamwright-doc/src/native/sections.rs`, `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/working_folder.rs` | Seamwright, `src/seamwright-cmd/src/recovery.rs` (and the recycle call of `retire.rs`), `503432f`, changed | GPL-3.0-only |

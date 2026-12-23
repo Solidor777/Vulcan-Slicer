@@ -16,4 +16,5 @@ profile = ["vulcan-prof/profile"]
 [dependencies]
 vulcan-prof = { workspace = true }
 thiserror = { workspace = true }
+thread-priority = { workspace = true }
 tracing = { workspace = true }

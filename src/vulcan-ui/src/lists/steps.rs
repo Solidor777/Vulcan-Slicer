@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The Steps panel: the chain of the selected model.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use vulcan_graph::eval::{StepInfo, StepState};
@@ -23,8 +23,6 @@ struct Dragged(ObjectId);
 /// The Steps panel.
 #[derive(Default)]
 pub(super) struct StepsPanel {
-    /// The folds opened or closed here, against what the project says.
-    flipped: BTreeSet<ObjectId>,
     /// When each running step was first seen running, in seconds of interface time.
     running_since: BTreeMap<ObjectId, f64>,
 }
@@ -67,7 +65,7 @@ impl PanelView for StepsPanel {
                 };
                 if of != fold {
                     fold = of;
-                    open = of.is_none_or(|of| self.fold_heading(ui, cx, of));
+                    open = of.is_none_or(|of| fold_heading(ui, cx, of));
                 }
                 if open {
                     let row = Row {
@@ -86,27 +84,31 @@ impl PanelView for StepsPanel {
     }
 }
 
-impl StepsPanel {
-    /// Draws the heading of a folded run of steps and says whether it is open.
-    fn fold_heading(&mut self, ui: &mut egui::Ui, cx: &PanelContext<'_>, fold: ObjectId) -> bool {
-        let session = cx.session();
-        let open = session.open_folds().contains(&fold) != self.flipped.contains(&fold);
-        let name = text_of(session.editor().document(), fold, "name");
-        let (icon, key) = if open {
-            (glyph::CHEVRON_DOWN, ListText::Collapse)
-        } else {
-            (glyph::CHEVRON_RIGHT, ListText::Expand)
-        };
-        ui.horizontal(|ui| {
-            let label = cx.strings().format(key, &[("name", name)]);
-            if switch(ui, icon, &label, None, true).clicked() && !self.flipped.remove(&fold) {
-                self.flipped.insert(fold);
-            }
-            ui.strong(name);
-        });
-        open
-    }
+/// Draws the heading of a folded run of steps and says whether it is open.
+fn fold_heading(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, fold: ObjectId) -> bool {
+    let session = cx.session();
+    let open = session.open_folds().contains(&fold);
+    let name = text_of(session.editor().document(), fold, "name");
+    let (icon, key) = if open {
+        (glyph::CHEVRON_DOWN, ListText::Collapse)
+    } else {
+        (glyph::CHEVRON_RIGHT, ListText::Expand)
+    };
+    ui.horizontal(|ui| {
+        let label = cx.strings().format(key, &[("name", name)]);
+        if switch(ui, icon, &label, None, true).clicked() {
+            let settings = [
+                ("fold", Value::Ref(Some(fold))),
+                ("open", Value::Bool(!open)),
+            ];
+            run(cx, "graph.open_fold", &settings);
+        }
+        ui.strong(name);
+    });
+    open
+}
 
+impl StepsPanel {
     /// Draws one step and returns where it is.
     fn row(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>, row: Row<'_>) -> egui::Rect {
         let Row {

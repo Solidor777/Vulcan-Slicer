@@ -30,6 +30,9 @@ pub use on::{
     set_gpu_timing, start, start_from_env, write_now,
 };
 
+#[cfg(feature = "profile")]
+pub use on::{LiveFrame, LiveProfile, LiveScope, live, save};
+
 #[cfg(test)]
 mod tests;
 

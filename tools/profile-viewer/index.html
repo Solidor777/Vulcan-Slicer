@@ -1,0 +1,64 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vulcan Slicer profile</title>
+    <link rel="stylesheet" href="viewer.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <button id="open" type="button">Open profile…</button>
+      <input id="file" type="file" hidden />
+      <span id="file-name" class="file-name">No file open</span>
+      <span id="facts" class="facts"></span>
+      <button id="whole-run" type="button" disabled>Whole run</button>
+    </header>
+    <div id="banner" class="banner" role="status" hidden></div>
+    <main id="page" class="page empty">
+      <section class="charts">
+        <p id="hint" class="hint">Drop a profile file anywhere on this page, or use Open profile.</p>
+        <div class="chart">
+          <canvas id="strip" class="strip" aria-label="Work time of every frame. Click a frame to select it."></canvas>
+        </div>
+        <div class="chart timeline-box">
+          <canvas id="timeline" aria-label="Spans of the selected time, one track for each thread. The scope table lists the same data."></canvas>
+        </div>
+        <div class="chart">
+          <canvas id="graph" class="graph" aria-label="Time of the selected scope in every frame."></canvas>
+        </div>
+      </section>
+      <aside class="side">
+        <fieldset id="groups" class="groups">
+          <legend>Groups</legend>
+        </fieldset>
+        <div class="table-head">
+          <h2 id="table-title">Scopes</h2>
+          <input id="search" type="search" placeholder="Search scopes" aria-label="Search scopes" />
+        </div>
+        <div class="table-box">
+          <table id="table">
+            <thead>
+              <tr>
+                <th data-key="path" class="text" scope="col"><button type="button">scope</button></th>
+                <th data-key="group" class="text" scope="col"><button type="button">group</button></th>
+                <th data-key="calls" scope="col"><button type="button">calls</button></th>
+                <th data-key="total" scope="col"><button type="button">total ms</button></th>
+                <th data-key="self" scope="col"><button type="button">self ms</button></th>
+                <th data-key="mean" scope="col"><button type="button">mean ms</button></th>
+                <th data-key="min" scope="col"><button type="button">min ms</button></th>
+                <th data-key="max" scope="col"><button type="button">max ms</button></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </aside>
+    </main>
+    <div id="tip" class="tip" hidden></div>
+    <script src="parse.js"></script>
+    <script src="layout.js"></script>
+    <script src="viewer.js"></script>
+  </body>
+</html>

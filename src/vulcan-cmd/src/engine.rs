@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use glam::DAffine3;
 use vulcan_geom::{Box3, MeshHash, placed_bounds};
 use vulcan_graph::eval::{Evaluator, StepState, default_memory_limit};
-use vulcan_graph::project::{self, LoadWarning, ProjectError};
+use vulcan_graph::project::{self, LoadWarning, ProjectError, ViewState};
 use vulcan_graph::scene::{self, GROUP, MODEL, PLATE};
 use vulcan_graph::step::{StepType, StepTypes};
 use vulcan_graph::working_folder::{CrashedRun, FolderError, WorkingFolder};
@@ -21,6 +21,7 @@ use vulcan_io::MeshStore;
 use vulcan_task::{Pool, PoolConfig, Queue, Task, TaskEnd};
 
 use crate::answers::Waiting;
+use crate::camera::CameraMod;
 use crate::command::plain;
 use crate::files::{self, FileMod, Runs, SharedRuns, StepFilesMod};
 use crate::objects::{EditMod, HistoryMod, ObjectMod, SelectMod};
@@ -85,6 +86,7 @@ struct SaveKey {
     entry: Option<EntryId>,
     path: Option<PathBuf>,
     modified: bool,
+    view: ViewState,
 }
 
 /// An autosave on its way.
@@ -148,7 +150,7 @@ impl Engine {
         let files = FileMod {
             runs: Arc::clone(&runs),
         };
-        let built_in: [&dyn Mod; 9] = [
+        let built_in: [&dyn Mod; 10] = [
             &SceneMod,
             &OpsMod,
             &ObjectMod,
@@ -157,6 +159,7 @@ impl Engine {
             &SelectMod,
             &StepFilesMod,
             &GraphMod,
+            &CameraMod,
             &files,
         ];
         let given = config.mods.iter().map(|given| &**given);
@@ -589,6 +592,7 @@ fn save_key(session: &Session) -> SaveKey {
         entry: editor.history().current(),
         path: session.path().map(ToOwned::to_owned),
         modified: editor.is_modified(),
+        view: session.view_state().clone(),
     }
 }
 

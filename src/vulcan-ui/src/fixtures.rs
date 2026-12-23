@@ -140,6 +140,7 @@ impl BenchState {
             keys_blocked: false,
             interface: &interface,
             slots: &slots,
+            recent: &[],
         };
         let panel = PanelId::parse("bench.panel").unwrap();
         let mut effects = Vec::new();

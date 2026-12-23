@@ -24,8 +24,9 @@ pub(super) const UNEVEN_GROUP: &str = "object.group_uneven";
 pub(super) const BAD_CENTRE: &str = "object.centre_form";
 const BAD_PARENT: &str = "object.parent_form";
 const NOT_SETTABLE: &str = "object.not_settable";
+const PLATE_SIZE: &str = "object.plate_size";
 
-const TEXTS: [(&str, &str); 7] = [
+const TEXTS: [(&str, &str); 8] = [
     (NOTHING, "Select a model or group first."),
     (NO_NAME, "A name needs at least one character."),
     (BAD_COLOUR, "A colour is written as #rrggbb."),
@@ -33,6 +34,10 @@ const TEXTS: [(&str, &str); 7] = [
     (BAD_CENTRE, "A centre is three numbers."),
     (BAD_PARENT, "Only a model or a group can be a parent."),
     (NOT_SETTABLE, "This setting cannot be set this way."),
+    (
+        PLATE_SIZE,
+        "A plate needs a width, depth and height above zero.",
+    ),
 ];
 
 /// The refusal with the message `key`.
@@ -150,6 +155,14 @@ fn check_colour(value: &Value) -> Result<(), CommandError> {
     }
 }
 
+/// Refuses a plate size with a side that is not above zero millimetres.
+fn check_plate_size(value: &Value) -> Result<(), CommandError> {
+    match value {
+        Value::Point3(size) if size.min_element() <= 0.0 => Err(refusal(PLATE_SIZE)),
+        _ => Ok(()),
+    }
+}
+
 /// Stores one setting of the given records, or else of the selected ones. References and the
 /// offset to a parent follow from other commands and are refused.
 fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
@@ -191,6 +204,8 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     match setting.as_str() {
         "name" => check_name(value)?,
         "colour" => check_colour(value)?,
+        // Only a plate has a size.
+        "size" => check_plate_size(value)?,
         _ => {}
     }
     let ids: Vec<ObjectId> = records.iter().map(|object| object.id()).collect();

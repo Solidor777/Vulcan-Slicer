@@ -5,6 +5,7 @@
 //! Every built-in feature registers through the same interface a mod uses.
 
 mod answers;
+mod camera;
 mod command;
 pub mod control;
 mod delete;

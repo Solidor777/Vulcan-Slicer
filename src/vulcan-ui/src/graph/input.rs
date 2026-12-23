@@ -9,7 +9,7 @@ use vulcan_graph::{GestureId, Message, ObjectId, ParamName, Value};
 
 use super::canvas::{Drag, Frame};
 use super::level::{Level, Node, Shape, Wire, stored_position};
-use super::{COLOURS, GraphText, GraphView, draw, param, run};
+use super::{COLOURS, GraphText, GraphView, draw, param, run, set_fold_open};
 use crate::PanelContext;
 
 /// The space between the rows that the members of a fold get when they are moved, in graph units.
@@ -43,7 +43,7 @@ pub(super) fn node(
         click(view, ui, cx, node);
     }
     if body.double_clicked() {
-        open(view, node);
+        open(view, cx, node);
     }
     if body.secondary_clicked() && !selected {
         click(view, ui, cx, node);
@@ -219,7 +219,7 @@ fn click(view: &mut GraphView, ui: &egui::Ui, cx: &mut PanelContext<'_>, node: &
 }
 
 /// A double click opens the steps of a model, folds or unfolds a group, or opens a fold.
-fn open(view: &mut GraphView, node: &Node) {
+fn open(view: &mut GraphView, cx: &mut PanelContext<'_>, node: &Node) {
     match node.shape {
         Shape::Model => view.open(Some(node.id)),
         Shape::Group => {
@@ -228,7 +228,9 @@ fn open(view: &mut GraphView, node: &Node) {
             }
         }
         Shape::Fold => {
-            view.open_folds.extend(node.fold);
+            if let Some(fold) = node.fold {
+                set_fold_open(cx, fold, true);
+            }
         }
         Shape::Step => {}
     }
@@ -247,7 +249,7 @@ fn menu(
     match node.shape {
         Shape::Model => {
             if item(ui, GraphText::MenuOpen) {
-                open(view, node);
+                open(view, cx, node);
             }
         }
         Shape::Group => {
@@ -257,7 +259,7 @@ fn menu(
                 GraphText::MenuFoldGroup
             };
             if item(ui, text) {
-                open(view, node);
+                open(view, cx, node);
             }
         }
         Shape::Step => {
@@ -282,7 +284,7 @@ fn menu(
             match node.fold {
                 Some(fold) => {
                     if item(ui, GraphText::MenuCloseFold) {
-                        view.open_folds.remove(&fold);
+                        set_fold_open(cx, fold, false);
                     }
                     if item(ui, GraphText::MenuUnfold) {
                         let steps = Value::RefList(vec![node.id]);
@@ -303,7 +305,7 @@ fn menu(
         }
         Shape::Fold => {
             if item(ui, GraphText::MenuOpenFold) {
-                open(view, node);
+                open(view, cx, node);
             }
             if item(ui, GraphText::MenuUnfold) {
                 let steps = Value::RefList(node.members.clone());

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The window, its panels and simulated input.
 
+mod app;
 mod arithmetic;
+mod builtin_tree;
 mod button_row;
+mod control;
 mod dirs;
 mod dock;
 mod editors;
@@ -24,11 +27,15 @@ mod panel_context;
 mod prefs;
 mod prefs_window;
 mod prof;
+#[cfg(feature = "profile")]
+mod profiler;
 mod properties;
 mod property_heading;
 mod recovery_ui;
 pub mod sections;
 mod settings_file;
+mod shell_mod;
+mod shell_ui_mod;
 mod shortcuts;
 mod slots;
 mod status;
@@ -41,14 +48,18 @@ mod ui_registry;
 mod units;
 mod view3d;
 
+pub use app::{ShellApp, ShellConfig, ShellError, run};
 pub use dirs::{AppDirs, DirsError};
 pub use editors::{EditorEnv, FieldValue, ParamChange, ParamEdit, param_field};
 pub use graph::GraphUiMod;
 pub use icons::Icon;
+pub use invoke::{FileDialogs, PendingPick, PickReply};
 pub use lists::ListsUiMod;
 pub use navigation::{DragGesture, NavAction, NavigationMap, PointerButton, WheelAction};
 pub use panel_context::PanelContext;
 pub use prefs::{KeymapOverrides, Preferences, RemotePreferences, ThemeChoice};
+#[cfg(feature = "profile")]
+pub use profiler::ProfilerUiMod;
 pub use strings::{Strings, Text, TextKey};
 pub use top_bar::{BarEntries, BarEntriesFn, BarEntry, BarGroup, BarItem};
 pub use ui_registry::{

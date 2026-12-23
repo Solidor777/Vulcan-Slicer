@@ -12,8 +12,8 @@ use eframe::egui::{
 use glam::{DMat3, DVec2, DVec3};
 use vulcan_cmd::{ParamValues, Value};
 use vulcan_geom::Box3;
-use vulcan_geom::view::{Projection, ViewCamera};
-use vulcan_graph::{GestureId, ObjectId, scene};
+use vulcan_geom::view::{CameraPose, Projection, ViewCamera};
+use vulcan_graph::{GestureId, ObjectId, Unit, scene};
 use vulcan_render::navigate::{orbit, pan, side_camera, zoom};
 use vulcan_render::screen::ScreenRect;
 use vulcan_render::{Camera, Gizmo, GizmoDrawing, GizmoMode, GizmoSnap};
@@ -22,7 +22,7 @@ use super::bars::{View3dText, empty_view, number_bar, step_bar, tool_rail};
 use super::drag::HandleDrag;
 use super::picture::{Picture, Surroundings};
 use super::scene::{Bounds, Model, Target, models, plate_size, target};
-use super::{DRAWN, Request, Shared, Tool, command_id, lock, name};
+use super::{DRAWN, Request, Shared, Tool, command_id, lock, menu, name};
 use crate::{NavAction, PanelContext, PanelView, WheelAction};
 
 /// The zoom factor per point of wheel travel, as its natural logarithm.
@@ -36,6 +36,8 @@ struct NavDrag {
     action: NavAction,
     button: egui::PointerButton,
     start: Camera,
+    /// The camera looked through when the drag began.
+    side: ViewCamera,
     from: DVec2,
     /// The point an orbit turns about, once known.
     pivot: Option<DVec3>,
@@ -55,9 +57,15 @@ enum Drag {
 #[derive(Clone, Copy, PartialEq)]
 enum Pick {
     Hover,
-    Click { toggle: bool },
-    Box { add: bool },
+    Click {
+        toggle: bool,
+    },
+    Box {
+        add: bool,
+    },
     Pivot,
+    /// The menu to open at this point of the screen.
+    Menu(Pos2),
 }
 
 pub(super) struct View3dView {
@@ -77,6 +85,10 @@ pub(super) struct View3dView {
     asked: Option<(Pos2, Camera)>,
     /// The drag of a number in the number bar.
     number_gesture: GestureId,
+    /// The camera as the session holds it: of which project, which one and its pose.
+    stored: Option<(u64, ViewCamera, Option<CameraPose>)>,
+    /// Where the open menu stands, and whether it is for a model.
+    menu: Option<(Pos2, bool)>,
 }
 
 fn point(pos: Pos2, rect: Rect) -> DVec2 {
@@ -160,12 +172,75 @@ impl View3dView {
             hover: None,
             asked: None,
             number_gesture: GestureId::fresh(),
+            stored: None,
+            menu: None,
+        }
+    }
+
+    /// Takes over the camera of the session when it has changed there: a project was opened or a
+    /// command moved the camera.
+    fn follow_session(&mut self, cx: &PanelContext<'_>) {
+        let session = cx.session();
+        let active = session.active_camera();
+        let poses = session.camera_poses();
+        let held = (session.project(), active, poses.get(&active).copied());
+        if self.stored == Some(held) {
+            return;
+        }
+        let camera_of = |side| {
+            poses
+                .get(&side)
+                .map_or_else(Camera::fixed, Camera::from_pose)
+        };
+        self.side = active;
+        self.free = camera_of(ViewCamera::Free);
+        self.camera = camera_of(active);
+        self.stored = Some(held);
+    }
+
+    /// Hands the camera to the session once no drag holds it, so that the project keeps it.
+    fn store_camera(&mut self, cx: &mut PanelContext<'_>) {
+        let Some((project, side, pose)) = self.stored else {
+            return;
+        };
+        let held = pose.map_or_else(Camera::fixed, |pose| Camera::from_pose(&pose));
+        let now = self.camera.to_pose(self.camera.target);
+        if self.drag.is_some() || (self.side == side && now == held.to_pose(held.target)) {
+            return;
+        }
+        let (projection, key, value, unit) = match now.projection {
+            Projection::Perspective { fov_y } => ("perspective", "fov", fov_y, Unit::Radian),
+            Projection::Orthographic { height } => {
+                ("orthographic", "height", height, Unit::Millimetre)
+            }
+        };
+        let choice = |id: &str| Value::Choice(id.to_owned());
+        let settings = ParamValues::from([
+            (name("camera"), choice(self.side.id())),
+            (name("eye"), Value::Point3(now.eye)),
+            (name("target"), Value::Point3(now.target)),
+            (name("up"), Value::Point3(now.up)),
+            (name("pivot"), Value::Point3(now.pivot)),
+            (name("projection"), choice(projection)),
+            (name(key), Value::Number { value, unit }),
+        ]);
+        cx.run_command(command_id("camera.set"), settings, None);
+        self.stored = Some((project, self.side, Some(now)));
+    }
+
+    /// Opens the menu of a right click at `pos`, once it is known what is under it.
+    fn ask_menu(&mut self, pos: Pos2, rect: Rect) {
+        if self.picture.is_some() {
+            let at = point(pos, rect);
+            self.wanted = Some((Pick::Menu(pos), ScreenRect::spanning(at, at)));
+        } else {
+            self.menu = Some((pos, false));
         }
     }
 
     /// The centre and radius of the sphere around the selected models, else all, else the plate.
-    fn around(&mut self, models: &[Model], plate: DVec3) -> (DVec3, f64) {
-        let any_selected = models.iter().any(|model| model.selected);
+    fn around(&mut self, models: &[Model], plate: DVec3, all: bool) -> (DVec3, f64) {
+        let any_selected = !all && models.iter().any(|model| model.selected);
         let around = models
             .iter()
             .filter(|model| model.selected || !any_selected)
@@ -181,9 +256,10 @@ impl View3dView {
     fn follow_requests(&mut self, models: &[Model], plate: DVec3, aspect: f64) {
         let requests = std::mem::take(&mut lock(&self.shared).requests);
         for request in requests {
-            let (centre, radius) = self.around(models, plate);
+            let all = matches!(request, Request::FrameAll);
+            let (centre, radius) = self.around(models, plate, all);
             match request {
-                Request::Frame => {
+                Request::Frame | Request::FrameAll => {
                     self.camera =
                         vulcan_render::navigate::frame(&self.camera, centre, radius, aspect);
                 }
@@ -248,6 +324,7 @@ impl View3dView {
         let Some((action, button, pos)) = started else {
             return;
         };
+        let side = self.side;
         if action == NavAction::Orbit && self.side != ViewCamera::Free {
             if !cx.navigation().orbit_side_switches_free {
                 return;
@@ -267,6 +344,7 @@ impl View3dView {
             action,
             button,
             start: self.camera,
+            side,
             from,
             pivot,
         }));
@@ -391,6 +469,11 @@ impl View3dView {
                     }
                 }
                 if !down(nav.button) {
+                    // A click is not a drag: what the pointer's tremor moved goes back.
+                    if response.secondary_clicked() {
+                        self.camera = nav.start;
+                        self.side = nav.side;
+                    }
                     self.drag = None;
                 }
             }
@@ -417,6 +500,11 @@ impl View3dView {
                     self.wanted = Some((Pick::Click { toggle }, ScreenRect::spanning(at, at)));
                 }
             }
+        }
+        if response.secondary_clicked()
+            && let Some(pos) = pos
+        {
+            self.ask_menu(pos, rect);
         }
     }
 
@@ -448,6 +536,15 @@ impl View3dView {
                         let plate = plate_point(&nav.start, nav.from, viewport);
                         nav.pivot = Some(first.map_or(plate, |(_, point)| point));
                     }
+                }
+                Some(Pick::Menu(at)) => {
+                    let hit = first.map(|(id, _)| id);
+                    if let Some(id) = hit
+                        && !selection.contains(&id)
+                    {
+                        select(cx, vec![id]);
+                    }
+                    self.menu = Some((at, hit.is_some()));
                 }
                 None => {}
             }
@@ -503,6 +600,7 @@ impl View3dView {
             .objects()
             .any(|object| object.kind().to_string() == scene::MODEL);
         let viewport = size_of_rect(rect);
+        self.follow_session(cx);
         self.follow_requests(models, plate, viewport.x / viewport.y);
         let gizmo = Self::gizmo(tool, target);
         self.interact(ui, cx, &response, gizmo, target);
@@ -601,6 +699,12 @@ impl View3dView {
         }
         if no_model {
             empty_view(ui, cx, rect);
+        }
+        self.store_camera(cx);
+        if let Some((at, on_model)) = self.menu
+            && !menu::show(ui, cx, &self.shared, at, on_model)
+        {
+            self.menu = None;
         }
     }
 }

@@ -8,9 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+#[cfg(test)]
+use egui_tiles::Container;
 use egui_tiles::{
-    Behavior, Container, Linear, LinearDir, SimplificationOptions, Tile, TileId, Tiles, Tree,
-    UiResponse,
+    Behavior, Linear, LinearDir, SimplificationOptions, Tile, TileId, Tiles, Tree, UiResponse,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
@@ -73,7 +74,7 @@ impl Workspace {
     const ALL: [Workspace; 2] = [Workspace::Prepare, Workspace::Graph];
 
     /// The workspace's name in the layouts file and in the id of its tree.
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Workspace::Prepare => "prepare",
             Workspace::Graph => "graph",
@@ -701,6 +702,11 @@ impl Behavior<Pane> for DockBehavior<'_> {
         };
         let area = ui.max_rect();
         self.rects.push((panel.clone(), area));
+        let registry = self.env.session().registry();
+        if let Some(def) = registry.panel(&panel) {
+            let id = ui.scope_id().with("control_panel");
+            crate::control::name_panel(ui.ctx(), id, area, &def.label);
+        }
         let pressed = ui.input(|input| {
             input.pointer.primary_pressed()
                 || input.pointer.button_pressed(egui::PointerButton::Secondary)

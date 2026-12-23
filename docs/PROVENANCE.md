@@ -213,3 +213,20 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-ui/src/toolkit_timers.rs` | Seamwright, `src/seamwright-ui/src/toolkit_timers.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-ui/src/toolkit_timers/tests.rs` | Seamwright, `src/seamwright-ui/src/toolkit_timers/tests.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-ui/src/view3d/view.rs` | Seamwright, `src/seamwright-ui/src/view3d/mod.rs`, `503432f`, changed (only `after_click` is copied) | GPL-3.0-only |
+| `src/vulcan-ui/src/app.rs` | Seamwright, `src/seamwright-ui/src/app.rs`, commit `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/shell_mod.rs` | Seamwright, `src/seamwright-ui/src/shell_mod.rs`, commit `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/shell_ui_mod.rs` | Seamwright, `src/seamwright-ui/src/shell_ui_mod.rs`, commit `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/builtin_tree.rs` | Seamwright, `src/seamwright-ui/src/builtin_tree.rs`, commit `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/control/mod.rs` | Seamwright, `src/seamwright-ui/src/control/mod.rs`, commit `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/control/input.rs` | Seamwright, `src/seamwright-ui/src/control/input.rs`, commit `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/control/picture.rs` | Seamwright, `src/seamwright-ui/src/control/picture.rs`, commit `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/control/find.rs` | Seamwright, `src/seamwright-ui/src/control/find.rs`, commit `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-ui/src/control/controls.rs` | Seamwright, `src/seamwright-ui/src/control/controls.rs`, commit `503432f`, changed | GPL-3.0-only |
+| `src/vulcan/src/dialogs.rs` | Seamwright, `src/seamwright/src/dialogs.rs`, commit `503432f`, changed | GPL-3.0-only |
+| `tools/profile-viewer/index.html` | Seamwright, `tools/profile-viewer/index.html`, commit `503432f`, changed | GPL-3.0-only |
+| `tools/profile-viewer/layout.js` | Seamwright, `tools/profile-viewer/layout.js`, commit `503432f`, changed | GPL-3.0-only |
+| `tools/profile-viewer/layout.test.mjs` | Seamwright, `tools/profile-viewer/layout.test.mjs`, commit `503432f`, changed | GPL-3.0-only |
+| `tools/profile-viewer/parse.js` | Seamwright, `tools/profile-viewer/parse.js`, commit `503432f`, changed | GPL-3.0-only |
+| `tools/profile-viewer/parse.test.mjs` | Seamwright, `tools/profile-viewer/parse.test.mjs`, commit `503432f`, changed | GPL-3.0-only |
+| `tools/profile-viewer/viewer.css` | Seamwright, `tools/profile-viewer/viewer.css`, commit `503432f` | GPL-3.0-only |
+| `tools/profile-viewer/viewer.js` | Seamwright, `tools/profile-viewer/viewer.js`, commit `503432f`, changed | GPL-3.0-only |

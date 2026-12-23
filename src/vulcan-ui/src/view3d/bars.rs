@@ -11,7 +11,7 @@ use super::drag::{centre_value, scale_settings, settings};
 use super::scene::{Target, angles, rotation};
 use super::{Tool, command_id, name};
 use crate::PanelContext;
-use crate::strings::define_texts;
+use crate::strings::{Text, define_texts};
 use crate::units::{from_display, suffix, to_display};
 
 define_texts! {
@@ -25,6 +25,9 @@ define_texts! {
         Updating => "view3d.updating" = "Updating",
         NoGraphics => "view3d.no_graphics" = "The 3D view needs a graphics card.",
         ToolHint => "view3d.tool_hint" = "{tool} ({key})",
+        Hide => "view3d.hide" = "Hide",
+        FrameAll => "view3d.frame_all" = "Frame all",
+        LookFrom => "view3d.look_from" = "Look from",
     }
 }
 
@@ -177,7 +180,10 @@ pub(super) fn number_bar(
 
 /// What a view with no model says and offers, in the middle of `rect`.
 pub(super) fn empty_view(ui: &mut Ui, cx: &mut PanelContext<'_>, rect: Rect) {
-    let middle = Rect::from_center_size(rect.center(), egui::vec2(260.0, 70.0));
+    let recent = cx.recent();
+    let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let size = egui::vec2(400.0, 70.0 + row * recent.len() as f32);
+    let middle = Rect::from_center_size(rect.center(), size);
     let builder = egui::UiBuilder::new()
         .max_rect(middle)
         .layout(egui::Layout::top_down(egui::Align::Center));
@@ -191,6 +197,16 @@ pub(super) fn empty_view(ui: &mut Ui, cx: &mut PanelContext<'_>, rect: Rect) {
             .clicked()
         {
             cx.invoke(command_id("file.open"));
+        }
+        for path in recent {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            let folder = path.parent().unwrap_or(path).display().to_string();
+            let args = [("name", file.as_ref()), ("folder", folder.as_str())];
+            let text = cx.strings().format(Text::MenuRecentEntry, &args);
+            if ui.add(egui::Button::new(text).truncate()).clicked() {
+                let settings = ParamValues::from([(name("path"), Value::Path(path.clone()))]);
+                cx.run_command(command_id("file.open"), settings, None);
+            }
         }
     });
 }

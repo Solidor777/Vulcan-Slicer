@@ -10,7 +10,7 @@ use vulcan_graph::layout::{self, LayoutNode};
 use vulcan_task::{Queue, Task, TaskEnd};
 
 use super::level::{Level, Node, Status, Wire};
-use super::{GraphText, GraphView, draw, input};
+use super::{GraphText, GraphView, draw, input, set_fold_open};
 use crate::PanelContext;
 
 /// The closest and farthest the graph is zoomed.
@@ -48,6 +48,8 @@ pub(super) struct Canvas {
     placed: BTreeMap<ObjectId, DVec2>,
     /// `None` until the graph has been framed.
     pub(super) camera: Option<Camera>,
+    /// Set while the graph waits to be framed again: whether the frame that asked is over.
+    reframe: Option<bool>,
     pub(super) drag: Option<Drag>,
     /// The steps selected along with the selected one.
     pub(super) marked: BTreeSet<ObjectId>,
@@ -94,6 +96,11 @@ impl Canvas {
                     .request_repaint_after(std::time::Duration::from_millis(10)),
             }
         }
+    }
+
+    /// Frames the whole graph again once the layout that follows this frame is there.
+    pub(super) fn frame_after_layout(&mut self) {
+        self.reframe = Some(false);
     }
 
     /// The top left corner of a node, in graph units.
@@ -211,6 +218,18 @@ pub(super) fn show(
         return;
     }
     view.canvas.lay_out(ui, cx, level);
+    match view.canvas.reframe {
+        // The command that moves the nodes runs after the frame that asked for it.
+        Some(false) => {
+            view.canvas.reframe = Some(true);
+            ui.ctx().request_repaint();
+        }
+        Some(true) if view.canvas.task.is_none() => {
+            view.canvas.reframe = None;
+            view.canvas.camera = None;
+        }
+        _ => {}
+    }
     if view.canvas.camera.is_none() {
         view.canvas.frame_all(area, level);
     }
@@ -246,7 +265,7 @@ pub(super) fn show(
         view.canvas.marked.clear();
     }
 
-    frames(view, ui, &painter, &frame);
+    frames(cx, ui, &painter, &frame);
     let stroke = Stroke::new(
         1.3 * zoom.max(0.7),
         ui.visuals().widgets.noninteractive.fg_stroke.color,
@@ -306,7 +325,12 @@ pub(super) fn show(
 }
 
 /// Draws the folds that are open around their steps, each with its name, which closes it.
-fn frames(view: &mut GraphView, ui: &mut egui::Ui, painter: &egui::Painter, frame: &Frame<'_>) {
+fn frames(
+    cx: &mut PanelContext<'_>,
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    frame: &Frame<'_>,
+) {
     let zoom = frame.camera.zoom;
     for fold in &frame.level.frames {
         let bounds = fold
@@ -336,7 +360,7 @@ fn frames(view: &mut GraphView, ui: &mut egui::Ui, painter: &egui::Painter, fram
         );
         response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &fold.name));
         if response.double_clicked() {
-            view.open_folds.remove(&fold.fold);
+            set_fold_open(cx, fold.fold, false);
         }
     }
 }

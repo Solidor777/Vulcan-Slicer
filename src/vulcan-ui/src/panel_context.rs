@@ -5,6 +5,7 @@
 //! them after the frame.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use eframe::egui_wgpu::RenderState;
 use vulcan_cmd::engine::Engine;
@@ -50,6 +51,7 @@ pub(crate) struct PanelEnv<'a> {
     pub(crate) keys_blocked: bool,
     pub(crate) interface: &'a InterfaceSettings,
     pub(crate) slots: &'a SlotState,
+    pub(crate) recent: &'a [PathBuf],
 }
 
 impl<'a> PanelEnv<'a> {
@@ -160,6 +162,11 @@ impl<'a> PanelContext<'a> {
             focus,
             effects,
         }
+    }
+
+    /// The projects opened or saved lately, newest first.
+    pub fn recent(&self) -> &'a [PathBuf] {
+        self.env.recent
     }
 
     /// The panel being drawn.

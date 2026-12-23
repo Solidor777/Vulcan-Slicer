@@ -1,0 +1,351 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* The profile page: one dark theme. Series colours are the dark-surface steps of an eight-hue
+   categorical palette whose order keeps neighbouring hues apart for colour-blind readers; the
+   drawing code holds the same eight values. */
+
+:root {
+  color-scheme: dark;
+  --page: #121212;
+  --surface-1: #191919;
+  --surface-2: #242424;
+  --border: #383838;
+  --grid: #2c2c2c;
+  --text-primary: #efefef;
+  --text-secondary: #9c9c9c;
+  --accent: #338ced;
+  --merged: #6b6b6b;
+  --on-series: #191919;
+  --warning: #fbb315;
+  --critical: #dc3c3d;
+  --band: rgba(239, 239, 239, 0.07);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--page);
+  color: var(--text-primary);
+  font: 13px/1.4 system-ui, "Segoe UI", Roboto, sans-serif;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border);
+}
+
+.bar button {
+  padding: 4px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.bar button:hover:not(:disabled) {
+  border-color: var(--text-secondary);
+}
+
+.bar button:disabled {
+  color: var(--text-secondary);
+  cursor: default;
+}
+
+.bar button:focus-visible,
+.side input:focus-visible,
+th button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.file-name {
+  font-weight: 600;
+}
+
+.facts {
+  flex: 1;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.banner {
+  padding: 6px 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  border-left: 4px solid var(--warning);
+}
+
+.banner.error {
+  border-left-color: var(--critical);
+}
+
+.banner p {
+  margin: 0;
+}
+
+.page {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(440px, 40%);
+}
+
+.charts {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  overflow: hidden;
+}
+
+.chart {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.chart canvas {
+  display: block;
+  width: 100%;
+}
+
+.strip {
+  height: 72px;
+  cursor: pointer;
+}
+
+.graph {
+  height: 120px;
+  cursor: pointer;
+}
+
+.timeline-box {
+  flex: 1;
+  min-height: 120px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+#timeline {
+  cursor: grab;
+}
+
+#timeline.dragging {
+  cursor: grabbing;
+}
+
+.hint {
+  margin: 0;
+  padding: 48px 16px;
+  text-align: center;
+  color: var(--text-secondary);
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+}
+
+.page:not(.empty) .hint,
+.page.empty .chart,
+.page.empty .side > * {
+  display: none;
+}
+
+.page.dropping .hint,
+.page.dropping .charts {
+  border-color: var(--accent);
+}
+
+.side {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 8px 8px 0;
+}
+
+.groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 6px 10px 8px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.groups legend {
+  padding: 0 4px;
+  color: var(--text-secondary);
+}
+
+.groups label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.groups input {
+  accent-color: var(--accent);
+}
+
+.table-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.table-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side input[type="search"] {
+  width: 170px;
+  padding: 3px 8px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.table-box {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+th {
+  position: sticky;
+  top: 0;
+  padding: 0;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  text-align: right;
+  white-space: nowrap;
+}
+
+th button {
+  width: 100%;
+  padding: 5px 6px;
+  background: none;
+  border: 0;
+  text-align: inherit;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+th button:hover,
+th[aria-sort] button {
+  color: var(--text-primary);
+}
+
+th.text,
+td.text {
+  text-align: left;
+}
+
+td {
+  padding: 3px 6px;
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--grid);
+}
+
+td.scope {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+td.group,
+td.none {
+  color: var(--text-secondary);
+}
+
+tbody tr {
+  cursor: pointer;
+}
+
+tbody tr:hover {
+  background: var(--surface-2);
+}
+
+tbody tr.selected {
+  background: var(--surface-2);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+tbody tr.plain {
+  cursor: default;
+}
+
+.swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+
+.tip {
+  position: fixed;
+  z-index: 10;
+  max-width: 360px;
+  padding: 6px 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.tip strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.tip span {
+  display: block;
+  color: var(--text-secondary);
+}

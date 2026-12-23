@@ -3,6 +3,7 @@
 
 mod bars;
 mod drag;
+mod menu;
 mod picture;
 mod scene;
 mod view;
@@ -71,11 +72,24 @@ impl Tool {
     ];
 }
 
+/// Every camera with its name.
+const SIDES: [(ViewCamera, &str); 7] = [
+    (ViewCamera::Free, "Free"),
+    (ViewCamera::Top, "Top"),
+    (ViewCamera::Bottom, "Bottom"),
+    (ViewCamera::Front, "Front"),
+    (ViewCamera::Back, "Back"),
+    (ViewCamera::Left, "Left"),
+    (ViewCamera::Right, "Right"),
+];
+
 /// A change to the camera that a window command asks for.
 #[derive(Clone, Copy, Debug)]
 enum Request {
     /// Fit the selection, or everything.
     Frame,
+    /// Fit everything.
+    FrameAll,
     /// Look through one of the cameras.
     Side(ViewCamera),
     /// Change how the free camera projects.
@@ -195,15 +209,7 @@ impl Mod for View3dUiMod {
         registrar.command(side.with_params(choice(
             "side",
             "Side",
-            [
-                ("free", "Free"),
-                ("top", "Top"),
-                ("bottom", "Bottom"),
-                ("front", "Front"),
-                ("back", "Back"),
-                ("left", "Left"),
-                ("right", "Right"),
-            ],
+            SIDES.map(|(camera, label)| (camera.id(), label)),
         )))?;
 
         let shared = Arc::clone(&self.shared);

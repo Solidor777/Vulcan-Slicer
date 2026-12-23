@@ -9,16 +9,19 @@
 
 mod aggregate;
 mod fold;
+mod live;
 mod write;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::time::Instant;
 
 use self::aggregate::Aggregator;
 use self::fold::{Piece, Split, remove};
+pub use self::live::{LiveFrame, LiveProfile, LiveScope, live};
 use self::write::Header;
 use crate::{GpuTiming, SessionConfig};
 
@@ -449,6 +452,12 @@ impl State {
         }
     }
 
+    /// The profile of the session as it stands, as text. The session goes on unchanged.
+    fn snapshot(&self) -> String {
+        let (tracks, _) = self.gather(false);
+        self.report(self.aggregator.clone(), tracks)
+    }
+
     /// The profile as text, from `tracks` (as `gather` returns them) and the frames folded so
     /// far in `aggregator`. Scopes still open are left out with everything inside them.
     fn report(&self, mut aggregator: Aggregator, mut tracks: Vec<Track>) -> String {
@@ -624,14 +633,28 @@ fn store(config: &SessionConfig, text: &str) {
     let Some(path) = &config.output else {
         return;
     };
-    let written = match path.parent() {
-        Some(folder) if !folder.as_os_str().is_empty() => std::fs::create_dir_all(folder),
-        _ => Ok(()),
-    }
-    .and_then(|()| std::fs::write(path, text));
-    *lock(&WRITE_ERROR) = written
+    *lock(&WRITE_ERROR) = write_file(path, text)
         .err()
         .map(|error| format!("{}: {error}", path.display()));
+}
+
+/// Writes `text` to the file at `path`, making its folder.
+fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(folder) = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(path, text)
+}
+
+/// Writes the profile of the running session, as it stands, to the file at `path`, making its
+/// folder. The session goes on. It fails when no session runs or the file cannot be written.
+pub fn save(path: &Path) -> std::io::Result<()> {
+    let text = lock(&STATE).as_ref().map(State::snapshot);
+    let text = text.ok_or_else(|| std::io::Error::other("no profile is being recorded"))?;
+    write_file(path, &text)
 }
 
 /// Starts a session with `config`. Only one session runs in a process: a second call waits until
@@ -721,9 +744,7 @@ pub fn write_now() {
         Err(TryLockError::WouldBlock) => return,
     };
     if let Some(state) = state.as_ref().filter(|state| state.config.output.is_some()) {
-        let (tracks, _) = state.gather(false);
-        let text = state.report(state.aggregator.clone(), tracks);
-        store(&state.config, &text);
+        store(&state.config, &state.snapshot());
     }
 }
 

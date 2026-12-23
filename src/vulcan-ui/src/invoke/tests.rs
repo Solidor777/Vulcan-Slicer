@@ -35,7 +35,7 @@ fn a_pick_gives_its_answer_and_a_dropped_one_is_cancelled() {
     let chosen = PathBuf::from("a.stl");
     let pick = PendingPick::answered(Some(chosen.clone()));
     assert_eq!(pick.poll(), Poll::Ready(Some(chosen)));
-    let (reply, pick) = PendingPick::channel();
+    let (reply, pick) = PendingPick::<PathBuf>::channel();
     assert_eq!(pick.poll(), Poll::Pending);
     drop(reply);
     assert_eq!(pick.poll(), Poll::Ready(None));

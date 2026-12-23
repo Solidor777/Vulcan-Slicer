@@ -2,6 +2,8 @@
 //! What the shell asks when work could be lost, and what it keeps between runs for it: the
 //! recent files, the dialog with buttons and the recovery dialog.
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use std::path::{Path, PathBuf};
 
 use egui::Context;
@@ -149,10 +151,12 @@ pub(crate) fn show_dialog(
     }
 }
 
-/// The time of day of `time_ms`, milliseconds of Unix time, as `09:41 UTC`.
+/// The local time of day of `time_ms`, milliseconds of Unix time, as `09:41`.
 fn clock_text(time_ms: u64) -> String {
-    let minutes = time_ms / 60_000 % (24 * 60);
-    format!("{:02}:{:02} UTC", minutes / 60, minutes % 60)
+    let millisecond = i64::try_from(time_ms).unwrap_or(i64::MAX);
+    let time = Timestamp::from_millisecond(millisecond).unwrap_or(Timestamp::MAX);
+    let local = TimeZone::system().to_datetime(time);
+    format!("{:02}:{:02}", local.hour(), local.minute())
 }
 
 /// One crashed run as the dialog offers it.
@@ -187,6 +191,11 @@ impl RecoveryDialog {
     /// A dialog for `offers`.
     pub(crate) fn new(offers: Vec<Offer>) -> RecoveryDialog {
         RecoveryDialog { offers }
+    }
+
+    /// Whether a run still waits for an answer.
+    pub(crate) fn is_waiting(&self) -> bool {
+        !self.offers.is_empty()
     }
 
     /// Draws the dialog over `ctx` for the first run not answered, and returns the command that

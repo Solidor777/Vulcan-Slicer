@@ -164,3 +164,112 @@ fn an_import_that_ends_after_new_changes_nothing() {
     assert!(!engine.session().editor().is_modified());
     engine.close().unwrap();
 }
+
+fn run(engine: &mut Engine, command: &str, settings: &[(&str, Value)]) -> Result<(), String> {
+    let settings: ParamValues = settings
+        .iter()
+        .map(|(name, value)| (ParamName::new(name).unwrap(), value.clone()))
+        .collect();
+    engine
+        .run(&cmd(command), &settings, None)
+        .map(|_| ())
+        .map_err(|error| format!("{error:?}"))
+}
+
+#[test]
+fn the_view_comes_back_with_the_project() {
+    let folder = Folder::new("view");
+    let stl = folder.0.join("solid.stl");
+    let project = folder.0.join("kit.vulcan");
+    solid(&stl);
+    let mut engine = folder.engine();
+    let job = import(&mut engine, &[stl]);
+    finish(&mut engine, job);
+    let document = engine.session().editor().document();
+    let model = document
+        .objects_of_kind(&KindId::parse(MODEL).unwrap())
+        .next()
+        .unwrap()
+        .id();
+    let steps = vulcan_graph::scene::steps_of(document, model);
+    let folded = [
+        ("steps", Value::RefList(steps.clone())),
+        ("name", Value::Text("Fold".to_owned())),
+    ];
+    run(&mut engine, "graph.fold", &folded).unwrap();
+    let entry = engine.session().editor().history().current();
+    let job = start(
+        &mut engine,
+        "file.save_as",
+        "path",
+        Value::Path(project.clone()),
+    );
+    finish(&mut engine, job);
+
+    let document = engine.session().editor().document();
+    let fold = document
+        .objects_of_kind(&KindId::parse(vulcan_graph::scene::FOLD).unwrap())
+        .next()
+        .unwrap()
+        .id();
+    let show = [
+        ("model", Value::Ref(Some(model))),
+        ("step", Value::Ref(Some(steps[0]))),
+    ];
+    run(&mut engine, "step.show", &show).unwrap();
+    let camera = [
+        ("camera", Value::Choice("top".to_owned())),
+        ("eye", Value::Point3(glam::DVec3::new(1.0, 2.0, 900.0))),
+        ("target", Value::Point3(glam::DVec3::new(1.0, 2.0, 0.0))),
+        ("up", Value::Point3(glam::DVec3::Y)),
+        ("pivot", Value::Point3(glam::DVec3::new(1.0, 2.0, 0.0))),
+        ("projection", Value::Choice("orthographic".to_owned())),
+    ];
+    run(&mut engine, "camera.set", &camera).unwrap();
+    let open = [
+        ("fold", Value::Ref(Some(fold))),
+        ("open", Value::Bool(true)),
+    ];
+    run(&mut engine, "graph.open_fold", &open).unwrap();
+    assert_eq!(engine.session().editor().history().current(), entry);
+    assert!(!engine.session().editor().is_modified());
+
+    let seen = engine.session().view_state().clone();
+    assert_eq!(seen.shown.get(&model), Some(&steps[0]));
+    assert!(seen.open_folds.contains(&fold));
+    assert_eq!(seen.cameras.len(), 1);
+    let job = start(
+        &mut engine,
+        "file.save",
+        "path",
+        Value::Path(project.clone()),
+    );
+    finish(&mut engine, job);
+    run(&mut engine, "file.new", &[]).unwrap();
+    assert_ne!(engine.session().view_state(), &seen);
+    let job = start(&mut engine, "file.open", "path", Value::Path(project));
+    finish(&mut engine, job);
+    assert_eq!(engine.session().view_state(), &seen);
+}
+
+#[test]
+fn a_plate_size_of_zero_is_refused() {
+    let folder = Folder::new("plate");
+    let mut engine = folder.engine();
+    let kind = KindId::parse(vulcan_graph::scene::PLATE).unwrap();
+    let size = ParamName::new("size").unwrap();
+    let plate = |engine: &Engine| {
+        let document = engine.session().editor().document();
+        let plate = document.objects_of_kind(&kind).next().unwrap();
+        (plate.id(), plate.value(&size).cloned())
+    };
+    let (id, before) = plate(&engine);
+    let settings = [
+        ("objects", Value::RefList(vec![id])),
+        ("name", Value::Text("size".to_owned())),
+        ("value", Value::Point3(glam::DVec3::new(0.0, 200.0, 300.0))),
+    ];
+    let refused = run(&mut engine, "object.set", &settings).unwrap_err();
+    assert!(refused.contains("plate_size"), "{refused}");
+    assert_eq!(plate(&engine).1, before);
+}

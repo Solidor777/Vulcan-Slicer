@@ -7,9 +7,10 @@
 use std::path::{Path, PathBuf};
 
 use egui::containers::menu::{MenuButton, MenuConfig};
-use vulcan_cmd::{Action, CheckKind, CommandDef, CommandId, PanelId};
-use vulcan_graph::{ParamName, ParamValues, Value};
+use vulcan_cmd::{Action, CheckKind, CommandDef, CommandId, PanelId, Session};
+use vulcan_graph::{ParamName, ParamType, ParamValues, Value};
 
+use crate::dock::Workspace;
 use crate::icons::ICON_FAMILY;
 use crate::menu_skeleton::{DynamicList, MENUS, SectionSpec, Slot};
 use crate::panel_context::{PanelEffect, PanelEnv};
@@ -21,6 +22,10 @@ const CMD_OPEN: &str = "file.open";
 const CMD_UNDO: &str = "edit.undo";
 /// The command that does an undone edit again.
 const CMD_REDO: &str = "edit.redo";
+/// The command that turns on a tool of the 3D view.
+const CMD_TOOL: &str = "view.tool";
+/// The command that shows a workspace.
+const CMD_WORKSPACE: &str = "workspace.show";
 
 /// What one menu entry shows.
 #[derive(Clone, Copy, Debug)]
@@ -164,6 +169,10 @@ pub(crate) struct MenuBar<'a> {
     pub(crate) recent: &'a [PathBuf],
     /// The panels not hidden.
     pub(crate) visible: &'a [PanelId],
+    /// The id of the tool that is on.
+    pub(crate) tool: &'a str,
+    /// The workspace that shows.
+    pub(crate) workspace: Workspace,
 }
 
 impl MenuBar<'_> {
@@ -173,6 +182,7 @@ impl MenuBar<'_> {
     /// The menus stand in the order of `MENUS`. A menu with no entries is not drawn.
     pub(crate) fn show(&self, ui: &mut egui::Ui, effects: &mut Vec<PanelEffect>) -> Vec<CommandId> {
         let mut chosen = Vec::new();
+        let session = self.env.session();
         egui::MenuBar::new().ui(ui, |ui| {
             for spec in &MENUS {
                 let entries = self.entries(spec.menu);
@@ -183,9 +193,11 @@ impl MenuBar<'_> {
                         let config = MenuConfig::new().close_behavior(behavior);
                         MenuButton::new(title)
                             .config(config)
-                            .ui(ui, |ui| draw(ui, &entries, &mut chosen, effects));
+                            .ui(ui, |ui| draw(ui, session, &entries, &mut chosen, effects));
                     } else {
-                        ui.menu_button(title, |ui| draw(ui, &entries, &mut chosen, effects));
+                        ui.menu_button(title, |ui| {
+                            draw(ui, session, &entries, &mut chosen, effects)
+                        });
                     }
                 }
             }
@@ -247,33 +259,6 @@ impl MenuBar<'_> {
     /// The entries of the commands placed in a section.
     fn placed(&self, commands: &[CommandId]) -> Vec<MenuEntry> {
         commands.iter().filter_map(|id| self.command(id)).collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn path_to(&self, action: &Action) -> Option<Vec<String>> {
-        MENUS.iter().find_map(|spec| {
-            let mut path = vec![self.env.strings.text(spec.title).to_owned()];
-            path.extend(Self::find(&self.entries(spec.menu), action)?);
-            Some(path)
-        })
-    }
-
-    /// The labels to click within `entries` to reach the entry that starts `action`.
-    #[cfg(test)]
-    fn find(entries: &[MenuEntry], action: &Action) -> Option<Vec<String>> {
-        entries.iter().find_map(|entry| match entry {
-            MenuEntry::Item {
-                action: found,
-                text,
-                ..
-            } if found == action => Some(vec![text.clone()]),
-            MenuEntry::Group { label, entries } => {
-                let mut path = vec![label.clone()];
-                path.extend(Self::find(entries, action)?);
-                Some(path)
-            }
-            _ => None,
-        })
     }
 
     /// The show-or-hide command of every panel that can be hidden, in the order the commands
@@ -346,6 +331,9 @@ impl MenuBar<'_> {
         if def.internal {
             return None;
         }
+        if let Some(group) = self.choices(def) {
+            return Some(group);
+        }
         let action = Action::Command(id.clone());
         let session = self.env.session();
         let reason = session
@@ -358,6 +346,39 @@ impl MenuBar<'_> {
             check: session.check_state(id),
             reason,
             action,
+        })
+    }
+
+    /// The submenu of the tool or workspace command: one entry for each choice, with the one
+    /// that is on marked. `None` for any other command.
+    fn choices(&self, def: &CommandDef) -> Option<MenuEntry> {
+        let current = match def.id.to_string().as_str() {
+            CMD_TOOL => self.tool,
+            CMD_WORKSPACE => self.workspace.key(),
+            _ => return None,
+        };
+        let options = def.params.defs().iter().find_map(|param| match &param.ty {
+            ParamType::Choice { options } => Some(options),
+            _ => None,
+        })?;
+        let session = self.env.session();
+        let entries = options.iter().map(|option| {
+            let action = Action::Choice {
+                command: def.id.clone(),
+                option: option.id.clone(),
+            };
+            MenuEntry::Item {
+                shortcut: self.shortcut(&action),
+                text: option.label.clone(),
+                enabled: session.is_enabled(&def.id),
+                check: Some((CheckKind::Choice, option.id == current)),
+                reason: None,
+                action,
+            }
+        });
+        Some(MenuEntry::Group {
+            label: self.command_text(def),
+            entries: entries.collect(),
         })
     }
 
@@ -439,6 +460,27 @@ pub(crate) fn open_recent_effect(path: &Path) -> PanelEffect {
     }
 }
 
+/// The effect of a choice of `option` of `command`: a run of the command with its one choice
+/// parameter set. `None` for a command with no such parameter.
+pub(crate) fn choice_effect(
+    session: &Session,
+    command: &CommandId,
+    option: &str,
+) -> Option<PanelEffect> {
+    let def = session.registry().command(command)?;
+    let param = def
+        .params
+        .defs()
+        .iter()
+        .find(|param| matches!(param.ty, ParamType::Choice { .. }))?;
+    let value = Value::Choice(option.to_owned());
+    Some(PanelEffect::Run {
+        command: command.clone(),
+        params: ParamValues::from([(param.name.clone(), value)]),
+        gesture: None,
+    })
+}
+
 /// Space, in logical pixels, that `entries_per_column` keeps free above and below a menu column
 /// so a full column stays inside the window. The value was set by measuring menus in a small
 /// window; it is not read from the toolkit.
@@ -466,6 +508,7 @@ fn entries_per_column(ui: &egui::Ui) -> usize {
 /// carries a mark, the plain entries keep the width of a mark free.
 fn draw(
     ui: &mut egui::Ui,
+    session: &Session,
     entries: &[MenuEntry],
     chosen: &mut Vec<CommandId>,
     effects: &mut Vec<PanelEffect>,
@@ -476,12 +519,12 @@ fn draw(
     });
     let per_column = entries_per_column(ui);
     if entries.len() <= per_column {
-        draw_column(ui, entries, gutter, chosen, effects);
+        draw_column(ui, session, entries, gutter, chosen, effects);
         return;
     }
     ui.horizontal_top(|ui| {
         for column in entries.chunks(per_column) {
-            ui.vertical(|ui| draw_column(ui, column, gutter, chosen, effects));
+            ui.vertical(|ui| draw_column(ui, session, column, gutter, chosen, effects));
         }
     });
 }
@@ -512,6 +555,7 @@ pub(crate) fn plain_entry(ui: &mut egui::Ui, text: &str, enabled: bool, gutter: 
 /// open, so a held-open menu can change several settings in turn.
 fn draw_column(
     ui: &mut egui::Ui,
+    session: &Session,
     entries: &[MenuEntry],
     gutter: bool,
     chosen: &mut Vec<CommandId>,
@@ -537,8 +581,11 @@ fn draw_column(
                     icon: None,
                 };
                 if entry(ui, &look) {
-                    if let Action::Command(command) = action {
-                        chosen.push(command.clone());
+                    match action {
+                        Action::Command(command) => chosen.push(command.clone()),
+                        Action::Choice { command, option } => {
+                            effects.extend(choice_effect(session, command, option));
+                        }
                     }
                     if check.is_none() {
                         ui.close();
@@ -557,7 +604,9 @@ fn draw_column(
                 ui.separator();
             }
             MenuEntry::Group { label, entries } => {
-                group_button(ui, label, gutter, |ui| draw(ui, entries, chosen, effects));
+                group_button(ui, label, gutter, |ui| {
+                    draw(ui, session, entries, chosen, effects)
+                });
             }
         }
     }

@@ -108,8 +108,6 @@ pub(crate) struct GraphView {
     model: Option<ObjectId>,
     /// The number of the project the state belongs to.
     project: Option<u64>,
-    /// The folds drawn open.
-    open_folds: BTreeSet<ObjectId>,
     /// The groups drawn as one node.
     closed_groups: BTreeSet<ObjectId>,
     /// The layout, the camera and the drag under way.
@@ -124,7 +122,6 @@ impl PanelView for GraphView {
         if self.project != Some(session.project()) {
             *self = GraphView {
                 project: Some(session.project()),
-                open_folds: session.open_folds().clone(),
                 ..GraphView::default()
             };
         }
@@ -137,7 +134,8 @@ impl PanelView for GraphView {
         }
         self.path(ui, cx);
         self.go_up_by_key(ui, cx);
-        let level = level::build(cx, self.model, &self.open_folds, &self.closed_groups);
+        let folds = session.open_folds();
+        let level = level::build(cx, self.model, folds, &self.closed_groups);
         canvas::show(self, ui, cx, &level);
         self.ask_fold_name(ui, cx);
     }
@@ -172,8 +170,9 @@ impl GraphView {
         });
     }
 
-    /// Lets the automatic layout place every node of the level again.
-    fn tidy(&self, cx: &mut PanelContext<'_>) {
+    /// Lets the automatic layout place every node of the level again and brings them into view.
+    fn tidy(&mut self, cx: &mut PanelContext<'_>) {
+        self.canvas.frame_after_layout();
         run(cx, "graph.tidy", [("model", Value::Ref(self.model))], None);
     }
 
@@ -241,6 +240,15 @@ fn run<const N: usize>(
         .map(|(name, value)| (param(name), value))
         .collect();
     cx.run_command(id, settings, gesture);
+}
+
+/// Draws the fold `fold` open or closed.
+fn set_fold_open(cx: &mut PanelContext<'_>, fold: ObjectId, open: bool) {
+    let settings = [
+        ("fold", Value::Ref(Some(fold))),
+        ("open", Value::Bool(open)),
+    ];
+    run(cx, "graph.open_fold", settings, None);
 }
 
 /// The setting name `name`.

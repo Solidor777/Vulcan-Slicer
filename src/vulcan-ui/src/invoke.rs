@@ -55,29 +55,29 @@ const PROMPT_ID: &str = "param_prompt";
 /// user chooses. It resolves to the chosen path, or to `None` when the user cancelled or the
 /// picker could not open.
 #[derive(Debug)]
-pub struct PendingPick {
+pub struct PendingPick<T = PathBuf> {
     /// Where the picker's answer arrives.
-    answer: Receiver<Option<PathBuf>>,
+    answer: Receiver<Option<T>>,
 }
 
 /// The sending end of a [`PendingPick`], held by whatever runs the picker.
 ///
 /// Dropping it without sending resolves the pick as cancelled.
 #[derive(Debug)]
-pub struct PickReply {
+pub struct PickReply<T = PathBuf> {
     /// Where the answer goes.
-    sender: Sender<Option<PathBuf>>,
+    sender: Sender<Option<T>>,
 }
 
-impl PendingPick {
+impl<T> PendingPick<T> {
     /// A pick with its sending end. The answer arrives from any thread.
-    pub fn channel() -> (PickReply, PendingPick) {
+    pub fn channel() -> (PickReply<T>, PendingPick<T>) {
         let (sender, answer) = mpsc::channel();
         (PickReply { sender }, PendingPick { answer })
     }
 
     /// A pick that has already been answered with `answer`.
-    pub fn answered(answer: Option<PathBuf>) -> PendingPick {
+    pub fn answered(answer: Option<T>) -> PendingPick<T> {
         let (reply, pending) = PendingPick::channel();
         reply.send(answer);
         pending
@@ -85,7 +85,7 @@ impl PendingPick {
 
     /// The answer, once the picker has given it. A picker that vanished without answering counts
     /// as cancelled. The answer is given once: ask again after `Ready` and the pick is cancelled.
-    pub fn poll(&self) -> Poll<Option<PathBuf>> {
+    pub fn poll(&self) -> Poll<Option<T>> {
         match self.answer.try_recv() {
             Ok(answer) => Poll::Ready(answer),
             Err(TryRecvError::Empty) => Poll::Pending,
@@ -94,9 +94,9 @@ impl PendingPick {
     }
 }
 
-impl PickReply {
-    /// Gives the picker's answer: the chosen path, or `None` when the user cancelled.
-    pub fn send(self, answer: Option<PathBuf>) {
+impl<T> PickReply<T> {
+    /// Gives the picker's answer: what was chosen, or `None` when the user cancelled.
+    pub fn send(self, answer: Option<T>) {
         // A closed receiver means the shell no longer waits for this answer.
         self.sender.send(answer).ok();
     }
@@ -112,6 +112,9 @@ pub trait FileDialogs {
     /// Starts asking the user for an existing file to read. `title` names the command, and
     /// `extensions` are the file extensions to offer, without the dot; none offers every file.
     fn pick_open(&self, title: &str, extensions: &[String]) -> PendingPick;
+
+    /// Starts asking the user for existing files to read, any number of them.
+    fn pick_open_many(&self, title: &str, extensions: &[String]) -> PendingPick<Vec<PathBuf>>;
 
     /// Starts asking the user for a file to write. `suggested_name` is the file name the picker
     /// starts with.
@@ -291,11 +294,6 @@ fn offered(param: &ParamDef, field: &PromptField) -> ParamDef {
 }
 
 impl ParamPrompt {
-    /// The window's title: the command's name.
-    pub(crate) fn title(&self) -> &str {
-        &self.title
-    }
-
     /// A prompt for `def`, titled `title`. Every parameter starts from its default, or missing
     /// when it has none.
     pub(crate) fn new(def: &CommandDef, title: String) -> ParamPrompt {

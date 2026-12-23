@@ -26,11 +26,19 @@ fn recent_files_are_newest_first_without_duplicates_and_capped() {
 
 #[test]
 fn recover_runs_the_command_for_the_crashed_run() {
+    let time_ms = (9 * 60 + 41) * 60_000;
     let offer = Offer {
         run: "run-1".to_owned(),
         project: "Kit".to_owned(),
-        time_ms: (9 * 60 + 41) * 60_000,
+        time_ms,
     };
+    let time = jiff::Timestamp::from_millisecond(i64::try_from(time_ms).unwrap()).unwrap();
+    let time = jiff::tz::TimeZone::system().to_datetime(time);
+    let lead = format!(
+        "Vulcan did not close properly. 'Kit' has unsaved changes from {:02}:{:02}.",
+        time.hour(),
+        time.minute()
+    );
     let strings = strings();
     let state = (RecoveryDialog::new(vec![offer]), None);
     let mut harness = Harness::new_ui_state(
@@ -42,8 +50,7 @@ fn recover_runs_the_command_for_the_crashed_run() {
         state,
     );
     harness.run();
-    harness
-        .get_by_label("Vulcan did not close properly. 'Kit' has unsaved changes from 09:41 UTC.");
+    harness.get_by_label(&lead);
     harness.get_by_label("Recover").click();
     harness.run();
     let (command, params) = harness.state().1.clone().unwrap();

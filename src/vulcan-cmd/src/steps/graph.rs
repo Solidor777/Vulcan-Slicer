@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The commands of the graph: wires, node positions and folds.
+//! The graph panel and the commands of the graph: wires, node positions and folds.
+
+use std::sync::Arc;
 
 use vulcan_graph::scene::{self, FOLD, GROUP, MODEL};
 use vulcan_graph::{Catalog, KindId, ObjectId, ParamType, ParamValues, Unit, Value};
@@ -8,7 +10,10 @@ use super::{
     def, is_step_kind, kind_of, link, links, model_of_step, name, reference, references, refused,
     register_kind, register_messages, schema, text, text_of,
 };
-use crate::{CommandContext, CommandDef, CommandError, CommandId, Mod, Registrar, RegistryError};
+use crate::{
+    CommandContext, CommandDef, CommandError, CommandId, DockSide, Mod, PanelContent, PanelDef,
+    PanelId, Registrar, RegistryError,
+};
 
 const TEXTS: [(&str, &str); 5] = [
     ("graph.history_start", "Start of the project"),
@@ -46,7 +51,12 @@ impl Mod for GraphMod {
         for command in commands() {
             registrar.command(command)?;
         }
-        Ok(())
+        registrar.panel(PanelDef {
+            id: PanelId::parse("graph.view").expect("a built-in panel id is valid"),
+            label: "Graph".to_owned(),
+            default_dock: DockSide::Center,
+            build: Arc::new(|_| PanelContent { items: Vec::new() }),
+        })
     }
 }
 
@@ -104,7 +114,42 @@ fn commands() -> Vec<CommandDef> {
             text("name", "Name", "What the fold is called."),
         ])),
         command("graph.unfold", "Unfold steps", unfold).with_params(schema(vec![steps()])),
+        command("graph.open_fold", "Open or close fold", open_fold)
+            .with_params(schema(vec![
+                def(
+                    "fold",
+                    "Fold",
+                    ParamType::Ref {
+                        kinds: vec![KindId::parse(FOLD).expect("a built-in kind id is valid")],
+                        optional: false,
+                    },
+                    None,
+                    "The fold.",
+                ),
+                def(
+                    "open",
+                    "Open",
+                    ParamType::Bool,
+                    None,
+                    "Whether its steps are drawn.",
+                ),
+            ]))
+            .internal(),
     ]
+}
+
+/// Draws a fold open or closed. It is not an edit.
+fn open_fold(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let mut view = context.session().view_state().clone();
+    if let Some(fold) = reference(params, "fold") {
+        if params.get(&name("open")) == Some(&Value::Bool(true)) {
+            view.open_folds.insert(fold);
+        } else {
+            view.open_folds.remove(&fold);
+        }
+    }
+    context.set_view_state(view);
+    Ok(())
 }
 
 /// The numbers of the list setting `id`.

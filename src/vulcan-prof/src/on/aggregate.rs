@@ -355,6 +355,11 @@ impl Aggregator {
         }
     }
 
+    /// The totals of the frame of `index`, when the frame has been folded.
+    pub(crate) fn row(&self, index: usize) -> Option<&FrameRow> {
+        self.rows.get(index)
+    }
+
     /// The folded session, with a row for each of `frames` frames.
     pub(crate) fn finish(mut self, frames: usize) -> Folded {
         self.rows.resize(frames, FrameRow::default());

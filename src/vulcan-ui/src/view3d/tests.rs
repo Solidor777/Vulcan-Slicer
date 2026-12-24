@@ -9,7 +9,7 @@ use eframe::egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration};
 use egui_kittest::kittest::{NodeT, Queryable};
 use glam::{DQuat, DVec2, DVec3};
 use vulcan_cmd::Value;
-use vulcan_graph::ObjectId;
+use vulcan_graph::{ObjectId, scene};
 use vulcan_render::Camera;
 
 use super::view::{View3dView, plate_point};
@@ -265,4 +265,20 @@ fn selecting_a_model_keeps_the_height_of_the_number_row() {
         let (without, with) = (top_with(&[]), top_with(&[model]));
         assert_eq!(without, with, "{tool:?}");
     }
+}
+
+#[test]
+fn showing_a_step_keeps_the_picture_still() {
+    let (mut bench, ui_mod) = view();
+    let model = bench.import();
+    let import = scene::steps_of(bench.engine().session().editor().document(), model)[0];
+    let drawn = || lock(&ui_mod.shared).drawn.expect("the view was drawn");
+    let before = drawn();
+    let step = ("step", Value::Ref(Some(import)));
+    bench.run("step.show", &[("model", Value::Ref(Some(model))), step]);
+    assert_eq!(drawn(), before);
+
+    bench.harness.get_by_label("Show final").click();
+    bench.harness.run();
+    assert!(bench.engine().session().shown().is_empty());
 }

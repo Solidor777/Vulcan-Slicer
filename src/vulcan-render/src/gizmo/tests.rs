@@ -286,23 +286,15 @@ fn ctrl_snaps_a_turn_to_15_degrees() {
 #[test]
 fn ctrl_snaps_a_scale_to_10_percent() {
     let gizmo = world_gizmo(GizmoMode::Scale, DVec3::ZERO);
-    let factors = scale_of(drag(
-        &gizmo,
-        Handle::ScaleCentre,
-        radial(100.0, 137.0, true),
-    ));
+    let factors = scale_of(drag(&gizmo, Handle::ScaleCentre, radial(0.0, 45.0, true)));
     assert_vec(factors, DVec3::splat(1.4));
 }
 
 #[test]
 fn the_centre_box_scales_all_three_axes_alike() {
     let gizmo = world_gizmo(GizmoMode::Scale, DVec3::ZERO);
-    let factors = scale_of(drag(
-        &gizmo,
-        Handle::ScaleCentre,
-        radial(100.0, 137.0, false),
-    ));
-    assert_vec(factors, DVec3::splat(1.37));
+    let factors = scale_of(drag(&gizmo, Handle::ScaleCentre, radial(5.0, 50.0, false)));
+    assert_vec(factors, DVec3::splat(std::f64::consts::SQRT_2));
 }
 
 #[test]
@@ -311,7 +303,11 @@ fn a_scale_never_reaches_zero() {
     for ctrl in [false, true] {
         let past = between(DVec3::X * 100.0, DVec3::X * -100.0, ctrl);
         let along = scale_of(drag(&gizmo, Handle::ScaleBox(Axis::X), past));
-        let onto = scale_of(drag(&gizmo, Handle::ScaleCentre, radial(100.0, 0.0, ctrl)));
+        let onto = scale_of(drag(
+            &gizmo,
+            Handle::ScaleCentre,
+            radial(0.0, -2000.0, ctrl),
+        ));
         assert!(along.min_element() > 0.0, "{along}");
         assert!(onto.min_element() > 0.0, "{onto}");
     }
@@ -405,12 +401,12 @@ fn scale_snap_counts_whole_steps_from_one_for_a_step_that_does_not_divide_one() 
     };
     let gizmo = configured_gizmo(GizmoMode::Scale, DMat3::IDENTITY, snap);
     let scaled = |pixels: f64| {
-        let pointer = radial(100.0, 100.0 + pixels, true);
+        let pointer = radial(0.0, pixels, true);
         scale_of(drag(&gizmo, Handle::ScaleCentre, pointer))
     };
     assert_vec(scaled(37.0), DVec3::splat(1.3));
     assert_vec(scaled(10.0), DVec3::ONE);
-    assert_vec(scaled(-20.0), DVec3::splat(0.7));
+    assert_vec(scaled(-40.0), DVec3::splat(0.7));
 }
 
 /// The gizmo centres of the edge-on tests: on the camera plane x = 0, slightly off it, and well
@@ -600,8 +596,8 @@ fn check_handles(camera: &Camera, centre: DVec3, label: &str) {
         "{label} centre"
     );
     let grow = GizmoPointer {
-        from: middle + DVec2::new(50.0, 0.0),
-        to: middle + DVec2::new(100.0, 0.0),
+        from: middle,
+        to: middle + DVec2::new(0.0, -90.0),
         ctrl: false,
     };
     let result = run(&scaling, Handle::ScaleCentre, grow);

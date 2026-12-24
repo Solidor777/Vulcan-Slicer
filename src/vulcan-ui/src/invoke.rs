@@ -17,7 +17,7 @@ use vulcan_cmd::{CommandDef, CommandId, Session};
 use vulcan_graph::{ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Value};
 
 use crate::asks::Field;
-use crate::editors::{colour_picker, names_its_axes, show_field};
+use crate::editors::{colour_picker, holds_focus, names_its_axes, show_field};
 use crate::status::file_title;
 use crate::strings::define_texts;
 use crate::{EditorEnv, FieldValue, ParamChange, ParamEdit, Strings};
@@ -450,7 +450,7 @@ impl ParamPrompt {
                         ..
                     }
                 );
-                multiline_focus |= multiline && response.has_focus();
+                multiline_focus |= multiline && holds_focus(&response);
                 edits.extend(change.map(|change| (index, change)));
             }
             if let Some(problem) = &self.problem {

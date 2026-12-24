@@ -194,7 +194,9 @@ impl StepsPanel {
             }
             row_menu(&response, cx, &ROW_MENU);
             cell(ui, TIME_WIDTH, egui::Align::Max, |ui| {
-                if let Some(time) = info.time {
+                // A step that takes less than a millisecond has no time worth naming.
+                let worth_naming = |time: &Duration| *time >= Duration::from_millis(1);
+                if let Some(time) = info.time.filter(worth_naming) {
                     let (key, amount) = if time < Duration::from_secs(1) {
                         (ListText::Milliseconds, time.as_millis().to_string())
                     } else {

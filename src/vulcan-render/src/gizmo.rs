@@ -498,10 +498,11 @@ impl Gizmo {
                 Some(GizmoChange::Scale(factors))
             }
             Handle::ScaleCentre => {
-                let at = camera.project(c, viewport)?;
-                let from = (pointer.from - at).length();
-                let to = (pointer.to - at).length();
-                let raw = if from < PARALLEL { 1.0 } else { to / from };
+                // The press is on the centre itself, so the movement counts and not the distance
+                // from the centre: right or up by the length of an axis handle doubles the size,
+                // left or down halves it.
+                let moved = pointer.to - pointer.from;
+                let raw = ((moved.x - moved.y) / SCALE_BOX_DISTANCE).exp2();
                 let factor = drag_factor(raw, snap.scale_step, pointer.ctrl);
                 Some(GizmoChange::Scale(DVec3::splat(factor)))
             }

@@ -658,3 +658,37 @@ fn a_mixed_3d_point_shows_a_dash_only_where_the_objects_differ() {
     let (_, x) = role_and_text(&harness, "Position X");
     assert!(x.starts_with('1'), "{x}");
 }
+
+#[test]
+fn a_text_survives_a_switch_to_another_program() {
+    let def = ParamDef {
+        name: ParamName::new("name").unwrap(),
+        help: String::new(),
+        label: "Name".into(),
+        ty: ParamType::Text {
+            multiline: false,
+            max_chars: 40,
+        },
+        default: None,
+    };
+    let mut harness = field_harness(def, FieldValue::Single(Value::Text(String::new())));
+    harness.run();
+    harness.get_by_label("Name").focus();
+    harness.run();
+    harness.event(egui::Event::Text("Pa".to_owned()));
+    harness.run();
+    harness.input_mut().focused = false;
+    harness.run();
+    harness.input_mut().focused = true;
+    harness.event(egui::Event::Text("ir".to_owned()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let changes: Vec<_> = harness
+        .state()
+        .changes
+        .iter()
+        .map(|change| &change.edit)
+        .collect();
+    assert_eq!(changes, [&ParamEdit::Set(Value::Text("Pair".to_owned()))]);
+}

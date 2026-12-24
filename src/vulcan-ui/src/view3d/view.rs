@@ -726,8 +726,8 @@ impl View3dView {
         if behind {
             let words = cx.strings().text(Text::Updating);
             text(
-                rect.left_top() + egui::vec2(8.0, 8.0),
-                Align2::LEFT_TOP,
+                rect.right_bottom() - egui::vec2(8.0, 8.0),
+                Align2::RIGHT_BOTTOM,
                 words,
             );
             ui.ctx().request_repaint_after(Duration::from_millis(16));
@@ -763,6 +763,7 @@ impl View3dView {
         if no_model {
             empty_view(ui, cx, rect);
         }
+        step_bar(ui, cx, rect);
         self.store_camera(cx);
         if let Some((at, on_model)) = self.menu
             && !menu::show(ui, cx, at, on_model)
@@ -783,7 +784,6 @@ impl PanelView for View3dView {
                 if tool != Tool::Select {
                     number_bar(ui, cx, tool, target.as_ref(), &mut self.number);
                 }
-                step_bar(ui, cx);
                 self.view(ui, cx, tool, &models, target.as_ref());
             });
         });

@@ -350,7 +350,7 @@ fn list_editor(
         .add(edit)
         .on_hover_text(env.strings.text(Text::FieldListHint))
         .accessible_name(name);
-    if response.has_focus() {
+    if holds_focus(&response) {
         ui.data_mut(|data| data.insert_temp(id, text));
         return (None, response);
     }
@@ -502,6 +502,14 @@ fn remember_refusal(ui: &Ui, id: Id, refused: &RefCell<Option<String>>) {
     }
 }
 
+/// Whether the widget of `response` has the keyboard focus inside the program. `has_focus` also
+/// asks whether the program's window is in front, so by it a text half typed would be dropped
+/// when the person looks something up in another program.
+pub(crate) fn holds_focus(response: &Response) -> bool {
+    let id = response.id;
+    response.ctx.memory(|memory| memory.has_focus(id))
+}
+
 /// The refused text of the drag field `id`, if it has any.
 fn refused_text(ui: &Ui, id: Id) -> Option<String> {
     ui.data(|data| data.get_temp::<String>(id))
@@ -527,7 +535,7 @@ fn refused_field(
         .min_size(ui.spacing().interact_size);
     let response = ui.add(edit);
     let escaped = ui.input(|input| input.key_pressed(Key::Escape));
-    if escaped && (response.has_focus() || response.lost_focus()) {
+    if escaped && (holds_focus(&response) || response.lost_focus()) {
         ui.data_mut(|data| data.remove_temp::<String>(id));
         return (None, response);
     }
@@ -969,7 +977,7 @@ fn text_editor(
         edit = edit.hint_text(env.strings.text(Text::FieldMixed));
     }
     let response = ui.add(edit);
-    if response.has_focus() {
+    if holds_focus(&response) {
         ui.data_mut(|data| data.insert_temp(id, text));
         return (None, response);
     }

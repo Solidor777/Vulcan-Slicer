@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use vulcan_cmd::{Action, CommandId};
 
+use crate::editors::holds_focus;
 use crate::panel_context::PanelEnv;
 use crate::{Strings, Text, labels};
 
@@ -261,7 +262,7 @@ impl Palette {
                     field.request_focus();
                     self.focus_query = false;
                 } else {
-                    lost_focus = !field.has_focus();
+                    lost_focus = !holds_focus(&field);
                 }
                 if field.changed() {
                     self.choice = 0;

@@ -83,8 +83,10 @@ pub(super) fn tool_rail(ui: &mut Ui, cx: &mut PanelContext<'_>, active: Tool) {
     });
 }
 
-/// The blue bar naming the shown step, while the selected model, else any, shows one.
-pub(super) fn step_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) {
+/// The blue bar naming the shown step, while the selected model, else any, shows one. It lies over
+/// the top of the picture in `rect`, so that the picture keeps its size and stays still while the
+/// person goes from step to step.
+pub(super) fn step_bar(ui: &mut Ui, cx: &mut PanelContext<'_>, rect: Rect) {
     let session = cx.session();
     let shown = session.shown();
     let selected = session.selection().primary();
@@ -111,25 +113,31 @@ pub(super) fn step_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) {
             ("count", &steps.len().to_string()),
         ],
     );
-    egui::Frame::new()
-        .fill(STEP_BAR)
-        .inner_margin(4)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.colored_label(Color32::WHITE, words);
-                if ui
-                    .button(cx.strings().text(View3dText::ShowFinal))
-                    .clicked()
-                {
-                    let settings = ParamValues::from([
-                        (name("model"), Value::Ref(Some(*model))),
-                        (name("step"), Value::Ref(None)),
-                    ]);
-                    cx.run_command(command_id("step.show"), settings, None);
-                }
-                ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
+    // The bar takes the clicks on it, which would else select the model behind it.
+    let builder = egui::UiBuilder::new()
+        .max_rect(rect)
+        .sense(egui::Sense::click_and_drag());
+    ui.scope_builder(builder, |ui| {
+        egui::Frame::new()
+            .fill(STEP_BAR)
+            .inner_margin(4)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(Color32::WHITE, words);
+                    if ui
+                        .button(cx.strings().text(View3dText::ShowFinal))
+                        .clicked()
+                    {
+                        let settings = ParamValues::from([
+                            (name("model"), Value::Ref(Some(*model))),
+                            (name("step"), Value::Ref(None)),
+                        ]);
+                        cx.run_command(command_id("step.show"), settings, None);
+                    }
+                    ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
+                });
             });
-        });
+    });
 }
 
 /// A drag of a number that is under way.

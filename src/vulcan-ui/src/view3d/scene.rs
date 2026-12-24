@@ -244,16 +244,23 @@ fn single(session: &Session, evaluator: &Evaluator, node: ObjectId) -> Option<Ta
         Record::Existing(id) => flag(document.object(id)?, "scale_linked") != Some(false),
         Record::New { .. } => true,
     };
+    // The angles are about the axes on screen, as the numbers are read there. Where later steps
+    // turn those axes, the step's own angles say nothing about them, so the smallest are shown.
+    let near = if now.seen.abs_diff_eq(DMat3::IDENTITY, 1e-9) {
+        now.turn
+    } else {
+        DVec3::ZERO
+    };
+    let turn = turn_angles(
+        now.seen * turn_matrix(now.turn) * now.seen.transpose(),
+        near,
+    );
     Some(Target {
         nodes: vec![node],
         centre: now.carried.transform_point3(now.at + now.moved),
         axes: now.axes,
         moved: now.moved,
-        // The angles are about the axes on screen, as the numbers are read there.
-        turn: turn_angles(
-            now.seen * turn_matrix(now.turn) * now.seen.transpose(),
-            now.turn,
-        ),
+        turn,
         scale: now.scale,
         linked,
     })

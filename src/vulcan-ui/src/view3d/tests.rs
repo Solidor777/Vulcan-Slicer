@@ -322,6 +322,19 @@ fn the_turn_numbers_of_an_earlier_step_are_about_the_axes_on_screen() {
 }
 
 #[test]
+fn a_large_turn_of_an_earlier_step_reads_as_one_number() {
+    let (mut bench, ui_mod) = view();
+    turned_by_a_later_step(&mut bench, DVec3::new(140.0_f64.to_radians(), 0.0, 0.0));
+    lock(&ui_mod.shared).tool = Tool::Turn;
+    bench.harness.run();
+    let [x, y, z] = fields(&bench, "Turn").map(|field| field.expect("a number"));
+    assert!(
+        x.abs() < 1e-6 && (y - 140.0).abs() < 1e-6 && z.abs() < 1e-6,
+        "{x} {y} {z}"
+    );
+}
+
+#[test]
 fn a_frozen_later_step_leaves_the_turn_numbers_of_the_step_itself() {
     let (mut bench, ui_mod) = view();
     let first = DVec3::new(20.0_f64.to_radians(), 0.0, 0.0);

@@ -5,8 +5,10 @@
 use std::collections::BTreeSet;
 
 use glam::{DAffine3, DMat3, DVec3};
-use vulcan_graph::frames::{turn_angles, turn_matrix};
-use vulcan_graph::scene::{self, GROUP, PLACE};
+use vulcan_geom::Box3;
+use vulcan_graph::eval::visible;
+use vulcan_graph::frames::{turn_angles, turn_matrix, turn_of};
+use vulcan_graph::scene::{self, GROUP, MODEL, PLACE};
 use vulcan_graph::{Document, KindId, ObjectId, ParamDef, ParamType, ParamValues, Unit, Value};
 
 use super::object::{BAD_CENTRE, UNEVEN_GROUP, refusal};
@@ -154,25 +156,42 @@ fn number(values: &ParamValues, setting: &str, default: f64) -> f64 {
     }
 }
 
-/// The middle of the box around the models of `nodes` as shown, or `None` when none has a shape.
+/// The point that a turn or a scale of several `nodes` keeps still: the middle of the box around
+/// the visible models that move with them, or around all of those models when every one is
+/// hidden. `world_box` gives the box around a model, and `None` comes back when no model has one.
+pub fn common_centre(
+    document: &Document,
+    nodes: &[ObjectId],
+    mut world_box: impl FnMut(ObjectId) -> Option<Box3>,
+) -> Option<DVec3> {
+    let mut waiting = nodes.to_vec();
+    let mut models = Vec::new();
+    while let Some(node) = waiting.pop() {
+        waiting.extend(scene::members(document, Some(node)));
+        if document
+            .object(node)
+            .is_some_and(|object| is_kind(object, MODEL))
+        {
+            models.push(node);
+        }
+    }
+    if models.iter().any(|&model| visible(document, model)) {
+        models.retain(|&model| visible(document, model));
+    }
+    models
+        .into_iter()
+        .filter_map(&mut world_box)
+        .reduce(Box3::union)
+        .map(Box3::centre)
+}
+
+/// [`common_centre`] of the models as `shapes` holds them.
 pub(super) fn centre_of(
     shapes: &dyn Shapes,
     document: &Document,
     nodes: &[ObjectId],
 ) -> Option<DVec3> {
-    let mut waiting = nodes.to_vec();
-    let mut around = None;
-    while let Some(node) = waiting.pop() {
-        if document
-            .object(node)
-            .is_some_and(|object| is_kind(object, GROUP))
-        {
-            waiting.extend(scene::members(document, Some(node)));
-        } else if let Some(found) = shapes.world_box(node) {
-            around = Some(around.map_or(found, |around: vulcan_geom::Box3| around.union(found)));
-        }
-    }
-    around.map(vulcan_geom::Box3::centre)
+    common_centre(document, nodes, |model| shapes.world_box(model))
 }
 
 /// Where the placement settings of one node are written.
@@ -204,6 +223,14 @@ pub struct Placed {
     pub turn: DVec3,
     /// The factors: one for a group, three for a Place.
     pub scale: DVec3,
+    /// Takes a point of the plate as these settings leave it to where it is drawn, which the
+    /// steps between them and the shown one change.
+    pub carried: DAffine3,
+    /// The turn that those steps put on the axes of these settings: a turn by `t` here is seen
+    /// as `seen * t * seen.transpose()`.
+    pub seen: DMat3,
+    /// The own axes of the shape as it is drawn, along which it scales.
+    pub axes: DMat3,
 }
 
 /// A frame that the settings of a placement are given in.
@@ -215,6 +242,57 @@ pub enum PlaceFrame {
     Before(ObjectId, ObjectId),
     /// The frame of this model's shape after its last step.
     End(ObjectId),
+    /// The frame this group passes on to what is attached to it.
+    Passed(ObjectId),
+}
+
+/// Whether `step` is on and frozen, so that no earlier step moves what comes after it.
+fn holds_frame(document: &Document, step: ObjectId) -> bool {
+    document.object(step).is_some_and(|object| {
+        object.value(&name("on")) != Some(&Value::Bool(false))
+            && object.value(&name("frozen")) == Some(&Value::Bool(true))
+    })
+}
+
+/// How the settings of `record`, a Place step of `model`, are drawn: `carried`, `seen` and `axes`
+/// of [`Placed`].
+fn seen_through(
+    session: &Session,
+    model: ObjectId,
+    record: Record,
+    frame_of: impl Fn(PlaceFrame) -> DAffine3,
+) -> (DAffine3, DMat3, DMat3) {
+    let document = session.editor().document();
+    let steps = scene::steps_of(document, model);
+    // How many steps have run once `step`, or none, has.
+    let run = |step: Option<ObjectId>| {
+        step.and_then(|step| steps.iter().position(|&known| known == step))
+            .map_or(0, |index| index + 1)
+    };
+    let frame = |run: usize| {
+        frame_of(steps.get(run).map_or(PlaceFrame::End(model), |&next| {
+            PlaceFrame::Before(model, next)
+        }))
+    };
+    let edited = run(match record {
+        Record::Existing(step) => Some(step),
+        Record::New { after, .. } => after,
+    });
+    // The model is drawn as its shown step leaves it, else as its last one does.
+    let shown = session
+        .shown()
+        .get(&model)
+        .map_or(steps.len(), |&step| run(Some(step)));
+    let (after, drawn) = (frame(edited), frame(shown));
+    let held = steps
+        .get(edited..shown)
+        .is_some_and(|later| later.iter().any(|&step| holds_frame(document, step)));
+    let seen = if held {
+        DMat3::IDENTITY
+    } else {
+        turn_of(drawn.matrix3) * turn_of(after.matrix3).transpose()
+    };
+    (drawn * after.inverse(), seen, turn_of(drawn.matrix3))
 }
 
 /// What a move, turn or scale of `node`, a model or a group, starts from: the record it writes
@@ -222,7 +300,7 @@ pub enum PlaceFrame {
 pub fn placed(
     session: &Session,
     node: ObjectId,
-    frame_of: impl FnOnce(PlaceFrame) -> DAffine3,
+    frame_of: impl Fn(PlaceFrame) -> DAffine3,
 ) -> Placed {
     let document = session.editor().document();
     let is_group = document
@@ -273,13 +351,24 @@ pub fn placed(
             (pivot, DVec3::ZERO, DVec3::ZERO, DVec3::ONE)
         }
     };
+    let at = frame_of(frame).transform_point3(pivot);
+    // Nothing runs after the settings of a group.
+    let (carried, seen, axes) = if is_group {
+        let axes = turn_of(frame_of(PlaceFrame::Passed(node)).matrix3);
+        (DAffine3::IDENTITY, DMat3::IDENTITY, axes)
+    } else {
+        seen_through(session, node, record, frame_of)
+    };
     Placed {
         record,
         pivot,
-        at: frame_of(frame).transform_point3(pivot),
+        at,
         moved,
         turn,
         scale,
+        carried,
+        seen,
+        axes,
     }
 }
 
@@ -313,17 +402,15 @@ pub(super) fn transform(
                 PlaceFrame::Start(node) => shapes.start_frame(node),
                 PlaceFrame::Before(model, step) => shapes.frame_before(model, step),
                 PlaceFrame::End(model) => shapes.end_frame(model),
+                PlaceFrame::Passed(node) => shapes.passed_frame(node),
             });
             (groups.contains(&node), now)
         })
         .collect();
     // A turn or scale that names no centre takes one object about its own pivot and several about
     // the middle of the box around them, which only then is worked out.
-    let common = match (how, &placed[..]) {
-        (Transform::Turn(_, None) | Transform::Scale(_, None), [(_, only)]) => {
-            Some(only.at + only.moved)
-        }
-        (Transform::Turn(_, None) | Transform::Scale(_, None), _) => {
+    let common = match how {
+        Transform::Turn(_, None) | Transform::Scale(_, None) if placed.len() > 1 => {
             centre_of(context.shapes(), document, nodes)
         }
         _ => None,
@@ -339,10 +426,14 @@ pub(super) fn transform(
             let pivot_now = now.at + now.moved;
             match *how {
                 Transform::Move(by) => now.moved += by,
+                // The turn and its centre are those of the model as it is drawn, which later
+                // steps have turned and moved.
                 Transform::Turn(by, centre) => {
-                    let centre = centre.or(common).unwrap_or(pivot_now);
-                    now.turn = turn_angles(by * turn_matrix(now.turn), now.turn);
-                    now.moved = centre + by * (pivot_now - centre) - now.at;
+                    let drawn = now.carried.transform_point3(pivot_now);
+                    let centre = centre.or(common).unwrap_or(drawn);
+                    let own = now.seen.transpose() * by * now.seen;
+                    now.turn = turn_angles(own * turn_matrix(now.turn), now.turn);
+                    now.moved += centre + by * (drawn - centre) - drawn;
                 }
                 Transform::Scale(factors, centre) => {
                     let centre = centre.or(common).unwrap_or(pivot_now);

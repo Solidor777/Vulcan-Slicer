@@ -3,14 +3,14 @@
 //! of the selected models and groups stand.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use glam::{DAffine3, DMat3, DVec3};
 use vulcan_cmd::Session;
-use vulcan_cmd::objects::{PlaceFrame, Record, placed};
-use vulcan_geom::{Box3, Mesh};
-use vulcan_graph::eval::Evaluator;
-use vulcan_graph::frames::turn_of;
+use vulcan_cmd::objects::{PlaceFrame, Record, common_centre, placed};
+use vulcan_geom::{Box3, Mesh, placed_bounds};
+use vulcan_graph::eval::{Evaluator, visible};
+use vulcan_graph::frames::{turn_angles, turn_matrix};
 use vulcan_graph::{Document, Object, ObjectId, Value, scene};
 
 use super::name;
@@ -34,21 +34,51 @@ pub(super) struct Model {
     pub(super) selected: bool,
 }
 
-/// The boxes of meshes in their own coordinates, so each mesh is read once.
+/// A mesh, where it stood, and the exact box of it there.
+type PlacedBox = (Weak<Mesh>, DAffine3, Option<Box3>);
+
+/// The boxes of meshes, so that a mesh is read only when a box of it is new.
 #[derive(Default)]
-pub(super) struct Bounds(HashMap<usize, (std::sync::Weak<Mesh>, Option<Box3>)>);
+pub(super) struct Bounds {
+    /// In the mesh's own coordinates.
+    local: HashMap<usize, (Weak<Mesh>, Option<Box3>)>,
+    /// The exact box of a mesh of a model, where it stood last.
+    placed: HashMap<(ObjectId, usize), PlacedBox>,
+}
 
 impl Bounds {
     fn of(&mut self, mesh: &Arc<Mesh>) -> Option<Box3> {
         let key = Arc::as_ptr(mesh).addr();
-        self.0.retain(|_, (held, _)| held.strong_count() > 0);
-        self.0
+        self.local.retain(|_, (held, _)| held.strong_count() > 0);
+        self.local
             .entry(key)
             .or_insert_with(|| (Arc::downgrade(mesh), mesh.bounds()))
             .1
     }
 
-    /// The box around `parts` as they stand.
+    /// The exact box around the corners of `parts` of `model` as they stand.
+    fn exact(&mut self, model: ObjectId, parts: &Parts) -> Option<Box3> {
+        self.placed.retain(|_, (held, ..)| held.strong_count() > 0);
+        parts
+            .iter()
+            .filter_map(|(mesh, placement)| {
+                let new = || {
+                    let held = Arc::downgrade(mesh);
+                    (held, *placement, placed_bounds(mesh, placement))
+                };
+                let key = (model, Arc::as_ptr(mesh).addr());
+                let known = self.placed.entry(key).or_insert_with(new);
+                if known.1.matrix3 != placement.matrix3 {
+                    *known = new();
+                }
+                // A move alone shifts the box, so dragging a large model does not read it anew.
+                let shift = DAffine3::from_translation(placement.translation - known.1.translation);
+                known.2.map(|around| around.transformed(&shift))
+            })
+            .reduce(Box3::union)
+    }
+
+    /// A box around `parts` as they stand, which may be larger than them when they are turned.
     pub(super) fn around(&mut self, parts: &Parts) -> Option<Box3> {
         parts
             .iter()
@@ -94,11 +124,6 @@ fn line(document: &Document, id: ObjectId) -> impl Iterator<Item = &Object> {
             _ => None,
         }
     })
-}
-
-/// Whether neither `id` nor a group around it is hidden.
-fn visible(document: &Document, id: ObjectId) -> bool {
-    line(document, id).all(|node| flag(node, "visible") != Some(false))
 }
 
 /// Every visible model with the last good result of its shown step.
@@ -188,13 +213,12 @@ pub(super) fn target(
             .then(|| single(session, evaluator, only))
             .flatten(),
         _ => {
-            let around = models
-                .iter()
-                .filter(|model| line(document, model.id).any(|node| nodes.contains(&node.id())))
-                .filter_map(|model| bounds.around(&model.parts))
-                .reduce(Box3::union)?;
+            let centre = common_centre(document, &nodes, |id| {
+                let model = models.iter().find(|model| model.id == id)?;
+                bounds.exact(id, &model.parts)
+            })?;
             Some(Target {
-                centre: around.centre(),
+                centre,
                 axes: DMat3::IDENTITY,
                 moved: DVec3::ZERO,
                 turn: DVec3::ZERO,
@@ -210,49 +234,26 @@ pub(super) fn target(
 fn single(session: &Session, evaluator: &Evaluator, node: ObjectId) -> Option<Target> {
     let document = session.editor().document();
     let frames = evaluator.frames();
-    let is_group = is_kind(document.object(node)?, scene::GROUP);
     let now = placed(session, node, |frame| match frame {
         PlaceFrame::Start(node) => frames.start(node),
         PlaceFrame::Before(model, step) => frames.before(model, step),
         PlaceFrame::End(model) => frames.end(model),
+        PlaceFrame::Passed(node) => frames.passed(node),
     });
-    let at = now.at + now.moved;
-    let (centre, drawn) = if is_group {
-        (at, frames.passed(node))
-    } else {
-        let steps = scene::steps_of(document, node);
-        // The frame of the model's shape once the step at `step`, or none, has run.
-        let after = |step: Option<ObjectId>| {
-            let next = step
-                .and_then(|step| steps.iter().position(|&known| known == step))
-                .map_or(0, |index| index + 1);
-            steps
-                .get(next)
-                .map_or_else(|| frames.end(node), |&next| frames.before(node, next))
-        };
-        let edited = match now.record {
-            Record::Existing(step) => Some(step),
-            Record::New { after, .. } => after,
-        };
-        // The model is drawn as its shown step leaves it, else as its last one does; the steps
-        // in between carry the edited step's pivot along.
-        let drawn = match session.shown().get(&node) {
-            Some(&shown) => after(Some(shown)),
-            None => frames.end(node),
-        };
-        let carried = drawn * after(edited).inverse();
-        (carried.transform_point3(at), drawn)
-    };
     let linked = match now.record {
         Record::Existing(id) => flag(document.object(id)?, "scale_linked") != Some(false),
         Record::New { .. } => true,
     };
     Some(Target {
         nodes: vec![node],
-        centre,
-        axes: turn_of(drawn.matrix3),
+        centre: now.carried.transform_point3(now.at + now.moved),
+        axes: now.axes,
         moved: now.moved,
-        turn: now.turn,
+        // The angles are about the axes on screen, as the numbers are read there.
+        turn: turn_angles(
+            now.seen * turn_matrix(now.turn) * now.seen.transpose(),
+            now.turn,
+        ),
         scale: now.scale,
         linked,
     })

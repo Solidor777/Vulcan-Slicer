@@ -331,8 +331,14 @@ impl Engine {
                     *failed != command && !(is_save(failed) && is_save(&command))
                 }),
                 Err(error) => {
-                    self.jobs.fail(id, error.message());
-                    problems.push(error.message());
+                    let mut why = error.message();
+                    // A copy that failed may hold an older state, or none.
+                    if is_save(&command) && self.autosave_problem.is_none() {
+                        let text = self.session.registry().text(&why);
+                        why = plain(format!("{text} Your work is safe in the recovery copy."));
+                    }
+                    self.jobs.fail(id, why.clone());
+                    problems.push(why);
                 }
             }
             if current {
@@ -372,6 +378,11 @@ impl Engine {
     /// The runs that ended in a crash and left a project to recover.
     pub fn crashed(&self) -> &[CrashedRun] {
         &self.crashed
+    }
+
+    /// Whether the crashed run `run` is still to be recovered or discarded.
+    pub fn offers_recovery(&self, run: &str) -> bool {
+        files::lock(&self.runs).offered.contains_key(run)
     }
 
     /// The workers.
@@ -451,8 +462,6 @@ impl Engine {
             self.end_run()?;
             return Ok(false);
         }
-        // No project has the number 0, so the copy is written anew, as the project is now.
-        self.saved.project = 0;
         self.write_recovery_copy();
         if let Some(problem) = &self.autosave_problem {
             return Err(EngineError::Save(self.session.registry().text(problem)));
@@ -471,6 +480,11 @@ impl Engine {
             .partition(|&(_, is_save)| is_save);
         for (id, _) in others {
             self.jobs.cancel(id);
+        }
+        // Written before the saves end, so that the message of one that fails knows whether the
+        // copy holds the project.
+        if !saves.is_empty() {
+            self.write_recovery_copy();
         }
         let mut failed = None;
         for (id, _) in saves {
@@ -495,8 +509,6 @@ impl Engine {
             }
         }
         if let Some(why) = failed {
-            // The message promises a recovery copy of the project as it is now.
-            self.write_recovery_copy();
             return Err(EngineError::Save(self.session.registry().text(&why)));
         }
         Ok(())
@@ -532,6 +544,7 @@ impl Engine {
 
     /// Saves the recovery copy now and waits until it is written.
     fn write_recovery_copy(&mut self) {
+        self.outdate_recovery_copy();
         loop {
             self.last_save = None;
             self.autosave();
@@ -540,6 +553,13 @@ impl Engine {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Has the next autosave write the recovery copy anew, whether or not the project has moved
+    /// on since the last one.
+    fn outdate_recovery_copy(&mut self) {
+        // No project has the number 0.
+        self.saved.project = 0;
     }
 
     /// Wakes the owner at `at`, unless a timer already wakes it before then.
@@ -574,6 +594,11 @@ impl Engine {
             self.discard(&run);
         }
         self.recovered.extend(recovered);
+        // A copy that failed is tried again here, not on every pump, so that a lasting fault
+        // does not keep the workers writing.
+        if self.autosave_problem.is_some() {
+            self.outdate_recovery_copy();
+        }
         self.autosave();
     }
 

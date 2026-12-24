@@ -130,3 +130,33 @@ fn a_save_waits_until_the_save_before_it_has_stopped_writing() {
     }
     assert_eq!(written.try_iter().collect::<Vec<_>>(), ["first", "second"]);
 }
+
+#[test]
+fn every_job_of_a_large_batch_is_listed_when_it_is_taken() {
+    let pool = Pool::new(PoolConfig {
+        workers: 1,
+        screen_workers: 0,
+    });
+    let mut jobs = Jobs::default();
+    for _ in 0..ENDED_KEPT + 10 {
+        let work = JobWork {
+            kind: JobKind::Edit,
+            queue: Queue::Background,
+            parts: Vec::new(),
+            work: Box::new(|_progress, _task| {
+                Ok(Box::new(|_: &mut CommandContext<'_>| Ok(())) as JobFinish)
+            }),
+        };
+        let label = Message::new(qn("geo.add_note"));
+        jobs.start(&pool, 1, cmd("geo.add_note"), label, work);
+    }
+    pool.submit(Queue::Background, "test.after", |_| ()).wait();
+
+    let taken = jobs.take_ended(&pool);
+    assert_eq!(taken.len(), ENDED_KEPT + 10);
+    for (id, ..) in taken {
+        assert!(jobs.iter().any(|job| job.id == id), "{id:?} is not listed");
+    }
+    jobs.take_ended(&pool);
+    assert_eq!(jobs.iter().count(), ENDED_KEPT);
+}

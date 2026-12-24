@@ -26,13 +26,6 @@ fn camera_ids_round_trip() {
 }
 
 #[test]
-fn only_free_is_not_a_side_camera() {
-    for camera in ViewCamera::ALL {
-        assert_eq!(camera.is_side(), camera != ViewCamera::Free);
-    }
-}
-
-#[test]
 fn pose_check_names_each_fault() {
     let base = ortho_pose();
     let faulty = |pose: CameraPose| pose.check();

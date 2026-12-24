@@ -58,9 +58,6 @@ const fn is_tagged(name: &str) -> bool {
     true
 }
 
-/// Whether this build records: true with the `profile` feature, false without it.
-pub const ENABLED: bool = cfg!(feature = "profile");
-
 /// The track of the time that tasks waited in a queue. It is no work, so the slowest scopes of a
 /// live profile leave it out.
 pub const WAIT_TRACK: &str = "task waits";

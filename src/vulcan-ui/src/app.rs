@@ -98,6 +98,7 @@ const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/vulcan-slicer-256.p
 const CALLER_SHOWN: Duration = Duration::from_secs(30);
 
 const CMD_OPEN: &str = "file.open";
+const CMD_RECOVER: &str = "file.recover";
 const CMD_SAVE: &str = "file.save";
 const CMD_SAVE_AS: &str = "file.save_as";
 const CMD_IMPORT: &str = "file.import_stl";
@@ -265,6 +266,9 @@ pub struct ShellApp {
     quitting: bool,
     recovery: Option<RecoveryDialog>,
     closing: Option<Closing>,
+    /// The job that reads the project to put in place of the open one, with the command and
+    /// settings that started it.
+    opening: Option<(JobId, CommandId, ParamValues)>,
     /// The status bar's message.
     message: Option<String>,
     /// The message of the save that failed last.
@@ -379,6 +383,7 @@ impl ShellApp {
             quitting: false,
             recovery,
             closing: None,
+            opening: None,
             message: (!messages.is_empty()).then(|| messages.join(" ")),
             told: BTreeSet::new(),
             view,
@@ -412,6 +417,7 @@ impl ShellApp {
         self.serve_control(&ctx);
         self.finish_pick(&ctx);
         self.finish_save(&ctx);
+        self.finish_open();
         self.ask_before_closing(&ctx);
         let files = std::mem::take(&mut self.start_files);
         self.take_files(files);
@@ -606,7 +612,12 @@ impl ShellApp {
                 let said: Vec<String> = said.map(|said| strings.message(said)).collect();
                 self.message = (!said.is_empty()).then(|| said.join(" "));
             }
-            Ok(Ran::Job(_)) => self.message = None,
+            Ok(Ran::Job(job)) => {
+                self.message = None;
+                if [CMD_OPEN, CMD_RECOVER].contains(&command.to_string().as_str()) {
+                    self.opening = Some((job, command, params));
+                }
+            }
             Err(CommandError::UnsavedChanges) => {
                 self.closing = Some(Closing::Asking(Then::Run { command, params }));
             }
@@ -758,13 +769,23 @@ impl ShellApp {
         }
     }
 
+    /// Whether the recovery dialog is up. It waits while a question about unsaved changes is
+    /// open and while a recovery runs.
+    fn offers_recovery(&self) -> bool {
+        let recovering = self
+            .opening
+            .as_ref()
+            .is_some_and(|(_, command, _)| command.to_string() == CMD_RECOVER);
+        self.recovery.is_some() && self.closing.is_none() && !recovering
+    }
+
     /// Whether a key press goes to something other than a shortcut: a text field, a dialog, the
     /// command palette, or a settings window that waits for a new shortcut.
     fn keys_blocked(&self) -> bool {
         self.prompt.is_some()
             || self.palette.is_some()
             || self.closing.is_some()
-            || self.recovery.is_some()
+            || self.offers_recovery()
             || self.clearing.is_some()
             || self.settings.is_some()
     }
@@ -908,9 +929,11 @@ impl ShellApp {
             }
         }
         self.draw_settings(ctx);
-        if self.closing.is_none()
+        if self.offers_recovery()
             && let Some(mut recovery) = self.recovery.take()
         {
+            // A program may have recovered or discarded a run from outside.
+            recovery.retain(|run| self.core.engine.offers_recovery(run));
             if let Some((command, params)) = recovery.show(ctx, &self.core.strings) {
                 effects.push(PanelEffect::Run {
                     command,
@@ -1161,6 +1184,29 @@ impl ShellApp {
                 // A failed save leaves the window open; the status bar says why.
             }
             other => self.closing = other,
+        }
+    }
+
+    /// Takes in the end of the job that reads another project.
+    fn finish_open(&mut self) {
+        // A question that is open is answered first.
+        if self.closing.is_some() {
+            return;
+        }
+        let Some((job, command, params)) = self.opening.take() else {
+            return;
+        };
+        let mut jobs = self.core.engine.jobs().iter();
+        match jobs.find(|info| info.id == job).map(|info| &info.state) {
+            Some(JobState::Running) => self.opening = Some((job, command, params)),
+            // The recovered project takes the open one's place, so the other runs are left for
+            // the next start.
+            Some(JobState::Done) if command.to_string() == CMD_RECOVER => self.recovery = None,
+            // The open project changed while the other one was read.
+            Some(JobState::Failed(why)) if *why == CommandError::UnsavedChanges.message() => {
+                self.closing = Some(Closing::Asking(Then::Run { command, params }));
+            }
+            _ => {}
         }
     }
 

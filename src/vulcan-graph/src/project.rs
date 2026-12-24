@@ -34,9 +34,6 @@ mod tests;
 
 vulcan_prof::group!(IO, "io");
 
-/// The file name extension of a project, without the dot.
-pub const FILE_EXTENSION: &str = "vulcan";
-
 /// What the views of a project show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewState {

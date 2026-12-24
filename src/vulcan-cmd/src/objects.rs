@@ -15,7 +15,7 @@ pub use edit::{EditMod, HistoryMod};
 pub use object::ObjectMod;
 pub(crate) use object::check_colour;
 pub(crate) use place::FACTORS;
-pub use place::{PlaceFrame, PlaceTarget, Placed, Record, place_target, placed};
+pub use place::{PlaceFrame, PlaceTarget, Placed, Record, common_centre, place_target, placed};
 pub use select::SelectMod;
 
 use vulcan_graph::built_in_name as name;

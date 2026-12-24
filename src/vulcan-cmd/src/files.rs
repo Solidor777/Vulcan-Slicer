@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use glam::DVec3;
 use vulcan_geom::{Box3, MeshHash, weld};
 use vulcan_graph::built_in_name as name;
+use vulcan_graph::eval::visible;
 use vulcan_graph::project::{self, LoadWarning, Snapshot, ViewState};
 use vulcan_graph::scene::{self, GROUP, IMPORT, MODEL, PLACE, PLATE};
 use vulcan_graph::{
@@ -176,7 +177,7 @@ impl Mod for FileMod {
             CommandDef::job(id("file.recover"), "Recover", move |start, params| {
                 recover(&runs, start, params)
             })
-            .with_params(schema(vec![run()]))
+            .with_params(schema(vec![run(), discard()]))
             .internal(),
         )?;
         let runs = Arc::clone(&self.runs);
@@ -279,9 +280,12 @@ fn schema(defs: Vec<ParamDef>) -> ParamSchema {
         .grouped_as_options()
 }
 
+/// The file the run names, as a full path, so that it stays the same file when the program is
+/// next started from another folder. Empty when the run names none.
 fn path(params: &ParamValues) -> PathBuf {
     match params.get(&name("path")) {
-        Some(Value::Path(path)) => path.clone(),
+        // Only an empty path, or a lost current folder, has no full form.
+        Some(Value::Path(path)) => std::path::absolute(path).unwrap_or_else(|_| path.clone()),
         _ => PathBuf::new(),
     }
 }
@@ -293,8 +297,11 @@ fn text(params: &ParamValues, setting: &str) -> String {
     }
 }
 
-fn discards(params: &ParamValues) -> bool {
-    params.get(&name("discard")) == Some(&Value::Bool(true))
+/// The revision of the project whose unsaved changes the run may lose: the one it starts with,
+/// when its `discard` setting is on. Changes made while it reads another project are not among them.
+fn given_up(session: &Session, params: &ParamValues) -> Option<u64> {
+    (params.get(&name("discard")) == Some(&Value::Bool(true)))
+        .then(|| session.editor().document().revision())
 }
 
 fn refusal(sentence: &str) -> CommandError {
@@ -310,8 +317,9 @@ fn no_run(run: &str) -> CommandError {
 }
 
 /// Refuses when the project has changes and the run may not lose them.
-fn may_replace(session: &Session, discard: bool) -> Result<(), CommandError> {
-    if session.editor().is_modified() && !discard {
+fn may_replace(session: &Session, given_up: Option<u64>) -> Result<(), CommandError> {
+    let editor = session.editor();
+    if editor.is_modified() && given_up != Some(editor.document().revision()) {
         return Err(CommandError::UnsavedChanges);
     }
     Ok(())
@@ -332,15 +340,15 @@ fn watch(context: &TaskContext) -> impl FnMut(f32) -> bool {
 }
 
 fn new_project(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
-    may_replace(context.session(), discards(params))?;
+    may_replace(context.session(), given_up(context.session(), params))?;
     let editor = new_editor(context.session().registry().catalog());
     context.set_project(editor, None, ViewState::default(), Vec::new());
     Ok(())
 }
 
 fn open(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandError> {
-    let discard = discards(params);
-    may_replace(start.session, discard)?;
+    let given_up = given_up(start.session, params);
+    may_replace(start.session, given_up)?;
     let path = path(params);
     let catalog = Arc::clone(start.session.registry().catalog());
     let meshes = Arc::clone(start.meshes);
@@ -352,7 +360,7 @@ fn open(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandEr
             let loaded =
                 project::open(&path, &catalog, &meshes, &mut watch(task)).map_err(failure)?;
             let finish: JobFinish = Box::new(move |context| {
-                may_replace(context.session(), discard)?;
+                may_replace(context.session(), given_up)?;
                 let Snapshot {
                     document,
                     history,
@@ -391,7 +399,7 @@ fn save(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandEr
             project::save(&path, &project, &meshes, &mut watch(task)).map_err(|error| {
                 let reason = error.to_string();
                 CommandError::Failed(plain(format!(
-                    "Could not save: {}. Your work is safe in the recovery copy.",
+                    "Could not save: {}.",
                     reason.trim_end_matches('.')
                 )))
             })?;
@@ -603,21 +611,6 @@ fn replace_file(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, C
     })
 }
 
-/// Whether `node` and every group above it are visible.
-fn is_visible(session: &Session, mut node: ObjectId) -> bool {
-    let document = session.editor().document();
-    while let Some(object) = document.object(node) {
-        if object.value(&name("visible")) == Some(&Value::Bool(false)) {
-            return false;
-        }
-        match object.value(&name("parent")) {
-            Some(&Value::Ref(Some(parent))) => node = parent,
-            _ => break,
-        }
-    }
-    true
-}
-
 /// The models an export writes: those named, a group standing for its contents; with none named,
 /// the selected ones; with none selected, all visible ones.
 fn exported(session: &Session, params: &ParamValues) -> Vec<ObjectId> {
@@ -638,7 +631,7 @@ fn exported(session: &Session, params: &ParamValues) -> Vec<ObjectId> {
         return document
             .objects_of_kind(&kind(MODEL))
             .map(|model| model.id())
-            .filter(|&model| is_visible(session, model))
+            .filter(|&model| visible(document, model))
             .collect();
     }
     let mut models = Vec::new();
@@ -708,7 +701,8 @@ fn recover(
     start: &JobStart<'_>,
     params: &ParamValues,
 ) -> Result<JobWork, CommandError> {
-    may_replace(start.session, false)?;
+    let given_up = given_up(start.session, params);
+    may_replace(start.session, given_up)?;
     let run = text(params, "run");
     let Offered {
         copy,
@@ -748,7 +742,7 @@ fn recover(
             }
             meshes.write_waiting().map_err(failure)?;
             let finish: JobFinish = Box::new(move |context| {
-                may_replace(context.session(), false)?;
+                may_replace(context.session(), given_up)?;
                 let mut editor = Editor::from_parts(document, history, catalog);
                 editor.mark_unsaved();
                 context.set_project(editor, original, view, warnings);

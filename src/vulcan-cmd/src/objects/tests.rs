@@ -210,6 +210,25 @@ fn a_move_of_several_models_reads_no_mesh() {
 }
 
 #[test]
+fn a_hidden_model_does_not_move_the_centre_of_a_turn() {
+    let mut project = Project::new();
+    let [seen, hidden] = project.models;
+    let ids = Value::RefList(vec![hidden]);
+    let off = ("visible", Value::Bool(false));
+    project.run("object.set_visible", &[("objects", ids), off]);
+    project
+        .session
+        .set_selection(Selection::from_ids(project.models));
+    let before = project.frames().end(seen).translation;
+
+    let by = Value::Rotation(DVec3::new(0.0, 0.0, 1.0));
+    project.run("object.turn", &[("by", by)]);
+
+    let after = project.frames().end(seen).translation;
+    assert!(after.abs_diff_eq(before, 1e-9), "{after} is not {before}");
+}
+
+#[test]
 fn grouping_and_ungrouping_move_nothing() {
     let mut project = Project::new();
     let models = project.models;

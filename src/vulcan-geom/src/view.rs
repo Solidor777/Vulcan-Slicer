@@ -63,11 +63,6 @@ impl ViewCamera {
     pub fn from_id(id: &str) -> Option<ViewCamera> {
         ViewCamera::ALL.into_iter().find(|camera| camera.id() == id)
     }
-
-    /// Whether this is one of the six side cameras, which are always orthographic.
-    pub fn is_side(self) -> bool {
-        self != ViewCamera::Free
-    }
 }
 
 /// How a camera projects the scene.

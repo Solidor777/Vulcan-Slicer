@@ -17,7 +17,7 @@ use crate::{CommandContext, CommandError, CommandId, Session, Shapes};
 #[cfg(test)]
 mod tests;
 
-/// The number of ended jobs that stay listed.
+/// The number of ended jobs that stay listed once they are finished.
 const ENDED_KEPT: usize = 50;
 
 /// What the start of a job command reads.
@@ -327,6 +327,10 @@ impl Jobs {
         {
             self.stopping = None;
         }
+        // The jobs taken now stay listed until the next call, however many they are, so that the
+        // caller can finish each one.
+        self.ended
+            .drain(..self.ended.len().saturating_sub(ENDED_KEPT));
         let mut taken = Vec::new();
         for mut job in std::mem::take(&mut self.running) {
             let end = match &mut job.work {
@@ -397,11 +401,8 @@ impl Jobs {
         self.ended.iter().chain(running)
     }
 
-    /// Lists `info` as ended and drops the oldest ended job over the limit.
+    /// Lists `info` as ended.
     fn keep(&mut self, info: JobInfo) {
         self.ended.push_back(info);
-        if self.ended.len() > ENDED_KEPT {
-            self.ended.pop_front();
-        }
     }
 }

@@ -198,10 +198,15 @@ impl RecoveryDialog {
         !self.offers.is_empty()
     }
 
+    /// Keeps the offers whose run `is_offered` accepts.
+    pub(crate) fn retain(&mut self, is_offered: impl Fn(&str) -> bool) {
+        self.offers.retain(|offer| is_offered(&offer.run));
+    }
+
     /// Draws the dialog over `ctx` for the first run not answered, and returns the command that
-    /// does what the user chose, with its settings. A recovered project replaces the open one,
-    /// so after Recover the other runs are left for the next start. Draws nothing when every
-    /// run is answered.
+    /// does what the user chose, with its settings. Recover leaves the offer in place, because
+    /// the recovery may still be refused, cancelled or fail. Draws nothing when every run is
+    /// answered.
     pub(crate) fn show(
         &mut self,
         ctx: &Context,
@@ -223,9 +228,7 @@ impl RecoveryDialog {
             DialogAnswer::Button(_) => "file.discard_recovery",
         };
         let run = Value::Text(offer.run.clone());
-        if answer == DialogAnswer::Button(0) {
-            self.offers.clear();
-        } else {
+        if answer != DialogAnswer::Button(0) {
             self.offers.remove(0);
         }
         let command = CommandId::parse(command).expect("a qualified name");

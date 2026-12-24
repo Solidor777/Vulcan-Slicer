@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+use std::f64::consts::FRAC_PI_2;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
@@ -175,6 +176,10 @@ fn dragging_a_turn_number_turns_several_models_about_the_centre_they_had() {
         ("z", factor),
     ];
     bench.run("object.scale", &scale);
+    // Turned, so that the box around its shape is smaller than the box around its turned box.
+    let turned = Value::Rotation(DVec3::new(0.5, 0.6, 0.7));
+    let second = ("objects", Value::RefList(vec![models[1]]));
+    bench.run("object.turn", &[second, ("by", turned)]);
     bench.run(
         "select.set",
         &[("objects", Value::RefList(models.to_vec()))],
@@ -215,6 +220,118 @@ fn dragging_a_turn_number_turns_several_models_about_the_centre_they_had() {
             "{after} instead of {wanted}"
         );
     }
+}
+
+/// A model with two Place steps of which the second turns it 90 degrees about Z, the first one
+/// selected and the final model shown. The first turns it by `first`, in radians.
+fn turned_by_a_later_step(bench: &mut PanelBench, first: DVec3) -> (ObjectId, [ObjectId; 2]) {
+    let model = bench.import();
+    let steps =
+        |bench: &PanelBench| scene::steps_of(bench.engine().session().editor().document(), model);
+    bench.run("object.turn", &[("by", Value::Rotation(first))]);
+    let add = [
+        ("model", Value::Ref(Some(model))),
+        ("kind", Value::Text(scene::PLACE.to_owned())),
+    ];
+    bench.run("step.add", &add);
+    let quarter = DVec3::new(0.0, 0.0, FRAC_PI_2);
+    bench.run("object.turn", &[("by", Value::Rotation(quarter))]);
+    let [_, earlier, later] = steps(bench)[..] else {
+        panic!("an import and two places");
+    };
+    let chosen = [
+        ("objects", Value::RefList(vec![model])),
+        ("step", Value::Ref(Some(earlier))),
+    ];
+    bench.run("select.set", &chosen);
+    (model, [earlier, later])
+}
+
+#[test]
+fn a_turn_ring_of_an_earlier_step_turns_the_model_about_its_own_axis() {
+    let (mut bench, ui_mod) = view();
+    let (model, _) = turned_by_a_later_step(&mut bench, DVec3::ZERO);
+    lock(&ui_mod.shared).tool = Tool::Turn;
+    bench.harness.run();
+    let screen = |world| {
+        ui_mod
+            .screen_point(world)
+            .expect("the point is in the view")
+    };
+    let pivot = DVec3::splat(5.0);
+    let centre = placed(&bench, model, pivot);
+    let (camera, rect) = lock(&ui_mod.shared).drawn.expect("the view was drawn");
+    let size = DVec2::new(rect.width().into(), rect.height().into());
+    let before = bench.engine().evaluator().frames().clone();
+
+    // The X ring is 80 points wide and lies across the X axis.
+    let radius = 80.0 * camera.pixel_size_at(centre, size);
+    let on_ring = |angle: f64| centre + DVec3::new(0.0, angle.cos(), angle.sin()) * radius;
+    bench.harness.drag_at(screen(on_ring(0.3)));
+    bench.harness.step();
+    bench.harness.hover_at(screen(on_ring(0.9)));
+    bench.harness.step();
+    bench.harness.drop_at(screen(on_ring(0.9)));
+    bench.harness.run();
+
+    let after = bench.engine().evaluator().frames().end(model);
+    let turned = after.matrix3 * before.end(model).matrix3.inverse();
+    let (axis, angle) = DQuat::from_mat3(&turned).to_axis_angle();
+    assert!(angle > 0.3, "{angle}");
+    assert!(axis.abs_diff_eq(DVec3::X, 1e-3), "{axis}");
+    let still = placed(&bench, model, pivot);
+    assert!(still.abs_diff_eq(centre, 1e-6), "{still}");
+}
+
+#[test]
+fn the_turn_numbers_of_an_earlier_step_are_about_the_axes_on_screen() {
+    let (mut bench, ui_mod) = view();
+    let first = DVec3::new(20.0_f64.to_radians(), 0.0, 0.0);
+    let (model, _) = turned_by_a_later_step(&mut bench, first);
+    lock(&ui_mod.shared).tool = Tool::Turn;
+    bench.harness.run();
+    let shown = |bench: &PanelBench| fields(bench, "Turn").map(|field| field.expect("a number"));
+    let [x, y, z] = shown(&bench);
+    assert!(
+        x.abs() < 1e-6 && (y - 20.0).abs() < 1e-6 && z.abs() < 1e-6,
+        "{x} {y} {z}"
+    );
+    let linear = |bench: &PanelBench| bench.engine().evaluator().frames().end(model).matrix3;
+    let before = linear(&bench);
+
+    let start = bench.harness.get_by_label("Turn Y").rect().center();
+    bench.harness.drag_at(start);
+    bench.harness.step();
+    for along in [30.0, 60.0] {
+        bench
+            .harness
+            .hover_at(start + eframe::egui::vec2(along, 0.0));
+        bench.harness.step();
+    }
+    bench.harness.drop_at(start + eframe::egui::vec2(60.0, 0.0));
+    bench.harness.run();
+
+    let now = shown(&bench)[1];
+    assert!(now > 25.0, "{now}");
+    let turn = DQuat::from_rotation_y((now - 20.0).to_radians());
+    let turned = linear(&bench) * before.inverse();
+    assert!(
+        DQuat::from_mat3(&turned).angle_between(turn) < 1e-3,
+        "{turned}"
+    );
+}
+
+#[test]
+fn a_frozen_later_step_leaves_the_turn_numbers_of_the_step_itself() {
+    let (mut bench, ui_mod) = view();
+    let first = DVec3::new(20.0_f64.to_radians(), 0.0, 0.0);
+    let (_, [_, later]) = turned_by_a_later_step(&mut bench, first);
+    bench.run("step.freeze", &[("step", Value::Ref(Some(later)))]);
+    lock(&ui_mod.shared).tool = Tool::Turn;
+    bench.harness.run();
+    // The frozen step keeps the model where it is, so nothing turns the axes on screen.
+    let x = fields(&bench, "Turn")[0].expect("a number");
+    assert!((x - 20.0).abs() < 1e-6, "{x}");
 }
 
 #[test]

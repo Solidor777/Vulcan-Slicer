@@ -98,6 +98,8 @@ impl Served {
         ] {
             command.env(name, &folder.0);
         }
+        // A program built to record timings writes them to this file and not into the crate.
+        command.env("VULCAN_PROFILE_OUT", folder.0.join("profile.txt"));
         // A console of its own without a window, so that Ctrl+C reaches it alone.
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);

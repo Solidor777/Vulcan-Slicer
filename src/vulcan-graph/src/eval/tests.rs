@@ -428,6 +428,26 @@ fn a_hidden_model_is_worked_out_too() {
 }
 
 #[test]
+fn a_model_in_a_hidden_group_is_not_drawn() {
+    let mut rig = rig(&["test.grow"]);
+    let model = rig.model;
+    let plate = rig.editor.document().object(model).unwrap();
+    let plate = plate.value(&param("plate")).unwrap().clone();
+    rig.editor
+        .edit(&message("test.edit"), None, |edit| {
+            let values = ParamValues::from([
+                (param("plate"), plate),
+                (param("visible"), Value::Bool(false)),
+            ]);
+            let group = edit.insert(&KindId::parse(crate::scene::GROUP).unwrap(), values)?;
+            edit.set(model, &param("parent"), Value::Ref(Some(group)))
+        })
+        .unwrap();
+    rig.settle();
+    assert!(rig.evaluator.drawn(model).is_none());
+}
+
+#[test]
 fn a_failed_step_is_not_retried_and_the_last_good_result_stays() {
     let mut rig = rig(&["test.grow", "test.grow", "test.grow"]);
     rig.runs();

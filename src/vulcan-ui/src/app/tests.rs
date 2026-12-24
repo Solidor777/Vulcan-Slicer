@@ -102,8 +102,8 @@ impl Window {
         }
     }
 
-    /// Imports a tetrahedron, which leaves the project with unsaved changes.
-    fn change_project(&mut self) {
+    /// Writes a tetrahedron to the test's folder and returns its path.
+    fn solid(&self) -> std::path::PathBuf {
         let path = self.folder.join("solid.stl");
         let corners = [[0, 0, 0], [10, 0, 0], [0, 10, 0], [0, 0, 10]];
         let mut text = String::from("solid t\n");
@@ -116,7 +116,11 @@ impl Window {
         }
         text.push_str("endsolid t\n");
         std::fs::write(&path, text).unwrap();
-        self.app().import(vec![path]);
+        path
+    }
+
+    /// Draws frames until no job runs.
+    fn finish_jobs(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             self.harness.step();
@@ -124,11 +128,73 @@ impl Window {
             if !jobs.iter().any(|job| job.state == JobState::Running) {
                 break;
             }
-            assert!(Instant::now() < deadline, "the import did not end");
+            assert!(Instant::now() < deadline, "the job did not end");
             std::thread::sleep(Duration::from_millis(5));
         }
         self.frames();
+    }
+
+    /// Imports a tetrahedron, which leaves the project with unsaved changes.
+    fn change_project(&mut self) {
+        let path = self.solid();
+        self.app().import(vec![path]);
+        self.finish_jobs();
         assert!(self.app().session().editor().is_modified());
+    }
+
+    /// Closes the program, leaves behind a crashed run whose project holds one model, spoils its
+    /// recovery copy when asked to, and starts the window again.
+    fn restart_after_a_crash(&mut self, spoil: bool) {
+        if let Some(app) = self.harness.state_mut().take() {
+            app.close();
+        }
+        let data = self.folder.join("data");
+        let mut engine = Engine::new(EngineConfig {
+            data: data.clone(),
+            pool: PoolConfig::default(),
+            memory_limit_bytes: None,
+            mods: Vec::new(),
+            steps: Vec::new(),
+        })
+        .unwrap();
+        let name = ParamName::new("paths").unwrap();
+        let paths = Value::List(vec![Value::Path(self.solid())]);
+        let command = CommandId::parse(CMD_IMPORT).unwrap();
+        engine
+            .run(&command, &ParamValues::from([(name, paths)]), None)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while engine.session().editor().history().undo_len() == 0 {
+            engine.pump();
+            assert!(Instant::now() < deadline, "the import did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(engine.close_keeping_changes().unwrap());
+        if spoil {
+            for slot in std::fs::read_dir(data.join("recovery")).unwrap() {
+                let slot = slot.unwrap().path();
+                for copy in ["a", "b"] {
+                    let Ok(files) = std::fs::read_dir(slot.join(copy)) else {
+                        continue;
+                    };
+                    for file in files {
+                        std::fs::write(file.unwrap().path(), "spoilt").unwrap();
+                    }
+                }
+            }
+        }
+        self.restart(None);
+    }
+
+    fn click(&mut self, button: &str) {
+        self.harness.get_by_label(button).click();
+        self.frames();
+    }
+
+    fn models(&mut self) -> usize {
+        let kind = vulcan_graph::KindId::parse(scene::MODEL).unwrap();
+        let document = self.app().session().editor().document();
+        document.objects_of_kind(&kind).count()
     }
 
     /// Asks the window to close, as its close button does, and returns whether it was held open.
@@ -472,4 +538,80 @@ fn enter_in_the_set_colour_prompt_accepts_the_colour_shown() {
     let document = window.app().session().editor().document();
     let name = ParamName::new("colour").unwrap();
     assert_eq!(document.object(model).unwrap().value(&name), Some(&red));
+}
+
+#[test]
+fn edits_made_while_another_project_is_read_are_asked_about() {
+    let mut window = Window::new(None);
+    let other = window.folder.join("other.vulcan");
+    let save = [("path", Value::Path(other.clone()))];
+    window.run("file.save_as", &save);
+    window.finish_jobs();
+    window.change_project();
+    let (model, _) = window.chain();
+    window.app().apply(open_recent_effect(&other));
+    window.frames();
+
+    window.harness.get_by_label("Don't save").click();
+    window.harness.step();
+    // The other project is read, and nothing has taken it in yet.
+    let red = ParamValues::from([
+        (
+            ParamName::new("objects").unwrap(),
+            Value::RefList(vec![model]),
+        ),
+        (
+            ParamName::new("colour").unwrap(),
+            Value::Text("#aa3322".to_owned()),
+        ),
+    ]);
+    let colour = CommandId::parse("object.set_colour").unwrap();
+    window.app().core.engine.run(&colour, &red, None).unwrap();
+    window.finish_jobs();
+
+    assert_eq!(window.models(), 1);
+    window.click("Don't save");
+    window.finish_jobs();
+    assert_eq!(window.models(), 0);
+}
+
+#[test]
+fn recover_asks_about_the_open_changes_and_cancel_keeps_the_offer() {
+    let mut window = Window::new(None);
+    window.restart_after_a_crash(false);
+    window.change_project();
+    window.change_project();
+
+    window.click("Recover");
+    window.click("Cancel");
+    assert_eq!(window.models(), 2);
+
+    window.click("Recover");
+    window.click("Don't save");
+    window.finish_jobs();
+    assert_eq!(window.models(), 1);
+    assert!(window.harness.query_by_label("Recover").is_none());
+}
+
+#[test]
+fn a_recovery_that_fails_leaves_the_offer() {
+    let mut window = Window::new(None);
+    window.restart_after_a_crash(true);
+
+    window.click("Recover");
+    window.finish_jobs();
+
+    assert_eq!(window.models(), 0);
+    window.harness.get_by_label("Recover");
+}
+
+#[test]
+fn a_run_discarded_from_outside_is_offered_no_more() {
+    let mut window = Window::new(None);
+    window.restart_after_a_crash(false);
+    let run = window.app().core.engine.crashed()[0].id.clone();
+
+    window.run("file.discard_recovery", &[("run", Value::Text(run))]);
+
+    assert!(window.harness.query_by_label("Recover").is_none());
 }

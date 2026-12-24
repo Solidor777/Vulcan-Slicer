@@ -135,6 +135,18 @@ struct Job {
     inputs: Vec<Option<(Key, DAffine3)>>,
 }
 
+/// Whether the model or group `id` is drawn: neither it nor a model or group it is attached to is
+/// hidden.
+pub fn visible(document: &Document, id: ObjectId) -> bool {
+    std::iter::successors(document.object(id), |object| {
+        match object.value(&param("parent")) {
+            Some(Value::Ref(Some(parent))) => document.object(*parent),
+            _ => None,
+        }
+    })
+    .all(|node| node.value(&param("visible")) != Some(&Value::Bool(false)))
+}
+
 struct Chain {
     steps: Vec<ObjectId>,
     /// Where the steps up to the shown one end.
@@ -221,7 +233,7 @@ impl Evaluator {
                 steps,
                 shown,
                 start: self.frames.start(model),
-                visible: object.value(&param("visible")) != Some(&Value::Bool(false)),
+                visible: visible(document, model),
             };
             self.chains.insert(model, chain);
         }

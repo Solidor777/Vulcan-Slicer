@@ -161,6 +161,7 @@ fn a_save_into_a_missing_folder_leaves_the_project_changed() {
     };
     let said = engine.session().registry().text(why);
     assert!(said.starts_with("Could not save: "), "{said}");
+    assert!(said.ends_with("safe in the recovery copy."), "{said}");
     engine.close().unwrap();
 }
 
@@ -272,6 +273,101 @@ fn a_recovery_that_cannot_read_a_mesh_fails_and_keeps_the_run() {
     assert_eq!(models(&engine), 0);
     engine.close().unwrap();
     assert_eq!(folder.engine().crashed().len(), 1);
+}
+
+#[test]
+fn a_project_saved_by_a_relative_path_is_remembered_by_its_full_path() {
+    // Tests run in the folder of their crate.
+    let relative = format!("../../temp/vulcan-engine-relative-{}", std::process::id());
+    let folder = Folder(PathBuf::from(relative));
+    fs::create_dir_all(&folder.0).unwrap();
+    let target = folder.0.join("kit.vulcan");
+    let mut engine = folder.engine();
+
+    let id = start(
+        &mut engine,
+        "file.save_as",
+        "path",
+        Value::Path(target.clone()),
+    );
+    finish(&mut engine, id);
+
+    let full = std::path::absolute(&target).unwrap();
+    assert!(full.is_absolute() && full.exists());
+    assert_eq!(engine.session().path(), Some(full.as_path()));
+    engine.close().unwrap();
+}
+
+/// Pumps until the problems hold, or no longer hold, a failed recovery copy.
+fn wait_for_copy_problem(engine: &mut Engine, wanted: bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        engine.pump();
+        let registry = engine.session().registry();
+        let failed = engine.problems().iter().any(|problem| {
+            let text = registry.text(&problem.text);
+            text.starts_with("Could not save the recovery copy")
+        });
+        if failed == wanted {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the copy problem stayed {failed}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Puts a folder where the manifest of the first working folder is, so that no recovery copy can
+/// be written, and returns the manifest's path and where it went.
+fn block_recovery_copy(folder: &Folder) -> (PathBuf, PathBuf) {
+    let manifest = folder.0.join("data/recovery/slot-0/run.json");
+    let aside = folder.0.join("run.json");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // An autosave under way may hold the manifest.
+    while fs::rename(&manifest, &aside).is_err() {
+        assert!(Instant::now() < deadline, "the manifest did not move");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    fs::create_dir(&manifest).unwrap();
+    (manifest, aside)
+}
+
+#[test]
+fn a_failed_recovery_copy_is_written_at_the_next_command() {
+    let folder = Folder::new("copy-retry");
+    let mut engine = folder.engine();
+    let (manifest, aside) = block_recovery_copy(&folder);
+    run(&mut engine, "file.new", &[]).unwrap();
+    wait_for_copy_problem(&mut engine, true);
+
+    vulcan_io::recycle(&manifest).unwrap();
+    fs::rename(&aside, &manifest).unwrap();
+    // A command that changes nothing the copy holds.
+    let nothing = [("objects", Value::RefList(Default::default()))];
+    run(&mut engine, "select.set", &nothing).unwrap();
+
+    wait_for_copy_problem(&mut engine, false);
+    engine.close().unwrap();
+}
+
+#[test]
+fn a_save_that_fails_at_close_promises_no_recovery_copy_that_was_not_written() {
+    let folder = Folder::new("no-promise");
+    let path = folder.0.join("a.stl");
+    solid(&path);
+    let mut engine = folder.engine();
+    let id = import(&mut engine, &[path]);
+    finish(&mut engine, id);
+    block_recovery_copy(&folder);
+
+    let target = folder.0.join("missing").join("a.vulcan");
+    start(&mut engine, "file.save_as", "path", Value::Path(target));
+    let said = engine.close().unwrap_err().to_string();
+
+    assert!(said.starts_with("Could not save: "), "{said}");
+    assert!(!said.contains("recovery copy"), "{said}");
 }
 
 /// Closing neither waits for an autosave that cannot run nor fails over a file that is still open

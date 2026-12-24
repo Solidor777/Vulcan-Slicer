@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! What the window asks for before it runs a command from a menu, the search or a key, so that a
+//! person can complete every command those offer.
+
+use vulcan_cmd::{CommandDef, Session};
+use vulcan_graph::scene::{self, GROUP, MODEL};
+use vulcan_graph::{
+    Catalog, ChoiceOption, Document, KindSchema, ObjectId, ParamDef, ParamType, ParamValues, Value,
+    built_in_name,
+};
+
+use crate::graph::name_of;
+use crate::invoke::ParamPrompt;
+use crate::lists::is_kind;
+use crate::shell_mod::command_id;
+use crate::strings::define_texts;
+use crate::{GraphUiMod, Strings};
+
+define_texts! {
+    pub(crate) enum AskText {
+        /// The choice that takes objects out of their group.
+        NoParent => "asks.no_parent" = "None (take out of group)",
+        /// The name a new fold starts with.
+        FoldName => "asks.fold_name" = "Fold",
+    }
+}
+
+/// What a command needs before it runs.
+pub(crate) enum Asked {
+    /// The command can run with these settings. When it cannot act on the selection, the run
+    /// says why.
+    Run(ParamValues),
+    /// The person is asked first.
+    Prompt(Box<ParamPrompt>),
+}
+
+/// The step types that can be added after another step.
+pub(crate) fn addable_kinds(catalog: &Catalog) -> impl Iterator<Item = &KindSchema> {
+    catalog.kinds().filter(|kind| {
+        kind.id.to_string().starts_with("step.")
+            && kind.params.get(&built_in_name("input")).is_some()
+    })
+}
+
+/// What `def` needs, or `None` when its own settings say what to ask.
+pub(crate) fn ask(
+    def: &CommandDef,
+    session: &Session,
+    strings: &Strings,
+    graph: &GraphUiMod,
+) -> Option<Asked> {
+    let id = def.id.to_string();
+    let document = session.editor().document();
+    let step = session.selected_step();
+    let nodes: Vec<ObjectId> = session
+        .selection()
+        .ids()
+        .iter()
+        .copied()
+        .filter(|&node| is_node(document, node))
+        .collect();
+    let title = def.label.clone();
+    let prompt = |command: &str, fields, fixed: ParamValues| {
+        let command = command_id(command);
+        let prompt = ParamPrompt::asking(command, title.clone(), fields, fixed);
+        Asked::Prompt(Box::new(prompt))
+    };
+    let run = |name: &str, value| Asked::Run(ParamValues::from([(built_in_name(name), value)]));
+    let field = |name: &str, start: Option<Value>| {
+        let mut field = def
+            .params
+            .get(&built_in_name(name))
+            .expect("a built-in setting")
+            .clone();
+        field.default = start;
+        field
+    };
+    let one = |name: &str, value| ParamValues::from([(built_in_name(name), value)]);
+    Some(match id.as_str() {
+        "object.rename" | "step.rename" => {
+            let (command, setting, target) = match step {
+                Some(step) => ("step.rename", "step", Some(step)),
+                None if id == "object.rename" => {
+                    ("object.rename", "object", session.selection().primary())
+                }
+                None => ("step.rename", "step", None),
+            };
+            let Some(target) = target else {
+                return Some(run("name", Value::Text(String::new())));
+            };
+            let present = Value::Text(name_of(session, target));
+            prompt(
+                command,
+                vec![(field("name", Some(present)), Vec::new())],
+                one(setting, Value::Ref(Some(target))),
+            )
+        }
+        "object.group" if !nodes.is_empty() => {
+            let start = def
+                .params
+                .get(&built_in_name("name"))
+                .and_then(|d| d.default.clone());
+            prompt(
+                &id,
+                vec![(field("name", start), Vec::new())],
+                ParamValues::new(),
+            )
+        }
+        "object.set_parent" if !nodes.is_empty() => prompt(
+            &id,
+            vec![parent_field(session, strings, &nodes)],
+            ParamValues::new(),
+        ),
+        "object.scale" if !nodes.is_empty() => {
+            let factors = ["x", "y", "z"].map(|axis| {
+                let start = def
+                    .params
+                    .get(&built_in_name(axis))
+                    .and_then(|d| d.default.clone());
+                (field(axis, start), Vec::new())
+            });
+            prompt(&id, factors.into(), ParamValues::new())
+        }
+        "object.set_colour" => match nodes.first() {
+            Some(&node) => {
+                let start = Some(present_colour(document, node));
+                prompt(
+                    &id,
+                    vec![(field("colour", start), Vec::new())],
+                    ParamValues::new(),
+                )
+            }
+            None => run("colour", Value::Text(String::new())),
+        },
+        "step.set_colour" => match step {
+            Some(step) => {
+                let start = Some(present_colour(document, step));
+                prompt(
+                    &id,
+                    vec![(field("colour", start), Vec::new())],
+                    one("step", Value::Ref(Some(step))),
+                )
+            }
+            None => run("colour", Value::Text(String::new())),
+        },
+        "step.add" => {
+            let model = session.selection().primary();
+            if !model.is_some_and(|model| is_kind(document, model, MODEL)) {
+                return Some(run("kind", Value::Text(String::new())));
+            }
+            let kinds = addable_kinds(session.editor().catalog())
+                .map(|kind| (kind.label.clone(), Value::Text(kind.id.to_string())));
+            let kind = choice_field("kind", &field("kind", None), kinds);
+            prompt(&id, vec![kind], one("model", Value::Ref(model)))
+        }
+        "graph.fold" => {
+            let steps = Value::RefList(graph.marked_steps(step));
+            if step.is_none() {
+                return Some(Asked::Run(ParamValues::from([
+                    (built_in_name("steps"), steps),
+                    (built_in_name("name"), Value::Text(String::new())),
+                ])));
+            }
+            let start = Value::Text(strings.text(AskText::FoldName).to_owned());
+            prompt(
+                &id,
+                vec![(field("name", Some(start)), Vec::new())],
+                one("steps", steps),
+            )
+        }
+        "graph.unfold" => run("steps", Value::RefList(graph.marked_steps(step))),
+        "graph.tidy" => run("model", Value::Ref(graph.tidied_level())),
+        _ => return None,
+    })
+}
+
+/// One asked setting, and for a choice the value each option stands for.
+pub(crate) type Field = (ParamDef, Vec<(String, Value)>);
+
+/// A required choice in place of `real`, each option a text and the value it stands for.
+fn choice_field(
+    name: &str,
+    real: &ParamDef,
+    options: impl Iterator<Item = (String, Value)>,
+) -> Field {
+    let (options, values) = options
+        .enumerate()
+        .map(|(index, (label, value))| {
+            let id = format!("option_{index}");
+            (
+                ChoiceOption {
+                    id: id.clone(),
+                    label,
+                },
+                (id, value),
+            )
+        })
+        .unzip();
+    let field = ParamDef {
+        name: built_in_name(name),
+        label: real.label.clone(),
+        ty: ParamType::Choice { options },
+        default: None,
+        help: real.help.clone(),
+    };
+    (field, values)
+}
+
+/// The choice of where `nodes` can go.
+fn parent_field(session: &Session, strings: &Strings, nodes: &[ObjectId]) -> Field {
+    let document = session.editor().document();
+    let none = (strings.text(AskText::NoParent).to_owned(), Value::Ref(None));
+    let parents = document
+        .objects()
+        .map(|object| object.id())
+        .filter(|&parent| is_node(document, parent) && !nodes.contains(&parent))
+        .filter(|&parent| {
+            nodes
+                .iter()
+                .all(|&node| scene::check_parent(document, node, Some(parent)).is_ok())
+        })
+        .map(|parent| (name_of(session, parent), Value::Ref(Some(parent))));
+    let real = ParamDef {
+        name: built_in_name("parent"),
+        label: "Parent".to_owned(),
+        ty: ParamType::Ref {
+            kinds: Vec::new(),
+            optional: true,
+        },
+        default: None,
+        help: String::new(),
+    };
+    choice_field("parent", &real, std::iter::once(none).chain(parents))
+}
+
+fn present_colour(document: &Document, id: ObjectId) -> Value {
+    let present = document
+        .object(id)
+        .and_then(|object| object.value(&built_in_name("colour")));
+    present
+        .cloned()
+        .unwrap_or_else(|| Value::Text(String::new()))
+}
+
+fn is_node(document: &Document, id: ObjectId) -> bool {
+    is_kind(document, id, MODEL) || is_kind(document, id, GROUP)
+}

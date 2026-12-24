@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Tests for building a registry from mods: order, lookups, namespaces, duplicates and messages.
 
-use std::sync::Arc;
-
 use vulcan_graph::{KindId, KindSchema, Namespace, ParamDef, ParamName, ParamSchema, ParamType};
 
 use super::*;
-use crate::AfterEditFn;
 use crate::fixtures::{GeoMod, cmd, qn};
 
 /// A command that does nothing, with the id `id`.
@@ -263,121 +260,5 @@ fn a_kind_or_command_with_ungrouped_parameters_is_refused() {
             Registry::from_mods([&grouped as &dyn Mod]).is_ok(),
             "{what}"
         );
-    }
-}
-
-/// Registers the kind `t.a` and, in order, the delete rules for the kind lists given.
-struct RuleMod {
-    /// The kinds of each rule to register, as ids.
-    rules: Vec<Vec<&'static str>>,
-    /// The kinds to register before the rules, as ids.
-    kinds: Vec<&'static str>,
-}
-
-impl Mod for RuleMod {
-    fn namespace(&self) -> &str {
-        "t"
-    }
-
-    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
-        for id in &self.kinds {
-            registrar.kind(KindSchema {
-                id: KindId::parse(id).unwrap(),
-                label: (*id).to_owned(),
-                params: ParamSchema::empty(),
-            })?;
-        }
-        for rule in &self.rules {
-            let kinds = rule.iter().map(|id| KindId::parse(id).unwrap()).collect();
-            registrar.delete_rule(DeleteRule::new(kinds, |_tx, _objects, _params| Ok(())))?;
-        }
-        Ok(())
-    }
-}
-
-/// One rule serves each of its kinds.
-#[test]
-fn a_delete_rule_is_found_by_each_of_its_kinds() {
-    let rule_mod = RuleMod {
-        rules: vec![vec!["t.a", "t.b"]],
-        kinds: vec!["t.a", "t.b"],
-    };
-    let registry = Registry::from_mods([&rule_mod as &dyn Mod]).unwrap();
-    let a = registry
-        .delete_rule(&KindId::parse("t.a").unwrap())
-        .unwrap();
-    let b = registry
-        .delete_rule(&KindId::parse("t.b").unwrap())
-        .unwrap();
-    assert!(std::ptr::eq(a, b));
-    assert_eq!(registry.delete_rules().count(), 1);
-}
-
-/// A rule for another namespace, an unregistered kind or a kind that has a rule is refused.
-#[test]
-fn a_delete_rule_for_another_namespace_an_unknown_kind_or_a_ruled_kind_is_refused() {
-    let error = |rules: Vec<Vec<&'static str>>| {
-        let rule_mod = RuleMod {
-            rules,
-            kinds: vec!["t.a"],
-        };
-        Registry::from_mods([&rule_mod as &dyn Mod]).unwrap_err()
-    };
-    assert!(matches!(
-        error(vec![vec!["other.k"]]),
-        RegistryError::OutsideNamespace { .. }
-    ));
-    assert_eq!(
-        error(vec![vec!["t.missing"]]),
-        RegistryError::UnknownKind(KindId::parse("t.missing").unwrap())
-    );
-    assert_eq!(
-        error(vec![vec!["t.a"], vec!["t.a"]]),
-        RegistryError::Duplicate {
-            what: "delete rule",
-            id: "t.a".to_owned()
-        }
-    );
-}
-
-/// A mod that registers the after-edit rules it is given.
-struct AfterEditMod {
-    /// The mod's namespace.
-    namespace: &'static str,
-    /// The rules, in registration order.
-    rules: Vec<AfterEditFn>,
-}
-
-impl Mod for AfterEditMod {
-    fn namespace(&self) -> &str {
-        self.namespace
-    }
-
-    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
-        for rule in &self.rules {
-            registrar.after_edit(Arc::clone(rule));
-        }
-        Ok(())
-    }
-}
-
-/// Rules come back in the order they were registered, across mods.
-#[test]
-fn after_edit_rules_are_listed_in_registration_order() {
-    let rule = || -> AfterEditFn { Arc::new(|_tx| Ok(())) };
-    let (a, b, c) = (rule(), rule(), rule());
-    let first = AfterEditMod {
-        namespace: "first",
-        rules: vec![Arc::clone(&a), Arc::clone(&b)],
-    };
-    let second = AfterEditMod {
-        namespace: "second",
-        rules: vec![Arc::clone(&c)],
-    };
-    let registry = Registry::from_mods([&first as &dyn Mod, &second]).unwrap();
-    let listed: Vec<&AfterEditFn> = registry.after_edit_rules().collect();
-    assert_eq!(listed.len(), 3);
-    for (listed, expected) in listed.into_iter().zip([&a, &b, &c]) {
-        assert!(Arc::ptr_eq(listed, expected));
     }
 }

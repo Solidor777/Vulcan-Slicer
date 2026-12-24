@@ -11,7 +11,7 @@ use vulcan_task::{Queue, Task, TaskEnd};
 
 use super::level::{Level, Node, Status, Wire};
 use super::{GraphText, GraphView, draw, input, set_fold_open};
-use crate::PanelContext;
+use crate::{PanelContext, Text};
 
 /// The closest and farthest the graph is zoomed.
 const ZOOM: (f32, f32) = (0.25, 2.5);
@@ -306,7 +306,7 @@ pub(super) fn show(
             time,
         };
         if busy {
-            let mut updating = cx.strings().text(GraphText::Updating).to_owned();
+            let mut updating = cx.strings().text(Text::Updating).to_owned();
             updating.push('…');
             painter.text(
                 rect.center_bottom() + egui::vec2(0.0, 6.0 * zoom),

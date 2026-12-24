@@ -13,9 +13,9 @@ use vulcan_io::MeshStore;
 
 use crate::command::{SessionChanges, plain};
 use crate::{
-    Action, CheckKind, CommandBody, CommandContext, CommandDef, CommandError, CommandId,
-    CommandStatus, JobFinish, JobStart, JobWork, Keymap, KeymapConflict, PanelContent, PanelId,
-    Platform, Registry, Selection, Shapes,
+    Action, CommandBody, CommandContext, CommandDef, CommandError, CommandId, CommandStatus,
+    JobFinish, JobStart, JobWork, Keymap, KeymapConflict, PanelContent, PanelId, Platform,
+    Registry, Selection, Shapes,
 };
 
 /// One open project and what is done with it.
@@ -37,6 +37,8 @@ pub struct Session {
     selected_step: Option<ObjectId>,
     /// The camera poses, shown steps and open folds.
     view: ViewState,
+    /// What the last run that succeeded had to tell.
+    said: Vec<Message>,
     /// The key bindings.
     keymap: Keymap,
     /// The default shortcuts that lost their chord to an earlier registration.
@@ -65,9 +67,15 @@ impl Session {
             selection: Selection::new(),
             selected_step: None,
             view: ViewState::default(),
+            said: Vec::new(),
             keymap,
             keymap_conflicts,
         }
+    }
+
+    /// What the last run that succeeded had to tell besides doing what was asked.
+    pub fn said(&self) -> &[Message] {
+        &self.said
     }
 
     /// What commands, kinds and panels exist.
@@ -124,6 +132,12 @@ impl Session {
         &self.load_warnings
     }
 
+    /// Drops the warnings of missing meshes, once the project lacks none.
+    pub(crate) fn forget_missing_meshes(&mut self) {
+        self.load_warnings
+            .retain(|warning| !matches!(warning, LoadWarning::MeshMissing(_)));
+    }
+
     /// The selected objects.
     pub fn selection(&self) -> &Selection {
         &self.selection
@@ -159,9 +173,11 @@ impl Session {
         &self.view.cameras
     }
 
-    /// Selects `selection`, without the ids of objects the project does not hold.
+    /// Selects `selection`, without the ids of objects the project does not hold. No step stays
+    /// selected: what was selected last is these objects.
     pub fn set_selection(&mut self, selection: Selection) {
         self.selection = selection;
+        self.selected_step = None;
         self.prune();
     }
 
@@ -262,13 +278,6 @@ impl Session {
             .is_some_and(|command| (command.enabled)(self))
     }
 
-    /// The kind of check the command `id` carries and whether it is on now, or `None` for an id
-    /// that is not registered or a command without a check. The check function runs on each call.
-    pub fn check_state(&self, id: &CommandId) -> Option<(CheckKind, bool)> {
-        let (kind, checked) = self.registry.command(id)?.checked.as_ref()?;
-        Some((*kind, checked(self)))
-    }
-
     /// Why the command `id` cannot run now: its declared reason, or a general one. `None`
     /// while it can run and for an id that is not registered.
     pub fn disabled_reason(&self, id: &CommandId) -> Option<Message> {
@@ -337,8 +346,10 @@ impl Session {
 
     /// Applies what a successful run asked to change.
     fn take_changes(&mut self, changes: SessionChanges) {
+        self.said = changes.said;
         if let Some(selection) = changes.selection {
             self.selection = selection;
+            self.selected_step = None;
         }
         if let Some(step) = changes.selected_step {
             self.selected_step = step;

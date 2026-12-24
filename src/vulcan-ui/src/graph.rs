@@ -5,9 +5,11 @@
 //! The view reads the project and queues commands; it changes nothing while it draws.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use vulcan_cmd::{CommandId, PanelId};
-use vulcan_graph::{GestureId, ObjectId, ParamName, ParamValues, Value};
+use vulcan_graph::built_in_name as param;
+use vulcan_graph::{GestureId, ObjectId, ParamValues, Value};
 
 use crate::strings::define_texts;
 use crate::{PanelContext, PanelView, UiMod, UiRegistrar, UiRegistryError};
@@ -18,6 +20,7 @@ mod input;
 mod level;
 
 use canvas::Canvas;
+pub(crate) use level::name_of;
 
 define_texts! {
     pub(crate) enum GraphText {
@@ -25,15 +28,12 @@ define_texts! {
         Separator => "graph_view.separator" = ">",
         Tidy => "graph_view.tidy" = "Tidy",
         Empty => "graph_view.empty" = "Nothing here yet. Import an STL file to start.",
-        EmptyGroup => "graph_view.empty_group" = "Drag models here",
         OneStep => "graph_view.one_step" = "1 step",
         Steps => "graph_view.steps" = "{count} steps",
         OneInside => "graph_view.one_inside" = "1 item",
         Inside => "graph_view.inside" = "{count} items",
         OneFolded => "graph_view.one_folded" = "1 step folded",
         FoldedSteps => "graph_view.folded_steps" = "{count} steps folded",
-        Updating => "graph_view.updating" = "Updating",
-        Waiting => "graph_view.waiting" = "waiting for step {number}",
         WaitingUnnumbered => "graph_view.waiting_unnumbered" = "waiting for an earlier step",
         StepFailed => "graph_view.step_failed" = "step {number}: {reason}",
         Off => "graph_view.off" = "Off",
@@ -58,11 +58,6 @@ define_texts! {
         MenuCloseFold => "graph_view.menu.close_fold" = "Close fold",
         MenuFoldGroup => "graph_view.menu.fold_group" = "Fold group",
         MenuUnfoldGroup => "graph_view.menu.unfold_group" = "Unfold group",
-        FoldTitle => "graph_view.fold.title" = "Fold steps",
-        FoldName => "graph_view.fold.name" = "Name",
-        FoldDefault => "graph_view.fold.default" = "Fold",
-        FoldOk => "graph_view.fold.ok" = "Fold",
-        FoldCancel => "graph_view.fold.cancel" = "Cancel",
         NoColour => "graph_view.colour.none" = "No colour",
         Red => "graph_view.colour.red" = "Red",
         Orange => "graph_view.colour.orange" = "Orange",
@@ -83,9 +78,46 @@ const COLOURS: [(GraphText, &str); 6] = [
     (GraphText::Purple, "#9b7fe0"),
 ];
 
-/// Registers the graph panel.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct GraphUiMod;
+/// What the graph view shows, which commands run from outside the panel act on.
+#[derive(Debug, Default)]
+struct Shared {
+    /// The model whose steps are drawn; `None` for the scene.
+    level: Option<ObjectId>,
+    /// The steps selected along with the selected one.
+    marked: BTreeSet<ObjectId>,
+    /// Set when the graph has been tidied from outside and is to be brought into view.
+    frame: bool,
+}
+
+/// Registers the graph panel. Clones share what the view shows.
+#[derive(Debug, Clone, Default)]
+pub struct GraphUiMod {
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl GraphUiMod {
+    /// The steps a command on several steps acts on: the marked ones while `selected` is among
+    /// them, else `selected`.
+    pub(crate) fn marked_steps(&self, selected: Option<ObjectId>) -> Vec<ObjectId> {
+        let shared = lock(&self.shared);
+        match selected {
+            Some(step) if shared.marked.contains(&step) => shared.marked.iter().copied().collect(),
+            selected => selected.into_iter().collect(),
+        }
+    }
+
+    /// The level to tidy, which the view then brings into view.
+    pub(crate) fn tidied_level(&self) -> Option<ObjectId> {
+        let mut shared = lock(&self.shared);
+        shared.frame = true;
+        shared.level
+    }
+}
+
+fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    // Every change is a single assignment, so a panic elsewhere leaves it whole.
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 impl UiMod for GraphUiMod {
     fn namespace(&self) -> &str {
@@ -94,10 +126,14 @@ impl UiMod for GraphUiMod {
 
     fn register_ui(&self, registrar: &mut UiRegistrar<'_>) -> Result<(), UiRegistryError> {
         let panel = PanelId::parse("graph.view").expect("a built-in panel id is valid");
-        registrar.panel_view(
-            &panel,
-            std::sync::Arc::new(|| Box::new(GraphView::default())),
-        )
+        let shared = Arc::clone(&self.shared);
+        let view = move || -> Box<dyn PanelView> {
+            Box::new(GraphView {
+                shared: Arc::clone(&shared),
+                ..GraphView::default()
+            })
+        };
+        registrar.panel_view(&panel, Arc::new(view))
     }
 }
 
@@ -112,8 +148,7 @@ pub(crate) struct GraphView {
     closed_groups: BTreeSet<ObjectId>,
     /// The layout, the camera and the drag under way.
     canvas: Canvas,
-    /// The steps to fold and the name typed so far, while the name is asked.
-    naming: Option<(Vec<ObjectId>, String)>,
+    shared: Arc<Mutex<Shared>>,
 }
 
 impl PanelView for GraphView {
@@ -122,6 +157,7 @@ impl PanelView for GraphView {
         if self.project != Some(session.project()) {
             *self = GraphView {
                 project: Some(session.project()),
+                shared: Arc::clone(&self.shared),
                 ..GraphView::default()
             };
         }
@@ -134,10 +170,15 @@ impl PanelView for GraphView {
         }
         self.path(ui, cx);
         self.go_up_by_key(ui, cx);
+        if std::mem::take(&mut lock(&self.shared).frame) {
+            self.canvas.frame_after_layout();
+        }
         let folds = session.open_folds();
         let level = level::build(cx, self.model, folds, &self.closed_groups);
         canvas::show(self, ui, cx, &level);
-        self.ask_fold_name(ui, cx);
+        let mut shared = lock(&self.shared);
+        shared.level = self.model;
+        shared.marked.clone_from(&self.canvas.marked);
     }
 }
 
@@ -146,13 +187,12 @@ impl GraphView {
     fn open(&mut self, model: Option<ObjectId>) {
         self.model = model;
         self.canvas = Canvas::default();
-        self.naming = None;
     }
 
     /// The row above the graph: the level shown, and Tidy.
     fn path(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
         let strings = cx.strings();
-        let name = self.model.map(|model| level::name_of(cx, model));
+        let name = self.model.map(|model| name_of(cx.session(), model));
         let row = |ui: &mut egui::Ui| {
             ui.horizontal(|ui| {
                 let scene = strings.text(GraphText::Scene);
@@ -192,42 +232,6 @@ impl GraphView {
             self.open(None);
         }
     }
-
-    /// The window that asks what a new fold is called.
-    fn ask_fold_name(&mut self, ui: &egui::Ui, cx: &mut PanelContext<'_>) {
-        let Some((steps, name)) = &mut self.naming else {
-            return;
-        };
-        let strings = cx.strings();
-        let mut chosen = None;
-        let modal = egui::Modal::new(egui::Id::unique("graph.fold_name")).show(ui.ctx(), |ui| {
-            ui.heading(strings.text(GraphText::FoldTitle));
-            let label = ui.label(strings.text(GraphText::FoldName));
-            let field = ui.text_edit_singleline(name).labelled_by(label.id);
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.horizontal(|ui| {
-                if ui.button(strings.text(GraphText::FoldOk)).clicked() || entered {
-                    chosen = Some(true);
-                }
-                if ui.button(strings.text(GraphText::FoldCancel)).clicked() {
-                    chosen = Some(false);
-                }
-            });
-        });
-        if modal.should_close() {
-            chosen = chosen.or(Some(false));
-        }
-        if chosen == Some(true) {
-            let settings = [
-                ("steps", Value::RefList(steps.clone())),
-                ("name", Value::Text(name.clone())),
-            ];
-            run(cx, "graph.fold", settings, None);
-        }
-        if chosen.is_some() {
-            self.naming = None;
-        }
-    }
 }
 
 /// Queues the command `id` with the given settings.
@@ -252,9 +256,4 @@ fn set_fold_open(cx: &mut PanelContext<'_>, fold: ObjectId, open: bool) {
         ("open", Value::Bool(open)),
     ];
     run(cx, "graph.open_fold", settings, None);
-}
-
-/// The setting name `name`.
-fn param(name: &str) -> ParamName {
-    ParamName::new(name).expect("a built-in name is valid")
 }

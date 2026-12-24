@@ -8,12 +8,22 @@ use vulcan_cmd::JobState;
 use vulcan_graph::{Document, ObjectId, Value, scene};
 
 use super::{
-    GROUP, ListText, glyph, icon_text, is_kind, refusal_at_pointer, run, select, switch, text_of,
-    value,
+    GROUP, ListText, command_id, glyph, icon_text, is_kind, refusal_at_pointer, row_menu, run,
+    select, switch, text_of, value,
 };
 use crate::panel_context::{follow_focus, scrolled_rows};
 use crate::theme;
-use crate::{Icon, PanelContext, PanelView};
+use crate::{Icon, PanelContext, PanelView, Text};
+
+/// What the right-click menu of a row offers.
+const ROW_MENU: [&str; 6] = [
+    "object.rename",
+    "object.delete",
+    "object.group",
+    "object.ungroup",
+    "object.set_parent",
+    "object.set_colour",
+];
 
 /// The dragged model or group.
 struct Dragged(ObjectId);
@@ -135,6 +145,13 @@ impl ObjectsPanel {
             if response.clicked() {
                 click(ui, cx, node);
             }
+            if response.double_clicked() {
+                cx.invoke(command_id("object.rename"));
+            }
+            if response.secondary_clicked() && !selected {
+                select(cx, vec![node], None);
+            }
+            row_menu(&response, cx, &ROW_MENU);
             let (icon, key) = if visible {
                 (glyph::EYE, ListText::Hide)
             } else {
@@ -158,7 +175,7 @@ impl ObjectsPanel {
         if group && members.is_empty() {
             let hint = ui.horizontal(|ui| {
                 ui.add_space((depth + 1) as f32 * 16.0);
-                ui.weak(cx.strings().text(ListText::DragModels));
+                ui.weak(cx.strings().text(Text::DragModels));
             });
             if ui.rect_contains_pointer(hint.response.rect) {
                 rows.over = Some(node);

@@ -114,15 +114,13 @@ pub struct CameraPose {
     pub target: DVec3,
     /// The up direction; any length above zero.
     pub up: DVec3,
-    /// The point the camera orbits, in millimetres.
-    pub pivot: DVec3,
     /// The projection.
     pub projection: Projection,
 }
 
 impl CameraPose {
     /// The pose of a new free camera: it looks down from the front right at the middle of a
-    /// plate of the default size, (142.848, 107.136, 0) mm, which it also orbits. The eye is 400 mm
+    /// plate of the default size, (142.848, 107.136, 0) mm. The eye is 400 mm
     /// to the right, 400 mm to the front and 400 mm above, up is +Z and the vertical field of view
     /// 45 degrees.
     pub fn free_default() -> CameraPose {
@@ -131,7 +129,6 @@ impl CameraPose {
             eye: middle + DVec3::new(400.0, -400.0, 400.0),
             target: middle,
             up: DVec3::Z,
-            pivot: middle,
             projection: Projection::Perspective { fov_y: FRAC_PI_4 },
         }
     }
@@ -146,7 +143,7 @@ impl CameraPose {
             Projection::Perspective { fov_y } => fov_y,
             Projection::Orthographic { height } => height,
         };
-        let points_finite = [self.eye, self.target, self.up, self.pivot]
+        let points_finite = [self.eye, self.target, self.up]
             .iter()
             .all(|point| point.is_finite());
         if !points_finite || !projection_value.is_finite() {

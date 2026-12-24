@@ -130,27 +130,4 @@ impl NavigationMap {
             NavAction::Orbit => self.orbit.as_ref(),
         }
     }
-
-    /// Maps `gesture` to `action`, or leaves the action with no drag.
-    pub fn set_gesture(&mut self, action: NavAction, gesture: Option<DragGesture>) {
-        match action {
-            NavAction::Pan => self.pan = gesture,
-            NavAction::Zoom => self.zoom = gesture,
-            NavAction::Orbit => self.orbit = gesture,
-        }
-    }
-
-    /// Each pair of actions mapped to the same drag, in the order of `NavAction::ALL`.
-    pub fn conflicts(&self) -> Vec<(NavAction, NavAction)> {
-        let mut conflicts = Vec::new();
-        for (index, first) in NavAction::ALL.into_iter().enumerate() {
-            for second in NavAction::ALL.into_iter().skip(index + 1) {
-                let (a, b) = (self.gesture(first), self.gesture(second));
-                if a.is_some() && a == b {
-                    conflicts.push((first, second));
-                }
-            }
-        }
-        conflicts
-    }
 }

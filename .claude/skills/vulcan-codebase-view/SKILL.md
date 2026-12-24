@@ -11,12 +11,12 @@ Load `3d-engine-development:realtime-rendering-3d` for rendering techniques. Loa
 
 | Place in `src/` | Holds |
 |---|---|
-| `vulcan-render/src/camera.rs`, `navigate.rs`, `screen.rs` | `Camera`, `Ray3`, orbit, pan, zoom, frame, side cameras, screen rectangles and moves |
+| `vulcan-render/src/camera.rs`, `navigate.rs`, `screen.rs` | `Camera`, `Ray3`, orbit, pan, zoom, frame, side cameras, screen rectangles |
 | `vulcan-render/src/gizmo.rs` | Move, turn and scale handles: `Gizmo`, `Handle`, `GizmoChange`, `GizmoDrawing` |
 | `vulcan-render/src/gpu.rs`, `gpu/` | `ViewRenderer`, `SceneItem`, mesh blocks, picking, grid and handle drawing, WGSL |
-| `vulcan-render/src/gpu_timer.rs` | GPU scope times (`profile` feature only) |
+| `vulcan-render/src/gpu_timer.rs` | GPU scope times of the view and pick passes (`profile` feature only) |
 | `vulcan-geom/src/view.rs` | `ViewCamera`, `CameraPose`, `Projection`, saved with a project |
-| `vulcan-ui/src/view3d/mod.rs` | `View3dUiMod`: panel `view.view3d`, the `view.` commands, `screen_point` |
+| `vulcan-ui/src/view3d/mod.rs` | `View3dUiMod`: panel `view.view3d`, the `view.` commands, the active tool, `screen_point` of the view drawn last |
 | `view3d/view.rs` | Mouse, camera, overlays, the panel's `PanelView` |
 | `view3d/picture.rs` | The renderer, block building on workers, the egui texture |
 | `view3d/scene.rs`, `drag.rs`, `bars.rs`, `menu.rs` | What is read from the project, handle drags, tool rail and number bar, right-click menu |
@@ -30,7 +30,9 @@ Load `3d-engine-development:realtime-rendering-3d` for rendering techniques. Loa
 - A new pick request replaces one not yet answered: ask once, keep repainting until `take_pick` answers.
 - Meshes are drawn in blocks of 65,536 triangles. `missing_blocks` lists a block until `add_block` gets it; the caller keeps track of the ones being built. Build them with `build_block` on `Queue::Render`.
 - `SceneItem::object` is below `u32::MAX` and is the number a `PickHit` answers with.
-- The picture is redrawn only when the camera, size, items, plate, handles or blocks change. New state that shows in the picture must take part in that comparison.
+- The picture is redrawn only when the camera, size, items, plate, handles or blocks change. New state that shows in the picture must take part in that comparison; one that changes a shape or its place must also make the pick picture stale.
+- A move, turn or scale starts from `vulcan_cmd::objects::placed`, which the commands, the handles and the number bar share; turn angles come from `turn_matrix` and `turn_angles` in `vulcan_graph::frames`.
+- The number bar's fields are `param_field` editors, as in the Settings panel.
 - `PanelContext::gpu` is `None` without a graphics card; the view must still work as a panel.
 - The view changes a project only through commands, such as `select.set`, `object.move`, `object.turn` and `object.scale`. A drag is one `GestureId`; Escape cancels it. The camera is stored with `camera.set`, which makes no history entry.
 - Shaders and wgpu calls must run on Vulkan, Metal and DirectX 12; Linux CI uses a software Vulkan driver.

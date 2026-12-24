@@ -373,14 +373,13 @@ fn a_scale_box_scales_along_the_turned_axis_alone() {
 }
 
 #[test]
-fn move_snaps_to_the_step_with_the_toggle_on() {
+fn move_snaps_to_a_set_step() {
     let snap = GizmoSnap {
-        move_on: true,
         move_step: 25.0,
         ..GizmoSnap::default()
     };
     let gizmo = configured_gizmo(GizmoMode::Move, DMat3::IDENTITY, snap);
-    let pointer = between(DVec3::X * 100.0, DVec3::X * 163.0, false);
+    let pointer = between(DVec3::X * 100.0, DVec3::X * 163.0, true);
     let by = move_of(drag(&gizmo, Handle::Arrow(Axis::X), pointer));
     assert_vec(by, DVec3::new(75.0, 0.0, 0.0));
 }
@@ -388,13 +387,12 @@ fn move_snaps_to_the_step_with_the_toggle_on() {
 #[test]
 fn turn_snaps_to_a_set_step() {
     let snap = GizmoSnap {
-        turn_on: true,
         turn_step: PI / 6.0,
         ..GizmoSnap::default()
     };
     let gizmo = configured_gizmo(GizmoMode::Turn, DMat3::IDENTITY, snap);
     let turn = DMat3::from_rotation_z(37.0_f64.to_radians());
-    let pointer = between(DVec3::X * 100.0, turn * (DVec3::X * 100.0), false);
+    let pointer = between(DVec3::X * 100.0, turn * (DVec3::X * 100.0), true);
     let want = DMat3::from_rotation_z(30.0_f64.to_radians());
     assert_mat(turn_of(drag(&gizmo, Handle::Ring(Axis::Z), pointer)), want);
 }
@@ -402,13 +400,12 @@ fn turn_snaps_to_a_set_step() {
 #[test]
 fn scale_snap_counts_whole_steps_from_one_for_a_step_that_does_not_divide_one() {
     let snap = GizmoSnap {
-        scale_on: true,
         scale_step: 0.3,
         ..GizmoSnap::default()
     };
     let gizmo = configured_gizmo(GizmoMode::Scale, DMat3::IDENTITY, snap);
     let scaled = |pixels: f64| {
-        let pointer = radial(100.0, 100.0 + pixels, false);
+        let pointer = radial(100.0, 100.0 + pixels, true);
         scale_of(drag(&gizmo, Handle::ScaleCentre, pointer))
     };
     assert_vec(scaled(37.0), DVec3::splat(1.3));

@@ -6,13 +6,58 @@
 
 use std::collections::BTreeMap;
 
+use egui::emath::round_to_decimals;
 use vulcan_cmd::{Action, CommandDef, CommandId, PanelId, Platform, Registry, Session};
-use vulcan_graph::ParamType;
+use vulcan_graph::{Object, ParamType, Unit, Value, built_in_name};
 
+use crate::units::{DECIMALS, to_display};
 use crate::{Strings, Text};
 
 #[cfg(test)]
 mod tests;
+
+/// The fact line of the Place step `step`: each move, turn and scale that differs from none, in
+/// millimetres, degrees and percent.
+pub(crate) fn placement_text(strings: &Strings, step: &Object) -> String {
+    let value = |name: &str| step.value(&built_in_name(name));
+    let shown = |unit, number| round_to_decimals(to_display(unit, number), DECIMALS) + 0.0;
+    let mut parts = Vec::new();
+    for (name, unit, text) in [
+        ("move", Unit::Millimetre, Text::PlaceMove),
+        ("turn", Unit::Radian, Text::PlaceTurn),
+    ] {
+        let Some(Value::Point3(vector) | Value::Rotation(vector)) = value(name) else {
+            continue;
+        };
+        let axes: Vec<String> = ["X", "Y", "Z"]
+            .into_iter()
+            .zip(vector.to_array())
+            .map(|(axis, number)| (axis, shown(unit, number)))
+            .filter(|(_, number)| *number != 0.0)
+            .map(|(axis, number)| format!("{axis} {number}"))
+            .collect();
+        if !axes.is_empty() {
+            parts.push(strings.format(text, &[("axes", &axes.join(" "))]));
+        }
+    }
+    let factors = ["scale_x", "scale_y", "scale_z"].map(|name| match value(name) {
+        Some(Value::Number { value, .. }) => shown(Unit::Dimensionless, *value),
+        _ => 100.0,
+    });
+    if factors != [100.0; 3] {
+        let [x, y, z] = factors;
+        let factors = if x == y && y == z {
+            format!("{x} %")
+        } else {
+            format!("X {x} Y {y} Z {z} %")
+        };
+        parts.push(strings.format(Text::PlaceScale, &[("factors", &factors)]));
+    }
+    if parts.is_empty() {
+        return strings.text(Text::PlaceNone).to_owned();
+    }
+    parts.join(", ")
+}
 
 /// The name of the command `def`.
 ///

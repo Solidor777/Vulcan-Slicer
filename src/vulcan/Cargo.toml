@@ -35,4 +35,3 @@ winresource = { workspace = true }
 egui_kittest = { workspace = true }
 log = { workspace = true }
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
-trash = { workspace = true }

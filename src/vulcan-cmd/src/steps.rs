@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The commands that work on the steps of a model and on the nodes of the graph.
 
+use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::{self, MODEL};
 use vulcan_graph::{
-    Document, KindId, KindSchema, Message, ObjectId, ParamDef, ParamName, ParamSchema, ParamType,
-    ParamValues, QualifiedName, Value,
+    Document, KindId, KindSchema, Message, ObjectId, ParamDef, ParamSchema, ParamType, ParamValues,
+    QualifiedName, Value,
 };
 
 use crate::{CommandContext, CommandError, MessageDef, Registrar, RegistryError, Session};
@@ -16,11 +17,7 @@ mod tests;
 
 pub use graph::GraphMod;
 pub use step::StepMod;
-
-/// A parameter name written in these commands.
-fn name(text: &str) -> ParamName {
-    ParamName::new(text).expect("a built-in parameter name is valid")
-}
+pub(crate) use step::{remove, rename, step_kinds};
 
 /// The definition of one command setting; one without a default must be given.
 fn def(id: &str, label: &str, ty: ParamType, default: Option<Value>, help: &str) -> ParamDef {

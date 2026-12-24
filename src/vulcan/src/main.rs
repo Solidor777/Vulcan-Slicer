@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The Vulcan Slicer program. With no arguments it opens the window. `vulcan serve [project]`
-//! runs it without a window, controlled over MCP.
+//! The Vulcan Slicer program. With no arguments it opens the window, and with the paths of
+//! project or STL files it opens the window with them. `vulcan serve [project]` runs it without
+//! a window, controlled over MCP.
 // A release build on Windows opens no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -18,24 +19,32 @@ use crate::dialogs::NativeFileDialogs;
 
 /// What the arguments ask for.
 enum Start {
-    Window,
+    /// The window, with these files.
+    Window(Vec<PathBuf>),
     Serve(Option<PathBuf>),
 }
 
 /// Process entry point. A build with the `profile` feature records scope times until the program
 /// ends and then writes the profile file.
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    let start = match args.next() {
-        None => Start::Window,
-        Some(command) => {
-            attach_console();
-            let project = args.next().map(PathBuf::from);
-            if command != "serve" || args.next().is_some() {
-                tell("Usage: vulcan [serve [project]]");
+    let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let is_file = |path: &PathBuf| {
+        path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("vulcan") || extension.eq_ignore_ascii_case("stl")
+        })
+    };
+    let start = if args.iter().all(is_file) {
+        Start::Window(args)
+    } else {
+        attach_console();
+        match args.split_first() {
+            Some((command, rest)) if command.as_os_str() == "serve" && rest.len() <= 1 => {
+                Start::Serve(rest.first().cloned())
+            }
+            _ => {
+                tell("Usage: vulcan [file.vulcan | file.stl ...] | vulcan serve [project]");
                 return ExitCode::FAILURE;
             }
-            Start::Serve(project)
         }
     };
     let dirs = AppDirs::resolve();
@@ -44,7 +53,7 @@ fn main() -> ExitCode {
     let done = dirs
         .map_err(|error| format!("The per-user folders could not be found: {error}."))
         .and_then(|dirs| match start {
-            Start::Window => window(dirs),
+            Start::Window(files) => window(dirs, files),
             Start::Serve(project) => serve::serve(&dirs.data, project),
         });
     if profile.finish().is_some()
@@ -62,9 +71,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// Opens the window over the folders `dirs` and runs it until the user quits.
-fn window(dirs: AppDirs) -> Result<(), String> {
+/// Opens the window over the folders `dirs` with `files` and runs it until the user quits.
+fn window(dirs: AppDirs, files: Vec<PathBuf>) -> Result<(), String> {
     let config = ShellConfig::new(dirs)
+        .with_files(files)
         .with_file_dialogs(Box::new(NativeFileDialogs))
         .with_remote_server(Box::new(vulcan_mcp::McpServer::new()));
     vulcan_ui::run(config).map_err(|error| format!("Vulcan Slicer could not start: {error}."))

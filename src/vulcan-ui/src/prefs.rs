@@ -14,12 +14,6 @@ mod tests;
 
 pub(crate) use json::{PREFERENCES_FILE, PREFERENCES_TAG, from_json, to_json};
 
-/// The frame rate cap of new preferences, in frames per second.
-pub(crate) const DEFAULT_FRAME_RATE_CAP: u32 = 60;
-
-/// The lowest and the highest frame rate cap, in frames per second.
-pub(crate) const FRAME_RATE_CAP_RANGE: std::ops::RangeInclusive<u32> = 10..=1000;
-
 /// Which colours the interface uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ThemeChoice {
@@ -118,10 +112,8 @@ impl KeymapOverrides {
 /// else.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RemotePreferences {
-    /// Whether remote control is on now.
+    /// Whether remote control is on. The application starts with it on when this is set.
     pub on: bool,
-    /// Whether remote control starts again when the application starts.
-    pub keep_on: bool,
     /// The access key, once remote control has been turned on.
     pub key: Option<String>,
 }
@@ -137,24 +129,20 @@ pub struct Preferences {
     pub navigation: NavigationMap,
     /// The choices about remote control.
     pub remote: RemotePreferences,
-    /// The most frames the window draws in a second, from 10 to 1000. The window reads a value
-    /// outside that range as the nearest end of it; a preferences file that holds one is refused.
-    pub frame_rate_cap: u32,
     /// The most memory results are kept in, in bytes; `None` means a quarter of the computer's
     /// memory.
     pub memory_limit_bytes: Option<u64>,
 }
 
 impl Default for Preferences {
-    /// The system theme, the default keymap and the default navigation, remote control off, at
-    /// most 60 frames a second and a quarter of the computer's memory for results.
+    /// The system theme, the default keymap and the default navigation, remote control off and a
+    /// quarter of the computer's memory for results.
     fn default() -> Preferences {
         Preferences {
             theme: ThemeChoice::default(),
             keymap: KeymapOverrides::default(),
             navigation: NavigationMap::default(),
             remote: RemotePreferences::default(),
-            frame_rate_cap: DEFAULT_FRAME_RATE_CAP,
             memory_limit_bytes: None,
         }
     }

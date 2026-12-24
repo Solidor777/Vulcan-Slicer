@@ -210,8 +210,7 @@ impl GpuTimer {
 
     /// Starts a frame: records the timestamps of earlier frames that have been read back, and
     /// adds to `encoder` the commands that resolve the timestamps written since the last call.
-    /// A second call before any scope opens does nothing, so every paint callback of a frame
-    /// may call it.
+    /// A call with no scope opened since the last one adds no commands.
     pub fn begin_frame(&self, encoder: &mut wgpu::CommandEncoder) {
         let mut inner = self.inner();
         let inner = &mut *inner;

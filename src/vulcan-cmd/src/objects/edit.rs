@@ -69,7 +69,8 @@ impl Mod for HistoryMod {
                     Ok(())
                 },
             )
-            .with_params(schema(vec![entry])),
+            .with_params(schema(vec![entry]))
+            .internal(),
         )?;
         registrar.command(CommandDef::new(
             command_id("history.clear"),

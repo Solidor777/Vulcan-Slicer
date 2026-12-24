@@ -3,18 +3,11 @@
 
 use std::time::{Duration, Instant};
 
-use super::{FramePacer, frame_interval};
+use super::FramePacer;
 
 /// `n` milliseconds.
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
-}
-
-#[test]
-fn the_interval_is_one_second_over_the_cap_within_the_allowed_range() {
-    assert_eq!(frame_interval(50), ms(20));
-    assert_eq!(frame_interval(0), ms(100));
-    assert_eq!(frame_interval(u32::MAX), ms(1));
 }
 
 /// The first frame starts at once; a frame ready early waits for the rest of the interval.
@@ -48,7 +41,7 @@ fn a_gap_of_an_interval_or_more_restarts_the_schedule() {
     assert_eq!(pacer.wait(start + ms(101), ms(20)), ms(19));
 }
 
-/// A raised cap takes effect at the next frame: the due time the slower cap left is dropped.
+/// A shorter interval takes effect at the next frame: the due time the longer one left is dropped.
 #[test]
 fn a_raised_cap_does_not_wait_out_the_slower_interval() {
     let start = Instant::now();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The preferences as the body of a settings file.
 //!
-//! The body holds `theme`, `keymap`, `navigation`, `remote`, `frame_rate_cap` and
+//! The body holds `theme`, `keymap`, `navigation`, `remote` and
 //! `memory_limit_bytes`. A chord is written as `KeyChord`'s canonical text, and an action as
 //! `command:<id>` or `choice:<id>:<option>`.
 
@@ -9,7 +9,7 @@ use serde_json::json;
 use serde_json::{Map, Value as Json};
 use vulcan_cmd::{Action, CommandId, Key, KeyChord, Modifiers};
 
-use super::{FRAME_RATE_CAP_RANGE, KeymapOverrides, Preferences, RemotePreferences, ThemeChoice};
+use super::{KeymapOverrides, Preferences, RemotePreferences, ThemeChoice};
 use crate::{DragGesture, NavigationMap, PointerButton, WheelAction};
 
 /// The name of the preferences file in the config folder.
@@ -142,7 +142,6 @@ pub(crate) fn to_json(preferences: &Preferences) -> Map<String, Json> {
         keymap,
         navigation,
         remote,
-        frame_rate_cap,
         memory_limit_bytes,
     } = preferences;
     let bound = keymap.bound.iter().map(
@@ -172,9 +171,8 @@ pub(crate) fn to_json(preferences: &Preferences) -> Map<String, Json> {
     );
     body.insert(
         "remote".to_owned(),
-        json!({ "on": remote.on, "keep_on": remote.keep_on, "key": remote.key }),
+        json!({ "on": remote.on, "key": remote.key }),
     );
-    body.insert("frame_rate_cap".to_owned(), Json::from(*frame_rate_cap));
     body.insert("memory_limit_bytes".to_owned(), json!(memory_limit_bytes));
     body
 }
@@ -225,16 +223,8 @@ fn remote_from(body: &Map<String, Json>) -> Option<RemotePreferences> {
     };
     Some(RemotePreferences {
         on: remote.get("on")?.as_bool()?,
-        keep_on: remote.get("keep_on")?.as_bool()?,
         key,
     })
-}
-
-/// The frame rate cap in `body`, in frames per second: `None` when it is not a whole number in
-/// `FRAME_RATE_CAP_RANGE`.
-fn frame_rate_cap_from(body: &Map<String, Json>) -> Option<u32> {
-    let cap = u32::try_from(body.get("frame_rate_cap")?.as_u64()?).ok()?;
-    FRAME_RATE_CAP_RANGE.contains(&cap).then_some(cap)
 }
 
 /// The memory limit in `body`, in bytes: `Some(None)` for null, and `None` when it is absent or
@@ -256,7 +246,6 @@ pub(crate) fn from_json(body: &Map<String, Json>) -> Result<Preferences, String>
         keymap: keymap_from(body).ok_or_else(|| refused("keymap"))?,
         navigation: navigation_from(body).ok_or_else(|| refused("navigation"))?,
         remote: remote_from(body).ok_or_else(|| refused("remote"))?,
-        frame_rate_cap: frame_rate_cap_from(body).ok_or_else(|| refused("frame_rate_cap"))?,
         memory_limit_bytes: memory_limit_from(body).ok_or_else(|| refused("memory_limit_bytes"))?,
     })
 }

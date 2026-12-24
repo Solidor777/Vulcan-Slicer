@@ -5,7 +5,7 @@
 //! Format: <https://en.wikipedia.org/wiki/STL_(file_format)>.
 
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -21,7 +21,20 @@ mod tests;
 /// Never starts with `solid`, which readers take for the start of a text file.
 const HEADER: &[u8] = b"Vulcan Slicer";
 
-/// Triangles written between two calls of `step`.
+/// The bytes of a binary file before its triangles: the header and the triangle count.
+const PREFIX: usize = 84;
+
+/// The bytes of one triangle of a binary file.
+const RECORD: usize = 50;
+
+/// The bytes at the start of a file that tell text from binary.
+const HEAD: u64 = 512;
+
+/// A count above this in a file that is too short for it is taken to be no triangle count, and the
+/// file to be no STL file. A binary file of this many triangles has 5 GB.
+const MOST_FACES: u32 = 100_000_000;
+
+/// Triangles read or written between two calls of `step`.
 const STEP_FACES: usize = 4096;
 
 /// The file being read. Each read first gives `step` the share of the file read so far.
@@ -45,21 +58,24 @@ impl Read for Watched<'_> {
     }
 }
 
-impl Seek for Watched<'_> {
-    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        self.position = self.file.seek(to)?;
-        Ok(self.position)
-    }
+/// How a file holds its triangles.
+enum Form {
+    /// This many records after the prefix.
+    Binary(u32),
+    /// Words, from `solid` to `endsolid`.
+    Text,
 }
 
 /// Reads a binary or text STL file. Each triangle gets three corners of its own, and the normals
-/// in the file are ignored: the order of the corners gives the orientation.
+/// in the file are ignored: the order of the corners gives the orientation. A triangle with a
+/// corner that is not a finite number gets three equal corners at the origin, so that joining equal
+/// corners leaves it out and counts it.
 ///
 /// `step` is given the share done, from 0 to 1, and returns false to stop.
 pub fn read_stl(path: &Path, step: &mut dyn FnMut(f32) -> bool) -> Result<Mesh, MeshIoError> {
     vulcan_prof::scope!(IO, "io.read_stl");
     let failed = |error| MeshIoError::io(path, &error);
-    let file = File::open(path).map_err(failed)?;
+    let mut file = File::open(path).map_err(failed)?;
     let len = file.metadata().map_err(failed)?.len();
     let no_triangles = || MeshIoError::NoTriangles {
         file: file_name(path),
@@ -67,6 +83,12 @@ pub fn read_stl(path: &Path, step: &mut dyn FnMut(f32) -> bool) -> Result<Mesh, 
     if len == 0 {
         return Err(no_triangles());
     }
+    let mut head = Vec::new();
+    (&mut file)
+        .take(HEAD)
+        .read_to_end(&mut head)
+        .map_err(failed)?;
+    file.rewind().map_err(failed)?;
     let mut watched = Watched {
         file,
         position: 0,
@@ -74,7 +96,10 @@ pub fn read_stl(path: &Path, step: &mut dyn FnMut(f32) -> bool) -> Result<Mesh, 
         stopped: false,
         step,
     };
-    let mesh = triangles(&mut watched);
+    let mesh = form(&head, len).and_then(|form| match form {
+        Form::Binary(count) => binary(&mut watched, count),
+        Form::Text => text(BufReader::with_capacity(1 << 16, &mut watched)),
+    });
     if watched.stopped {
         return Err(MeshIoError::Stopped);
     }
@@ -93,20 +118,216 @@ pub fn read_stl(path: &Path, step: &mut dyn FnMut(f32) -> bool) -> Result<Mesh, 
     Ok(mesh)
 }
 
-fn triangles(source: &mut Watched<'_>) -> io::Result<Mesh> {
+/// Tells the form of a file of `len` bytes that starts with `head`. It is binary when its size is
+/// the one the count in its header gives, whatever the header says. Otherwise a start without
+/// control bytes is text, which has to open with `solid`, and anything else is a binary file, which
+/// may hold more after its last triangle.
+fn form(head: &[u8], len: u64) -> io::Result<Form> {
+    let count = head
+        .get(PREFIX - 4..PREFIX)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u32::from_le_bytes);
+    let size = |count: u32| PREFIX as u64 + RECORD as u64 * u64::from(count);
+    if let Some(count) = count.filter(|&count| size(count) == len) {
+        return Ok(Form::Binary(count));
+    }
+    if head.iter().all(|&b| b >= b' ' || b.is_ascii_whitespace()) {
+        let start = without_mark(head).trim_ascii_start();
+        return match start.first_chunk::<5>() {
+            Some(word) if word.eq_ignore_ascii_case(b"solid") => Ok(Form::Text),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        };
+    }
+    match count {
+        Some(count) if size(count) <= len => Ok(Form::Binary(count)),
+        Some(count) if count > MOST_FACES => Err(io::ErrorKind::InvalidData.into()),
+        _ => Err(io::ErrorKind::UnexpectedEof.into()),
+    }
+}
+
+/// `bytes` without a leading UTF-8 byte order mark.
+fn without_mark(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
+/// Adds a triangle with corners of its own to `mesh`.
+fn add(mesh: &mut Mesh, mut corners: [Vec3; 3]) {
+    if !corners.iter().all(|corner| corner.is_finite()) {
+        corners = [Vec3::ZERO; 3];
+    }
+    let base = mesh.vertices.len() as u32;
+    mesh.vertices.extend(corners);
+    mesh.faces.push([base, base + 1, base + 2]);
+}
+
+/// Reads the `count` triangles of a binary file, which the file is long enough to hold.
+fn binary(source: &mut impl Read, count: u32) -> io::Result<Mesh> {
+    source.read_exact(&mut [0; PREFIX])?;
+    let mut left = count as usize;
     let mut mesh = Mesh::default();
-    for triangle in stl_io::create_stl_reader(source)? {
-        let base = mesh.vertices.len() as u32;
-        let corners = triangle?.vertices;
-        mesh.vertices
-            .extend(corners.map(|corner| Vec3::from_array(corner.0)));
-        mesh.faces.push([base, base + 1, base + 2]);
+    mesh.vertices.reserve_exact(3 * left);
+    mesh.faces.reserve_exact(left);
+    let mut chunk = vec![0; STEP_FACES * RECORD];
+    while left > 0 {
+        let faces = left.min(STEP_FACES);
+        let bytes = &mut chunk[..faces * RECORD];
+        source.read_exact(bytes)?;
+        for record in bytes.as_chunks::<RECORD>().0 {
+            // The normal fills the first 12 bytes and two attribute bytes end the record.
+            let values = record[12..48].as_chunks::<4>().0;
+            let value = |i: usize| f32::from_le_bytes(values[i]);
+            add(
+                &mut mesh,
+                [0, 3, 6].map(|i| Vec3::new(value(i), value(i + 1), value(i + 2))),
+            );
+        }
+        left -= faces;
     }
     Ok(mesh)
 }
 
+/// The words of a text file, read one at a time.
+struct Words<R> {
+    source: R,
+    /// The word read last, empty at the end of the file.
+    word: Vec<u8>,
+    /// Whether the file ends with that word, which may then be cut short.
+    last: bool,
+}
+
+impl<R: BufRead> Words<R> {
+    /// Reads the next word.
+    fn read(&mut self) -> io::Result<()> {
+        self.word.clear();
+        loop {
+            let buffer = self.source.fill_buf()?;
+            if buffer.is_empty() {
+                self.last = true;
+                return Ok(());
+            }
+            let space = if self.word.is_empty() {
+                buffer
+                    .iter()
+                    .take_while(|b| b.is_ascii_whitespace())
+                    .count()
+            } else {
+                0
+            };
+            let rest = &buffer[space..];
+            let end = rest.iter().position(u8::is_ascii_whitespace);
+            let part = &rest[..end.unwrap_or(rest.len())];
+            self.word.extend_from_slice(part);
+            let used = space + part.len();
+            self.source.consume(used);
+            if end.is_some() {
+                self.last = false;
+                return Ok(());
+            }
+        }
+    }
+
+    /// Skips the rest of the line, which holds the name of a solid.
+    fn skip_line(&mut self) -> io::Result<()> {
+        loop {
+            let buffer = self.source.fill_buf()?;
+            let end = buffer.iter().position(|&b| b == b'\n' || b == b'\r');
+            let used = end.unwrap_or(buffer.len());
+            let done = end.is_some() || buffer.is_empty();
+            self.source.consume(used);
+            if done {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Whether the word read last is `keyword`, in any case.
+    fn is(&self, keyword: &str) -> bool {
+        self.word.eq_ignore_ascii_case(keyword.as_bytes())
+    }
+
+    /// The error for a word read last that does not belong where it stands.
+    fn wrong(&self) -> io::Error {
+        if self.last {
+            io::ErrorKind::UnexpectedEof.into()
+        } else {
+            io::ErrorKind::InvalidData.into()
+        }
+    }
+
+    /// Reads the next word, which has to be `keyword`.
+    fn expect(&mut self, keyword: &str) -> io::Result<()> {
+        self.read()?;
+        if self.is(keyword) {
+            Ok(())
+        } else {
+            Err(self.wrong())
+        }
+    }
+
+    /// Reads a coordinate. The C runtime of Microsoft writes numbers that are not finite with a
+    /// `#`, as in `-1.#IND`.
+    fn coordinate(&mut self) -> io::Result<f32> {
+        self.read()?;
+        std::str::from_utf8(&self.word)
+            .ok()
+            .and_then(|word| word.parse().ok())
+            .or_else(|| self.word.contains(&b'#').then_some(f32::NAN))
+            .ok_or_else(|| self.wrong())
+    }
+
+    /// Reads the three corners of a facet, whose first word has been read.
+    fn facet(&mut self) -> io::Result<[Vec3; 3]> {
+        self.expect("normal")?;
+        for _ in 0..3 {
+            self.read()?;
+        }
+        self.expect("outer")?;
+        self.expect("loop")?;
+        let mut corners = [Vec3::ZERO; 3];
+        for corner in &mut corners {
+            self.expect("vertex")?;
+            *corner = Vec3::new(self.coordinate()?, self.coordinate()?, self.coordinate()?);
+        }
+        self.expect("endloop")?;
+        self.expect("endfacet")?;
+        Ok(corners)
+    }
+}
+
+/// Reads the triangles of all solids of a text file.
+fn text(source: impl BufRead) -> io::Result<Mesh> {
+    let mut words = Words {
+        source,
+        word: Vec::new(),
+        last: false,
+    };
+    let mut mesh = Mesh::default();
+    words.read()?;
+    loop {
+        if !without_mark(&words.word).eq_ignore_ascii_case(b"solid") {
+            return Err(words.wrong());
+        }
+        words.skip_line()?;
+        loop {
+            words.read()?;
+            if words.is("endsolid") {
+                break;
+            }
+            if !words.is("facet") {
+                return Err(words.wrong());
+            }
+            add(&mut mesh, words.facet()?);
+        }
+        words.skip_line()?;
+        words.read()?;
+        if words.word.is_empty() {
+            return Ok(mesh);
+        }
+    }
+}
+
 /// Writes all bodies, each moved by its transform, into one binary STL file. The file is written
-/// as `<name>.part` beside `path` and then renamed.
+/// beside `path` and then renamed to it, so on a failure or a stop `path` is as it was.
 ///
 /// `step` is given the share done, from 0 to 1, and returns false to stop.
 pub fn write_stl(
@@ -117,7 +338,7 @@ pub fn write_stl(
     vulcan_prof::scope!(IO, "io.write_stl");
     let failed = |error| MeshIoError::io(path, &error);
     let total: usize = bodies.iter().map(|(mesh, _)| mesh.faces.len()).sum();
-    write_beside(path, |out| {
+    write_beside(path, failed, |out| {
         let mut header = [0; 80];
         header[..HEADER.len()].copy_from_slice(HEADER);
         out.write_all(&header).map_err(failed)?;

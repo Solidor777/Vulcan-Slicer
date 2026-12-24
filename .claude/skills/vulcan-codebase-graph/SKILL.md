@@ -37,7 +37,7 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
 - Records refer to each other by `ObjectId`, never by position. A setting that lies on a surface is stored as an anchor, never as a triangle number; no step holds such a setting yet.
 - Every physical value states its unit: lengths millimetres (`f64`, mesh corners `f32`), angles radians. `ParamType::Number` carries a `Unit`. The world is Z up and the plate lies on z = 0.
 - A kind the program does not know is kept on load. A known kind is checked against its schema, so once a release has written projects, a setting added to a known kind also needs `VERSION` and `OLDEST_READER` raised in the project manifest, or an older program reports the file as damaged instead of newer.
-- A file is deleted only into the recycle bin (the `trash` crate, or `vulcan_cmd::recycle`), in tests too.
+- A file is deleted only into the recycle bin with `vulcan_io::recycle`, in tests too. Never call the `trash` crate directly: on Windows its use from threads that end kills the process.
 - Loops over large data use `TaskContext::map_chunks` or `for_chunks_mut` and call `check()` so a cancel is honoured. No rayon.
 - `weld::join_equal_corners` expects every index in range. The import job runs it on what `read_stl` returns, which is a triangle soup.
 - Copied code keeps its copyright and licence lines and gets a row in `docs/PROVENANCE.md`.

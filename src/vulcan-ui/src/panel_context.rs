@@ -9,15 +9,12 @@ use std::path::PathBuf;
 
 use eframe::egui_wgpu::RenderState;
 use vulcan_cmd::engine::Engine;
-use vulcan_cmd::{
-    CheckKind, CommandId, InterfaceSettings, JobId, Jobs, PanelId, Platform, Problem, Session,
-};
+use vulcan_cmd::{CommandId, JobId, Jobs, PanelId, Platform, Problem, Session};
 use vulcan_graph::eval::Evaluator;
 use vulcan_graph::{GestureId, ParamValues};
 use vulcan_task::Pool;
 
-use crate::slots::SlotState;
-use crate::{Icon, NavigationMap, Strings, labels, menu};
+use crate::{NavigationMap, Strings, labels, menu};
 
 /// One change a panel asks the window to make.
 #[derive(Debug, PartialEq)]
@@ -49,8 +46,6 @@ pub(crate) struct PanelEnv<'a> {
     pub(crate) platform: Platform,
     pub(crate) gpu: Option<&'a RenderState>,
     pub(crate) keys_blocked: bool,
-    pub(crate) interface: &'a InterfaceSettings,
-    pub(crate) slots: &'a SlotState,
     pub(crate) recent: &'a [PathBuf],
 }
 
@@ -77,43 +72,14 @@ pub(crate) fn follow_focus(response: &egui::Response) {
     }
 }
 
-/// Draws the menu entry of a command and says whether it was chosen.
+/// Draws the menu entry of a command and says whether it was chosen; nothing for a command that
+/// is not registered.
 pub(crate) fn command_entry(ui: &mut egui::Ui, env: PanelEnv<'_>, command: &CommandId) -> bool {
-    command_row(ui, env, command).is_some_and(|row| row.clicked())
-}
-
-/// Draws the menu entry of a command; nothing for a command that is not registered.
-pub(crate) fn command_row(
-    ui: &mut egui::Ui,
-    env: PanelEnv<'_>,
-    command: &CommandId,
-) -> Option<egui::Response> {
-    let check = env.session().check_state(command);
-    entry_of(ui, env, command, check, None)
-}
-
-/// Draws the row of one member of a toolbar slot, marked when it is the slot's active one.
-pub(crate) fn slot_row(
-    ui: &mut egui::Ui,
-    env: PanelEnv<'_>,
-    member: &CommandId,
-    icon: Icon,
-    active: bool,
-) -> Option<egui::Response> {
-    let check = Some((CheckKind::Choice, active));
-    entry_of(ui, env, member, check, Some(icon))
-}
-
-fn entry_of(
-    ui: &mut egui::Ui,
-    env: PanelEnv<'_>,
-    command: &CommandId,
-    check: Option<(CheckKind, bool)>,
-    icon: Option<Icon>,
-) -> Option<egui::Response> {
     let session = env.session();
     let registry = session.registry();
-    let def = registry.command(command)?;
+    let Some(def) = registry.command(command) else {
+        return false;
+    };
     let text = labels::command_text(env.strings, registry, env.toggles, def);
     let action = vulcan_cmd::Action::Command(command.clone());
     let shortcut = labels::shortcut_text(session, &action, env.platform);
@@ -124,12 +90,11 @@ fn entry_of(
         text: &text,
         shortcut: shortcut.as_deref(),
         enabled: session.is_enabled(command),
-        check,
+        check: None,
         reason: reason.as_deref(),
         gutter: false,
-        icon,
     };
-    Some(menu::entry_response(ui, &look))
+    menu::entry(ui, &look)
 }
 
 /// Where the keyboard stands for one panel.
@@ -164,6 +129,11 @@ impl<'a> PanelContext<'a> {
         }
     }
 
+    #[cfg(any(test, feature = "profile"))]
+    pub(crate) fn env(&self) -> PanelEnv<'a> {
+        self.env
+    }
+
     /// The projects opened or saved lately, newest first.
     pub fn recent(&self) -> &'a [PathBuf] {
         self.env.recent
@@ -192,11 +162,6 @@ impl<'a> PanelContext<'a> {
     /// What is wrong with the project now.
     pub fn problems(&self) -> Vec<Problem> {
         self.env.engine.problems()
-    }
-
-    /// The bytes of stored meshes that clearing the history frees.
-    pub fn clearable_bytes(&self) -> u64 {
-        self.env.engine.clearable_bytes()
     }
 
     /// The workers.
@@ -260,27 +225,8 @@ impl<'a> PanelContext<'a> {
         }
     }
 
-    pub(crate) fn env(&self) -> PanelEnv<'a> {
-        self.env
-    }
-
     pub(crate) fn keys_blocked(&self) -> bool {
         self.env.keys_blocked
-    }
-
-    pub(crate) fn interface(&self) -> &'a InterfaceSettings {
-        self.env.interface
-    }
-
-    pub(crate) fn command_name(&self, command: &CommandId) -> Option<String> {
-        let registry = self.session().registry();
-        let def = registry.command(command)?;
-        Some(labels::command_text(
-            self.env.strings,
-            registry,
-            self.env.toggles,
-            def,
-        ))
     }
 
     /// Whether this panel holds the keyboard focus.

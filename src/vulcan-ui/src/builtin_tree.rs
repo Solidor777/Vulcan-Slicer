@@ -13,7 +13,7 @@ const TREE: &[(MenuSection, &[&str])] = &[
     (FILE_DOCUMENT, &["file.new", "file.open"]),
     (FILE_SAVE, &["file.save", "file.save_as"]),
     (FILE_EXCHANGE, &["file.import_stl", "file.export_stl"]),
-    (FILE_MORE, &["file.recover", "file.discard_recovery"]),
+    (FILE_QUIT, &["app.quit"]),
     (EDIT_HISTORY, &["edit.undo", "edit.redo"]),
     (EDIT_DELETE, &["object.delete"]),
     (EDIT_SELECT, &["select.all", "select.none"]),
@@ -51,7 +51,10 @@ const TREE: &[(MenuSection, &[&str])] = &[
         ],
     ),
     (VIEW_WORKSPACE, &["workspace.show"]),
-    (VIEW_MORE, &["graph.tidy", "layout.reset"]),
+    (
+        VIEW_MORE,
+        &["graph.tidy", "layout.reset", "app.focus_next_panel"],
+    ),
     (HELP_PALETTE, &["app.find"]),
 ];
 

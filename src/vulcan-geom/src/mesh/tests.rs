@@ -7,6 +7,24 @@ use glam::{DVec3, Vec3};
 use super::*;
 
 #[test]
+fn the_hash_is_that_of_the_documented_bytes() {
+    // More bytes of corners and of triangles than are hashed at a time.
+    let corners = 6000;
+    let mesh = Mesh::new(
+        (0..corners)
+            .map(|i| Vec3::new(i as f32, 0.5, -1.0))
+            .collect(),
+        (0..corners).map(|i| [i, (i + 1) % corners, 0]).collect(),
+    );
+    let mut bytes = u64::from(corners).to_le_bytes().to_vec();
+    let values = mesh.vertices.iter().flat_map(Vec3::to_array);
+    bytes.extend(values.flat_map(f32::to_le_bytes));
+    bytes.extend(u64::from(corners).to_le_bytes());
+    bytes.extend(mesh.faces.iter().flatten().flat_map(|i| i.to_le_bytes()));
+    assert_eq!(mesh.hash(), blake3::hash(&bytes));
+}
+
+#[test]
 fn bounds_cover_every_vertex() {
     let quad = Mesh::new(
         vec![

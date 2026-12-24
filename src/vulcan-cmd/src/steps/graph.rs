@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use vulcan_graph::scene::{self, FOLD, GROUP, MODEL};
-use vulcan_graph::{Catalog, KindId, ObjectId, ParamType, ParamValues, Unit, Value};
+use vulcan_graph::{Catalog, KindId, Message, ObjectId, ParamType, ParamValues, Unit, Value};
 
 use super::{
     def, is_step_kind, kind_of, link, links, model_of_step, name, reference, references, refused,
@@ -15,7 +15,7 @@ use crate::{
     PanelId, Registrar, RegistryError,
 };
 
-const TEXTS: [(&str, &str); 5] = [
+const TEXTS: [(&str, &str); 6] = [
     ("graph.history_start", "Start of the project"),
     (
         "graph.steps_only",
@@ -27,6 +27,7 @@ const TEXTS: [(&str, &str); 5] = [
     ),
     ("graph.neighbours", "Only neighbouring steps can be folded."),
     ("graph.folded", "A step is already folded. Unfold it first."),
+    ("graph.cut_off", "Steps no longer part of {model}: {count}."),
 ];
 
 /// Registers the fold kind and the commands that work on the graph.
@@ -178,7 +179,52 @@ fn connect(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
     let editor = context.session().editor();
     scene::check_connect(editor.document(), editor.catalog(), from, to, &input)
         .map_err(CommandError::Failed)?;
-    context.edit(|tx| Ok(tx.set(to, &input, Value::Ref(Some(from)))?))
+    let document = editor.document();
+    let model_kind = KindId::parse(MODEL).expect("a built-in kind id is valid");
+    let chains: Vec<(ObjectId, Vec<ObjectId>)> = document
+        .objects_of_kind(&model_kind)
+        .map(|model| (model.id(), scene::steps_of(document, model.id())))
+        .collect();
+    // A wire from the end of a model to a step no model uses carries the model on to that step.
+    let used = chains.iter().any(|(_, steps)| steps.contains(&to));
+    let extended: Vec<ObjectId> = chains
+        .iter()
+        .filter(|(_, steps)| !used && input.as_str() == "input" && steps.last() == Some(&from))
+        .map(|&(model, _)| model)
+        .collect();
+    context.edit(|tx| {
+        tx.set(to, &input, Value::Ref(Some(from)))?;
+        for &model in &extended {
+            tx.set(model, &name("last"), Value::Ref(Some(to)))?;
+        }
+        Ok(())
+    })?;
+    say_cut_off(context, &chains);
+    Ok(())
+}
+
+/// Says how many of the steps in `before`, the chain of each model, its model no longer holds.
+fn say_cut_off(context: &mut CommandContext<'_>, before: &[(ObjectId, Vec<ObjectId>)]) {
+    for (model, steps) in before {
+        let document = context.session().editor().document();
+        let now = scene::steps_of(document, *model);
+        let count = steps.iter().filter(|step| !now.contains(step)).count();
+        if count == 0 {
+            continue;
+        }
+        let title = match document
+            .object(*model)
+            .and_then(|model| model.value(&name("name")))
+        {
+            Some(Value::Text(title)) => title.clone(),
+            _ => String::new(),
+        };
+        let message = Message::parse("graph.cut_off")
+            .expect("a built-in message key is valid")
+            .with_arg(name("model"), Value::Text(title))
+            .with_arg(name("count"), Value::Int(count as i64));
+        context.say(message);
+    }
 }
 
 fn move_nodes(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {

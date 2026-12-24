@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,11 +16,13 @@ use vulcan_io::MeshStore;
 use super::{EditMod, ObjectMod, SelectMod, name};
 use crate::{CommandId, Mod, Registry, Selection, Session, Shapes};
 
-/// Frames worked out from the records, and a 10 mm cube for every model.
-struct Stand(Frames);
+/// Frames worked out from the records, and a 10 mm cube for every model. It counts how often a
+/// model's box is read, which takes its mesh.
+struct Stand<'a>(Frames, &'a Cell<u32>);
 
-impl Shapes for Stand {
+impl Shapes for Stand<'_> {
     fn world_box(&self, model: ObjectId) -> Option<Box3> {
+        self.1.set(self.1.get() + 1);
         let middle = self.0.end(model).transform_point3(DVec3::ZERO);
         Some(Box3 {
             min: middle - 5.0,
@@ -50,6 +53,7 @@ struct Project {
     session: Session,
     types: StepTypes,
     models: [ObjectId; 2],
+    boxes_read: Cell<u32>,
 }
 
 impl Project {
@@ -100,6 +104,7 @@ impl Project {
             session,
             types,
             models,
+            boxes_read: Cell::new(0),
         }
     }
 
@@ -112,7 +117,7 @@ impl Project {
             .iter()
             .map(|(id, value)| (name(id), value.clone()))
             .collect();
-        let shapes = Stand(self.frames());
+        let shapes = Stand(self.frames(), &self.boxes_read);
         let meshes = Arc::new(MeshStore::new(PathBuf::from("unused")));
         let command = CommandId::parse(command).unwrap();
         self.session
@@ -148,6 +153,60 @@ fn five_drags_change_one_place_and_make_five_entries() {
     assert_eq!(project.entries(), 5);
     let moved = project.frames().end(model).translation - start;
     assert!(moved.abs_diff_eq(DVec3::new(5.0, 10.0, 0.0), 1e-9));
+}
+
+#[test]
+fn a_turn_past_90_degrees_about_y_keeps_its_angles() {
+    let mut project = Project::new();
+    let model = project.models[0];
+    project.session.set_selection(Selection::from_ids([model]));
+    let stored = |project: &Project| {
+        let document = project.session.editor().document();
+        let place = *scene::steps_of(document, model).last().unwrap();
+        match document.object(place).unwrap().value(&name("turn")) {
+            Some(Value::Rotation(turn)) => *turn,
+            other => panic!("{other:?}"),
+        }
+    };
+    for (step, total) in [(85.0_f64, 85.0_f64), (15.0, 100.0)] {
+        let by = DVec3::new(0.0, step.to_radians(), 0.0);
+        project.run("object.turn", &[("by", Value::Rotation(by))]);
+        let want = DVec3::new(0.0, total.to_radians(), 0.0);
+        let got = stored(&project);
+        assert!(got.abs_diff_eq(want, 1e-9), "{got}");
+    }
+}
+
+#[test]
+fn delete_with_a_step_selected_removes_the_step_and_keeps_the_model() {
+    let mut project = Project::new();
+    let model = project.models[0];
+    project.session.set_selection(Selection::from_ids([model]));
+    project.run("object.move", &[("by", Value::Point3(DVec3::X))]);
+    let steps = scene::steps_of(project.session.editor().document(), model);
+    let place = *steps.last().unwrap();
+    let chosen = [
+        ("objects", Value::RefList(vec![model])),
+        ("step", Value::Ref(Some(place))),
+    ];
+    project.run("select.set", &chosen);
+
+    project.run("object.delete", &[]);
+
+    let document = project.session.editor().document();
+    assert!(document.object(place).is_none());
+    assert!(document.object(model).is_some());
+}
+
+#[test]
+fn a_move_of_several_models_reads_no_mesh() {
+    let mut project = Project::new();
+    project
+        .session
+        .set_selection(Selection::from_ids(project.models));
+    let by = DVec3::new(1.0, 2.0, 0.0);
+    project.run("object.move", &[("by", Value::Point3(by))]);
+    assert_eq!(project.boxes_read.get(), 0);
 }
 
 #[test]

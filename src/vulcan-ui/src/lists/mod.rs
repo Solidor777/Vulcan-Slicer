@@ -4,11 +4,13 @@
 use std::sync::Arc;
 
 use vulcan_cmd::{
-    CommandId, DockSide, Mod, PanelContent, PanelDef, PanelId, Registrar, RegistryError, Session,
+    DockSide, Mod, PanelContent, PanelDef, PanelId, Registrar, RegistryError, Session,
 };
-use vulcan_graph::{Document, Message, ObjectId, ParamName, ParamValues, Value, scene};
+use vulcan_graph::built_in_name as param;
+use vulcan_graph::{Document, Message, Object, ObjectId, ParamValues, Value, scene};
 
 use crate::icons::ICON_FAMILY;
+use crate::shell_mod::command_id;
 use crate::strings::define_texts;
 use crate::{Icon, PanelContext, PanelView, UiMod, UiRegistrar, UiRegistryError};
 
@@ -27,8 +29,6 @@ define_texts! {
     enum ListText {
         /// The empty Objects panel.
         DropFiles => "lists.drop_files" = "Drop STL files here",
-        /// An empty group.
-        DragModels => "lists.drag_models" = "Drag models here",
         /// A file being read. Placeholders: `name`, `percent`.
         Reading => "lists.reading" = "{name}  Reading {percent}%",
         Stop => "lists.stop" = "Stop",
@@ -57,8 +57,6 @@ define_texts! {
         /// Placeholder: `number`.
         Preview => "lists.preview" = "Preview step {number}",
         ShowFinal => "lists.show_final" = "Show final",
-        /// Placeholder: `step`.
-        WaitingFor => "lists.waiting_for" = "waiting for step {step}",
         Ready => "lists.ready" = "Ready",
         Busy => "lists.busy" = "Busy",
         Waiting => "lists.waiting" = "Waiting",
@@ -68,14 +66,10 @@ define_texts! {
         Outdated => "lists.outdated" = "What comes before this frozen step has changed.",
         Seconds => "lists.seconds" = "{time} s",
         Milliseconds => "lists.milliseconds" = "{time} ms",
-        Start => "lists.start" = "Start",
         OneSideEdit => "lists.one_side_edit" = "1 edit on a side branch",
         /// Placeholder: `count`.
         SideEdits => "lists.side_edits" = "{count} edits on a side branch",
         ClearHistory => "lists.clear_history" = "Clear history",
-        /// Placeholder: `size`.
-        ClearAsk => "lists.clear_ask" = "This removes every earlier state for good and frees {size} of disk space. The project stays as it is now.",
-        Cancel => "lists.cancel" = "Cancel",
         NoProblems => "lists.no_problems" = "No problems",
         /// Placeholder: `count`.
         ProblemCount => "lists.problem_count" = "Problems ({count})",
@@ -187,12 +181,13 @@ fn run(cx: &mut PanelContext<'_>, command: &str, settings: &[(&str, Value)]) {
     cx.run_command(command_id(command), settings, None);
 }
 
-fn command_id(id: &str) -> CommandId {
-    CommandId::parse(id).expect("a built-in command id is valid")
-}
-
-fn param(name: &str) -> ParamName {
-    ParamName::new(name).expect("a built-in setting name is valid")
+/// The right-click menu of a row, which offers `commands` for what is selected.
+fn row_menu(response: &egui::Response, cx: &mut PanelContext<'_>, commands: &[&str]) {
+    response.context_menu(|ui| {
+        for command in commands {
+            cx.command_menu_item(ui, &command_id(command));
+        }
+    });
 }
 
 /// Queues selecting `objects` and `step`.
@@ -215,10 +210,15 @@ fn text_of<'a>(document: &'a Document, id: ObjectId, name: &str) -> &'a str {
     }
 }
 
-fn is_kind(document: &Document, id: ObjectId, kind: &str) -> bool {
+pub(crate) fn is_kind(document: &Document, id: ObjectId, kind: &str) -> bool {
     document
         .object(id)
-        .is_some_and(|object| object.kind().to_string() == kind)
+        .is_some_and(|object| kind_is(object, kind))
+}
+
+/// Whether `object` is of the kind `kind`.
+pub(crate) fn kind_is(object: &Object, kind: &str) -> bool {
+    object.kind().to_string() == kind
 }
 
 /// The model whose chain holds `step`.
@@ -274,7 +274,7 @@ fn switch(
             visuals.text_color(),
         );
     }
-    response.on_hover_text(label)
+    response.on_hover_text(label).on_disabled_hover_text(label)
 }
 
 /// A glyph that stands for a state, with the word for it as its tooltip and name.

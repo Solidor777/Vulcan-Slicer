@@ -97,7 +97,16 @@ fn typing_filters_and_enter_runs_the_top_entry() {
     assert_eq!(shown.borrow().labels[0], "Undo");
     press(&mut bench, egui::Key::Enter);
     assert!(shown.borrow().palette.is_none());
-    assert_eq!(bench.engine().session().editor().document().len(), 1);
+    assert_eq!(
+        bench
+            .engine()
+            .session()
+            .editor()
+            .document()
+            .objects()
+            .count(),
+        1
+    );
 }
 
 #[test]

@@ -165,33 +165,23 @@ fn highlight_colour() -> Rgba {
     colour(1.0, 0.85, 0.20)
 }
 
-/// The snap steps of a drag and whether each is on. Ctrl held during a drag snaps to the step of
-/// the handle's kind whether or not its toggle is on.
+/// The steps a drag snaps to while Ctrl is held, one for each kind of handle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GizmoSnap {
-    /// Whether a move snaps without Ctrl.
-    pub move_on: bool,
     /// The move step, in millimetres.
     pub move_step: f64,
-    /// Whether a turn snaps without Ctrl.
-    pub turn_on: bool,
     /// The turn step, in radians.
     pub turn_step: f64,
-    /// Whether a scale snaps without Ctrl.
-    pub scale_on: bool,
     /// The scale step, as a ratio: 0.1 is 10 percent.
     pub scale_step: f64,
 }
 
 impl Default for GizmoSnap {
-    /// Every toggle off; a move step of 1 mm, a turn step of 15 degrees and a scale step of 0.1.
+    /// A move step of 1 mm, a turn step of 15 degrees and a scale step of 0.1.
     fn default() -> GizmoSnap {
         GizmoSnap {
-            move_on: false,
             move_step: 1.0,
-            turn_on: false,
             turn_step: PI / 12.0,
-            scale_on: false,
             scale_step: 0.1,
         }
     }
@@ -465,17 +455,17 @@ impl Gizmo {
             Handle::Arrow(a) => {
                 let d = self.dir(a);
                 let t = line_parameter(c, d, &ray_to)? - line_parameter(c, d, &ray_from)?;
-                let on = snap.move_on || pointer.ctrl;
-                Some(GizmoChange::Move(d * stepped(t, snap.move_step, on)))
+                Some(GizmoChange::Move(
+                    d * stepped(t, snap.move_step, pointer.ctrl),
+                ))
             }
             Handle::Plane(a) => {
                 let n = self.dir(a);
                 let (u, v) = self.others(a);
                 let delta = plane_hit(c, n, &ray_to)? - plane_hit(c, n, &ray_from)?;
-                let on = snap.move_on || pointer.ctrl;
                 Some(GizmoChange::Move(
-                    u * stepped(delta.dot(u), snap.move_step, on)
-                        + v * stepped(delta.dot(v), snap.move_step, on),
+                    u * stepped(delta.dot(u), snap.move_step, pointer.ctrl)
+                        + v * stepped(delta.dot(v), snap.move_step, pointer.ctrl),
                 ))
             }
             Handle::Ring(a) => {
@@ -489,10 +479,9 @@ impl Gizmo {
                     let v = plane_hit(c, n, &ray_to)? - c;
                     n.dot(u.cross(v)).atan2(u.dot(v))
                 };
-                let on = snap.turn_on || pointer.ctrl;
                 Some(GizmoChange::Turn {
                     axis: n,
-                    angle: stepped(angle, snap.turn_step, on),
+                    angle: stepped(angle, snap.turn_step, pointer.ctrl),
                 })
             }
             Handle::ScaleBox(a) => {
@@ -504,9 +493,8 @@ impl Gizmo {
                 } else {
                     to / from
                 };
-                let on = snap.scale_on || pointer.ctrl;
                 let mut factors = DVec3::ONE;
-                factors[a.index()] = drag_factor(raw, snap.scale_step, on);
+                factors[a.index()] = drag_factor(raw, snap.scale_step, pointer.ctrl);
                 Some(GizmoChange::Scale(factors))
             }
             Handle::ScaleCentre => {
@@ -514,8 +502,7 @@ impl Gizmo {
                 let from = (pointer.from - at).length();
                 let to = (pointer.to - at).length();
                 let raw = if from < PARALLEL { 1.0 } else { to / from };
-                let on = snap.scale_on || pointer.ctrl;
-                let factor = drag_factor(raw, snap.scale_step, on);
+                let factor = drag_factor(raw, snap.scale_step, pointer.ctrl);
                 Some(GizmoChange::Scale(DVec3::splat(factor)))
             }
         }
@@ -523,7 +510,7 @@ impl Gizmo {
 }
 
 /// `value` rounded to the nearest multiple of `step` when `on` is set.
-pub(super) fn stepped(value: f64, step: f64, on: bool) -> f64 {
+fn stepped(value: f64, step: f64, on: bool) -> f64 {
     if on {
         (value / step).round() * step
     } else {

@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use glam::{DAffine3, Vec3};
 use vulcan_geom::Mesh;
+use vulcan_graph::eval::StepState;
+use vulcan_graph::project::{LoadWarning, Snapshot, save};
 use vulcan_graph::scene::MODEL;
-use vulcan_graph::{KindId, ParamName, ParamValues, Value};
-use vulcan_io::write_stl;
-use vulcan_task::PoolConfig;
+use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
+use vulcan_io::{MeshStore, write_stl};
+use vulcan_task::{PoolConfig, Queue};
 
 use super::{Engine, EngineConfig, Ran};
 use crate::fixtures::cmd;
-use crate::{JobId, JobState, recycle};
+use crate::{JobId, JobState};
 
 /// A folder for one test, moved to the recycle bin at the end.
 struct Folder(PathBuf);
@@ -42,14 +45,28 @@ impl Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        recycle(&self.0);
+        // A panic here would hide the failure of a test that is already unwinding.
+        if let Err(error) = vulcan_io::recycle(&self.0) {
+            eprintln!("{} stays: {error}", self.0.display());
+        }
     }
 }
 
 /// Writes a tetrahedron to `path`.
 fn solid(path: &Path) {
+    solid_of(path, 10.0);
+}
+
+/// Writes a tetrahedron with edges of `edge_mm` millimetres along the axes to `path`.
+fn solid_of(path: &Path, edge_mm: f32) {
+    let corner = |axis: Vec3| axis * edge_mm;
     let mesh = Mesh::new(
-        vec![Vec3::ZERO, Vec3::X * 10.0, Vec3::Y * 10.0, Vec3::Z * 10.0],
+        vec![
+            Vec3::ZERO,
+            corner(Vec3::X),
+            corner(Vec3::Y),
+            corner(Vec3::Z),
+        ],
         vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
     );
     write_stl(path, &[(mesh.into(), DAffine3::IDENTITY)], &mut |_| true).unwrap();
@@ -148,6 +165,33 @@ fn a_save_into_a_missing_folder_leaves_the_project_changed() {
 }
 
 #[test]
+fn a_save_asked_for_during_a_first_save_as_writes_the_new_file() {
+    let folder = Folder::new("save-twice");
+    let [old, new] = ["old.vulcan", "new.vulcan"].map(|name| folder.0.join(name));
+    let mut engine = folder.engine();
+    let job = start(&mut engine, "file.save_as", "path", Value::Path(old));
+    finish(&mut engine, job);
+
+    let first = start(
+        &mut engine,
+        "file.save_as",
+        "path",
+        Value::Path(new.clone()),
+    );
+    let Ran::Job(second) = engine
+        .run(&cmd("file.save"), &ParamValues::new(), None)
+        .unwrap()
+    else {
+        panic!("a save starts a job");
+    };
+    finish(&mut engine, first);
+    finish(&mut engine, second);
+
+    assert_eq!(engine.session().path(), Some(new.as_path()));
+    engine.close().unwrap();
+}
+
+#[test]
 fn an_import_that_ends_after_new_changes_nothing() {
     let folder = Folder::new("stale");
     let path = folder.0.join("a.stl");
@@ -162,7 +206,77 @@ fn an_import_that_ends_after_new_changes_nothing() {
 
     assert_eq!(models(&engine), 0);
     assert!(!engine.session().editor().is_modified());
+    assert_eq!(state(&engine, id), JobState::Cancelled);
     engine.close().unwrap();
+}
+
+fn state(engine: &Engine, id: JobId) -> JobState {
+    let job = engine.jobs().iter().find(|job| job.id == id);
+    job.expect("the job is listed").state.clone()
+}
+
+#[test]
+fn of_two_projects_opened_in_a_row_the_second_opens() {
+    let folder = Folder::new("open-twice");
+    let mut engine = folder.engine();
+    let paths = ["first.vulcan", "second.vulcan"].map(|name| folder.0.join(name));
+    for path in &paths {
+        let job = start(
+            &mut engine,
+            "file.save_as",
+            "path",
+            Value::Path(path.clone()),
+        );
+        finish(&mut engine, job);
+    }
+
+    let jobs = paths
+        .clone()
+        .map(|path| start(&mut engine, "file.open", "path", Value::Path(path)));
+    for job in jobs {
+        finish(&mut engine, job);
+    }
+
+    assert_eq!(engine.session().path(), Some(paths[1].as_path()));
+    assert_eq!(state(&engine, jobs[0]), JobState::Cancelled);
+    assert_eq!(state(&engine, jobs[1]), JobState::Done);
+    engine.close().unwrap();
+}
+
+/// Closing neither waits for an autosave that cannot run nor fails over a file that is still open
+/// in the working folder, which Windows then refuses to move.
+#[test]
+fn closing_does_not_hang_or_fail_on_a_busy_working_folder() {
+    let folder = Folder::new("busy-close");
+    let mut engine = folder.engine();
+    let (release, released) = mpsc::channel::<()>();
+    let released = Arc::new(Mutex::new(released));
+    let blocked: Vec<_> = (0..2)
+        .map(|_| {
+            let released = Arc::clone(&released);
+            engine
+                .pool()
+                .submit(Queue::Background, "test.block", move |_| {
+                    released.lock().unwrap().recv().ok();
+                })
+        })
+        .collect();
+    // A new project, whose autosave waits behind the blocked workers.
+    run(&mut engine, "file.new", &[]).unwrap();
+    let inside = folder.0.join("data/recovery/slot-0/meshes/held");
+    fs::write(&inside, "held").unwrap();
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let held_inside = options.open(&inside).unwrap();
+
+    let (done, closed) = mpsc::channel();
+    std::thread::spawn(move || done.send(engine.close().map_err(|error| error.to_string())));
+    let closed = closed.recv_timeout(Duration::from_secs(20));
+    drop((release, held_inside, blocked));
+
+    assert_eq!(closed, Ok(Ok(())));
 }
 
 fn run(engine: &mut Engine, command: &str, settings: &[(&str, Value)]) -> Result<(), String> {
@@ -222,7 +336,6 @@ fn the_view_comes_back_with_the_project() {
         ("eye", Value::Point3(glam::DVec3::new(1.0, 2.0, 900.0))),
         ("target", Value::Point3(glam::DVec3::new(1.0, 2.0, 0.0))),
         ("up", Value::Point3(glam::DVec3::Y)),
-        ("pivot", Value::Point3(glam::DVec3::new(1.0, 2.0, 0.0))),
         ("projection", Value::Choice("orthographic".to_owned())),
     ];
     run(&mut engine, "camera.set", &camera).unwrap();
@@ -252,6 +365,88 @@ fn the_view_comes_back_with_the_project() {
     assert_eq!(engine.session().view_state(), &seen);
 }
 
+/// Pumps until the steps are worked out.
+fn settle(engine: &mut Engine) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !engine.evaluator().is_settled() {
+        engine.pump();
+        assert!(Instant::now() < deadline, "the steps did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The first model and its Import step.
+fn imported(engine: &Engine) -> (ObjectId, ObjectId) {
+    let document = engine.session().editor().document();
+    let kind = KindId::parse(MODEL).unwrap();
+    let model = document.objects_of_kind(&kind).next().unwrap().id();
+    (model, vulcan_graph::scene::steps_of(document, model)[0])
+}
+
+#[test]
+fn a_missing_mesh_shows_nothing_of_the_project_before_and_its_file_repairs_it() {
+    let folder = Folder::new("missing");
+    let (first, second) = (folder.0.join("a.stl"), folder.0.join("b.stl"));
+    solid(&first);
+    solid_of(&second, 20.0);
+    // A project of the second file whose mesh did not reach the project file.
+    let broken = folder.0.join("broken.vulcan");
+    let other = Folder::new("missing-other");
+    let mut engine = other.engine();
+    let job = import(&mut engine, std::slice::from_ref(&second));
+    finish(&mut engine, job);
+    let session = engine.session();
+    let snapshot = Snapshot {
+        document: session.editor().document().clone(),
+        history: session.editor().history().clone(),
+        view: session.view_state().clone(),
+    };
+    let none = MeshStore::new(folder.0.join("none"));
+    save(&broken, &snapshot, &none, &mut |_| true).unwrap();
+    engine.close().unwrap();
+
+    let mut engine = folder.engine();
+    let job = import(&mut engine, &[first]);
+    finish(&mut engine, job);
+    settle(&mut engine);
+    let open = [
+        ("path", Value::Path(broken)),
+        ("discard", Value::Bool(true)),
+    ];
+    run(&mut engine, "file.open", &open).unwrap();
+    let job = engine.jobs().iter().last().unwrap().id;
+    finish(&mut engine, job);
+    settle(&mut engine);
+    let (model, step) = imported(&engine);
+    assert!(engine.evaluator().drawn(model).is_none());
+    assert!(!engine.session().editor().is_modified());
+    let missing = |engine: &Engine| {
+        let warnings = engine.session().load_warnings().iter();
+        warnings
+            .filter(|warning| matches!(warning, LoadWarning::MeshMissing(_)))
+            .count()
+    };
+    assert_eq!(missing(&engine), 1);
+
+    let replace = [
+        ("step", Value::Ref(Some(step))),
+        ("path", Value::Path(second)),
+    ];
+    run(&mut engine, "step.replace_file", &replace).unwrap();
+    let job = engine.jobs().iter().last().unwrap().id;
+    finish(&mut engine, job);
+    settle(&mut engine);
+    assert_eq!(
+        engine.evaluator().state(model, step).state,
+        StepState::Ready
+    );
+    assert!(engine.evaluator().drawn(model).is_some());
+    assert_eq!(missing(&engine), 0);
+    // The project file lacks the mesh until the next save.
+    assert!(engine.session().editor().is_modified());
+    engine.close().unwrap();
+}
+
 #[test]
 fn a_plate_size_of_zero_is_refused() {
     let folder = Folder::new("plate");
@@ -272,4 +467,66 @@ fn a_plate_size_of_zero_is_refused() {
     let refused = run(&mut engine, "object.set", &settings).unwrap_err();
     assert!(refused.contains("plate_size"), "{refused}");
     assert_eq!(plate(&engine).1, before);
+}
+
+#[test]
+fn refusals_say_what_is_wrong() {
+    let folder = Folder::new("refusals");
+    let path = folder.0.join("a.stl");
+    solid(&path);
+    let mut engine = folder.engine();
+    let job = import(&mut engine, &[path.clone(), path]);
+    finish(&mut engine, job);
+    let document = engine.session().editor().document();
+    let ids = |kind: &str| -> Vec<ObjectId> {
+        let kind = KindId::parse(kind).unwrap();
+        document
+            .objects_of_kind(&kind)
+            .map(|object| object.id())
+            .collect()
+    };
+    let (models, plates) = (ids(MODEL), ids(vulcan_graph::scene::PLATE));
+    let other = vulcan_graph::scene::steps_of(document, models[1])[0];
+    let refused = |engine: &mut Engine, command: &str, settings: &[(&str, Value)]| {
+        let settings: ParamValues = settings
+            .iter()
+            .map(|(name, value)| (ParamName::new(name).unwrap(), value.clone()))
+            .collect();
+        let error = engine.run(&cmd(command), &settings, None).unwrap_err();
+        engine.session().registry().text(&error.message())
+    };
+
+    let add = [
+        ("model", Value::Ref(Some(models[0]))),
+        ("kind", Value::Text("step.place".to_owned())),
+        ("after", Value::Ref(Some(other))),
+    ];
+    assert_eq!(
+        refused(&mut engine, "step.add", &add),
+        "That step is not part of this model."
+    );
+    let target = Value::Path(folder.0.join("out.stl"));
+    let plate = [("path", target.clone()), ("models", Value::RefList(plates))];
+    assert_eq!(
+        refused(&mut engine, "file.export_stl", &plate),
+        "Only models and groups can be exported."
+    );
+    let both = [
+        ("path", target),
+        ("models", Value::RefList(models.clone())),
+        ("step", Value::Ref(Some(other))),
+    ];
+    assert_eq!(
+        refused(&mut engine, "file.export_stl", &both),
+        "A step can be exported only with the one model it belongs to."
+    );
+    let colour = [
+        ("step", Value::Ref(Some(other))),
+        ("colour", Value::Text("red".to_owned())),
+    ];
+    assert_eq!(
+        refused(&mut engine, "step.set_colour", &colour),
+        "A colour is written as #rrggbb."
+    );
+    engine.close().unwrap();
 }

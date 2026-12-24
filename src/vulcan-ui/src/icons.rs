@@ -23,58 +23,22 @@ const SYMBOL_FONT: &[u8] =
 
 /// An icon: the code point of its glyph in the bundled icon font.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Icon(pub char);
+pub(crate) struct Icon(pub(crate) char);
 
 impl Icon {
-    /// A blank file, for the new command.
-    pub const NEW: Icon = Icon('\u{f15b}');
-    /// An open folder, for the open command.
-    pub const OPEN: Icon = Icon('\u{f07c}');
-    /// A floppy disk, for the save command.
-    pub const SAVE: Icon = Icon('\u{f0c7}');
-    /// An arrow turning left, for the undo command.
-    pub const UNDO: Icon = Icon('\u{f2ea}');
-    /// An arrow turning right, for the redo command.
-    pub const REDO: Icon = Icon('\u{f2f9}');
-    /// A magnifying glass, for finding a command.
-    pub const PALETTE: Icon = Icon('\u{f002}');
-    /// A gear, for the settings window.
-    pub const PREFERENCES: Icon = Icon('\u{f013}');
-    /// An arrow pointer, for the Select tool.
-    pub const ARROW_POINTER: Icon = Icon('\u{f245}');
-
+    /// An open folder, for an imported file.
+    pub(crate) const OPEN: Icon = Icon('\u{f07c}');
+    /// An arrow turning left, for putting a value back.
+    pub(crate) const UNDO: Icon = Icon('\u{f2ea}');
     /// A cube, for models.
-    pub const CUBE: Icon = Icon('\u{f1b2}');
+    pub(crate) const CUBE: Icon = Icon('\u{f1b2}');
+    /// Four arrows pointing up, down, left and right, for a step.
+    pub(crate) const UP_DOWN_LEFT_RIGHT: Icon = Icon('\u{f0b2}');
 
-    /// A magnet, for snapping.
-    pub const MAGNET: Icon = Icon('\u{f076}');
-
-    /// Four arrows pointing up, down, left and right, for the Move tool.
-    pub const UP_DOWN_LEFT_RIGHT: Icon = Icon('\u{f0b2}');
-    /// A circular arrow, for the Turn tool.
-    pub const ROTATE: Icon = Icon('\u{f2f1}');
-    /// Two arrows pointing to opposite corners, for the Scale tool.
-    pub const UP_RIGHT_AND_DOWN_LEFT_FROM_CENTER: Icon = Icon('\u{f424}');
-    /// Four arrows pointing outwards to the corners, for framing the view.
-    pub const EXPAND: Icon = Icon('\u{f065}');
-
-    /// Every icon the interface ships.
-    pub const ALL: [Icon; 14] = [
-        Icon::NEW,
-        Icon::OPEN,
-        Icon::SAVE,
-        Icon::UNDO,
-        Icon::REDO,
-        Icon::PALETTE,
-        Icon::PREFERENCES,
-        Icon::ARROW_POINTER,
-        Icon::CUBE,
-        Icon::MAGNET,
-        Icon::UP_DOWN_LEFT_RIGHT,
-        Icon::ROTATE,
-        Icon::UP_RIGHT_AND_DOWN_LEFT_FROM_CENTER,
-        Icon::EXPAND,
-    ];
+    /// Every icon named here.
+    #[cfg(test)]
+    pub(crate) const ALL: [Icon; 4] =
+        [Icon::OPEN, Icon::UNDO, Icon::CUBE, Icon::UP_DOWN_LEFT_RIGHT];
 }
 
 /// Adds the icon font to `ctx` as the font family named by `ICON_FAMILY`, and the symbol font as a

@@ -9,15 +9,16 @@
 //! read refuses the project, while a history or a view that cannot be read is dropped with a
 //! warning.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, Read, Seek, Write};
+use std::path::Path;
 pub use values::{value_from_json, value_to_json};
 
 use vulcan_geom::MeshHash;
 use vulcan_geom::view::{CameraPose, ViewCamera};
-use vulcan_io::{MeshIoError, MeshStore};
+use vulcan_io::{MeshIoError, MeshStore, write_beside};
 
 use crate::{Catalog, Document, History, ObjectId};
 
@@ -151,8 +152,7 @@ fn file_name(path: &Path) -> String {
 /// left out.
 ///
 /// `step` is told the fraction of the mesh bytes written and stops the save by returning false.
-/// The file is written as `<name>.part` beside `path` and renamed to it, so on any failure `path`
-/// is as it was.
+/// The file is written beside `path` and renamed to it, so on any failure `path` is as it was.
 pub fn save(
     path: &Path,
     project: &Snapshot,
@@ -172,12 +172,15 @@ pub fn save(
     }
     let mut entries = vec![(manifest::ENTRY, manifest::to_json())];
     entries.extend(small_files(project));
-    write_beside(path, |out| {
-        container::write(out, path, &entries, &files, step)
-    })
+    write_beside(
+        path,
+        |error| ProjectError::io(path, error),
+        |out| container::write(out, path, &entries, &files, step),
+    )
 }
 
-/// Opens the project at `path` and copies its meshes into the folder of `meshes`.
+/// Opens the project at `path` and copies its meshes into the folder of `meshes`. A read that fails
+/// refuses the opening.
 ///
 /// `step` is told the fraction of the mesh bytes copied and stops the opening by returning false.
 pub fn open(
@@ -188,7 +191,40 @@ pub fn open(
 ) -> Result<Loaded, ProjectError> {
     vulcan_prof::scope!(IO, "io.open");
     let file = File::open(path).map_err(|error| ProjectError::io(path, error))?;
-    let mut archive = container::Reader::new(file, path)?;
+    open_from(file, path, catalog, meshes, step)
+}
+
+/// Opens the project in `source`, the content of the file at `path`.
+fn open_from(
+    source: impl Read + Seek,
+    path: &Path,
+    catalog: &Catalog,
+    meshes: &MeshStore,
+    step: &mut dyn FnMut(f32) -> bool,
+) -> Result<Loaded, ProjectError> {
+    // A part that cannot be read for a failure of the disk or network looks like a damaged one,
+    // which the project would be opened without.
+    let fault = OnceCell::new();
+    let source = container::Noted {
+        source,
+        fault: &fault,
+    };
+    let loaded = read_archive(source, path, catalog, meshes, step);
+    match fault.into_inner() {
+        Some(error) => Err(ProjectError::io(path, error)),
+        None => loaded,
+    }
+}
+
+/// Reads the parts and meshes of the project in `source`, leaving out what is damaged.
+fn read_archive(
+    source: impl Read + Seek,
+    path: &Path,
+    catalog: &Catalog,
+    meshes: &MeshStore,
+    step: &mut dyn FnMut(f32) -> bool,
+) -> Result<Loaded, ProjectError> {
+    let mut archive = container::Reader::new(source, path)?;
     let manifest = archive
         .entry(manifest::ENTRY)
         .ok_or_else(|| ProjectError::NotProject {
@@ -221,10 +257,8 @@ pub fn write_small_files(folder: &Path, project: &Snapshot) -> Result<(), Projec
     vulcan_prof::scope!(IO, "io.write_small_files");
     for (name, content) in small_files(project) {
         let path = folder.join(name);
-        write_beside(&path, |out| {
-            out.write_all(&content)
-                .map_err(|error| ProjectError::io(&path, error))
-        })?;
+        let failed = |error: io::Error| ProjectError::io(&path, error);
+        write_beside(&path, failed, |out| out.write_all(&content).map_err(failed))?;
     }
     Ok(())
 }
@@ -232,12 +266,19 @@ pub fn write_small_files(folder: &Path, project: &Snapshot) -> Result<(), Projec
 /// Reads the project that [`write_small_files`] wrote into `folder`.
 pub fn read_small_files(folder: &Path, catalog: &Catalog) -> Result<Loaded, ProjectError> {
     vulcan_prof::scope!(IO, "io.read_small_files");
-    let graph = folder.join(records_json::ENTRY);
-    let graph = fs::read(&graph).map_err(|error| ProjectError::io(&graph, error))?;
+    // A part that is absent counts as damaged; one that is there and cannot be read does not.
+    let part = |name| {
+        let path = folder.join(name);
+        match fs::read(&path) {
+            Ok(content) => Ok(Some(content)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(ProjectError::io(&path, error)),
+        }
+    };
     read_parts(
-        Some(graph),
-        fs::read(folder.join(history_json::ENTRY)).ok(),
-        fs::read(folder.join(view_json::ENTRY)).ok(),
+        part(records_json::ENTRY)?,
+        part(history_json::ENTRY)?,
+        part(view_json::ENTRY)?,
         catalog,
     )
 }
@@ -311,35 +352,4 @@ fn named_meshes(document: &Document, history: &History) -> Vec<MeshHash> {
         .collect();
     named.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
     named
-}
-
-/// `<name>.part` beside `path`.
-fn part_of(path: &Path) -> PathBuf {
-    let mut part = path.as_os_str().to_owned();
-    part.push(".part");
-    PathBuf::from(part)
-}
-
-/// Writes the file as `<name>.part` beside `path`, flushes it to the disk and renames it to
-/// `path`. On failure the part file goes to the recycle bin.
-fn write_beside(
-    path: &Path,
-    write: impl FnOnce(&mut File) -> Result<(), ProjectError>,
-) -> Result<(), ProjectError> {
-    let part = part_of(path);
-    let failed = |error: io::Error| ProjectError::io(path, error);
-    let mut out = File::create(&part).map_err(failed)?;
-    let written = write(&mut out).and_then(|()| out.sync_all().map_err(failed));
-    drop(out);
-    written
-        .and_then(|()| fs::rename(&part, path).map_err(failed))
-        .inspect_err(|_| discard(&part))
-}
-
-/// Moves a half-written file to the recycle bin. A failure is logged, since the error that left
-/// the file there is the one to report.
-fn discard(part: &Path) {
-    if let Err(error) = trash::delete(part) {
-        tracing::warn!(file = %part.display(), %error, "a part file could not be removed");
-    }
 }

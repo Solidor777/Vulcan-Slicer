@@ -5,28 +5,40 @@
 use std::path::Path;
 
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, Color32, DragValue, Rect, Ui};
+use eframe::egui::{self, Color32, Rect, Ui};
 use glam::DVec3;
-use vulcan_cmd::{ParamValues, Value};
-use vulcan_graph::{GestureId, Unit, scene};
+use vulcan_cmd::{Action, ParamValues, Value};
+use vulcan_graph::frames::{turn_angles, turn_matrix};
+use vulcan_graph::{GestureId, ObjectId, ParamDef, ParamType, Unit, scene};
 
-use super::drag::{centre_value, scale_settings, settings};
-use super::scene::{Target, angles, rotation};
+use super::drag::{cancel_drag, centre_value, scale_settings, settings, shown_steps};
+use super::scene::{Target, text};
 use super::{Tool, command_id, name};
-use crate::PanelContext;
+use crate::editors::take_cancelled_gestures;
+use crate::labels::shortcut_text;
 use crate::strings::{Text, define_texts};
-use crate::units::{from_display, suffix, to_display};
+use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
 
 define_texts! {
     pub enum View3dText {
         ShowingStep => "view3d.showing_step"
-            = "Showing step {step} of {count}. New steps go here.",
+            = "{model}: showing step {step} of {count}. New steps go here.",
+        Select => "view3d.select" = "Select",
+        Move => "view3d.move" = "Move",
+        Turn => "view3d.turn" = "Turn",
+        Scale => "view3d.scale" = "Scale",
+        Free => "view3d.free" = "Free",
+        Top => "view3d.top" = "Top",
+        Bottom => "view3d.bottom" = "Bottom",
+        Front => "view3d.front" = "Front",
+        Back => "view3d.back" = "Back",
+        Left => "view3d.left" = "Left",
+        Right => "view3d.right" = "Right",
         ShowFinal => "view3d.show_final" = "Show final",
         DropFiles => "view3d.drop_files" = "Drop STL files here",
         Import => "view3d.import" = "Import",
         OpenProject => "view3d.open_project" = "Open project",
         RecentProjects => "view3d.recent_projects" = "Recent projects",
-        Updating => "view3d.updating" = "Updating",
         NoGraphics => "view3d.no_graphics" = "The 3D view needs a graphics card.",
         ToolHint => "view3d.tool_hint" = "{tool} ({key})",
         Hide => "view3d.hide" = "Hide",
@@ -43,15 +55,22 @@ const RAIL_WIDTH: f32 = 52.0;
 
 /// The column of tool buttons, all as wide as the column.
 pub(super) fn tool_rail(ui: &mut Ui, cx: &mut PanelContext<'_>, active: Tool) {
-    let keys = ["V", "W", "E", "R"];
     let size = egui::vec2(RAIL_WIDTH, ui.available_height());
     let justified = egui::Layout::top_down(egui::Align::Min).with_cross_justify(true);
     ui.allocate_ui_with_layout(size, justified, |ui| {
         ui.set_width(RAIL_WIDTH);
-        for ((tool, id, label), key) in Tool::ALL.into_iter().zip(keys) {
-            let hint = cx
-                .strings()
-                .format(View3dText::ToolHint, &[("tool", label), ("key", key)]);
+        for (tool, id, label) in Tool::ALL {
+            let label = cx.strings().text(label).to_owned();
+            let action = Action::Choice {
+                command: command_id("view.tool"),
+                option: id.to_owned(),
+            };
+            let hint = match shortcut_text(cx.session(), &action, cx.platform()) {
+                Some(key) => cx
+                    .strings()
+                    .format(View3dText::ToolHint, &[("tool", &label), ("key", &key)]),
+                None => label.clone(),
+            };
             if ui
                 .selectable_label(tool == active, label)
                 .on_hover_text(hint)
@@ -79,9 +98,15 @@ pub(super) fn step_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) {
     let Some(index) = steps.iter().position(|known| known == step) else {
         return;
     };
-    let text = cx.strings().format(
+    let model_name = session
+        .editor()
+        .document()
+        .object(*model)
+        .map_or("", |object| text(object, "name"));
+    let words = cx.strings().format(
         View3dText::ShowingStep,
         &[
+            ("model", model_name),
             ("step", &(index + 1).to_string()),
             ("count", &steps.len().to_string()),
         ],
@@ -91,7 +116,7 @@ pub(super) fn step_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) {
         .inner_margin(4)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.colored_label(Color32::WHITE, text);
+                ui.colored_label(Color32::WHITE, words);
                 if ui
                     .button(cx.strings().text(View3dText::ShowFinal))
                     .clicked()
@@ -107,62 +132,115 @@ pub(super) fn step_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) {
         });
 }
 
-/// The three numbers of the active tool. A typed or dragged number changes the selection; one
-/// drag of a number is one history entry.
+/// A drag of a number that is under way.
+pub(super) struct NumberDrag {
+    gesture: GestureId,
+    /// The numbers the drag has sent so far.
+    sent: DVec3,
+    /// Where the handles stood when the drag began, in world millimetres: the point a turn or a
+    /// scale of several models keeps still for the whole drag.
+    centre: DVec3,
+    /// The shown step of each model when the drag began, which a cancel puts back.
+    shown: Vec<(ObjectId, ObjectId)>,
+}
+
+/// The row of the three numbers of the active tool, empty while nothing that shows is selected,
+/// so that selecting does not move the picture. A typed or dragged number changes the selection;
+/// one drag of a number is one history entry.
 pub(super) fn number_bar(
     ui: &mut Ui,
     cx: &mut PanelContext<'_>,
     tool: Tool,
-    target: &Target,
-    gesture: &mut GestureId,
+    target: Option<&Target>,
+    drag: &mut Option<NumberDrag>,
 ) {
-    let (label, unit, now) = match tool {
-        Tool::Select => return,
-        Tool::Move => ("Move", Unit::Millimetre, target.moved),
-        Tool::Turn => ("Turn", Unit::Radian, target.turn),
-        Tool::Scale => ("Scale", Unit::Dimensionless, target.scale),
-    };
-    let mut wanted = now;
-    let mut changed = false;
     ui.horizontal(|ui| {
-        ui.label(label);
-        for (axis, axis_name) in ["X", "Y", "Z"].into_iter().enumerate() {
-            let caption = ui.label(axis_name);
-            // A factor is shown as a plain number, not as a percentage.
-            let mut shown = if tool == Tool::Scale {
-                now[axis]
-            } else {
-                to_display(unit, now[axis])
-            };
-            let mut field = DragValue::new(&mut shown)
-                .fixed_decimals(if tool == Tool::Scale { 3 } else { 2 })
-                .update_while_editing(false);
-            field = if tool == Tool::Scale {
-                field.range(0.0001..=10000.0).speed(0.01)
-            } else {
-                field.speed(0.5)
-            };
-            let response = ui.add(field).labelled_by(caption.id);
-            if response.drag_started() || response.gained_focus() {
-                *gesture = GestureId::fresh();
+        match target {
+            Some(target) => numbers(ui, cx, tool, target, drag),
+            // A field that does not show gives the empty row the height of one with fields.
+            None => {
+                ui.add_visible(false, egui::DragValue::new(&mut 0.0));
             }
-            if response.changed() {
-                wanted[axis] = if tool == Tool::Scale {
-                    shown
-                } else {
-                    from_display(unit, shown)
-                };
-                if tool == Tool::Scale && target.linked {
-                    wanted = now * (wanted[axis] / now[axis]);
-                }
-                changed = true;
-            }
-        }
-        if tool != Tool::Scale {
-            ui.label(suffix(unit).trim());
         }
     });
-    if !changed || wanted == now {
+    for gesture in take_cancelled_gestures(ui.ctx()) {
+        let shown = drag.take().filter(|drag| drag.gesture == gesture);
+        cancel_drag(cx, gesture, shown.map_or_else(Vec::new, |drag| drag.shown));
+    }
+}
+
+/// The three number fields, the editors of the settings panel.
+fn numbers(
+    ui: &mut Ui,
+    cx: &mut PanelContext<'_>,
+    tool: Tool,
+    target: &Target,
+    drag: &mut Option<NumberDrag>,
+) {
+    let (label, unit, held) = match tool {
+        Tool::Select => return,
+        Tool::Move => (View3dText::Move, Unit::Millimetre, target.moved),
+        Tool::Turn => (View3dText::Turn, Unit::Radian, target.turn),
+        Tool::Scale => (View3dText::Scale, Unit::Dimensionless, target.scale),
+    };
+    if !ui.input(|input| input.pointer.any_down() || input.pointer.any_released()) {
+        *drag = None;
+    }
+    // The selection of several objects holds no numbers of its own, so during a drag the fields
+    // start from what the drag has sent.
+    let now = drag.as_ref().map_or(held, |drag| drag.sent);
+    let centre = drag.as_ref().map_or(target.centre, |drag| drag.centre);
+    let (min, max) = if tool == Tool::Scale {
+        (0.0001, 10000.0)
+    } else {
+        (f64::MIN, f64::MAX)
+    };
+    let label = cx.strings().text(label).to_owned();
+    let mut wanted = now;
+    let mut change = None;
+    ui.label(&label);
+    for (axis, (axis_name, full_name)) in [
+        ("X", Text::FieldPointX),
+        ("Y", Text::FieldPointY),
+        ("Z", Text::FieldPointZ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ui.label(axis_name);
+        let def = ParamDef {
+            name: name("value"),
+            label: cx.strings().format(full_name, &[("param", &label)]),
+            help: String::new(),
+            ty: ParamType::Number { unit, min, max },
+            default: None,
+        };
+        let value = FieldValue::Single(Value::Number {
+            value: now[axis],
+            unit,
+        });
+        let env = EditorEnv {
+            strings: cx.strings(),
+            enabled: true,
+        };
+        // Each field of a tool and selection keeps an id of its own, under which refused text
+        // stays.
+        let salt = (tool.id(), &target.nodes, axis);
+        let typed = ui.push_id(salt, |ui| param_field(ui, &def, &value, &env));
+        if let Some(typed) = typed.inner
+            && let ParamEdit::Set(Value::Number { value, .. }) = typed.edit
+        {
+            wanted[axis] = value;
+            if tool == Tool::Scale && target.linked {
+                wanted = now * (value / now[axis]);
+            }
+            change = Some(typed.gesture);
+        }
+    }
+    let Some(gesture) = change else {
+        return;
+    };
+    if wanted == now {
         return;
     }
     let nodes = &target.nodes;
@@ -173,19 +251,28 @@ pub(super) fn number_bar(
             settings(nodes, vec![("by", Value::Point3(wanted - now))]),
         ),
         Tool::Turn => {
-            let by: DVec3 = angles(rotation(wanted) * rotation(now).transpose());
+            let turned = turn_matrix(wanted) * turn_matrix(now).transpose();
             let values = vec![
-                ("by", Value::Rotation(by)),
-                ("centre", centre_value(nodes, target.centre)),
+                ("by", Value::Rotation(turn_angles(turned, DVec3::ZERO))),
+                ("centre", centre_value(nodes, centre)),
             ];
             ("object.turn", settings(nodes, values))
         }
-        Tool::Scale => (
-            "object.scale",
-            scale_settings(nodes, wanted / now, target.centre),
-        ),
+        Tool::Scale => ("object.scale", scale_settings(nodes, wanted / now, centre)),
     };
-    cx.run_command(command_id(command), values, Some(*gesture));
+    if let Some(gesture) = gesture {
+        let shown = match drag.take().filter(|drag| drag.gesture == gesture) {
+            Some(drag) => drag.shown,
+            None => shown_steps(cx, nodes),
+        };
+        *drag = Some(NumberDrag {
+            gesture,
+            sent: wanted,
+            centre,
+            shown,
+        });
+    }
+    cx.run_command(command_id(command), values, gesture);
 }
 
 /// The width and the heights, in logical pixels, of the card of an empty view: the card, its

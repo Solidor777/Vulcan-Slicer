@@ -88,10 +88,9 @@ fn pose_round_trips_through_the_camera() {
         eye: DVec3::new(10.0, 20.0, 30.0),
         target: DVec3::new(-5.0, 0.0, 1.0),
         up: DVec3::new(0.0, 0.5, 1.0),
-        pivot: DVec3::new(1.0, 2.0, 3.0),
         projection: Projection::Orthographic { height: 1234.0 },
     };
     for pose in [perspective, orthographic] {
-        assert_eq!(Camera::from_pose(&pose).to_pose(pose.pivot), pose);
+        assert_eq!(Camera::from_pose(&pose).to_pose(), pose);
     }
 }

@@ -64,6 +64,14 @@ define_texts! {
         DocumentModified => "document.modified" = "{title} (modified)",
         /// The status line when there is nothing to report.
         StatusReady => "status.ready" = "Ready",
+        /// The part of a Place step's fact line for its move. Placeholder: `axes`.
+        PlaceMove => "place.move" = "move {axes}",
+        /// The part of a Place step's fact line for its turn. Placeholder: `axes`.
+        PlaceTurn => "place.turn" = "turn {axes}",
+        /// The part of a Place step's fact line for its scale. Placeholder: `factors`.
+        PlaceScale => "place.scale" = "scale {factors}",
+        /// The fact line of a Place step that changes nothing.
+        PlaceNone => "place.none" = "not moved",
         /// The name of a command that shows or hides a panel. Placeholder: `panel`.
         LabelTogglePanel => "label.toggle_panel" = "Show or Hide {panel}",
         /// A reference to no object.
@@ -102,14 +110,20 @@ define_texts! {
         MenuStep => "menu.step" = "Step",
         MenuView => "menu.view" = "View",
         MenuHelp => "menu.help" = "Help",
+        MenuFind => "menu.find" = "Find",
+        /// Placeholders: `name`.
+        MenuWorkspace => "menu.workspace" = "{name} workspace",
+        /// An empty group.
+        DragModels => "common.drag_models" = "Drag models here",
+        /// Placeholders: `step`.
+        WaitingForStep => "common.waiting_for_step" = "waiting for step {step}",
+        Updating => "common.updating" = "Updating",
         MenuOpenRecent => "menu.open_recent" = "Open Recent",
         MenuNoRecent => "menu.no_recent" = "No recent projects",
         MenuPanels => "menu.panels" = "Panels",
         MenuUndoNamed => "menu.undo_named" = "Undo {label}",
         MenuRedoNamed => "menu.redo_named" = "Redo {label}",
         MenuRecentEntry => "menu.recent_entry" = "{name} — {folder}",
-        ToolbarTooltip => "toolbar.tooltip" = "{command} ({shortcut})",
-        ToolbarChoices => "toolbar.choices" = "{command} choices",
         PaletteQuery => "palette.query" = "Find a command",
         PaletteRecent => "palette.recent" = "Open {name}",
     }

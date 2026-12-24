@@ -32,7 +32,7 @@ impl TempFolder {
 impl Drop for TempFolder {
     fn drop(&mut self) {
         // A panic here would hide the failure of a test that is already unwinding.
-        if let Err(error) = trash::delete(&self.0) {
+        if let Err(error) = vulcan_io::recycle(&self.0) {
             eprintln!("{} stays: {error}", self.0.display());
         }
     }
@@ -388,23 +388,56 @@ fn a_frozen_step_keeps_its_result_and_says_when_it_is_old() {
         unreachable!()
     };
     rig.freeze(second);
-    assert!(!rig.evaluator.state(rig.model, second).kept_is_old);
+    let info = rig.evaluator.state(rig.model, second);
+    assert!(!info.kept_is_old);
+    assert_eq!(info.facts, "top 2");
+    assert!(info.time.is_some());
     rig.set(first, "by", Value::mm(10.0));
     rig.settle();
     assert!(rig.evaluator.state(rig.model, second).kept_is_old);
     assert_eq!(rig.drawn(), (2.0, true));
+
+    // A placement step passes its input's key on, so only where the result stands tells.
+    let mut rig = self::rig(&["test.place", "test.place"]);
+    let [_, first, second] = rig.steps[..] else {
+        unreachable!()
+    };
+    rig.freeze(second);
+    let along_x = |x| Value::Point3(DVec3::new(x, 0.0, 0.0));
+    for (step, moved) in [(first, 5.0), (second, 7.0)] {
+        rig.set(step, "move", along_x(moved));
+        rig.settle();
+        assert!(rig.evaluator.state(rig.model, second).kept_is_old);
+        rig.set(step, "move", along_x(0.0));
+        rig.settle();
+        assert!(!rig.evaluator.state(rig.model, second).kept_is_old);
+    }
+}
+
+#[test]
+fn a_hidden_model_is_worked_out_too() {
+    let mut rig = rig(&["test.grow"]);
+    rig.runs();
+    rig.set(rig.model, "visible", Value::Bool(false));
+    rig.set(rig.steps[1], "by", Value::mm(2.0));
+    assert_eq!(rig.runs(), 1);
+    assert_eq!(rig.state(1), StepState::Ready);
+    assert!(rig.evaluator.drawn(rig.model).is_none());
+    let bodies = rig.evaluator.bodies(rig.model, None).unwrap();
+    assert_eq!(bodies.bodies[0].mesh.vertices[0].z, 2.0);
 }
 
 #[test]
 fn a_failed_step_is_not_retried_and_the_last_good_result_stays() {
-    let mut rig = rig(&["test.grow", "test.grow"]);
+    let mut rig = rig(&["test.grow", "test.grow", "test.grow"]);
     rig.runs();
     rig.set(rig.steps[1], "fail", Value::Bool(true));
     assert_eq!(rig.runs(), 1);
     assert_eq!(rig.runs(), 0);
     assert_eq!(rig.state(1), StepState::Failed(message("test.failed")));
     assert_eq!(rig.state(2), StepState::WaitingFor(rig.steps[1]));
-    assert_eq!(rig.drawn(), (2.0, false));
+    assert_eq!(rig.state(3), StepState::WaitingFor(rig.steps[1]));
+    assert_eq!(rig.drawn(), (3.0, false));
 }
 
 #[test]

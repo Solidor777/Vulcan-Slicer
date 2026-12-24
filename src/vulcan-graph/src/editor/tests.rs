@@ -150,7 +150,7 @@ fn failed_edit_rolls_back_and_records_nothing() {
         tx.set(missing, &p("text"), Value::Text("x".into()))
     });
     assert_eq!(result, Err(EditError::UnknownObject(missing)));
-    assert!(editor.document().is_empty());
+    assert!(editor.document().objects().next().is_none());
     assert_eq!(editor.history().undo_len(), 0);
 }
 
@@ -286,7 +286,7 @@ fn set_and_insert_reject_non_finite_numbers() {
         ));
     }
     assert_eq!(editor.history().undo_len(), 1);
-    assert_eq!(editor.document().len(), 1);
+    assert_eq!(editor.document().objects().count(), 1);
 }
 
 /// Removing an object returns it, and undo puts it back unchanged.
@@ -300,11 +300,11 @@ fn remove_then_undo_restores_the_object() {
         .unwrap();
     assert_eq!(removed.id(), id);
     assert_eq!(removed.kind(), &note());
-    assert!(editor.document().is_empty());
+    assert!(editor.document().objects().next().is_none());
     assert_eq!(editor.undo(), Ok(true));
     assert_eq!(editor.document().content(), before.content());
     assert_eq!(editor.redo(), Ok(true));
-    assert!(editor.document().is_empty());
+    assert!(editor.document().objects().next().is_none());
 }
 
 /// Ten edits of one gesture undo together, and the step keeps the first edit's label.
@@ -365,7 +365,7 @@ fn set_in_the_gesture_of_an_insert_folds_into_it() {
     resize(&mut editor, id, 25.0, Some(g));
     assert_eq!(current_ops(&editor), 1);
     editor.undo().unwrap();
-    assert!(editor.document().is_empty());
+    assert!(editor.document().objects().next().is_none());
     editor.redo().unwrap();
     assert_eq!(
         editor
@@ -440,7 +440,7 @@ fn undo_refuses_an_entry_that_does_not_match_the_document() {
         Editor::from_parts(Document::new(), editor.history().clone(), geo_catalog());
     assert!(!mismatched.is_modified());
     assert_eq!(mismatched.undo(), Err(EditError::HistoryMismatch));
-    assert!(mismatched.document().is_empty());
+    assert!(mismatched.document().objects().next().is_none());
     assert_eq!(mismatched.history().undo_len(), 1);
     assert!(!mismatched.is_modified());
 }
@@ -511,76 +511,6 @@ fn cancel_gesture_ignores_other_gestures() {
     assert_eq!(editor.cancel_gesture(first), Ok(false));
     assert_eq!(editor.document().content(), before.content());
     assert_eq!(editor.history().undo_len(), 3);
-}
-
-/// No gesture is open at the start, the last edit's gesture is open after it, and undo closes it.
-#[test]
-fn open_gesture_is_the_gesture_of_the_last_edit_until_undo() {
-    let mut editor = Editor::new(geo_catalog());
-    assert_eq!(editor.open_gesture(), None);
-    let id = add_note(&mut editor);
-    let gesture = GestureId::fresh();
-    resize(&mut editor, id, 20.0, Some(gesture));
-    assert_eq!(editor.open_gesture(), Some(gesture));
-    assert_eq!(editor.undo(), Ok(true));
-    assert_eq!(editor.open_gesture(), None);
-}
-
-/// `before` equals the document taken before the edit, whatever the edit set, inserted or removed.
-#[test]
-fn before_is_the_document_when_the_transaction_began() {
-    let mut editor = Editor::new(geo_catalog());
-    let kept = add_note(&mut editor);
-    let removed = add_note(&mut editor);
-    let original = editor.document().clone();
-    let (inserted, before) = editor
-        .edit(&msg("geo.mixed"), None, |tx| {
-            tx.set(kept, &p("width"), Value::mm(20.0))?;
-            tx.set(kept, &p("width"), Value::mm(30.0))?;
-            let inserted = tx.insert(&note(), ParamValues::new())?;
-            tx.remove(removed)?;
-            Ok::<_, EditError>((inserted, tx.before()))
-        })
-        .unwrap();
-    assert_eq!(before.content(), original.content());
-    assert!(before.object(inserted).is_none());
-    assert!(before.object(removed).is_some());
-    assert_eq!(
-        before.object(kept).and_then(|o| o.value(&p("width"))),
-        Some(&Value::mm(10.0))
-    );
-}
-
-/// Inserted, set and removed ids are listed once each, ascending.
-#[test]
-fn touched_lists_inserted_set_and_removed_ids_once_in_order() {
-    let mut editor = Editor::new(geo_catalog());
-    let a = add_note(&mut editor);
-    let c = add_note(&mut editor);
-    let (b, ids) = editor
-        .edit(&msg("geo.mixed"), None, |tx| {
-            let b = tx.insert(&note(), ParamValues::new())?;
-            tx.set(a, &p("width"), Value::mm(20.0))?;
-            tx.set(a, &p("width"), Value::mm(30.0))?;
-            tx.remove(c)?;
-            Ok::<_, EditError>((b, tx.touched()))
-        })
-        .unwrap();
-    assert_eq!(ids, vec![a, c, b]);
-}
-
-/// A set to the value the object already holds records nothing, so nothing is touched.
-#[test]
-fn a_set_to_the_same_value_touches_nothing() {
-    let mut editor = Editor::new(geo_catalog());
-    let id = add_note(&mut editor);
-    let touched = editor
-        .edit(&msg("geo.same"), None, |tx| {
-            tx.set(id, &p("width"), Value::mm(10.0))?;
-            Ok::<_, EditError>(tx.touched())
-        })
-        .unwrap();
-    assert!(touched.is_empty());
 }
 
 /// A repeatable stream of pseudo-random numbers (Marsaglia, "Xorshift RNGs", 2003).

@@ -405,10 +405,7 @@ fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
     window.click_first("first");
     window.rename("Left");
     window.click("History");
-    // The history is longer than its panel.
-    let over = Place::At(window.places("Start")[0]);
-    let by = [0.0, -400.0];
-    window.mouse(MouseAction::Wheel { at: over, by }, Modifiers::default());
+    // The history is longer than its panel, and shows the current entry without a scroll.
     let before_rename = *window.places("Move nodes").last().unwrap();
     window.click_at(before_rename, MouseButton::Primary);
     window.click("Objects");

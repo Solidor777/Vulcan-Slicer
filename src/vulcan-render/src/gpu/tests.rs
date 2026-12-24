@@ -88,7 +88,6 @@ fn a_cube_is_drawn_and_found_at_three_pixels() {
         placement: DAffine3::IDENTITY,
         colour: [0.2, 0.6, 0.4],
         selected: false,
-        faded: false,
     }];
     for (mesh, index) in renderer.missing_blocks(&items) {
         let block = build_block(&mesh, index);
@@ -131,4 +130,65 @@ fn a_cube_is_drawn_and_found_at_three_pixels() {
         assert!(hits[0].point.distance(point) < 0.01, "{hits:?}");
     }
     assert_eq!(pick(&mut renderer, dvec2(155.0, 100.0)), Vec::new());
+
+    // A change of colour keeps the picture of object numbers; a move does not.
+    let lifted = [SceneItem {
+        colour: [1.0; 3],
+        ..items[0].clone()
+    }];
+    let handles = GizmoDrawing::default();
+    renderer.draw(&camera, [SIDE, SIDE], &lifted, DVec3::ZERO, &handles);
+    assert!(renderer.pick_fresh);
+    let moved = [SceneItem {
+        placement: DAffine3::from_translation(dvec3(10.0, 0.0, 0.0)),
+        ..items[0].clone()
+    }];
+    renderer.draw(&camera, [SIDE, SIDE], &moved, DVec3::ZERO, &handles);
+    assert!(!renderer.pick_fresh);
+
+    // An orthographic view cuts nothing off in front of its eye.
+    let inside = Camera {
+        eye: dvec3(0.0, 0.0, 20.0),
+        ..camera
+    };
+    renderer.draw(&inside, [SIDE, SIDE], &items, DVec3::ZERO, &handles);
+    let hits = pick(&mut renderer, dvec2(100.0, 100.0));
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(
+        hits[0].point.distance(dvec3(0.5, -0.5, 50.0)) < 0.01,
+        "{hits:?}"
+    );
+}
+
+/// The renderer records what the GPU spent on both passes.
+#[cfg(feature = "profile")]
+#[test]
+fn both_passes_are_timed_on_the_gpu() {
+    let (device, queue) = request_device(Some(crate::gpu_timer::timer_features));
+    // A device that cannot time inside a pass has nothing to record.
+    if crate::gpu_timer::timer_features(device.features()).is_empty() {
+        return;
+    }
+    let session = vulcan_prof::start(vulcan_prof::SessionConfig {
+        groups: Some(vec!["gpu".to_owned()]),
+        ..vulcan_prof::SessionConfig::default()
+    });
+    let mut renderer = ViewRenderer::new(&device, &queue);
+    let camera = Camera::fixed();
+    renderer.draw(
+        &camera,
+        [SIDE, SIDE],
+        &[],
+        DVec3::ZERO,
+        &GizmoDrawing::default(),
+    );
+    pick(&mut renderer, dvec2(1.0, 1.0));
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("polled");
+    renderer.take_pick();
+    let text = session.finish().expect("the profile");
+    for scope in ["gpu.view_pass", "gpu.pick_pass"] {
+        assert!(text.contains(&format!(" gpu {scope}")), "{text}");
+    }
 }

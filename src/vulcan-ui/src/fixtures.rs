@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use vulcan_cmd::engine::{Engine, EngineConfig, Ran};
-use vulcan_cmd::{InterfaceSettings, JobState, PanelId, Platform};
+use vulcan_cmd::{JobState, PanelId, Platform};
 use vulcan_graph::{ObjectId, ParamValues, Value};
 use vulcan_task::PoolConfig;
 
@@ -20,7 +20,6 @@ use vulcan_graph::{
 
 use crate::icons::install_fonts;
 use crate::panel_context::{PaneFocus, PanelEffect, PanelEnv};
-use crate::slots::SlotState;
 use crate::{NavigationMap, PanelContext, PanelView, Strings};
 
 /// Strings over a registry with no mods.
@@ -42,7 +41,10 @@ impl std::ops::Deref for ScratchDir {
 
 impl Drop for ScratchDir {
     fn drop(&mut self) {
-        vulcan_cmd::recycle(&self.0);
+        // A panic here would hide the failure of a test that is already unwinding.
+        if let Err(error) = vulcan_cmd::recycle(&self.0) {
+            tracing::warn!(path = %self.0.display(), %error, "a scratch folder stays");
+        }
     }
 }
 
@@ -110,6 +112,8 @@ pub(crate) struct BenchState {
     strings: Strings,
     view: Box<dyn PanelView>,
     fonts_installed: bool,
+    /// The graphics device a panel draws with; none unless a test sets one.
+    pub(crate) gpu: Option<eframe::egui_wgpu::RenderState>,
 }
 
 impl BenchState {
@@ -127,8 +131,6 @@ impl BenchState {
         }
         let navigation = NavigationMap::default();
         let toggles = BTreeMap::new();
-        let interface = InterfaceSettings::new(1.0);
-        let slots = SlotState::default();
         let engine = self.engine.as_mut().expect("the engine is open");
         let env = PanelEnv {
             engine,
@@ -136,10 +138,8 @@ impl BenchState {
             navigation: &navigation,
             toggles: &toggles,
             platform: Platform::current(),
-            gpu: None,
+            gpu: self.gpu.as_ref(),
             keys_blocked: false,
-            interface: &interface,
-            slots: &slots,
             recent: &[],
         };
         let panel = PanelId::parse("bench.panel").unwrap();
@@ -198,6 +198,7 @@ impl PanelBench {
             strings,
             view,
             fonts_installed: false,
+            gpu: None,
         };
         let mut harness = Harness::builder()
             .with_size(egui::vec2(700.0, 700.0))

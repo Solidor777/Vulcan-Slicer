@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use glam::DVec3;
 use vulcan_geom::{Box3, MeshHash, weld};
+use vulcan_graph::built_in_name as name;
 use vulcan_graph::project::{self, LoadWarning, Snapshot, ViewState};
 use vulcan_graph::scene::{self, GROUP, IMPORT, MODEL, PLACE, PLATE};
 use vulcan_graph::{
-    Catalog, Editor, History, KindId, ObjectId, ParamDef, ParamName, ParamSchema, ParamType,
-    ParamValues, Value,
+    Catalog, Editor, History, KindId, ObjectId, ParamDef, ParamSchema, ParamType, ParamValues,
+    Value,
 };
 use vulcan_io::{MeshIoError, MeshStore, read_stl, write_stl};
 use vulcan_task::{Queue, TaskContext};
@@ -20,14 +21,15 @@ use vulcan_task::{Queue, TaskContext};
 use crate::command::plain;
 use crate::steps::StepMod;
 use crate::{
-    CommandContext, CommandDef, CommandError, CommandId, JobFinish, JobStart, JobWork, KeyChord,
-    Mod, Registrar, RegistryError, Selection, Session,
+    CommandContext, CommandDef, CommandError, CommandId, JobFinish, JobKind, JobStart, JobWork,
+    KeyChord, Mod, Registrar, RegistryError, Selection, Session,
 };
 
 /// The id of the command that saves to the project's own file.
 pub(crate) const SAVE: &str = "file.save";
 /// The id of the command that saves to a chosen file.
 pub(crate) const SAVE_AS: &str = "file.save_as";
+pub(crate) const REPLACE_FILE: &str = "step.replace_file";
 
 /// The space between two models of an import, in millimetres.
 const GAP_MM: f64 = 5.0;
@@ -82,6 +84,7 @@ impl Mod for FileMod {
             )
         };
         let project = |save| path_def("path", save, &["vulcan"], None);
+        let overwritten = "The file. An existing file is overwritten.";
         let commands = [
             command("file.new", "New", new_project)
                 .with_shortcut(chord("Mod+N"))
@@ -99,7 +102,10 @@ impl Mod for FileMod {
                 )])),
             job(SAVE_AS, "Save as", save)
                 .with_shortcut(chord("Mod+Shift+S"))
-                .with_params(schema(vec![project(true)])),
+                .with_params(schema(vec![ParamDef {
+                    help: overwritten.to_owned(),
+                    ..project(true)
+                }])),
             job("file.import_stl", "Import STL", import)
                 .with_shortcut(chord("Mod+I"))
                 .with_params(schema(vec![def(
@@ -119,7 +125,10 @@ impl Mod for FileMod {
             job("file.export_stl", "Export STL", export)
                 .with_shortcut(chord("Mod+E"))
                 .with_params(schema(vec![
-                    path_def("path", true, &["stl"], None),
+                    ParamDef {
+                        help: overwritten.to_owned(),
+                        ..path_def("path", true, &["stl"], None)
+                    },
                     def(
                         "models",
                         "Models",
@@ -159,7 +168,8 @@ impl Mod for FileMod {
             CommandDef::job(id("file.recover"), "Recover", move |start, params| {
                 recover(&runs, start, params)
             })
-            .with_params(schema(vec![run()])),
+            .with_params(schema(vec![run()]))
+            .internal(),
         )?;
         let runs = Arc::clone(&self.runs);
         registrar.command(
@@ -176,7 +186,8 @@ impl Mod for FileMod {
                     Ok(())
                 },
             )
-            .with_params(schema(vec![run()])),
+            .with_params(schema(vec![run()]))
+            .internal(),
         )
     }
 }
@@ -202,7 +213,7 @@ impl Mod for StepFilesMod {
             "The Import step; empty for the selected one.",
         );
         registrar.command(
-            job("step.replace_file", "Replace file", replace_file)
+            job(REPLACE_FILE, "Replace file", replace_file)
                 .with_params(schema(vec![step, path_def("path", false, &["stl"], None)])),
         )
     }
@@ -214,10 +225,6 @@ fn id(text: &str) -> CommandId {
 
 fn chord(text: &str) -> KeyChord {
     KeyChord::parse(text).expect("a built-in shortcut is valid")
-}
-
-fn name(text: &str) -> ParamName {
-    ParamName::new(text).expect("a built-in parameter name is valid")
 }
 
 fn kind(text: &str) -> KindId {
@@ -330,6 +337,7 @@ fn open(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandEr
     let catalog = Arc::clone(start.session.registry().catalog());
     let meshes = Arc::clone(start.meshes);
     Ok(JobWork {
+        kind: JobKind::Replace,
         queue: Queue::LivePreview,
         parts: Vec::new(),
         work: Box::new(move |_, task| {
@@ -368,6 +376,7 @@ fn save(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandEr
     let project = snapshot(start.session);
     let meshes = Arc::clone(start.meshes);
     Ok(JobWork {
+        kind: JobKind::Save,
         queue: Queue::Background,
         parts: Vec::new(),
         work: Box::new(move |_, task| {
@@ -459,6 +468,7 @@ fn import(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, Command
         .ok_or_else(|| refusal("Choose at least one STL file."))?;
     let meshes = Arc::clone(start.meshes);
     Ok(JobWork {
+        kind: JobKind::Edit,
         queue: Queue::LivePreview,
         parts: paths.iter().map(|path| file_name(path)).collect(),
         work: Box::new(move |progress, task| {
@@ -552,10 +562,20 @@ fn replace_file(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, C
     .ok_or_else(|| refusal("Only an Import step has a file to replace."))?;
     let path = path(params);
     let meshes = Arc::clone(start.meshes);
+    let old = match document
+        .object(step)
+        .and_then(|object| object.value(&name("mesh")))
+    {
+        Some(&Value::Mesh(hash)) => Some(hash),
+        _ => None,
+    };
     Ok(JobWork {
+        kind: JobKind::Edit,
         queue: Queue::LivePreview,
         parts: Vec::new(),
         work: Box::new(move |_, task| {
+            // Asked before the file is read, which may bring this very mesh.
+            let was_missing = old.is_some_and(|hash| !meshes.has(hash));
             let mesh = ReadMesh::from(&path, &meshes, task, &mut watch(task))?;
             let finish: JobFinish = Box::new(move |context| {
                 context.edit(|edit| {
@@ -563,7 +583,12 @@ fn replace_file(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, C
                         edit.set(step, &setting, value)?;
                     }
                     Ok(())
-                })
+                })?;
+                // The project file lacks the mesh, also when no setting has changed.
+                if was_missing {
+                    context.editor_mut().mark_unsaved();
+                }
+                Ok(())
             });
             Ok(finish)
         }),
@@ -625,8 +650,25 @@ fn export(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, Command
         Some(&Value::Ref(step)) => step,
         _ => None,
     };
+    let models = exported(start.session, params);
+    let document = start.session.editor().document();
+    let is_model = |id: ObjectId| {
+        document
+            .object(id)
+            .is_some_and(|object| *object.kind() == kind(MODEL))
+    };
+    if !models.iter().all(|&model| is_model(model)) {
+        return Err(refusal("Only models and groups can be exported."));
+    }
+    if let Some(step) = step
+        && !matches!(&models[..], [only] if scene::steps_of(document, *only).contains(&step))
+    {
+        return Err(refusal(
+            "A step can be exported only with the one model it belongs to.",
+        ));
+    }
     let mut bodies = Vec::new();
-    for model in exported(start.session, params) {
+    for model in models {
         let made = start
             .shapes
             .bodies(model, step)
@@ -642,6 +684,7 @@ fn export(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, Command
     }
     let path = path(params);
     Ok(JobWork {
+        kind: JobKind::Export,
         queue: Queue::Background,
         parts: Vec::new(),
         work: Box::new(move |_, task| {
@@ -668,6 +711,7 @@ fn recover(
     let meshes = Arc::clone(start.meshes);
     let runs = Arc::clone(runs);
     Ok(JobWork {
+        kind: JobKind::Replace,
         queue: Queue::LivePreview,
         parts: Vec::new(),
         work: Box::new(move |_, task| {

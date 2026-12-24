@@ -4,7 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use glam::{DMat3, DVec3, EulerRot};
+use glam::{DAffine3, DMat3, DVec3};
+use vulcan_graph::frames::{turn_angles, turn_matrix};
 use vulcan_graph::scene::{self, GROUP, PLACE};
 use vulcan_graph::{Document, KindId, ObjectId, ParamDef, ParamType, ParamValues, Unit, Value};
 
@@ -67,7 +68,7 @@ impl Transform {
     }
 
     pub(super) fn turning(params: &ParamValues) -> Result<Transform, CommandError> {
-        let by = rotation(vector(params, "by"));
+        let by = turn_matrix(vector(params, "by"));
         Ok(Transform::Turn(by, centre(params)?))
     }
 
@@ -153,17 +154,6 @@ fn number(values: &ParamValues, setting: &str, default: f64) -> f64 {
     }
 }
 
-/// The turn by `angles` about X, then Y, then Z.
-fn rotation(angles: DVec3) -> DMat3 {
-    DMat3::from_euler(EulerRot::ZYX, angles.z, angles.y, angles.x)
-}
-
-/// The angles of the turn `matrix`, about X, then Y, then Z.
-fn angles(matrix: DMat3) -> DVec3 {
-    let (z, y, x) = matrix.to_euler(EulerRot::ZYX);
-    DVec3::new(x, y, z)
-}
-
 /// The middle of the box around the models of `nodes` as shown, or `None` when none has a shape.
 pub(super) fn centre_of(
     shapes: &dyn Shapes,
@@ -186,7 +176,8 @@ pub(super) fn centre_of(
 }
 
 /// Where the placement settings of one node are written.
-enum Record {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Record {
     /// A group or an existing Place step.
     Existing(ObjectId),
     /// A new Place step of `model`.
@@ -196,39 +187,56 @@ enum Record {
     },
 }
 
-/// The placement of one node as it is before the command.
-struct Placed {
-    record: Record,
+/// The placement of one node as it is before a move, turn or scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    pub record: Record,
     /// The pivot in its own coordinates.
-    pivot: DVec3,
+    pub pivot: DVec3,
     /// The pivot in the plate, before the move.
-    at: DVec3,
-    moved: DVec3,
-    turn: DVec3,
+    pub at: DVec3,
+    pub moved: DVec3,
+    /// The turn about X, then Y, then Z, in radians.
+    pub turn: DVec3,
     /// The factors: one for a group, three for a Place.
-    scale: DVec3,
+    pub scale: DVec3,
 }
 
-fn placed(context: &CommandContext<'_>, node: ObjectId) -> Placed {
-    let session = context.session();
-    let shapes = context.shapes();
+/// A frame that the settings of a placement are given in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceFrame {
+    /// The frame this group or model starts from.
+    Start(ObjectId),
+    /// The frame of this model's shape before this step.
+    Before(ObjectId, ObjectId),
+    /// The frame of this model's shape after its last step.
+    End(ObjectId),
+}
+
+/// What a move, turn or scale of `node`, a model or a group, starts from: the record it writes
+/// and the settings there now. `frame_of` reads the frame the record works in.
+pub fn placed(
+    session: &Session,
+    node: ObjectId,
+    frame_of: impl FnOnce(PlaceFrame) -> DAffine3,
+) -> Placed {
     let document = session.editor().document();
     let is_group = document
         .object(node)
         .is_some_and(|object| is_kind(object, GROUP));
     let (record, frame) = if is_group {
-        (Record::Existing(node), shapes.start_frame(node))
+        (Record::Existing(node), PlaceFrame::Start(node))
     } else {
         match place_target(session, node) {
-            PlaceTarget::Edit(step) => (Record::Existing(step), shapes.frame_before(node, step)),
+            PlaceTarget::Edit(step) => (Record::Existing(step), PlaceFrame::Before(node, step)),
             PlaceTarget::NewAfter(after) => {
                 let steps = scene::steps_of(document, node);
                 let next = after
                     .and_then(|after| steps.iter().position(|&step| step == after))
                     .map_or(0, |index| index + 1);
                 let frame = match steps.get(next) {
-                    Some(&next) => shapes.frame_before(node, next),
-                    None => shapes.end_frame(node),
+                    Some(&next) => PlaceFrame::Before(node, next),
+                    None => PlaceFrame::End(node),
                 };
                 (Record::New { model: node, after }, frame)
             }
@@ -264,7 +272,7 @@ fn placed(context: &CommandContext<'_>, node: ObjectId) -> Placed {
     Placed {
         record,
         pivot,
-        at: frame.transform_point3(pivot),
+        at: frame_of(frame).transform_point3(pivot),
         moved,
         turn,
         scale,
@@ -295,12 +303,26 @@ pub(super) fn transform(
     }
     let placed: Vec<(bool, Placed)> = nodes
         .iter()
-        .map(|&node| (groups.contains(&node), placed(context, node)))
+        .map(|&node| {
+            let shapes = context.shapes();
+            let now = placed(context.session(), node, |frame| match frame {
+                PlaceFrame::Start(node) => shapes.start_frame(node),
+                PlaceFrame::Before(model, step) => shapes.frame_before(model, step),
+                PlaceFrame::End(model) => shapes.end_frame(model),
+            });
+            (groups.contains(&node), now)
+        })
         .collect();
-    // One object turns about its own pivot, several about the middle of the box around them.
-    let common = match &placed[..] {
-        [(_, only)] => Some(only.at + only.moved),
-        _ => centre_of(context.shapes(), document, nodes),
+    // A turn or scale that names no centre takes one object about its own pivot and several about
+    // the middle of the box around them, which only then is worked out.
+    let common = match (how, &placed[..]) {
+        (Transform::Turn(_, None) | Transform::Scale(_, None), [(_, only)]) => {
+            Some(only.at + only.moved)
+        }
+        (Transform::Turn(_, None) | Transform::Scale(_, None), _) => {
+            centre_of(context.shapes(), document, nodes)
+        }
+        _ => None,
     };
     let shown: Vec<bool> = nodes
         .iter()
@@ -315,7 +337,7 @@ pub(super) fn transform(
                 Transform::Move(by) => now.moved += by,
                 Transform::Turn(by, centre) => {
                     let centre = centre.or(common).unwrap_or(pivot_now);
-                    now.turn = angles(by * rotation(now.turn));
+                    now.turn = turn_angles(by * turn_matrix(now.turn), now.turn);
                     now.moved = centre + by * (pivot_now - centre) - now.at;
                 }
                 Transform::Scale(factors, centre) => {

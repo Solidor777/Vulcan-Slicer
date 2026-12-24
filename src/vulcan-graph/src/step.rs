@@ -151,13 +151,8 @@ impl StepTypes {
                     "The step this one takes its bodies from.",
                 )
             }));
-            let mut params = ParamSchema::new(defs)
+            let params = ParamSchema::new(defs)
                 .expect("a step's settings do not clash with the shared ones");
-            for (a, b) in own.params.ratio_links() {
-                params = params
-                    .with_ratio_link(a.clone(), b.clone())
-                    .expect("a link that was valid stays valid");
-            }
             catalog.add_kind(KindSchema {
                 id: own.id.clone(),
                 label: own.label.clone(),

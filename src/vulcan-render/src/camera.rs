@@ -33,9 +33,10 @@ pub struct Camera {
     /// How the camera projects the scene: a vertical field of view in radians, or a view height
     /// in millimetres.
     pub projection: Projection,
-    /// Near plane distance, in millimetres.
+    /// Near plane distance, in millimetres, of a perspective camera.
     pub near: f64,
-    /// Far plane distance, in millimetres.
+    /// Far plane distance, in millimetres. An orthographic camera draws this far on both sides
+    /// of the plane through its eye.
     pub far: f64,
 }
 
@@ -57,13 +58,12 @@ impl Camera {
         }
     }
 
-    /// The pose of this camera orbiting `pivot` (millimetres).
-    pub fn to_pose(&self, pivot: DVec3) -> CameraPose {
+    /// The pose of this camera.
+    pub fn to_pose(&self) -> CameraPose {
         CameraPose {
             eye: self.eye,
             target: self.target,
             up: self.up,
-            pivot,
             projection: self.projection,
         }
     }
@@ -83,7 +83,8 @@ impl Camera {
 
     /// The camera-to-clip matrix for a viewport of width over height `aspect`. Clip depth runs
     /// from 0 at the near plane to 1 at the far plane, as wgpu expects. An orthographic view is
-    /// `height` millimetres tall and `height * aspect` wide, centred on the view axis. Source:
+    /// `height` millimetres tall and `height * aspect` wide, centred on the view axis, and clips
+    /// nothing within `far` millimetres in front of or behind the eye plane. Source:
     /// glam's `dcamera::rh::proj::directx` constructors.
     pub fn projection(&self, aspect: f64) -> DMat4 {
         match self.projection {
@@ -97,7 +98,7 @@ impl Camera {
                     half_width,
                     -height / 2.0,
                     height / 2.0,
-                    self.near,
+                    -self.far,
                     self.far,
                 )
             }
@@ -133,10 +134,11 @@ impl Camera {
     }
 
     /// The position of `point` on the screen, in points from the top-left corner of a viewport
-    /// of `viewport` points, or `None` for a point at or behind the eye plane.
+    /// of `viewport` points, or `None` for a point that a perspective camera has at or behind its
+    /// eye plane.
     pub fn project(&self, point: DVec3, viewport: DVec2) -> Option<DVec2> {
         let in_view = self.view().transform_point3(point);
-        if in_view.z >= 0.0 {
+        if in_view.z >= 0.0 && matches!(self.projection, Projection::Perspective { .. }) {
             return None;
         }
         let ndc = self

@@ -173,6 +173,15 @@ impl fmt::Display for KindId {
     }
 }
 
+/// The parameter name `text`, written in the source of the program.
+///
+/// # Panics
+///
+/// When `text` is not a valid name.
+pub fn built_in_name(text: &str) -> ParamName {
+    ParamName::new(text).expect("a built-in parameter name is valid")
+}
+
 /// The name of one parameter of a kind, a command or a message.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ParamName(String);

@@ -22,6 +22,8 @@ use vulcan_geom::Mesh;
 use vulcan_geom::view::Projection;
 use wgpu::util::DeviceExt;
 
+#[cfg(feature = "profile")]
+use crate::gpu_timer::GpuTimer;
 use crate::screen::ScreenRect;
 use crate::{Camera, GizmoDrawing};
 
@@ -33,6 +35,14 @@ use overlay::Overlay;
 use pick::Readback;
 
 vulcan_prof::group!(RENDER, "render");
+
+/// The GPU time of drawing the picture.
+#[cfg(feature = "profile")]
+static VIEW_PASS: vulcan_prof::Site = vulcan_prof::site!("gpu.view_pass");
+
+/// The GPU time of drawing the picture of object numbers and depths.
+#[cfg(feature = "profile")]
+static PICK_PASS: vulcan_prof::Site = vulcan_prof::site!("gpu.pick_pass");
 
 /// The format of the drawn picture. Its values are gamma-encoded.
 const COLOUR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -48,9 +58,6 @@ const BACKGROUND: [f32; 3] = [0.16, 0.17, 0.19];
 
 /// The colour of a selected object.
 const SELECTED_COLOUR: [f32; 3] = [0.95, 0.65, 0.20];
-
-/// How far a faded object's colour goes toward the background, from 0 to 1.
-const FADE: f32 = 0.7;
 
 /// The bytes of the view uniform: the matrix, then three vectors of four floats.
 const UNIFORM_SIZE: u64 = 112;
@@ -77,19 +84,19 @@ pub struct SceneItem {
     pub colour: [f32; 3],
     /// Drawn in the selection colour.
     pub selected: bool,
-    /// Drawn toward the background colour.
-    pub faded: bool,
 }
 
 impl SceneItem {
-    /// Whether both draw the same.
-    fn same(&self, other: &SceneItem) -> bool {
+    /// Whether both cover the same pixels under the same number.
+    fn same_shape(&self, other: &SceneItem) -> bool {
         self.object == other.object
             && Weak::ptr_eq(&self.mesh, &other.mesh)
             && self.placement == other.placement
-            && self.colour == other.colour
-            && self.selected == other.selected
-            && self.faded == other.faded
+    }
+
+    /// Whether both draw in the same colour.
+    fn same_look(&self, other: &SceneItem) -> bool {
+        self.colour == other.colour && self.selected == other.selected
     }
 }
 
@@ -191,6 +198,9 @@ pub struct ViewRenderer {
     pick_fresh: bool,
     /// The pick not yet answered.
     pick: Option<Readback>,
+    /// The GPU times of the passes, when the device can write timestamps.
+    #[cfg(feature = "profile")]
+    timer: Option<GpuTimer>,
 }
 
 impl std::fmt::Debug for ViewRenderer {
@@ -218,10 +228,8 @@ fn push_instance(bytes: &mut Vec<u8>, item: &SceneItem) {
     } else {
         item.colour
     };
-    let fade = if item.faded { FADE } else { 0.0 };
-    let byte = |c: f32| (c * 255.0).round() as u8;
-    let channel = |at: usize| byte(base[at] + (BACKGROUND[at] - base[at]) * fade);
-    bytes.extend_from_slice(&[channel(0), channel(1), channel(2), 255]);
+    let [r, g, b] = base.map(|c| (c * 255.0).round() as u8);
+    bytes.extend_from_slice(&[r, g, b, 255]);
     bytes.extend_from_slice(&(item.object + 1).to_ne_bytes());
 }
 
@@ -288,8 +296,19 @@ fn cleared_depth(view: &wgpu::TextureView) -> wgpu::RenderPassDepthStencilAttach
 }
 
 impl ViewRenderer {
-    /// A renderer on `device`, with no meshes yet.
+    /// A renderer on `device`, with no meshes yet. A profiling build times its passes on the GPU
+    /// when `device` has the features `gpu_timer::timer_features` names, and tells the scope
+    /// recorder whether it does.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        #[cfg(feature = "profile")]
+        let timer = {
+            let timer = GpuTimer::new(device, queue);
+            vulcan_prof::set_gpu_timing(match timer {
+                Some(_) => vulcan_prof::GpuTiming::Yes,
+                None => vulcan_prof::GpuTiming::Unavailable,
+            });
+            timer
+        };
         let module = device.create_shader_module(wgpu::include_wgsl!("gpu/mesh.wgsl"));
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("view layout"),
@@ -381,6 +400,8 @@ impl ViewRenderer {
             instances: None,
             pick_fresh: false,
             pick: None,
+            #[cfg(feature = "profile")]
+            timer,
         }
     }
 
@@ -431,16 +452,22 @@ impl ViewRenderer {
         let size = UVec2::from(size).max(UVec2::ONE);
         let held = self.meshes.len();
         self.meshes.retain(|_, held| held.mesh.strong_count() > 0);
-        let unchanged = self.meshes.len() == held
+        let same_shapes = self.meshes.len() == held
             && self.drawn.as_ref().is_some_and(|drawn| {
                 drawn.camera == *camera
                     && drawn.size == size
-                    && drawn.plate == plate
-                    && drawn.handles == *handles
                     && drawn.items.len() == items.len()
-                    && drawn.items.iter().zip(items).all(|(a, b)| a.same(b))
+                    && drawn.items.iter().zip(items).all(|(a, b)| a.same_shape(b))
+            });
+        let unchanged = same_shapes
+            && self.drawn.as_ref().is_some_and(|drawn| {
+                drawn.plate == plate
+                    && drawn.handles == *handles
+                    && drawn.items.iter().zip(items).all(|(a, b)| a.same_look(b))
             });
         if !unchanged {
+            // Colours, the plate and the handles are not in the picture of object numbers.
+            self.pick_fresh &= same_shapes;
             self.redraw(Drawn {
                 camera: *camera,
                 size,
@@ -504,6 +531,11 @@ impl ViewRenderer {
                 depth_stencil_attachment: Some(cleared_depth(&targets.depth)),
                 ..Default::default()
             });
+            #[cfg(feature = "profile")]
+            let scope = self
+                .timer
+                .as_ref()
+                .map(|timer| timer.scope(&mut pass, &VIEW_PASS));
             pass.set_bind_group(0, &self.bind_group, &[]);
             paint_blocks(
                 &mut pass,
@@ -512,10 +544,28 @@ impl ViewRenderer {
                 &self.blocks,
             );
             self.overlay.paint(&mut pass);
+            #[cfg(feature = "profile")]
+            if let Some(scope) = scope {
+                scope.end(&mut pass);
+            }
+        }
+        #[cfg(feature = "profile")]
+        if let Some(timer) = &self.timer {
+            timer.begin_frame(&mut encoder);
         }
         self.queue.submit([encoder.finish()]);
         self.drawn = Some(drawn);
-        self.pick_fresh = false;
+    }
+
+    /// Records the GPU times that have been read back.
+    #[cfg(feature = "profile")]
+    fn record_gpu_times(&self) {
+        if let Some(timer) = &self.timer {
+            // A failed poll means a lost device, which leaves nothing to record.
+            let _ = self.device.poll(wgpu::PollType::Poll);
+            // With no scope open since the last resolve, this adds no commands to the encoder.
+            timer.begin_frame(&mut self.device.create_command_encoder(&Default::default()));
+        }
     }
 
     /// Asks which objects of the last drawn picture are seen in `pixels`, a rectangle in its
@@ -536,6 +586,11 @@ impl ViewRenderer {
                 depth_stencil_attachment: Some(cleared_depth(&targets.picture_depth)),
                 ..Default::default()
             });
+            #[cfg(feature = "profile")]
+            let scope = self
+                .timer
+                .as_ref()
+                .map(|timer| timer.scope(&mut pass, &PICK_PASS));
             pass.set_bind_group(0, &self.bind_group, &[]);
             paint_blocks(
                 &mut pass,
@@ -543,7 +598,15 @@ impl ViewRenderer {
                 self.instances.as_ref(),
                 &self.blocks,
             );
+            #[cfg(feature = "profile")]
+            if let Some(scope) = scope {
+                scope.end(&mut pass);
+            }
             self.pick_fresh = true;
+        }
+        #[cfg(feature = "profile")]
+        if let Some(timer) = &self.timer {
+            timer.begin_frame(&mut encoder);
         }
         self.pick = Some(Readback::start(
             &self.device,
@@ -559,6 +622,8 @@ impl ViewRenderer {
     /// pixel nearest the rectangle's centre, nearest object first. `None` while the graphics
     /// card has not answered, or with nothing asked. Call it each frame until it answers.
     pub fn take_pick(&mut self) -> Option<Vec<PickHit>> {
+        #[cfg(feature = "profile")]
+        self.record_gpu_times();
         self.pick.as_ref()?;
         // A failed poll means a lost device, which the mapping result reports.
         let _ = self.device.poll(wgpu::PollType::Poll);

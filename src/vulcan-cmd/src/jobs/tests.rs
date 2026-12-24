@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use glam::DAffine3;
 use vulcan_geom::Box3;
@@ -48,6 +49,7 @@ fn a_job_cancelled_before_it_ends_changes_nothing() {
     let (start, started) = mpsc::channel::<()>();
     let (release, released) = mpsc::channel::<()>();
     let work = JobWork {
+        kind: JobKind::Edit,
         queue: Queue::Background,
         parts: Vec::new(),
         work: Box::new(move |_progress, _task| {
@@ -70,13 +72,61 @@ fn a_job_cancelled_before_it_ends_changes_nothing() {
     // The one worker takes this task only after the job's work has returned.
     pool.submit(Queue::Background, "test.after", |_| ()).wait();
 
-    for (_, _, finish) in jobs.take_ended() {
+    for (_, _, _, finish) in jobs.take_ended(&pool) {
         session
             .finish(&cmd("geo.add_note"), finish.unwrap(), &NoShapes)
             .unwrap();
     }
-    assert!(session.editor().document().is_empty());
+    assert!(session.editor().document().objects().next().is_none());
     assert!(!session.editor().can_undo());
     let states: Vec<&JobState> = jobs.iter().map(|job| &job.state).collect();
     assert_eq!(states, [&JobState::Cancelled]);
+}
+
+#[test]
+fn a_save_waits_until_the_save_before_it_has_stopped_writing() {
+    let pool = Pool::new(PoolConfig {
+        workers: 2,
+        screen_workers: 0,
+    });
+    let (wrote, written) = mpsc::channel();
+    let save = |name: &'static str, held: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>| {
+        let wrote = wrote.clone();
+        JobWork {
+            kind: JobKind::Save,
+            queue: Queue::Background,
+            parts: Vec::new(),
+            work: Box::new(move |_progress, _task| {
+                if let Some((start, released)) = held {
+                    start.send(()).unwrap();
+                    released.recv().unwrap();
+                }
+                wrote.send(name).unwrap();
+                Ok(Box::new(|_: &mut CommandContext<'_>| Ok(())) as JobFinish)
+            }),
+        }
+    };
+    let (start_first, started) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let mut jobs = Jobs::default();
+    let start = |jobs: &mut Jobs, work| {
+        let label = Message::new(qn("geo.add_note"));
+        jobs.start(&pool, 1, cmd("geo.add_note"), label, work)
+    };
+    let first = start(&mut jobs, save("first", Some((start_first, released))));
+    start(&mut jobs, save("second", None));
+    started.recv().unwrap();
+    // Cancelled while it writes, the first save still holds the second one back.
+    assert!(jobs.cancel(first));
+    jobs.take_ended(&pool);
+    assert!(written.recv_timeout(Duration::from_millis(200)).is_err());
+
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while jobs.iter().any(|job| job.state == JobState::Running) {
+        assert!(Instant::now() < deadline, "the second save did not run");
+        jobs.take_ended(&pool);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(written.try_iter().collect::<Vec<_>>(), ["first", "second"]);
 }

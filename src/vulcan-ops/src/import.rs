@@ -2,13 +2,13 @@
 //! The step that brings a mesh into a model.
 
 use glam::DAffine3;
+use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::IMPORT;
 use vulcan_graph::step::{
     InputDef, PlacementUse, ShapeStep, StepCall, StepError, StepOutput, StepType, Work,
 };
 use vulcan_graph::{
-    Bodies, Body, BodyRole, KindId, KindSchema, Message, ParamDef, ParamName, ParamSchema,
-    ParamType, Value,
+    Bodies, Body, BodyRole, KindId, KindSchema, Message, ParamDef, ParamSchema, ParamType, Value,
 };
 
 /// The key of the message for a mesh that cannot be read.
@@ -17,10 +17,6 @@ pub(crate) const MESH_MISSING: &str = "ops.mesh_missing";
 /// The Import step.
 pub(crate) struct Import {
     schema: KindSchema,
-}
-
-fn name(text: &str) -> ParamName {
-    ParamName::new(text).expect("a built-in parameter name is valid")
 }
 
 impl Import {

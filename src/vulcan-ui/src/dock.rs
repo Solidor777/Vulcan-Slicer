@@ -17,13 +17,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 use vulcan_cmd::{CommandId, PanelId};
 
-use crate::button_row;
-use crate::generic_panel::draw_content;
 use crate::panel_context::{PaneFocus, PanelEffect, PanelEnv};
 use crate::settings_file::{SettingsError, SettingsFile, SettingsLoad};
 use crate::strings::define_texts;
-use crate::top_bar::{self, BarGroup};
-use crate::{PanelContext, PanelEdge, PanelView, Strings, UiRegistry};
+use crate::{PanelContext, PanelView, Strings, UiRegistry};
 
 #[cfg(test)]
 mod tests;
@@ -43,9 +40,6 @@ pub(crate) const LAYOUTS_VERSION: u32 = 1;
 
 /// The value of the `format` field of the layouts file.
 pub(crate) const LAYOUTS_TAG: &str = "vulcan-layouts";
-
-/// The empty space between the bottom of a panel's top bar and its view, in points.
-const BAR_MARGIN: f32 = 2.0;
 
 /// The share of the middle column's height the centre panels take by default.
 const CENTRE_SHARE: f32 = 0.75;
@@ -644,53 +638,15 @@ struct DockBehavior<'a> {
 }
 
 impl DockBehavior<'_> {
-    /// Draws the view of `panel` into the part `rect` of `ui`, clipped to it.
-    fn draw_view_in(
-        &mut self,
-        ui: &mut egui::Ui,
-        rect: egui::Rect,
-        panel: &PanelId,
-        focus: PaneFocus,
-    ) {
-        let mut inner = ui.new_child(egui::UiBuilder::new().id_salt("view_area").max_rect(rect));
-        inner.set_clip_rect(rect.intersect(ui.clip_rect()));
-        self.draw_view(&mut inner, panel, focus);
-    }
-
-    /// Draws the registered view of `panel` into `ui`, made once from its factory, or else the
-    /// panel's content.
+    /// Draws the registered view of `panel` into `ui`, made once from its factory.
     fn draw_view(&mut self, ui: &mut egui::Ui, panel: &PanelId, focus: PaneFocus) {
         vulcan_prof::scope!(crate::prof::UI, "panel");
         let factories = self.factories;
         let made = || factories.panel_view(panel).map(|make| make());
         let view = self.views.entry(panel.to_string()).or_insert_with(made);
         let mut context = PanelContext::new(self.env, panel, focus, self.effects);
-        match view {
-            Some(view) => view.ui(ui, &mut context),
-            None => {
-                if let Some(content) = self.env.session().panel_content(panel) {
-                    draw_content(ui, &mut context, &content);
-                }
-            }
-        }
-    }
-}
-
-/// Splits the pane area `area` into the strip of `width` points for a panel's grid along `edge`
-/// and the rest for its view.
-fn split_for_grid(area: egui::Rect, width: f32, edge: PanelEdge) -> (egui::Rect, egui::Rect) {
-    match edge {
-        PanelEdge::Right => {
-            let cut = (area.max.x - width).max(area.min.x);
-            let view = egui::Rect::from_min_max(area.min, egui::pos2(cut, area.max.y));
-            let grid = egui::Rect::from_min_max(egui::pos2(cut, area.min.y), area.max);
-            (grid, view)
-        }
-        _ => {
-            let cut = (area.min.x + width).min(area.max.x);
-            let grid = egui::Rect::from_min_max(area.min, egui::pos2(cut, area.max.y));
-            let view = egui::Rect::from_min_max(egui::pos2(cut, area.min.y), area.max);
-            (grid, view)
+        if let Some(view) = view {
+            view.ui(ui, &mut context);
         }
     }
 }
@@ -719,60 +675,7 @@ impl Behavior<Pane> for DockBehavior<'_> {
             focused,
             requested: focused && std::mem::take(self.focus_requested),
         };
-        let (start, end) = (
-            self.factories.bar_items(&panel, BarGroup::Start),
-            self.factories.bar_items(&panel, BarGroup::End),
-        );
-        let has_bar = !start.is_empty() || !end.is_empty();
-        let rest = if has_bar {
-            vulcan_prof::scope!(crate::prof::UI, "panel.top_bar");
-            let mut bar = ui.new_child(egui::UiBuilder::new().id_salt("top_bar").max_rect(area));
-            let mut context = PanelContext::new(self.env, &panel, focus, self.effects);
-            top_bar::show(&mut bar, &mut context, start, end);
-            let below = bar.min_rect().max.y + BAR_MARGIN;
-            let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-            ui.painter().hline(area.x_range(), below, stroke);
-            egui::Rect::from_min_max(egui::pos2(area.min.x, below), area.max)
-        } else {
-            area
-        };
-        let items = self.factories.panel_toolbar_items(&panel);
-        if items.is_empty() {
-            if has_bar {
-                self.draw_view_in(ui, rest, &panel, focus);
-            } else {
-                self.draw_view(ui, &panel, focus);
-            }
-        } else {
-            let width = button_row::grid_width(ui);
-            let edge = self.factories.panel_toolbar_edge(&panel);
-            let (grid_rect, view_rect) = split_for_grid(rest, width, edge);
-            let mut grid = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt("tool_grid_area")
-                    .max_rect(button_row::grid_inset(grid_rect)),
-            );
-            let (env, factories) = (self.env, self.factories);
-            let clicked = {
-                vulcan_prof::scope!(crate::prof::UI, "panel.tool_grid");
-                egui::ScrollArea::vertical()
-                    .id_salt("tool_grid_scroll")
-                    .auto_shrink([false, false])
-                    .show(&mut grid, |ui| {
-                        button_row::show_grid(ui, env, items, factories)
-                    })
-                    .inner
-            };
-            self.effects
-                .extend(clicked.into_iter().map(PanelEffect::Invoke));
-            let edge_x = match edge {
-                PanelEdge::Right => grid_rect.min.x,
-                _ => grid_rect.max.x,
-            };
-            let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-            ui.painter().vline(edge_x, rest.y_range(), stroke);
-            self.draw_view_in(ui, view_rect, &panel, focus);
-        }
+        self.draw_view(ui, &panel, focus);
         if focused {
             let stroke = ui.visuals().widgets.active.bg_stroke;
             ui.painter()

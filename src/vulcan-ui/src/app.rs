@@ -15,26 +15,27 @@ use std::time::{Duration, Instant};
 
 use eframe::egui_wgpu::RenderState;
 use vulcan_cmd::control::server::{RemoteServer, RemoteServerError};
-use vulcan_cmd::control::{ControlHandle, ControlRequest, PendingCall, control_channel};
+use vulcan_cmd::control::{ControlHandle, PendingCall, control_channel};
 use vulcan_cmd::engine::{Engine, EngineConfig, EngineError, Ran};
 use vulcan_cmd::{
-    Action, CommandError, CommandId, InterfaceSettings, JobId, JobState, Key, Keymap, Mod, PanelId,
-    Platform,
+    Action, CommandError, CommandId, JobId, JobState, Key, Keymap, Mod, PanelId, Platform,
 };
 use vulcan_graph::{ChoiceOption, ParamName, ParamType, ParamValues, Value};
 use vulcan_task::PoolConfig;
 
-use crate::button_row;
+use crate::asks::{self, Asked};
 use crate::control::{Driver, Service, wake};
 use crate::dirs::AppDirs;
+use crate::dock::Workspace;
 use crate::dock::{Dock, LAYOUTS_FILE, Slots};
-use crate::frame_pacer::{FramePacer, frame_interval};
+use crate::frame_pacer::{FRAME_INTERVAL, FramePacer};
 use crate::gpu::{self, GpuHealth};
 use crate::icons::install_fonts;
 use crate::invoke::{
     FileDialogs, PICK_POLL, ParamPrompt, PendingPick, PickInFlight, PromptAnswer, PromptEnv,
     add_save_extensions, start_pick,
 };
+use crate::labels;
 use crate::menu::{MenuBar, choice_effect, open_recent_effect};
 use crate::palette::{Palette, PaletteAction, PaletteAnswer, entries};
 use crate::panel_context::{PanelEffect, PanelEnv};
@@ -48,7 +49,6 @@ use crate::settings_file::{SETTINGS_VERSION, SettingsFile, SettingsLoad};
 use crate::shell_mod::{self, Bus, WindowRequest};
 use crate::shell_ui_mod::ShellUiMod;
 use crate::shortcuts::{plain, press_of, take_escape_claim};
-use crate::slots::SlotState;
 use crate::status::{self, file_title};
 use crate::strings::define_texts;
 use crate::theme::apply_theme;
@@ -71,6 +71,15 @@ define_texts! {
         Save => "shell.unsaved_save" = "Save",
         Discard => "shell.unsaved_discard" = "Don't save",
         Cancel => "shell.unsaved_cancel" = "Cancel",
+        RunningTitle => "shell.running_title" = "Still running",
+        /// Placeholders: `name`.
+        StillRunning => "shell.still_running" = "{name} is still running. Closing stops it.",
+        CloseAnyway => "shell.close_anyway" = "Close anyway",
+        SelectHint => "shell.select_hint" = "Click a model to select it.",
+        HandleHint => "shell.handle_hint" = "Drag a handle. Ctrl: snap. Esc: cancel.",
+        ClearTitle => "shell.clear_title" = "Clear history",
+        /// Placeholders: `size`.
+        ClearAsk => "shell.clear_ask" = "This removes every earlier state for good and frees {size} of disk space. The project stays as it is now.",
         /// Placeholders: `address`.
         RemoteOn => "shell.remote_on" = "Remote control on at {address}",
         /// Placeholders: `address`.
@@ -91,9 +100,11 @@ const CMD_OPEN: &str = "file.open";
 const CMD_SAVE: &str = "file.save";
 const CMD_SAVE_AS: &str = "file.save_as";
 const CMD_IMPORT: &str = "file.import_stl";
+const CMD_EXPORT: &str = "file.export_stl";
 const CMD_TOOL: &str = "view.tool";
+const CMD_CLEAR_HISTORY: &str = "history.clear";
 
-/// The panel that draws the 3D view, which imports the files dropped on it.
+/// The panel that draws the 3D view.
 const VIEW_PANEL: &str = "view.view3d";
 
 /// Why the shell could not start or its window could not run.
@@ -117,6 +128,7 @@ pub struct ShellConfig {
     ui_mods: Vec<Box<dyn UiMod>>,
     file_dialogs: Option<Box<dyn FileDialogs>>,
     remote_server: Option<Box<dyn RemoteServer>>,
+    files: Vec<PathBuf>,
 }
 
 impl ShellConfig {
@@ -128,7 +140,15 @@ impl ShellConfig {
             ui_mods: Vec::new(),
             file_dialogs: None,
             remote_server: None,
+            files: Vec::new(),
         }
+    }
+
+    /// Sets the files the window starts with: a project is opened and STL files are imported, as
+    /// if they had been dropped on the window.
+    pub fn with_files(mut self, files: Vec<PathBuf>) -> ShellConfig {
+        self.files = files;
+        self
     }
 
     /// Adds an engine mod.
@@ -199,8 +219,6 @@ struct Core {
     strings: Strings,
     preferences: Preferences,
     toggles: BTreeMap<CommandId, PanelId>,
-    interface: InterfaceSettings,
-    slots: SlotState,
     recent: RecentFiles,
     platform: Platform,
     gpu: GpuHealth,
@@ -220,8 +238,6 @@ impl Core {
                 .as_ref()
                 .filter(|_| self.gpu.is_available()),
             keys_blocked,
-            interface: &self.interface,
-            slots: &self.slots,
             recent: self.recent.paths(),
         }
     }
@@ -241,14 +257,24 @@ pub struct ShellApp {
     settings: Option<PrefsWindow>,
     prompt: Option<ParamPrompt>,
     picking: Option<Picking>,
+    /// Whether Quit was chosen and the window has not been asked to close yet.
+    quitting: bool,
     recovery: Option<RecoveryDialog>,
     closing: Option<Closing>,
     /// The status bar's message.
     message: Option<String>,
+    /// The message of the save that failed last.
+    failed_save: Option<String>,
     /// The failed jobs already told in the status bar.
     told: BTreeSet<JobId>,
-    /// The tool of the 3D view.
-    tool: String,
+    /// The 3D view's mod, which shares the state of the view drawn.
+    view: View3dUiMod,
+    /// The files the window starts with, until the first frame has taken them.
+    start_files: Vec<PathBuf>,
+    /// The graph view's mod, which shares what the view shows.
+    graph: GraphUiMod,
+    /// The bytes the question whether to clear the history names, while it is open.
+    clearing: Option<u64>,
     dialogs: Option<Box<dyn FileDialogs>>,
     control: ControlHandle,
     driver: Driver,
@@ -288,7 +314,8 @@ impl ShellApp {
         preferences.keymap.apply(engine.keymap_mut(), &registry);
         let strings = Strings::new(Arc::clone(engine.session().registry()));
 
-        let mut ui_mods: Vec<&dyn UiMod> = vec![&ShellUiMod, &ListsUiMod, &view, &GraphUiMod];
+        let graph = GraphUiMod::default();
+        let mut ui_mods: Vec<&dyn UiMod> = vec![&ShellUiMod, &ListsUiMod, &view, &graph];
         #[cfg(feature = "profile")]
         ui_mods.push(&crate::ProfilerUiMod);
         ui_mods.extend(config.ui_mods.iter().map(|a_mod| a_mod.as_ref()));
@@ -330,8 +357,6 @@ impl ShellApp {
                 strings,
                 preferences,
                 toggles: shell_mod::toggles().collect(),
-                interface: InterfaceSettings::new(1.0),
-                slots: SlotState::default(),
                 recent,
                 platform: Platform::current(),
                 gpu: GpuHealth::unavailable(),
@@ -347,11 +372,16 @@ impl ShellApp {
             settings: None,
             prompt: None,
             picking: None,
+            failed_save: None,
+            quitting: false,
             recovery,
             closing: None,
             message: (!messages.is_empty()).then(|| messages.join(" ")),
             told: BTreeSet::new(),
-            tool: "select".to_owned(),
+            view,
+            start_files: config.files,
+            graph,
+            clearing: None,
             dialogs: config.file_dialogs,
             control,
             driver: Driver::new(queue),
@@ -381,6 +411,8 @@ impl ShellApp {
         self.finish_pick(&ctx);
         self.finish_save(&ctx);
         self.ask_before_closing(&ctx);
+        let files = std::mem::take(&mut self.start_files);
+        self.take_files(files);
         self.take_dropped_files(&ctx);
         self.dispatch_shortcuts(&ctx);
 
@@ -391,6 +423,10 @@ impl ShellApp {
             self.apply(effect);
         }
         self.take_requests();
+        if std::mem::take(&mut self.quitting) {
+            // Closing this way asks what the window's close button asks.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.tell_failed_jobs();
         self.note_project_file();
     }
@@ -449,9 +485,14 @@ impl ShellApp {
             .collect()
     }
 
+    /// The 3D view's mod.
+    pub(crate) fn view(&self) -> &View3dUiMod {
+        &self.view
+    }
+
     /// The id of the tool that is on.
     pub(crate) fn tool(&self) -> &str {
-        &self.tool
+        self.view.tool()
     }
 
     /// Turns on the tool with the id `tool`.
@@ -466,7 +507,6 @@ impl ShellApp {
             let text = self.core.strings.message(&error.message());
             vulcan_cmd::control::ControlError::Refused(text)
         })?;
-        self.tool = tool.to_owned();
         Ok(())
     }
 
@@ -477,9 +517,6 @@ impl ShellApp {
             .serve(ctx, &self.core.strings, self.service.busy());
         let mut rest = Vec::new();
         for (request, on_reply) in self.driver.take_app_calls() {
-            if let ControlRequest::RunCommand { command, params } = &request {
-                self.note_tool(command, params);
-            }
             if let Some(call) = self.core.engine.answer(PendingCall { request, on_reply }) {
                 rest.push((call.request, call.on_reply));
             }
@@ -488,22 +525,6 @@ impl ShellApp {
         let mut service = std::mem::take(&mut self.service);
         service.serve(ctx, self, rest);
         self.service = service;
-    }
-
-    /// Notes the tool a run of `command` with `params` turns on.
-    fn note_tool(&mut self, command: &CommandId, params: &ParamValues) {
-        if command.to_string() != CMD_TOOL {
-            return;
-        }
-        let chosen = params.values().find_map(|value| match value {
-            Value::Choice(tool) => Some(tool.clone()),
-            _ => None,
-        });
-        if let Some(tool) = chosen
-            && self.tools().iter().any(|known| known.id == tool)
-        {
-            self.tool = tool;
-        }
     }
 
     /// Carries out what the window's own commands asked for.
@@ -518,6 +539,7 @@ impl ShellApp {
                 WindowRequest::FocusNext => self.dock.focus_next(),
                 WindowRequest::Find => self.palette = Some(Palette::new()),
                 WindowRequest::Settings => self.settings = Some(PrefsWindow::new()),
+                WindowRequest::Quit => self.quitting = true,
             }
         }
     }
@@ -575,11 +597,14 @@ impl ShellApp {
         gesture: Option<vulcan_graph::GestureId>,
     ) {
         match self.core.engine.run(&command, &params, gesture) {
-            Ok(_) => {
-                self.message = None;
-                self.core.slots.ran(&command, &self.ui_registry);
-                self.note_tool(&command, &params);
+            // What a finished command said takes the message place.
+            Ok(Ran::Done) => {
+                let strings = &self.core.strings;
+                let said = self.core.engine.session().said().iter();
+                let said: Vec<String> = said.map(|said| strings.message(said)).collect();
+                self.message = (!said.is_empty()).then(|| said.join(" "));
             }
+            Ok(Ran::Job(_)) => self.message = None,
             Err(CommandError::UnsavedChanges) => {
                 self.closing = Some(Closing::Asking(Then::Run { command, params }));
             }
@@ -602,21 +627,35 @@ impl ShellApp {
             self.message = Some(self.core.strings.message(&reason));
             return;
         }
+        // While a file picker is open, nothing that would open a second one starts.
+        let picks =
+            def.params.defs().iter().any(|param| {
+                param.default.is_none() && matches!(param.ty, ParamType::FilePath { .. })
+            });
+        if picks && self.picking() {
+            return;
+        }
         let title = def.label.clone();
+        if command.to_string() == CMD_CLEAR_HISTORY {
+            self.clearing = Some(self.core.engine.clearable_bytes());
+            return;
+        }
+        match asks::ask(&def, session, &self.core.strings, &self.graph) {
+            Some(Asked::Run(params)) => {
+                self.run(command.clone(), params, None);
+                return;
+            }
+            Some(Asked::Prompt(prompt)) => {
+                self.prompt = Some(*prompt);
+                return;
+            }
+            None => {}
+        }
         if command.to_string() == CMD_IMPORT
             && let Some(dialogs) = &self.dialogs
         {
             let pick = dialogs.pick_open_many(&title, &["stl".to_owned()]);
             self.picking = Some(Picking::Many(pick));
-            return;
-        }
-        if let Some(prompt) = def.prompt {
-            match prompt(session) {
-                Some(layout) => {
-                    self.prompt = Some(ParamPrompt::laid_out(&def, title, &layout));
-                }
-                None => self.run(command.clone(), ParamValues::new(), None),
-            }
             return;
         }
         let mut missing = def.params.defs().iter().filter(|def| def.default.is_none());
@@ -642,13 +681,12 @@ impl ShellApp {
             }));
             return;
         }
-        let mut prompt = ParamPrompt::new(&def, title);
-        if let Some(start) = def.start {
-            for (name, value) in start(session, &self.core.interface) {
-                prompt.start_with(&name, value);
-            }
-        }
-        self.prompt = Some(prompt);
+        self.prompt = Some(ParamPrompt::new(&def, title));
+    }
+
+    /// Whether a file picker is open.
+    fn picking(&self) -> bool {
+        self.picking.is_some() || matches!(self.closing, Some(Closing::Picking(..)))
     }
 
     /// Runs the command of a file picker that has answered.
@@ -688,23 +726,23 @@ impl ShellApp {
         self.run(command, ParamValues::from([(name, paths)]), None);
     }
 
-    /// Opens a dropped project, and imports dropped STL files while no 3D view shows, which
-    /// would take them itself.
     fn take_dropped_files(&mut self, ctx: &egui::Context) {
         let paths: Vec<PathBuf> = ctx.input(|input| {
             let files = input.raw.dropped_files.iter();
             files.map(|file| file.path().to_path_buf()).collect()
         });
+        self.take_files(paths);
+    }
+
+    /// Opens the project among `paths` and imports the STL files among them.
+    fn take_files(&mut self, paths: Vec<PathBuf>) {
         let has = |path: &Path, wanted: &str| {
             path.extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case(wanted))
         };
-        let view = PanelId::parse(VIEW_PANEL).expect("a built-in panel id is valid");
-        if self.dock.panel_rect(&view).is_none() {
-            let models: Vec<PathBuf> = paths.iter().filter(|p| has(p, "stl")).cloned().collect();
-            if !models.is_empty() {
-                self.import(models);
-            }
+        let models: Vec<PathBuf> = paths.iter().filter(|p| has(p, "stl")).cloned().collect();
+        if !models.is_empty() {
+            self.import(models);
         }
         if let Some(path) = paths.into_iter().find(|path| has(path, "vulcan")) {
             self.apply(open_recent_effect(&path));
@@ -714,15 +752,12 @@ impl ShellApp {
     /// Whether a key press goes to something other than a shortcut: a text field, a dialog, the
     /// command palette, or a settings window that waits for a new shortcut.
     fn keys_blocked(&self) -> bool {
-        let capturing = self
-            .settings
-            .as_ref()
-            .is_some_and(PrefsWindow::is_capturing);
         self.prompt.is_some()
             || self.palette.is_some()
             || self.closing.is_some()
             || self.recovery.is_some()
-            || capturing
+            || self.clearing.is_some()
+            || self.settings.is_some()
     }
 
     /// Starts the actions of the keys pressed this frame. A plain Space goes to a focused widget
@@ -793,34 +828,39 @@ impl ShellApp {
             placements: &self.ui_registry,
             recent: env.recent,
             visible: &visible,
-            tool: &self.tool,
+            tool: self.view.tool(),
             workspace: self.dock.workspace(),
         };
         let top = egui::Panel::top("menu_bar");
         let chosen = top.show(ui, |ui| bar.show(ui, effects)).inner;
         effects.extend(chosen.into_iter().map(PanelEffect::Invoke));
-        let buttons = self.ui_registry.toolbar_items();
-        if !buttons.is_empty() {
-            let clicked = egui::Panel::top("tool_bar")
-                .show(ui, |ui| {
-                    button_row::show(ui, env, buttons, &self.ui_registry)
-                })
-                .inner;
-            effects.extend(clicked.into_iter().map(PanelEffect::Invoke));
-        }
-        let stop = egui::Panel::bottom("status_bar")
+        // The tools act in the 3D view, which the Prepare workspace shows.
+        let hint = match self.view.tool() {
+            _ if self.dock.workspace() != Workspace::Prepare => None,
+            "select" => Some(ShellText::SelectHint),
+            _ => Some(ShellText::HandleHint),
+        };
+        let told = status::Told {
+            message: self.message.as_deref(),
+            offer_save_as: self.message.is_some() && self.message == self.failed_save,
+            hint: hint.map(|text| env.strings.text(text)),
+        };
+        let clicked = egui::Panel::bottom("status_bar")
             .show(ui, |ui| {
                 status::show(
                     ui,
                     env.strings,
                     env.engine.session(),
                     env.engine.jobs(),
-                    self.message.as_deref(),
+                    told,
                     remote.as_deref(),
                 )
             })
             .inner;
-        effects.extend(stop.map(PanelEffect::CancelJob));
+        effects.extend(clicked.map(|clicked| match clicked {
+            status::Clicked::Stop(job) => PanelEffect::CancelJob(job),
+            status::Clicked::SaveAs => PanelEffect::Invoke(shell_mod::command_id(CMD_SAVE_AS)),
+        }));
         egui::CentralPanel::default().show(ui, |ui| {
             self.dock.ui(ui, env, &self.ui_registry, effects);
         });
@@ -871,6 +911,35 @@ impl ShellApp {
             self.recovery = Some(recovery).filter(RecoveryDialog::is_waiting);
         }
         self.draw_unsaved(ctx);
+        self.draw_clear_history(ctx);
+    }
+
+    /// The question before the history is cleared, while it is asked.
+    fn draw_clear_history(&mut self, ctx: &egui::Context) {
+        let Some(bytes) = self.clearing else {
+            return;
+        };
+        let strings = &self.core.strings;
+        let lines = [strings.format(ShellText::ClearAsk, &[("size", &size_text(bytes))])];
+        let buttons = [ShellText::Cancel, ShellText::ClearTitle].map(|text| strings.text(text));
+        let title = strings.text(ShellText::ClearTitle);
+        match show_dialog(
+            ctx,
+            "clear_history_dialog",
+            title,
+            &lines,
+            &buttons,
+            Some(0),
+        ) {
+            DialogAnswer::Open => return,
+            DialogAnswer::Button(1) => {
+                let clear =
+                    CommandId::parse(CMD_CLEAR_HISTORY).expect("a built-in command id is valid");
+                self.run(clear, ParamValues::new(), None);
+            }
+            DialogAnswer::Button(_) => {}
+        }
+        self.clearing = None;
     }
 
     fn draw_settings(&mut self, ctx: &egui::Context) {
@@ -941,8 +1010,10 @@ impl ShellApp {
     /// Keeps the window open while the project has changes, and asks about them.
     fn ask_before_closing(&mut self, ctx: &egui::Context) {
         let requested = ctx.input(|input| input.viewport().close_requested());
-        let modified = self.session().editor().is_modified();
-        if !requested || self.should_close || !modified {
+        if !requested || self.should_close {
+            return;
+        }
+        if !self.session().editor().is_modified() && self.writing().is_empty() {
             return;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -950,6 +1021,24 @@ impl ShellApp {
             Some(Closing::Saving(..) | Closing::Picking(..)) => {}
             _ => self.closing = Some(Closing::Asking(Then::Close)),
         }
+    }
+
+    /// The names of the exports and imports that still run, which closing would stop.
+    fn writing(&self) -> Vec<String> {
+        let registry = self.core.engine.session().registry();
+        self.core
+            .engine
+            .jobs()
+            .iter()
+            .filter(|job| {
+                job.state == JobState::Running
+                    && [CMD_EXPORT, CMD_IMPORT].contains(&job.command.to_string().as_str())
+            })
+            .map(|job| {
+                let strings = &self.core.strings;
+                labels::command_name(strings, registry, &self.core.toggles, &job.command)
+            })
+            .collect()
     }
 
     fn draw_unsaved(&mut self, ctx: &egui::Context) {
@@ -961,16 +1050,38 @@ impl ShellApp {
             }
         };
         let strings = &self.core.strings;
-        let name = file_title(strings, self.core.engine.session().path());
-        let lines = [strings.format(ShellText::UnsavedLead, &[("name", &name)])];
-        let buttons =
-            [ShellText::Save, ShellText::Discard, ShellText::Cancel].map(|text| strings.text(text));
-        let title = strings.text(ShellText::UnsavedTitle);
-        match show_dialog(ctx, "unsaved_dialog", title, &lines, &buttons, Some(2)) {
+        let modified = self.session().editor().is_modified();
+        let running = match then {
+            Then::Close => self.writing(),
+            Then::Run { .. } => Vec::new(),
+        };
+        let mut lines: Vec<String> = running
+            .iter()
+            .map(|name| strings.format(ShellText::StillRunning, &[("name", name)]))
+            .collect();
+        let (title, buttons): (_, &[ShellText]) = if modified {
+            let name = file_title(strings, self.core.engine.session().path());
+            lines.push(strings.format(ShellText::UnsavedLead, &[("name", &name)]));
+            let buttons = &[ShellText::Save, ShellText::Discard, ShellText::Cancel];
+            (ShellText::UnsavedTitle, buttons)
+        } else if running.is_empty() {
+            // What was asked about has ended, so there is nothing left to ask.
+            self.proceed(ctx, then);
+            return;
+        } else {
+            let buttons = &[ShellText::CloseAnyway, ShellText::Cancel];
+            (ShellText::RunningTitle, buttons)
+        };
+        let title = strings.text(title);
+        let labels: Vec<&str> = buttons.iter().map(|&text| strings.text(text)).collect();
+        let escape = Some(labels.len() - 1);
+        match show_dialog(ctx, "unsaved_dialog", title, &lines, &labels, escape) {
             DialogAnswer::Open => self.closing = Some(Closing::Asking(then)),
-            DialogAnswer::Button(0) => self.save_then(then),
-            DialogAnswer::Button(1) => self.proceed(ctx, then),
-            DialogAnswer::Button(_) => {}
+            DialogAnswer::Button(chosen) => match buttons.get(chosen) {
+                Some(ShellText::Save) => self.save_then(then),
+                Some(ShellText::Discard | ShellText::CloseAnyway) => self.proceed(ctx, then),
+                _ => {}
+            },
         }
     }
 
@@ -981,6 +1092,9 @@ impl ShellApp {
             Ok(Ran::Job(job)) => self.closing = Some(Closing::Saving(job, then)),
             Ok(Ran::Done) => {}
             Err(CommandError::NoPath) => {
+                if self.picking() {
+                    return;
+                }
                 let Some(dialogs) = &self.dialogs else {
                     self.message = Some(self.core.strings.message(&CommandError::NoPath.message()));
                     return;
@@ -1021,6 +1135,15 @@ impl ShellApp {
                     self.closing = Some(Closing::Saving(job, then));
                 } else if !self.session().editor().is_modified() {
                     self.proceed(ctx, then);
+                } else if self
+                    .core
+                    .engine
+                    .jobs()
+                    .iter()
+                    .any(|info| info.id == job && info.state == JobState::Done)
+                {
+                    // The project changed while it was written, so the question comes again.
+                    self.closing = Some(Closing::Asking(then));
                 }
                 // A failed save leaves the window open; the status bar says why.
             }
@@ -1066,7 +1189,11 @@ impl ShellApp {
             if let JobState::Failed(why) = &job.state
                 && self.told.insert(job.id)
             {
-                self.message = Some(self.core.strings.message(why));
+                let why = self.core.strings.message(why);
+                if [CMD_SAVE, CMD_SAVE_AS].contains(&job.command.to_string().as_str()) {
+                    self.failed_save = Some(why.clone());
+                }
+                self.message = Some(why);
             }
         }
     }
@@ -1091,10 +1218,7 @@ impl ShellApp {
     /// Starts the remote server at launch when the user chose to keep it on, and otherwise leaves
     /// remote control off.
     fn start_remote_at_launch(&mut self) {
-        let remote = &mut self.core.preferences.remote;
-        let keep = remote.on && remote.keep_on;
-        remote.on = false;
-        if keep {
+        if self.core.preferences.remote.on {
             self.start_remote();
         }
     }
@@ -1194,6 +1318,18 @@ impl ShellApp {
     }
 }
 
+/// A number of bytes in the largest decimal unit that keeps it at one or more.
+fn size_text(bytes: u64) -> String {
+    let bytes = bytes as f64;
+    if bytes >= 1e9 {
+        format!("{:.1} GB", bytes / 1e9)
+    } else if bytes >= 1e6 {
+        format!("{:.1} MB", bytes / 1e6)
+    } else {
+        format!("{:.0} KB", bytes / 1e3)
+    }
+}
+
 fn save_settings(file: &SettingsFile, body: serde_json::Map<String, serde_json::Value>) {
     if let Err(error) = file.save(body) {
         tracing::warn!(%error, "a settings file could not be saved");
@@ -1240,8 +1376,8 @@ struct ShellWindow {
 impl ShellWindow {
     /// Starts a frame: waits until the frame rate cap allows it, then marks it for the scope
     /// timers, so a profile counts the wait as time between frames.
-    fn start_frame(&mut self, cap: u32) {
-        let wait = self.pacer.wait(Instant::now(), frame_interval(cap));
+    fn start_frame(&mut self) {
+        let wait = self.pacer.wait(Instant::now(), FRAME_INTERVAL);
         if !wait.is_zero() {
             std::thread::sleep(wait);
         }
@@ -1259,19 +1395,15 @@ impl eframe::App for ShellWindow {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let Some(cap) = self
-            .app
-            .as_ref()
-            .map(|app| app.preferences().frame_rate_cap)
-        else {
+        if self.app.is_none() {
             return;
-        };
+        }
         // The toolkit runs this once for every pass of a frame it draws; the frame starts at the
         // first.
         let frame = ui.ctx().cumulative_frame_nr();
         if self.started_frame != Some(frame) {
             self.started_frame = Some(frame);
-            self.start_frame(cap);
+            self.start_frame();
         }
         if let Some(app) = &mut self.app {
             app.frame(ui);

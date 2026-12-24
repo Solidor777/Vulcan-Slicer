@@ -13,7 +13,6 @@ fn ortho_pose() -> CameraPose {
         eye: DVec3::new(0.0, 0.0, 3000.0),
         target: DVec3::ZERO,
         up: DVec3::Y,
-        pivot: DVec3::ZERO,
         projection: Projection::Orthographic { height: 2000.0 },
     }
 }

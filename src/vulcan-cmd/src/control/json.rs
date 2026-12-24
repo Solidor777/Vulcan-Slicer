@@ -21,7 +21,7 @@ use vulcan_graph::{
 use super::{
     CommandInfo, ControlAnswer, ControlError, ControlInfo, ControlRequest, FindPlace, FoundState,
     KeysAction, MouseAction, MouseButton, ObjectChanges, ObjectFilter, Place, ProjectState,
-    ResultInfo, Texts, ToolInfo, WaitUntil,
+    ResultInfo, StepKindInfo, Texts, ToolInfo, WaitUntil,
 };
 use crate::{CommandId, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem};
 
@@ -87,12 +87,17 @@ pub fn functions() -> Vec<FunctionDef> {
     vec![
         FunctionDef {
             name: "list_commands",
-            description: "Lists every command with its label, parameters, shortcut and whether it can run now.",
+            description: "Lists every command with its label, parameters, shortcut, whether it can run now and whether it is a job.",
+            input_schema: nothing(),
+        },
+        FunctionDef {
+            name: "list_step_kinds",
+            description: "Lists the kinds of steps with their settings. The command step.add adds a step of a kind that can be added, and step.set changes a setting. A setting of type ref is wired with graph.connect.",
             input_schema: nothing(),
         },
         FunctionDef {
             name: "run_command",
-            description: "Runs a command. The answer names the undo step and the objects added, changed and removed.",
+            description: "Runs a command. The answer names the undo step and the objects added, changed and removed. A command that is a job goes on after the answer, which gives its number as job: wait for it with wait {\"until\": {\"job_done\": number}} and read how it ended with list_jobs.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "command": { "type": "string" }, "params": params_schema() },
@@ -566,6 +571,7 @@ pub fn request_from_json(function: &str, arguments: &Json) -> Result<ControlRequ
     let mut args = Args::new(function, arguments)?;
     let request = match function {
         "list_commands" => ControlRequest::ListCommands,
+        "list_step_kinds" => ControlRequest::ListStepKinds,
         "list_tools" => ControlRequest::ListTools,
         "list_controls" => ControlRequest::ListControls,
         "list_jobs" => ControlRequest::ListJobs,
@@ -710,11 +716,13 @@ fn sample_value(ty: &ParamType) -> Option<Value> {
     })
 }
 
-/// A parameter as JSON: its name, type tag, unit symbol (left out for a plain number), range,
-/// default, choices and the `write` form a value of it is written in.
+/// A parameter as JSON: its name, help text, type tag, unit symbol (left out for a plain number),
+/// range, default, choices, the kinds of object a ref names (empty for any), whether a ref may be
+/// empty and the `write` form a value of it is written in.
 fn param_json(def: &ParamDef) -> Json {
     let mut out = Map::new();
     out.insert("name".into(), json!(def.name.as_str()));
+    out.insert("help".into(), json!(def.help));
     out.insert("type".into(), json!(type_tag(&def.ty)));
     match &def.ty {
         ParamType::Int { min, max } => {
@@ -747,6 +755,13 @@ fn param_json(def: &ParamDef) -> Json {
             out.insert("min_len".into(), json!(min_len));
             out.insert("max_len".into(), json!(max_len));
         }
+        ParamType::Ref { kinds, optional } => {
+            out.insert("kinds".into(), kinds_json(kinds));
+            out.insert("optional".into(), json!(optional));
+        }
+        ParamType::RefList { kinds } => {
+            out.insert("kinds".into(), kinds_json(kinds));
+        }
         _ => {}
     }
     if let Some(sample) = sample_value(&def.ty) {
@@ -757,6 +772,21 @@ fn param_json(def: &ParamDef) -> Json {
         def.default.as_ref().map_or(Json::Null, value_to_json),
     );
     Json::Object(out)
+}
+
+/// The kinds a ref may name as JSON.
+fn kinds_json(kinds: &[KindId]) -> Json {
+    Json::Array(kinds.iter().map(|kind| json!(kind.to_string())).collect())
+}
+
+/// A kind of step as JSON.
+fn step_kind_json(kind: &StepKindInfo) -> Json {
+    json!({
+        "id": kind.id,
+        "label": kind.label,
+        "can_add": kind.can_add,
+        "settings": kind.settings.iter().map(param_json).collect::<Vec<_>>(),
+    })
 }
 
 /// The parameters of a schema as JSON.
@@ -797,6 +827,7 @@ fn command_json(command: &CommandInfo) -> Json {
         "shortcut": command.shortcut,
         "can_run": command.can_run,
         "reason": command.reason,
+        "job": command.job,
     })
 }
 
@@ -955,6 +986,9 @@ impl ControlAnswer {
             ControlAnswer::Done => json!({ "done": true }),
             ControlAnswer::Commands(commands) => {
                 json!({ "commands": commands.iter().map(command_json).collect::<Vec<_>>() })
+            }
+            ControlAnswer::StepKinds(kinds) => {
+                json!({ "step_kinds": kinds.iter().map(step_kind_json).collect::<Vec<_>>() })
             }
             ControlAnswer::Ran(ran) => json!({
                 "undo": ran.undo,

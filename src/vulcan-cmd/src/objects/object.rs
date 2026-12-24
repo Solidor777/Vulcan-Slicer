@@ -12,6 +12,7 @@ use vulcan_graph::{
 
 use super::place::{self, Transform};
 use super::{command_id, given_objects, given_ref, is_kind, is_node, link, name, schema, setting};
+use crate::steps;
 use crate::{
     CommandContext, CommandDef, CommandError, Key, KeyChord, MessageDef, Mod, Modifiers, Registrar,
     RegistryError, Selection,
@@ -127,8 +128,13 @@ fn set_all(
     })
 }
 
+/// Renames the object the setting names, else the selected step, else the object selected last.
 fn rename(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
-    let object = given_ref(params, "object")
+    let given = given_ref(params, "object");
+    if given.is_none() && context.session().selected_step().is_some() {
+        return steps::rename(context, params);
+    }
+    let object = given
         .or_else(|| context.session().selection().primary())
         .ok_or_else(|| refusal(NOTHING))?;
     let text = &params[&name("name")];
@@ -143,7 +149,7 @@ fn check_name(value: &Value) -> Result<(), CommandError> {
     }
 }
 
-fn check_colour(value: &Value) -> Result<(), CommandError> {
+pub(crate) fn check_colour(value: &Value) -> Result<(), CommandError> {
     let written_right = matches!(value, Value::Text(text) if text.is_empty()
     || text.strip_prefix('#').is_some_and(|digits| {
         digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
@@ -212,9 +218,13 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     set_all(context, &ids, setting, value)
 }
 
-/// Deletes the chosen nodes and the contents of chosen groups, with the steps only they use.
-/// What moves with a deleted node is freed and stays in place.
+/// Removes the selected step when no objects are given and a step is selected. Otherwise deletes
+/// the chosen nodes and the contents of chosen groups, with the steps only they use; what moves
+/// with a deleted node is freed and stays in place.
 fn delete(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    if given_objects(params).is_empty() && context.session().selected_step().is_some() {
+        return steps::remove(context, &ParamValues::new());
+    }
     let mut waiting = chosen(context, params)?;
     let document = context.session().editor().document();
     let mut gone = BTreeSet::new();
@@ -253,6 +263,7 @@ fn delete(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
         for &step in &unused {
             scene::remove_step(edit, step)?;
         }
+        scene::remove_empty_folds(edit)?;
         Ok(())
     })
 }
@@ -433,7 +444,7 @@ impl Mod for ObjectMod {
                 "Rename",
                 rename,
                 vec![
-                    reference("object", "Object", "Empty for the one selected last."),
+                    reference("object", "Object", "Empty for what was selected last."),
                     name_setting(None),
                 ],
             )

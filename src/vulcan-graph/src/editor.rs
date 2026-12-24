@@ -6,7 +6,6 @@
 //! transaction records exactly what it applies, going through the history restores the document
 //! exactly.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::history::{Op, undo_all};
@@ -93,12 +92,6 @@ impl Editor {
     /// The document.
     pub fn document(&self) -> &Document {
         &self.document
-    }
-
-    /// The gesture the next edit merges into when it carries the same gesture: the gesture of the
-    /// edit recorded most recently, until the editor moves through or clears the history.
-    pub fn open_gesture(&self) -> Option<GestureId> {
-        self.open_gesture
     }
 
     /// The history.
@@ -249,30 +242,6 @@ impl Transaction<'_> {
     /// The document as the edit has left it so far.
     pub fn document(&self) -> &Document {
         self.document
-    }
-
-    /// A copy of the document as it was when the transaction began.
-    ///
-    /// The copy is the current document with this transaction's recorded operations reverted,
-    /// newest first.
-    pub fn before(&self) -> Document {
-        let mut document = self.document.clone();
-        let reverted = undo_all(&self.ops, &mut document);
-        debug_assert!(reverted, "recorded operations revert cleanly");
-        document
-    }
-
-    /// Ids this transaction inserted, set or removed, ascending, each once.
-    pub fn touched(&self) -> Vec<ObjectId> {
-        let ids: BTreeSet<ObjectId> = self
-            .ops
-            .iter()
-            .map(|op| match op {
-                Op::Insert(object) | Op::Remove(object) => object.id(),
-                Op::Set { id, .. } => *id,
-            })
-            .collect();
-        ids.into_iter().collect()
     }
 
     /// The catalog the edit's values are checked against.

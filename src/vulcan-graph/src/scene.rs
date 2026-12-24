@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The records that make up a scene, and the links between them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use glam::DVec3;
@@ -39,10 +39,7 @@ pub const TEXTS: [(&str, &str); 2] = [
 const IMPORT_FIRST: &str = "graph.import_first";
 const LOOP: &str = "graph.loop";
 
-/// A parameter name written in this crate.
-pub(crate) fn param(text: &str) -> ParamName {
-    ParamName::new(text).expect("a built-in parameter name is valid")
-}
+pub(crate) use crate::built_in_name as param;
 
 /// A kind id written in this crate.
 fn kind(text: &str) -> KindId {
@@ -278,6 +275,68 @@ fn detach(edit: &mut Transaction<'_>, step: ObjectId) -> Result<(), EditError> {
     Ok(())
 }
 
+/// Before `step` moves to behind `after` in the chain of `model`, gives the other models their own
+/// copy of each step they share with it whose input the move changes, and of every shared step
+/// that follows, so that their chains stay as they are.
+fn keep_other_chains(
+    edit: &mut Transaction<'_>,
+    model: ObjectId,
+    step: ObjectId,
+    after: Option<ObjectId>,
+) -> Result<(), EditError> {
+    let document = edit.document();
+    let old = steps_of(document, model);
+    let mut new: Vec<ObjectId> = old.iter().copied().filter(|&id| id != step).collect();
+    let index = match after {
+        None => Some(0),
+        Some(after) => new.iter().position(|&id| id == after).map(|at| at + 1),
+    };
+    // A step that is new to the model is not moved; an `after` outside the chain is refused later.
+    let (true, Some(index)) = (old.contains(&step), index) else {
+        return Ok(());
+    };
+    new.insert(index, step);
+    let Some(first) = old.iter().zip(&new).position(|(old, new)| old != new) else {
+        return Ok(());
+    };
+    let others: Vec<(ObjectId, Vec<ObjectId>)> = document
+        .objects()
+        .filter(|object| *object.kind() == kind(MODEL) && object.id() != model)
+        .map(|object| (object.id(), steps_of(document, object.id())))
+        .collect();
+    let input = param("input");
+    let mut copies = BTreeMap::new();
+    for &original in &old[first..] {
+        if !others.iter().any(|(_, chain)| chain.contains(&original)) {
+            continue;
+        }
+        let object = edit.document().object(original);
+        let object = object.ok_or(EditError::UnknownObject(original))?;
+        let (step_kind, mut values) = (object.kind().clone(), object.values().clone());
+        values.insert(param("node"), Value::List(Vec::new()));
+        if let Some(Value::Ref(Some(before))) = values.get_mut(&input)
+            && let Some(&copy) = copies.get(before)
+        {
+            *before = copy;
+        }
+        copies.insert(original, edit.insert(&step_kind, values)?);
+    }
+    for (other, chain) in others {
+        let links = chain
+            .iter()
+            .filter(|id| !old.contains(id))
+            .map(|&id| (id, input.clone()))
+            .chain([(other, param("last"))]);
+        for (id, name) in links {
+            let copy = target(edit.document(), id, &name).and_then(|at| copies.get(&at));
+            if let Some(&copy) = copy {
+                edit.set(id, &name, Value::Ref(Some(copy)))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Puts `step` into the steps of `model`, after `after` or first. A step that is already linked
 /// is taken from its old place, so this also moves a step.
 pub fn insert_step(
@@ -286,6 +345,7 @@ pub fn insert_step(
     step: ObjectId,
     after: Option<ObjectId>,
 ) -> Result<(), EditError> {
+    keep_other_chains(edit, model, step, after)?;
     detach(edit, step)?;
     let input = param("input");
     let chain = steps_of(edit.document(), model);
@@ -307,6 +367,59 @@ pub fn insert_step(
         Some(&next) => edit.set(next, &input, Value::Ref(Some(step))),
         None => edit.set(model, &param("last"), Value::Ref(Some(step))),
     }
+}
+
+/// Keeps the folds of `model` in one piece after `step` got a new place in its chain: between two
+/// steps of one fold it joins that fold, and away from the other steps of its own it leaves it.
+pub fn fit_fold(
+    edit: &mut Transaction<'_>,
+    model: ObjectId,
+    step: ObjectId,
+) -> Result<(), EditError> {
+    let name = param("fold");
+    let document = edit.document();
+    let chain = steps_of(document, model);
+    let Some(at) = chain.iter().position(|&id| id == step) else {
+        return Ok(());
+    };
+    let fold_at = |at: usize| chain.get(at).and_then(|&id| target(document, id, &name));
+    let before = at.checked_sub(1).and_then(fold_at);
+    let after = fold_at(at + 1);
+    let own = fold_at(at);
+    let fold = if before.is_some() && before == after {
+        before
+    } else if own.is_some()
+        && own != before
+        && own != after
+        && (0..chain.len()).any(|other| other != at && fold_at(other) == own)
+    {
+        None
+    } else {
+        own
+    };
+    if fold == own {
+        return Ok(());
+    }
+    edit.set(step, &name, Value::Ref(fold))
+}
+
+/// Deletes every fold that no step is in.
+pub fn remove_empty_folds(edit: &mut Transaction<'_>) -> Result<(), EditError> {
+    let name = param("fold");
+    let document = edit.document();
+    let used: Vec<ObjectId> = document
+        .objects()
+        .filter_map(|object| target(document, object.id(), &name))
+        .collect();
+    let empty: Vec<ObjectId> = document
+        .objects_of_kind(&kind(FOLD))
+        .map(|fold| fold.id())
+        .filter(|fold| !used.contains(fold))
+        .collect();
+    for fold in empty {
+        edit.remove(fold)?;
+    }
+    Ok(())
 }
 
 /// Deletes `step` and joins its neighbours, in every model that uses it.

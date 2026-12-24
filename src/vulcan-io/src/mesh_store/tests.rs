@@ -6,7 +6,7 @@ use glam::Vec3;
 use vulcan_geom::Mesh;
 
 use super::MeshStore;
-use crate::MeshIoError;
+use crate::{MeshIoError, recycle};
 
 #[test]
 fn a_mesh_file_round_trips_and_a_changed_byte_is_damaged() {
@@ -22,6 +22,6 @@ fn a_mesh_file_round_trips_and_a_changed_byte_is_damaged() {
     *bytes.last_mut().unwrap() ^= 1;
     fs::write(store.file(hash), bytes).unwrap();
     let damaged = store.get(hash);
-    trash::delete(&folder).unwrap();
+    recycle(&folder).unwrap();
     assert!(matches!(damaged, Err(MeshIoError::Damaged { .. })));
 }

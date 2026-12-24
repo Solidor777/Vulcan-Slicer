@@ -149,3 +149,107 @@ fn linked_scale_changes_all_three() {
     set(&mut session, "scale_x", Value::number(4.0));
     assert_eq!(factors(&session), numbers([4.0, 3.0, 2.0]));
 }
+
+/// Runs `command` on the session of `session()` and returns what it said.
+fn run(session: &mut Session, command: &str, settings: &[(&str, Value)]) -> Vec<Message> {
+    let settings: ParamValues = settings
+        .iter()
+        .map(|(id, value)| (name(id), value.clone()))
+        .collect();
+    let meshes = Arc::new(MeshStore::new(
+        std::env::temp_dir().join("vulcan-steps-test"),
+    ));
+    session
+        .run(&cmd(command), &settings, None, &NoShapes, &meshes)
+        .unwrap();
+    session.said().to_vec()
+}
+
+/// Adds a Place after the last step of `model` and returns it.
+fn add_last(session: &mut Session, model: ObjectId) -> ObjectId {
+    let last = *scene::steps_of(session.editor().document(), model)
+        .last()
+        .unwrap();
+    let kind = Value::Text(PLACE.to_owned());
+    run(
+        session,
+        "step.add",
+        &[("kind", kind), ("after", Value::Ref(Some(last)))],
+    );
+    session.selected_step().unwrap()
+}
+
+#[test]
+fn a_wire_says_what_it_cut_off_and_can_put_a_step_at_the_end() {
+    let (mut session, model, [import, place]) = session();
+    let second = add_last(&mut session, model);
+    let third = add_last(&mut session, model);
+    let mut wire = |from, to| {
+        let said = run(
+            &mut session,
+            "graph.connect",
+            &[
+                ("from", Value::Ref(Some(from))),
+                ("to", Value::Ref(Some(to))),
+                ("input", Value::Text("input".to_owned())),
+            ],
+        );
+        let said: Vec<String> = said
+            .iter()
+            .map(|message| session.registry().text(message))
+            .collect();
+        (said, scene::steps_of(session.editor().document(), model))
+    };
+
+    let (said, chain) = wire(import, third);
+    assert_eq!(said, ["Steps no longer part of : 2."]);
+    assert_eq!(chain, [import, third]);
+
+    let (said, chain) = wire(third, place);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(chain, [import, third, place]);
+    assert!(!chain.contains(&second));
+}
+
+#[test]
+fn a_fold_stays_in_one_piece_and_goes_with_its_last_step() {
+    let (mut session, model, [_, place]) = session();
+    let second = add_last(&mut session, model);
+    let folded = [
+        ("steps", Value::RefList(vec![place, second])),
+        ("name", Value::Text("Two".to_owned())),
+    ];
+    run(&mut session, "graph.fold", &folded);
+    let fold_of = |session: &Session, step| {
+        let object = session.editor().document().object(step).unwrap();
+        object.value(&name("fold")).cloned()
+    };
+    let fold = fold_of(&session, place);
+
+    let kind = Value::Text(PLACE.to_owned());
+    let between = [("kind", kind), ("after", Value::Ref(Some(place)))];
+    run(&mut session, "step.add", &between);
+    let added = session.selected_step().unwrap();
+    assert_eq!(fold_of(&session, added), fold);
+
+    let last = add_last(&mut session, model);
+    let to_end = [
+        ("step", Value::Ref(Some(added))),
+        ("to", Value::Int(i64::MAX)),
+    ];
+    run(&mut session, "step.move", &to_end);
+    assert_eq!(fold_of(&session, last), Some(Value::Ref(None)));
+    assert_eq!(fold_of(&session, added), Some(Value::Ref(None)));
+
+    for step in [place, second] {
+        run(
+            &mut session,
+            "step.remove",
+            &[("step", Value::Ref(Some(step)))],
+        );
+    }
+    let Some(Value::Ref(Some(fold))) = fold else {
+        panic!("{fold:?}");
+    };
+    assert!(session.editor().document().object(fold).is_none());
+}

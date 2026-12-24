@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-use std::io::Write;
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use glam::{DVec3, Vec3};
@@ -167,7 +169,7 @@ fn a_project_with_side_branches_and_a_frozen_step_round_trips() {
     for hash in meshes {
         assert!(reopened.get(hash).is_ok());
     }
-    trash::delete(folder).unwrap();
+    vulcan_io::recycle(&folder).unwrap();
 }
 
 #[test]
@@ -185,11 +187,10 @@ fn a_newer_file_that_we_can_read_keeps_its_unknown_step() {
         (name("mode"), Value::Choice("thick".to_owned())),
     ]
     .into();
-    newer.document.insert_unknown(
-        unknown,
-        KindId::parse("step.hollow").unwrap(),
-        values.clone(),
-    );
+    let kind = KindId::parse("step.hollow").unwrap();
+    let object = crate::Object::new(unknown, kind, values.clone());
+    assert!(newer.document.insert_object(object));
+    newer.document.restore_next_id(unknown.next().unwrap());
     let [first, second, third] = ["a.vulcan", "b.vulcan", "c.vulcan"].map(|f| folder.join(f));
     save_to(&first, &newer, &store);
     rewrite(&first, &second, manifest::ENTRY, manifest(2, 1));
@@ -200,7 +201,7 @@ fn a_newer_file_that_we_can_read_keeps_its_unknown_step() {
     let again = open_from(&third, &store).unwrap().snapshot;
 
     assert_eq!(again.document.object(unknown).unwrap().values(), &values);
-    trash::delete(folder).unwrap();
+    vulcan_io::recycle(&folder).unwrap();
 }
 
 #[test]
@@ -214,7 +215,7 @@ fn a_newer_file_that_we_cannot_read_is_refused() {
     let error = open_from(&second, &store).unwrap_err();
 
     assert_eq!(error.to_string(), "This project needs a newer Vulcan.");
-    trash::delete(folder).unwrap();
+    vulcan_io::recycle(&folder).unwrap();
 }
 
 #[test]
@@ -232,5 +233,79 @@ fn a_project_with_a_missing_mesh_opens_with_a_warning() {
 
     assert_eq!(loaded.warnings, [LoadWarning::MeshMissing(missing)]);
     assert_eq!(loaded.snapshot.document.content(), saved.document.content());
-    trash::delete(folder).unwrap();
+    vulcan_io::recycle(&folder).unwrap();
+}
+
+/// A file on a drive that stops answering for the bytes `broken`.
+struct Flaky {
+    file: Cursor<Vec<u8>>,
+    broken: Range<u64>,
+}
+
+impl Read for Flaky {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let from = self.file.position();
+        if from < self.broken.end && from + buffer.len() as u64 > self.broken.start {
+            return Err(io::Error::other("the drive is gone"));
+        }
+        self.file.read(buffer)
+    }
+}
+
+impl Seek for Flaky {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
+#[test]
+fn a_failed_read_refuses_the_opening_and_is_not_taken_for_damage() {
+    let folder = folder("failed-read");
+    let store = MeshStore::new(folder.join("saved"));
+    // Corners that do not compress, so that the mesh reaches far past what one read buffers.
+    let corner = |i: u32| Vec3::splat((i.wrapping_mul(2_654_435_761) % 1_000_003) as f32);
+    let mesh = Mesh::new((0..20_000).map(corner).collect(), vec![[0, 1, 2]]);
+    let hash = mesh.hash();
+    store.add(hash, Arc::new(mesh));
+    let mut editor = Editor::new(Arc::new(catalog()));
+    let label = Message::parse("graph.edit").unwrap();
+    let values = ParamValues::from([(name("mesh"), Value::Mesh(hash))]);
+    editor
+        .edit(&label, None, |t| t.insert(&kind(), values))
+        .unwrap();
+    let saved = Snapshot {
+        document: editor.document().clone(),
+        history: editor.history().clone(),
+        view: ViewState::default(),
+    };
+    let path = folder.join("a.vulcan");
+    save_to(&path, &saved, &store);
+    let bytes = fs::read(&path).unwrap();
+    let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let entry = archive
+        .by_name(&format!("meshes/{}.mesh", hash.to_hex()))
+        .unwrap();
+    let middle = entry.data_start().unwrap() + entry.size() / 2;
+    drop(entry);
+    let source = Flaky {
+        file: Cursor::new(bytes),
+        broken: middle..middle + 1,
+    };
+
+    let opened = MeshStore::new(folder.join("opened"));
+    let error = super::open_from(source, &path, &catalog(), &opened, &mut |_| true).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a.vulcan could not be used: the drive is gone."
+    );
+    assert!(!opened.has(hash));
+
+    // A part of a working folder that is there but cannot be read.
+    write_small_files(&folder, &saved).unwrap();
+    let history = folder.join(history_json::ENTRY);
+    vulcan_io::recycle(&history).unwrap();
+    fs::create_dir(&history).unwrap();
+    let unread = read_small_files(&folder, &catalog());
+    assert!(matches!(unread, Err(ProjectError::Io { .. })));
+    vulcan_io::recycle(&folder).unwrap();
 }

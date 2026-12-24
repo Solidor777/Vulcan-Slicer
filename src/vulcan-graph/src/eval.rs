@@ -252,6 +252,21 @@ impl Evaluator {
         changed
     }
 
+    /// Forgets what was drawn, what failed and what is queued, for another project: its objects
+    /// use the same ids. Stored results stay, as their keys name their content.
+    pub fn reset(&mut self) {
+        self.drawn.clear();
+        self.errors.clear();
+        self.running.clear();
+    }
+
+    /// Tries the failed steps again, for when something a step reads has arrived.
+    pub fn retry(&mut self) {
+        self.take_ended();
+        self.errors.clear();
+        self.advance();
+    }
+
     /// What the view draws for `model`: the last good result of its shown step.
     pub fn drawn(&self, model: ObjectId) -> Option<Drawn> {
         self.drawn.get(&model).map(|(_, drawn)| drawn.clone())
@@ -312,21 +327,37 @@ impl Evaluator {
     /// The settings that keep the result of `step` in `model` as it is now, for freezing it. Its
     /// meshes are handed to the mesh store.
     pub fn kept(&self, model: ObjectId, step: ObjectId) -> Result<ParamValues, Message> {
-        let bodies = self.bodies(model, Some(step))?;
         let none = || message(NO_RESULT);
-        let key = self.nodes[&(model, step)].key.ok_or_else(none)?;
+        let node = self.nodes.get(&(model, step)).ok_or_else(none)?;
+        if let StepState::Failed(why) = self.node_state(node) {
+            return Err(why);
+        }
+        let key = node.key.ok_or_else(none)?;
+        let (slot, matrix) = node.slot.ok_or_else(none)?;
+        let stored = self.store.get(&slot).ok_or_else(none)?;
+        // The stored result names its meshes, so none of them is hashed here.
+        match &stored.held {
+            Some(held) => {
+                for (body, &(hash, ..)) in held.bodies.iter().zip(&stored.parts) {
+                    self.meshes.add(hash, Arc::clone(&body.mesh));
+                }
+            }
+            None => {
+                if !stored.parts.iter().all(|&(hash, ..)| self.meshes.has(hash)) {
+                    return Err(none());
+                }
+            }
+        }
         let to_parent = self.chains[&model].start.inverse();
         let mut meshes = Vec::new();
         let mut numbers = Vec::new();
         let mut keep = |matrix: DAffine3| {
             numbers.extend((to_parent * matrix).to_cols_array().map(Value::number));
         };
-        keep(bodies.frame);
-        for body in &bodies.bodies {
-            let hash = body.mesh.hash();
-            self.meshes.add(hash, Arc::clone(&body.mesh));
+        keep(matrix * stored.frame);
+        for &(hash, placement, _) in &stored.parts {
             meshes.push(Value::Mesh(hash));
-            keep(body.placement);
+            keep(matrix * placement);
         }
         Ok(ParamValues::from([
             (param("kept_meshes"), Value::List(meshes)),
@@ -496,14 +527,23 @@ impl Evaluator {
                 .zip(matrices)
                 .map(|(&hash, placement)| (hash, placement, BodyRole::Part))
                 .collect();
-            self.store.insert(slot, Stored::dropped(frame, parts));
+            let mut kept = Stored::dropped(frame, parts);
+            // A step that made its result keeps what that run said about it.
+            let made = node.slot.filter(|_| node.owns);
+            if let Some(made) = made.and_then(|(key, _)| self.store.get(&key)) {
+                kept.facts.clone_from(&made.facts);
+                kept.warnings.clone_from(&made.warnings);
+                kept.time = made.time;
+            }
+            self.store.insert(slot, kept);
         }
         let saved = match object.value(&param("kept_key")) {
             Some(Value::Text(text)) => blake3::Hash::from_hex(text).ok(),
             _ => None,
         };
         let start = self.chains[&model].start;
-        node.kept_is_old = node.key != saved;
+        // A placement step passes its input's key on, so only the frame tells that it has moved.
+        node.kept_is_old = node.key != saved || !node.frame.abs_diff_eq(start * frame, 1e-6);
         node.key = saved.or(Some(slot));
         node.slot = Some((slot, start));
         node.frame = start * frame;
@@ -541,11 +581,18 @@ impl Evaluator {
                     !self.errors.contains_key(&key) && self.store.get(&key).is_some()
                 })
         };
-        match node.inputs.iter().find(|id| !ready(id)) {
-            Some(&(_, from)) => StepState::WaitingFor(from),
+        let Some(&(mut waits)) = node.inputs.iter().find(|id| !ready(id)) else {
             // Queued.
-            None => StepState::Running { progress: 0.0 },
+            return StepState::Running { progress: 0.0 };
+        };
+        // Back to the step that holds the others up.
+        while let Some(node) = self.nodes.get(&waits)
+            && node.problem.is_none()
+            && let Some(&earlier) = node.inputs.iter().find(|id| !ready(id))
+        {
+            waits = earlier;
         }
+        StepState::WaitingFor(waits.1)
     }
 
     /// Stores what the ended tasks made. True when any task had ended.
@@ -618,13 +665,15 @@ impl Evaluator {
     /// The keys whose results must be in memory or made, and whether each is for what is shown.
     fn wanted(&self) -> HashMap<Key, bool> {
         let mut wanted = HashMap::new();
-        for (&model, chain) in self.chains.iter().filter(|(_, chain)| chain.visible) {
+        for (&model, chain) in &self.chains {
             for (index, &step) in chain.steps.iter().enumerate() {
                 let Some((key, _)) = self.nodes[&(model, step)].slot else {
                     continue;
                 };
-                if index == chain.shown || self.store.get(&key).is_none() {
-                    self.want(&mut wanted, key, index <= chain.shown);
+                // A hidden model is made, but a dropped result of it is not read back: nothing
+                // draws it.
+                if (chain.visible && index == chain.shown) || self.store.get(&key).is_none() {
+                    self.want(&mut wanted, key, chain.visible && index <= chain.shown);
                 }
             }
         }

@@ -129,16 +129,23 @@ impl Readback {
         let mut nearest: HashMap<u32, (f64, UVec2, f32)> = HashMap::new();
         for (y, row) in data.chunks(self.row as usize).enumerate() {
             let words = row.as_chunks::<4>().0;
-            let pixels = words.as_chunks::<2>().0.iter().take(self.extent.x as usize);
-            for (x, &[id, depth]) in pixels.enumerate() {
-                let Some(object) = u32::from_ne_bytes(id).checked_sub(1) else {
+            let pixels = &words.as_chunks::<2>().0[..self.extent.x as usize];
+            // One lookup for each run of pixels of one object, not one for each pixel.
+            let mut start = 0;
+            for run in pixels.chunk_by(|a, b| a[0] == b[0]) {
+                let first = start;
+                start += run.len();
+                let Some(object) = u32::from_ne_bytes(run[0][0]).checked_sub(1) else {
                     continue;
                 };
+                // The pixel of the run whose centre is nearest the rectangle's.
+                let across = self.centre.x.floor() - f64::from(self.first.x);
+                let x = (across.max(first as f64) as usize).min(start - 1);
                 let at = self.first + UVec2::new(x as u32, y as u32);
                 let off = (at.as_dvec2() + 0.5).distance_squared(self.centre);
                 let entry = nearest.entry(object).or_insert((f64::INFINITY, at, 0.0));
                 if off < entry.0 {
-                    *entry = (off, at, f32::from_ne_bytes(depth));
+                    *entry = (off, at, f32::from_ne_bytes(pixels[x][1]));
                 }
             }
         }

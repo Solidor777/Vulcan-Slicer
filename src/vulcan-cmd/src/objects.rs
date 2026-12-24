@@ -13,13 +13,15 @@ mod tests;
 
 pub use edit::{EditMod, HistoryMod};
 pub use object::ObjectMod;
+pub(crate) use object::check_colour;
 pub(crate) use place::FACTORS;
-pub use place::{PlaceTarget, place_target};
+pub use place::{PlaceFrame, PlaceTarget, Placed, Record, place_target, placed};
 pub use select::SelectMod;
 
+use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::{GROUP, MODEL};
 use vulcan_graph::{
-    Document, Object, ObjectId, ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Value,
+    Document, Object, ObjectId, ParamDef, ParamSchema, ParamType, ParamValues, Value,
 };
 
 use crate::CommandId;
@@ -27,11 +29,6 @@ use crate::CommandId;
 /// The command id `text`.
 fn command_id(text: &str) -> CommandId {
     CommandId::parse(text).expect("a built-in command id is valid")
-}
-
-/// The parameter name `text`.
-fn name(text: &str) -> ParamName {
-    ParamName::new(text).expect("a built-in parameter name is valid")
 }
 
 /// One command setting. Without a default the run has to give it.

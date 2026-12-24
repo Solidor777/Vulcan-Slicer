@@ -2,8 +2,9 @@
 //! Where every model and group stands: the matrices that take its own coordinates to the plate.
 
 use std::collections::BTreeMap;
+use std::f64::consts::{PI, TAU};
 
-use glam::{DAffine3, DMat3, DVec3};
+use glam::{DAffine3, DMat3, DVec3, EulerRot};
 
 use crate::scene::{self, GROUP, MODEL, param, target};
 use crate::step::{StepTypes, Work};
@@ -36,7 +37,7 @@ fn matrix(numbers: &[f64]) -> Option<DAffine3> {
 }
 
 /// The turn of a matrix made of a turn and a scale along its own axes.
-fn turn_of(linear: DMat3) -> DMat3 {
+pub fn turn_of(linear: DMat3) -> DMat3 {
     DMat3::from_cols(
         linear.x_axis.normalize(),
         linear.y_axis.normalize(),
@@ -44,14 +45,43 @@ fn turn_of(linear: DMat3) -> DMat3 {
     )
 }
 
+/// The turn by `angles`, in radians, about X, then Y, then Z.
+pub fn turn_matrix(angles: DVec3) -> DMat3 {
+    DMat3::from_euler(EulerRot::ZYX, angles.z, angles.y, angles.x)
+}
+
+/// Below this cosine of the angle about Y only the difference or the sum of the other two angles
+/// is fixed by a turn.
+const LOCKED_COSINE: f64 = 1e-6;
+
+/// The angles about X, then Y, then Z, in radians, of the turn `matrix`: of all the triples that
+/// give it, the one nearest `near`, so that a turn that goes on keeps counting in the same
+/// direction. Source: the two Euler solutions of a rotation matrix (Slabaugh, "Computing Euler
+/// angles from a rotation matrix"), each angle plus whole turns.
+pub fn turn_angles(matrix: DMat3, near: DVec3) -> DVec3 {
+    let (z, y, x) = matrix.to_euler(EulerRot::ZYX);
+    let mut first = DVec3::new(x, y, z);
+    if y.cos().abs() < LOCKED_COSINE {
+        // About Y at +90 degrees the turn fixes X - Z, at -90 degrees X + Z; Z is taken from
+        // `near`.
+        first.x += y.signum() * (near.z - z);
+        first.z = near.z;
+    }
+    let second = DVec3::new(first.x + PI, PI - first.y, first.z + PI);
+    let wound = |angles: DVec3| angles + ((near - angles) / TAU).round() * TAU;
+    let (first, second) = (wound(first), wound(second));
+    if first.distance_squared(near) <= second.distance_squared(near) {
+        first
+    } else {
+        second
+    }
+}
+
 /// The plate-to-plate matrix of the settings `move`, `turn` (about X, then Y, then Z) and `pivot`
 /// with the factors `scale`, for something that stands at `frame`. The pivot is given in the
 /// coordinates `frame` starts from. The factors act along the axes of `frame`, so nothing skews.
 pub fn placement(settings: &ParamValues, scale: DVec3, frame: DAffine3) -> DAffine3 {
-    let angles = vector(settings, "turn");
-    let turn = DMat3::from_rotation_z(angles.z)
-        * DMat3::from_rotation_y(angles.y)
-        * DMat3::from_rotation_x(angles.x);
+    let turn = turn_matrix(vector(settings, "turn"));
     let own = turn_of(frame.matrix3);
     let linear = turn * own * DMat3::from_diagonal(scale) * own.transpose();
     let pivot = frame.transform_point3(vector(settings, "pivot"));

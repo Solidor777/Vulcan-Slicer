@@ -4,6 +4,7 @@
 //! A setting that differs from its default is bold, with the default beside it and an arrow
 //! that reverts to it. Every change runs a command.
 
+use egui::emath::round_to_decimals;
 use vulcan_cmd::CommandId;
 use vulcan_graph::{
     GestureId, Object, ObjectId, ParamDef, ParamName, ParamType, ParamValues, Unit, Value,
@@ -118,7 +119,8 @@ fn edited(edit: ParamEdit, current: Option<&Value>) -> Option<Value> {
 /// A default value as the panel writes it beside a changed setting.
 fn default_text(def: &ParamDef, value: &Value, strings: &Strings) -> String {
     let triple = |vector: glam::DVec3, unit: Unit| {
-        let [x, y, z] = vector.to_array().map(|number| to_display(unit, number));
+        let shown = |number| round_to_decimals(to_display(unit, number), DECIMALS) + 0.0;
+        let [x, y, z] = vector.to_array().map(shown);
         format!("{x:.p$} {y:.p$} {z:.p$} {}", suffix(unit), p = DECIMALS)
     };
     match value {

@@ -4,10 +4,11 @@
 
 use glam::{DMat3, DVec2, DVec3};
 use vulcan_cmd::{ParamValues, Value};
+use vulcan_graph::frames::turn_angles;
 use vulcan_graph::{GestureId, ObjectId, Unit};
 use vulcan_render::{Camera, Gizmo, GizmoChange, GizmoPointer, Handle};
 
-use super::scene::{Target, angles};
+use super::scene::Target;
 use super::{command_id, name};
 use crate::PanelContext;
 
@@ -51,7 +52,11 @@ pub(super) fn settings(nodes: &[ObjectId], values: Vec<(&str, Value)>) -> ParamV
 /// its own pivot.
 pub(super) fn centre_value(nodes: &[ObjectId], centre: DVec3) -> Value {
     let numbers = if nodes.len() > 1 {
-        centre.to_array().map(Value::number).to_vec()
+        let millimetres = |value| Value::Number {
+            value,
+            unit: Unit::Millimetre,
+        };
+        centre.to_array().map(millimetres).to_vec()
     } else {
         Vec::new()
     };
@@ -78,8 +83,8 @@ impl HandleDrag {
         target: &Target,
         cx: &PanelContext<'_>,
     ) -> HandleDrag {
-        let shown = cx.session().shown();
         HandleDrag {
+            shown: shown_steps(cx, &target.nodes),
             gizmo,
             handle,
             from,
@@ -89,11 +94,6 @@ impl HandleDrag {
             moved: DVec3::ZERO,
             turned: DMat3::IDENTITY,
             scaled: DVec3::ONE,
-            shown: target
-                .nodes
-                .iter()
-                .filter_map(|node| Some((*node, *shown.get(node)?)))
-                .collect(),
             readout: String::new(),
         }
     }
@@ -123,7 +123,7 @@ impl HandleDrag {
         let centre = self.gizmo.centre;
         match self.gizmo.drag(self.handle, pointer, camera, viewport) {
             GizmoChange::Move(total) => {
-                self.readout = format!("{} mm", numbers(Unit::Millimetre, total));
+                self.readout = numbers(Unit::Millimetre, total);
                 let by = total - self.moved;
                 if by.length() > LEAST {
                     self.moved = total;
@@ -133,10 +133,9 @@ impl HandleDrag {
                 }
             }
             GizmoChange::Turn { axis, angle } => {
-                let shown = crate::units::display_number(Unit::Radian, angle);
-                self.readout = format!("{shown}{}", crate::units::suffix(Unit::Radian));
+                self.readout = crate::units::display_number(Unit::Radian, angle);
                 let total = DMat3::from_axis_angle(axis, angle);
-                let by = angles(total * self.turned.transpose());
+                let by = turn_angles(total * self.turned.transpose(), DVec3::ZERO);
                 if by.length() > LEAST {
                     self.turned = total;
                     let values = vec![
@@ -152,10 +151,11 @@ impl HandleDrag {
                     Handle::ScaleBox(axis) if self.linked => DVec3::splat(factors[axis as usize]),
                     _ => factors,
                 };
-                self.readout = match self.handle {
-                    Handle::ScaleBox(axis) => format!("\u{d7} {:.3}", total[axis as usize]),
-                    _ => format!("\u{d7} {:.3}", total.x),
+                let factor = match self.handle {
+                    Handle::ScaleBox(axis) => total[axis as usize],
+                    _ => total.x,
                 };
+                self.readout = crate::units::display_number(Unit::Dimensionless, factor);
                 let by = total / self.scaled;
                 if (by - DVec3::ONE).length() > LEAST {
                     self.scaled = total;
@@ -169,13 +169,31 @@ impl HandleDrag {
 
     /// Takes back everything the drag has done.
     pub(super) fn cancel(self, cx: &mut PanelContext<'_>) {
-        cx.cancel_gesture(self.gesture);
-        for (model, step) in self.shown {
-            let settings = ParamValues::from([
-                (name("model"), Value::Ref(Some(model))),
-                (name("step"), Value::Ref(Some(step))),
-            ]);
-            cx.run_command(command_id("step.show"), settings, None);
-        }
+        cancel_drag(cx, self.gesture, self.shown);
+    }
+}
+
+/// The shown step of each of `nodes` that shows one.
+pub(super) fn shown_steps(cx: &PanelContext<'_>, nodes: &[ObjectId]) -> Vec<(ObjectId, ObjectId)> {
+    let shown = cx.session().shown();
+    nodes
+        .iter()
+        .filter_map(|node| Some((*node, *shown.get(node)?)))
+        .collect()
+}
+
+/// Takes back the drag `gesture` and shows the steps `shown` again.
+pub(super) fn cancel_drag(
+    cx: &mut PanelContext<'_>,
+    gesture: GestureId,
+    shown: Vec<(ObjectId, ObjectId)>,
+) {
+    cx.cancel_gesture(gesture);
+    for (model, step) in shown {
+        let settings = ParamValues::from([
+            (name("model"), Value::Ref(Some(model))),
+            (name("step"), Value::Ref(Some(step))),
+        ]);
+        cx.run_command(command_id("step.show"), settings, None);
     }
 }

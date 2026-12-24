@@ -19,10 +19,7 @@ vulcan-geom = { workspace = true }
 vulcan-task = { workspace = true }
 blake3 = { workspace = true }
 glam = { workspace = true }
-stl_io = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-zstd = { workspace = true }
-
-[dev-dependencies]
 trash = { workspace = true }
+zstd = { workspace = true }

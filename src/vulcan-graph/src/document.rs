@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use crate::{KindId, Object, ObjectId, ParamName, ParamValues, Value};
+use crate::{KindId, Object, ObjectId, ParamName, Value};
 
 /// The objects of one project.
 #[derive(Debug, Clone)]
@@ -54,16 +54,6 @@ impl Document {
         self.objects.values().filter(move |o| o.kind() == kind)
     }
 
-    /// The number of objects.
-    pub fn len(&self) -> usize {
-        self.objects.len()
-    }
-
-    /// Whether the document holds no object.
-    pub fn is_empty(&self) -> bool {
-        self.objects.is_empty()
-    }
-
     /// The meshes the objects' values name.
     pub fn meshes(&self) -> HashSet<blake3::Hash> {
         let mut meshes = HashSet::new();
@@ -71,15 +61,6 @@ impl Document {
             object.add_meshes(&mut meshes);
         }
         meshes
-    }
-
-    /// Adds an object with a given id, without checking it against a catalog and without a
-    /// history entry. A loader uses it for a record of a kind no catalog entry describes. An id
-    /// that is taken changes nothing.
-    pub fn insert_unknown(&mut self, id: ObjectId, kind: KindId, values: ParamValues) {
-        if self.insert_object(Object::new(id, kind, values)) {
-            self.next_id = self.next_id.max(id.next().unwrap_or(id));
-        }
     }
 
     /// The number of insert, set and remove operations applied to this document.

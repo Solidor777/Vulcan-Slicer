@@ -29,6 +29,9 @@ pub(crate) const CMD_FIND: &str = "app.find";
 /// The command that opens the settings window.
 pub(crate) const CMD_SETTINGS: &str = "app.settings";
 
+/// The command that closes the window, after the questions that closing asks.
+pub(crate) const CMD_QUIT: &str = "app.quit";
+
 /// The command that gives the panel focus to the next panel.
 pub(crate) const CMD_FOCUS_NEXT: &str = "app.focus_next_panel";
 
@@ -65,6 +68,8 @@ pub(crate) enum WindowRequest {
     Find,
     /// Open the settings window.
     Settings,
+    /// Close the window.
+    Quit,
 }
 
 /// The requests not yet taken by the window, shared by the commands.
@@ -202,6 +207,8 @@ impl Mod for AppMod {
             "Settings",
             WindowRequest::Settings,
         ))?;
+        let quit = request(&self.0, CMD_QUIT, "Quit", WindowRequest::Quit);
+        registrar.command(quit)?;
         registrar.panel(PanelDef {
             id: panel_id(PANEL_PROPERTIES),
             label: "Settings".to_owned(),
@@ -220,7 +227,7 @@ fn request(bus: &Bus, id: &str, label: &str, request: WindowRequest) -> CommandD
     })
 }
 
-fn command_id(id: &str) -> CommandId {
+pub(crate) fn command_id(id: &str) -> CommandId {
     CommandId::parse(id).expect("a built-in command id is valid")
 }
 

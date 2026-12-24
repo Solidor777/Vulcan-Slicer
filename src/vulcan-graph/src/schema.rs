@@ -279,8 +279,7 @@ pub enum SchemaError {
         /// The parameter defined.
         name: ParamName,
         /// One of `inverted_range`, `non_finite_bound`, `empty_choice_list`, `invalid_choice_id`,
-        /// `duplicate_choice_id`, `zero_text_limit`, `invalid_list_item`, `default_fails_check`,
-        /// `invalid_ratio_link`, `invalid_applies_to`.
+        /// `duplicate_choice_id`, `zero_text_limit`, `invalid_list_item`, `default_fails_check`.
         reason: &'static str,
     },
     /// A grouping of the parameters is malformed.
@@ -442,26 +441,6 @@ impl ParamDef {
             },
         }
     }
-
-    /// The unit of the parameter's value: the number's unit, millimetres for a 3D point, radians for
-    /// a rotation, the item
-    /// type's unit for a list, and dimensionless for every other type.
-    pub fn unit(&self) -> Unit {
-        match &self.ty {
-            ParamType::Number { unit, .. } => *unit,
-            ParamType::Point3 => Unit::Millimetre,
-            ParamType::Rotation => Unit::Radian,
-            ParamType::List { item, .. } => ParamDef {
-                name: self.name.clone(),
-                label: String::new(),
-                help: String::new(),
-                ty: (**item).clone(),
-                default: None,
-            }
-            .unit(),
-            _ => Unit::Dimensionless,
-        }
-    }
 }
 
 /// The parameters of an object kind or a command, in declaration order.
@@ -469,11 +448,6 @@ impl ParamDef {
 pub struct ParamSchema {
     /// The definitions, with unique names.
     defs: Vec<ParamDef>,
-    /// The proportional pairs of parameter names, in declaration order.
-    ratio_links: Vec<(ParamName, ParamName)>,
-    /// The applicability rules: the parameter, the reference parameter it depends on and the
-    /// kinds that reference must refer to.
-    applies_to: Vec<(ParamName, ParamName, Vec<KindId>)>,
     /// The parameter groups, in display order; empty until grouped.
     groups: Vec<ParamGroup>,
 }
@@ -501,90 +475,8 @@ impl ParamSchema {
         }
         Ok(ParamSchema {
             defs,
-            ratio_links: Vec::new(),
-            applies_to: Vec::new(),
             groups: Vec::new(),
         })
-    }
-
-    /// Marks the parameters `a` and `b` as a proportional pair.
-    ///
-    /// Both must be defined here as number parameters of the same unit; otherwise the error is
-    /// `SchemaError::InvalidDefinition` for the first name that is not suitable (`a` when both
-    /// are) with the reason `invalid_ratio_link`. The link changes no check and no run: a command
-    /// still receives each value as given. An interface may use it to keep two fields in
-    /// proportion while a person edits them.
-    pub fn with_ratio_link(
-        mut self,
-        a: ParamName,
-        b: ParamName,
-    ) -> Result<ParamSchema, SchemaError> {
-        let number_unit = |name: &ParamName| match self.get(name).map(|def| &def.ty) {
-            Some(ParamType::Number { unit, .. }) => Some(*unit),
-            _ => None,
-        };
-        let (unit_a, unit_b) = (number_unit(&a), number_unit(&b));
-        let invalid = |name: ParamName| SchemaError::InvalidDefinition {
-            name,
-            reason: "invalid_ratio_link",
-        };
-        match (unit_a, unit_b) {
-            (None, _) => Err(invalid(a)),
-            (_, None) => Err(invalid(b)),
-            (Some(x), Some(y)) if x != y || a == b => Err(invalid(a)),
-            _ => {
-                self.ratio_links.push((a, b));
-                Ok(self)
-            }
-        }
-    }
-
-    /// The proportional pairs set by `with_ratio_link`, in the order they were added.
-    pub fn ratio_links(&self) -> &[(ParamName, ParamName)] {
-        &self.ratio_links
-    }
-
-    /// Says that `param` applies only while the reference parameter `reference` refers to an
-    /// object of one of `kinds`.
-    ///
-    /// `reference` must be a reference parameter defined here and differ from `param`, and
-    /// `param` must be defined here; otherwise the error is `SchemaError::InvalidDefinition`
-    /// for the first name that is not suitable (`param` when both are) with the reason
-    /// `invalid_applies_to`. A second rule for the same `param` replaces the first. The rule
-    /// changes no check and no run: the value stays stored and a command still receives it. An
-    /// interface may show a parameter that does not apply as unavailable.
-    pub fn with_applies_to(
-        mut self,
-        param: ParamName,
-        reference: ParamName,
-        kinds: Vec<KindId>,
-    ) -> Result<ParamSchema, SchemaError> {
-        let invalid = |name: ParamName| SchemaError::InvalidDefinition {
-            name,
-            reason: "invalid_applies_to",
-        };
-        if self.get(&param).is_none() || param == reference {
-            return Err(invalid(param));
-        }
-        if !matches!(
-            self.get(&reference).map(|def| &def.ty),
-            Some(ParamType::Ref { .. })
-        ) {
-            return Err(invalid(reference));
-        }
-        self.applies_to
-            .retain(|(existing, _, _)| existing != &param);
-        self.applies_to.push((param, reference, kinds));
-        Ok(self)
-    }
-
-    /// The rule set by `with_applies_to` for `param`: the reference parameter it depends on and
-    /// the kinds that reference must refer to. `None` when the parameter always applies.
-    pub fn applies_to(&self, param: &ParamName) -> Option<(&ParamName, &[KindId])> {
-        self.applies_to
-            .iter()
-            .find(|(name, _, _)| name == param)
-            .map(|(_, reference, kinds)| (reference, kinds.as_slice()))
     }
 
     /// Groups the parameters into properties.
@@ -592,8 +484,7 @@ impl ParamSchema {
     /// Every parameter must be in exactly one group, every named parameter must exist, no group
     /// may be empty and no two groups may share an id; otherwise the error is
     /// `SchemaError::InvalidGroups` with the reason `duplicate_group`, `empty_group`,
-    /// `unknown_param`, `param_in_two_groups` or `ungrouped_param`. Groups and ratio links do not
-    /// affect each other.
+    /// `unknown_param`, `param_in_two_groups` or `ungrouped_param`.
     pub fn with_groups(mut self, groups: Vec<ParamGroup>) -> Result<ParamSchema, SchemaError> {
         let invalid = |reason| SchemaError::InvalidGroups { reason };
         let mut seen: BTreeSet<&ParamName> = BTreeSet::new();
@@ -637,11 +528,6 @@ impl ParamSchema {
     /// The parameter groups in display order; empty until `with_groups` or `grouped_as_options`.
     pub fn groups(&self) -> &[ParamGroup] {
         &self.groups
-    }
-
-    /// The group that holds the parameter `name`, if any.
-    pub fn group_of(&self, name: &ParamName) -> Option<&ParamGroup> {
-        self.groups.iter().find(|group| group.params.contains(name))
     }
 
     /// A schema with no parameters.

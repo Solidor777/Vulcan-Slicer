@@ -40,7 +40,8 @@ impl Mod for SelectMod {
                 context.select_step(given_ref(params, "step"));
                 Ok(())
             })
-            .with_params(schema(vec![objects, step])),
+            .with_params(schema(vec![objects, step]))
+            .internal(),
         )?;
         registrar.command(CommandDef::new(
             command_id("select.all"),
@@ -61,7 +62,6 @@ impl Mod for SelectMod {
             "Select nothing",
             |context, _params| {
                 context.set_selection(Selection::new());
-                context.select_step(None);
                 Ok(())
             },
         ))

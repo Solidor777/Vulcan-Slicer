@@ -99,6 +99,24 @@ fn only(groups: &[&str]) -> SessionConfig {
 }
 
 #[test]
+fn a_scope_named_at_run_time_is_listed_by_name_and_queue_waits_are_not() {
+    crate::group!(NAMED, "t_named");
+    static WAIT: crate::Site = crate::site!("named.wait");
+    let session = crate::start(only(&["t_named"]));
+    for name in ["named.first", "named.second"] {
+        let _scope = crate::ScopeGuard::enter_named(&NAMED, || name);
+    }
+    let waited_ns = 8_000_000_000;
+    let start_ns = crate::now_ns();
+    crate::record_track_span(crate::WAIT_TRACK, &NAMED, &WAIT, 0, start_ns, waited_ns);
+    let slowest = crate::live().slowest;
+    drop(session);
+    let mut names: Vec<&str> = slowest.iter().map(|scope| scope.name).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["named.first", "named.second"]);
+}
+
+#[test]
 fn nested_scopes_record_depth_and_order() {
     crate::group!(NEST, "t_nest");
     let session = crate::start(only(&["t_nest"]));

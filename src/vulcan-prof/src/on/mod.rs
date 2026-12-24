@@ -13,7 +13,7 @@ mod live;
 mod write;
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
@@ -166,6 +166,26 @@ impl Group {
             .store(generation << 1 | u32::from(on), Ordering::Relaxed);
         on
     }
+}
+
+/// The sites of the scopes named at run time, by group and name. Each is made once and lives as
+/// long as the process, as a declared site does.
+static NAMED: Mutex<BTreeMap<&str, BTreeMap<&str, &Site>>> = Mutex::new(BTreeMap::new());
+
+/// The site of the scope `name` in `group`.
+fn named_site(group: &'static str, name: &str) -> &'static Site {
+    let mut named = lock(&NAMED);
+    let sites = named.entry(group).or_default();
+    if let Some(site) = sites.get(name) {
+        return site;
+    }
+    let name: &'static str = Box::leak(name.into());
+    let site: &'static Site = Box::leak(Box::new(Site {
+        name,
+        cached: AtomicU64::new(0),
+    }));
+    sites.insert(name, site);
+    site
 }
 
 /// The place in the source of one scope: its name, and its id in the running session's name
@@ -517,6 +537,19 @@ pub struct ScopeGuard {
 }
 
 impl ScopeGuard {
+    /// Opens a scope in `group` whose name is known only at run time, such as that of a task.
+    /// `name` is in lower case with no white space, and is asked for only while the group is
+    /// recorded.
+    pub fn enter_named<S: AsRef<str>>(
+        group: &'static Group,
+        name: impl FnOnce() -> S,
+    ) -> ScopeGuard {
+        if !group.recorded() {
+            return ScopeGuard { open: None };
+        }
+        ScopeGuard::enter(group, named_site(group.name, name().as_ref()))
+    }
+
     /// Opens a scope of `site` in `group`. Nothing is recorded when no session runs or the
     /// running session does not record `group`.
     #[inline]
@@ -772,7 +805,11 @@ pub fn mark_frame() {
     if state.frame_thread.is_none() {
         state.frame_thread = LOCAL.try_with(|local| Arc::clone(&local.shared)).ok();
     }
-    if state.buffered() > state.config.span_budget {
+    // A trim moves spans, so it waits for a mark at which no read is under way; this thread does
+    // not wait for the read.
+    if state.buffered() > state.config.span_budget
+        && !matches!(live::READING.try_lock(), Err(TryLockError::WouldBlock))
+    {
         state.trim();
     }
     // Read after the trim, so the time it takes falls in the wait of the frame before.

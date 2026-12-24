@@ -11,7 +11,7 @@ use vulcan_cmd::{
 };
 use vulcan_graph::{ParamDef, ParamName, ParamSchema, ParamType, Value};
 use vulcan_prof::{LiveFrame, LiveProfile};
-use vulcan_task::PoolStats;
+use vulcan_task::{PoolStats, Queue, Task, TaskEnd};
 
 use crate::panel_context::scrolled_rows;
 use crate::sections::FILE_MORE;
@@ -138,23 +138,41 @@ fn path_name() -> ParamName {
 
 #[derive(Default)]
 struct ProfilerPanel {
-    /// The last read of the recording and when it was made, in egui's time.
-    read: Option<(f64, LiveProfile)>,
+    /// The last read of the recording.
+    read: Option<LiveProfile>,
+    /// When the recording was last asked for, in egui's time.
+    asked: Option<f64>,
+    /// The read under way. It looks at every kept span, so it runs on the pool.
+    reading: Option<Task<LiveProfile>>,
 }
 
 impl PanelView for ProfilerPanel {
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
         let now = ui.input(|input| input.time);
-        if self
-            .read
-            .as_ref()
-            .is_none_or(|(at, _)| now - at >= REFRESH_S)
-        {
-            self.read = Some((now, vulcan_prof::live()));
+        if self.reading.is_none() && self.asked.is_none_or(|at| now - at >= REFRESH_S) {
+            self.asked = Some(now);
+            let read = cx
+                .pool()
+                .submit(Queue::Interface, "profiler.read", |_| vulcan_prof::live());
+            self.reading = Some(read);
         }
-        ui.ctx()
-            .request_repaint_after(Duration::from_secs_f64(REFRESH_S));
-        let Some((_, profile)) = &self.read else {
+        if let Some(end) = self.reading.as_mut().and_then(Task::try_take) {
+            self.reading = None;
+            match end {
+                TaskEnd::Done(profile) => self.read = Some(profile),
+                TaskEnd::Panicked(error) => {
+                    tracing::error!(%error, "reading the profile failed");
+                }
+                TaskEnd::Cancelled => {}
+            }
+        }
+        // A read under way is looked for again in the next frame.
+        ui.ctx().request_repaint_after(if self.reading.is_some() {
+            Duration::from_millis(16)
+        } else {
+            Duration::from_secs_f64(REFRESH_S)
+        });
+        let Some(profile) = &self.read else {
             return;
         };
         let env = cx.env();
@@ -191,12 +209,15 @@ fn frames(ui: &mut egui::Ui, strings: &Strings, frames: &[LiveFrame]) {
     };
     let count = frames.len() as u64;
     let mean = |of: fn(&LiveFrame) -> u64| milliseconds(frames.iter().map(of).sum::<u64>() / count);
-    let summary = strings
-        .text(ProfilerText::FrameSummary)
-        .replace("{count}", &count.to_string())
-        .replace("{mean}", &mean(|frame| frame.work_ns))
-        .replace("{longest}", &milliseconds(longest))
-        .replace("{wait}", &mean(|frame| frame.wait_ns));
+    let summary = strings.format(
+        ProfilerText::FrameSummary,
+        &[
+            ("count", &count.to_string()),
+            ("mean", &mean(|frame| frame.work_ns)),
+            ("longest", &milliseconds(longest)),
+            ("wait", &mean(|frame| frame.wait_ns)),
+        ],
+    );
     ui.label(summary);
 
     let width = ui.available_width().max(frames.len() as f32);
@@ -220,10 +241,13 @@ fn frames(ui: &mut egui::Ui, strings: &Strings, frames: &[LiveFrame]) {
         frames.get(at)
     });
     if let Some(frame) = pointed {
-        let text = strings
-            .text(ProfilerText::FrameHover)
-            .replace("{work}", &milliseconds(frame.work_ns))
-            .replace("{wait}", &milliseconds(frame.wait_ns));
+        let text = strings.format(
+            ProfilerText::FrameHover,
+            &[
+                ("work", &milliseconds(frame.work_ns)),
+                ("wait", &milliseconds(frame.wait_ns)),
+            ],
+        );
         response.on_hover_text_at_pointer(text);
     }
 }

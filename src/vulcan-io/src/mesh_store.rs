@@ -18,7 +18,7 @@ mod tests;
 pub struct MeshStore {
     folder: PathBuf,
     held: Mutex<Held>,
-    /// Lets one thread at a time write, so that two never share a `.part` file.
+    /// Lets one thread at a time write, so that no mesh is written twice.
     writing: Mutex<()>,
 }
 
@@ -65,9 +65,8 @@ impl MeshStore {
         for (hash, mesh) in waiting {
             let path = self.file(hash);
             if !path.exists() {
-                write_beside(&path, |out| {
-                    write_mesh(out, &mesh).map_err(|error| MeshIoError::io(&path, &error))
-                })?;
+                let failed = |error| MeshIoError::io(&path, &error);
+                write_beside(&path, failed, |out| write_mesh(out, &mesh).map_err(failed))?;
             }
             self.held().waiting.remove(&hash);
         }

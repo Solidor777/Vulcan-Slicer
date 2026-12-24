@@ -3,7 +3,7 @@
 //!
 //! The entry is `{"active": "top", "cameras": {"free": POSE, ...}, "shown": [[model, step], ...],
 //! "open_folds": [fold, ...]}`. A pose is `{"eye": [x, y, z], "target": [x, y, z], "up": [x, y, z],
-//! "pivot": [x, y, z], "projection": "perspective", "fov": 0.78}` or the same with
+//! "projection": "perspective", "fov": 0.78}` or the same with
 //! `"projection": "orthographic"` and `"height": 2000`. Points and `height` are millimetres and
 //! `fov` is radians.
 
@@ -29,7 +29,6 @@ fn pose_to_json(pose: &CameraPose) -> Json {
         "eye": point(pose.eye),
         "target": point(pose.target),
         "up": point(pose.up),
-        "pivot": point(pose.pivot),
         "projection": projection,
         key: value,
     })
@@ -50,7 +49,6 @@ fn pose_from_json(json: &Json) -> Option<CameraPose> {
         eye: point_from_json(&json["eye"])?,
         target: point_from_json(&json["target"])?,
         up: point_from_json(&json["up"])?,
-        pivot: point_from_json(&json["pivot"])?,
         projection,
     };
     pose.check().ok()?;

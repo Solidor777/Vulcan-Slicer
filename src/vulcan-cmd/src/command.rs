@@ -5,7 +5,6 @@
 //! command edits becomes one history entry, labelled with the message keyed by the command's id.
 //! A job command does its work on a worker first and edits when the work is done.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,14 +29,6 @@ pub enum CheckKind {
     Choice,
 }
 
-/// A rule the registry runs inside every command edit, after the command's own changes and in
-/// registration order. Its changes join the command's history entry, and an error from it rolls
-/// the whole edit back. Undo and redo do not run rules.
-pub type AfterEditFn = Arc<dyn Fn(&mut Transaction<'_>) -> Result<(), CommandError> + Send + Sync>;
-
-/// Decides from the session whether a command's check is on.
-pub type CheckedFn = Arc<dyn Fn(&Session) -> bool + Send + Sync>;
-
 /// The body of a command that finishes at once. It gets the parameters resolved against the
 /// command's schema.
 pub type RunFn =
@@ -56,95 +47,6 @@ pub enum CommandBody {
     /// Works on a worker and finishes later.
     Job(JobFn),
 }
-
-/// Interface settings a command's prompt can read before it opens: named values in stored units
-/// (lengths in millimetres) and the length of the unit the interface shows lengths in.
-#[derive(Debug, Clone, PartialEq)]
-pub struct InterfaceSettings {
-    /// The values by name.
-    values: BTreeMap<String, Value>,
-    /// The length of one display length unit, in millimetres.
-    length_unit_mm: f64,
-}
-
-impl InterfaceSettings {
-    /// Settings with no values, for an interface that shows lengths in a unit of
-    /// `length_unit_mm` millimetres.
-    pub fn new(length_unit_mm: f64) -> InterfaceSettings {
-        InterfaceSettings {
-            values: BTreeMap::new(),
-            length_unit_mm,
-        }
-    }
-
-    /// These settings with `value` stored under `name`, replacing an earlier value of that name.
-    pub fn with(mut self, name: &str, value: Value) -> InterfaceSettings {
-        self.values.insert(name.to_owned(), value);
-        self
-    }
-
-    /// The value stored under `name`, if any.
-    pub fn get(&self, name: &str) -> Option<&Value> {
-        self.values.get(name)
-    }
-
-    /// `millimetres` as a number of display length units.
-    pub fn to_display_length(&self, millimetres: f64) -> f64 {
-        millimetres / self.length_unit_mm
-    }
-}
-
-/// Proposes the values a command's parameter prompt opens with in place of the parameters'
-/// defaults, from the session and the interface settings. A parameter the returned map does not
-/// name keeps its default.
-pub type StartFn = fn(&Session, &InterfaceSettings) -> ParamValues;
-
-/// One parameter a command's parameter prompt shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PromptField {
-    /// The name of the parameter.
-    pub name: String,
-    /// The ids of the choice options the prompt offers, in the schema's order, or `None` to offer
-    /// every option. Ignored for a parameter that is not a choice, and for a list that names no
-    /// option of the parameter.
-    pub choices: Option<Vec<String>>,
-}
-
-impl PromptField {
-    /// A field for the parameter `name` that offers every option it has.
-    pub fn new(name: &str) -> PromptField {
-        PromptField {
-            name: name.to_owned(),
-            choices: None,
-        }
-    }
-
-    /// Limits the options the prompt offers to the ones with the ids `ids`.
-    pub fn with_choices(mut self, ids: &[&str]) -> PromptField {
-        self.choices = Some(ids.iter().map(|id| (*id).to_owned()).collect());
-        self
-    }
-}
-
-/// The parameter prompt a command asks for before a run: the fields it shows. Every parameter
-/// not listed takes its default.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PromptLayout {
-    /// The parameters the prompt shows, in the order the schema lists them.
-    pub fields: Vec<PromptField>,
-}
-
-impl PromptLayout {
-    /// A prompt that shows `fields`.
-    pub fn new(fields: Vec<PromptField>) -> PromptLayout {
-        PromptLayout { fields }
-    }
-}
-
-/// Decides from the session whether a command's parameter prompt opens before a run, and what it
-/// shows: `None` runs the command at once with every parameter at its default, and `Some` opens a
-/// prompt with the returned fields.
-pub type PromptFn = fn(&Session) -> Option<PromptLayout>;
 
 /// The definition of one command.
 #[derive(Clone)]
@@ -172,18 +74,6 @@ pub struct CommandDef {
     /// the keymap editor leave an internal command out, since its parameters are ones a user
     /// cannot type.
     pub internal: bool,
-    /// Whether the command turns a tool mode on or off: a state the program stays in until it is
-    /// turned off, not a one-off action. A program driving the interface lists these as tools.
-    pub tool_mode: bool,
-    /// Decides whether the parameter prompt opens and what it shows, when the command decides that
-    /// itself. Without it the prompt opens when a parameter has no default.
-    pub prompt: Option<PromptFn>,
-    /// Proposes the values the parameter prompt opens with, from the interface settings. It runs
-    /// only when the parameter prompt opens; a command that runs without a prompt never calls it.
-    pub start: Option<StartFn>,
-    /// The kind of mark the command's entry carries and the test for whether it is on, when the
-    /// command has a check.
-    pub checked: Option<(CheckKind, CheckedFn)>,
     /// The key of the message that says why the command is disabled, when it declares one.
     pub disabled_reason: Option<QualifiedName>,
 }
@@ -226,10 +116,6 @@ impl CommandDef {
             enabled: Arc::new(|_| true),
             body,
             internal: false,
-            tool_mode: false,
-            prompt: None,
-            start: None,
-            checked: None,
             disabled_reason: None,
         }
     }
@@ -238,26 +124,6 @@ impl CommandDef {
     /// menus, the command palette and the keymap editor.
     pub fn internal(mut self) -> CommandDef {
         self.internal = true;
-        self
-    }
-
-    /// Marks the command as one that turns a tool mode on or off.
-    pub fn as_tool_mode(mut self) -> CommandDef {
-        self.tool_mode = true;
-        self
-    }
-
-    /// Sets the function that decides whether the parameter prompt opens before a run and which
-    /// fields and choices it shows.
-    pub fn with_prompt(mut self, prompt: PromptFn) -> CommandDef {
-        self.prompt = Some(prompt);
-        self
-    }
-
-    /// Sets the function that proposes the values the parameter prompt opens with. It runs only
-    /// when the parameter prompt opens.
-    pub fn with_start(mut self, start: StartFn) -> CommandDef {
-        self.start = Some(start);
         self
     }
 
@@ -291,16 +157,6 @@ impl CommandDef {
         enabled: impl Fn(&Session) -> bool + Send + Sync + 'static,
     ) -> CommandDef {
         self.enabled = Arc::new(enabled);
-        self
-    }
-
-    /// Gives the command a check of kind `kind` that is on while `checked` returns true.
-    pub fn with_checked(
-        mut self,
-        kind: CheckKind,
-        checked: impl Fn(&Session) -> bool + Send + Sync + 'static,
-    ) -> CommandDef {
-        self.checked = Some((kind, Arc::new(checked)));
         self
     }
 
@@ -418,6 +274,8 @@ pub(crate) struct SessionChanges {
     pub(crate) view: Option<ViewState>,
     /// The steps to show, each as a model and the step or none, in the order asked.
     pub(crate) shown: Vec<(ObjectId, Option<ObjectId>)>,
+    /// What to tell the person or program that ran the command.
+    pub(crate) said: Vec<Message>,
 }
 
 /// What a running command works with: the session, the evaluated shapes, and the label and
@@ -486,27 +344,16 @@ impl<'a> CommandContext<'a> {
         &self.label
     }
 
-    /// Runs `f` and every registered after-edit rule as one recorded edit of the project and
-    /// returns the result of `f`.
+    /// Runs `f` as one recorded edit of the project and returns its result.
     ///
-    /// When `f` or a rule fails, everything the edit did is rolled back. Every edit of one run
-    /// joins the same history entry.
+    /// When `f` fails, everything the edit did is rolled back. Every edit of one run joins the
+    /// same history entry.
     pub fn edit<R>(
         &mut self,
         f: impl FnOnce(&mut Transaction<'_>) -> Result<R, CommandError>,
     ) -> Result<R, CommandError> {
-        let registry = Arc::clone(self.session.registry());
         let (label, gesture) = (&self.label, self.gesture);
-        self.session
-            .editor_mut()
-            .edit(label, Some(gesture), |transaction| {
-                let result = f(transaction)?;
-                vulcan_prof::scope!(crate::CMD, "after_edit");
-                for rule in registry.after_edit_rules() {
-                    rule(transaction)?;
-                }
-                Ok(result)
-            })
+        self.session.editor_mut().edit(label, Some(gesture), f)
     }
 
     /// The editor of the project, for undo, redo, history jumps and the saved mark.
@@ -533,6 +380,12 @@ impl<'a> CommandContext<'a> {
         load_warnings: Vec<LoadWarning>,
     ) {
         self.session.set_project(editor, path, view, load_warnings);
+    }
+
+    /// Adds a sentence for whoever ran the command, about something the run did besides what was
+    /// asked.
+    pub fn say(&mut self, message: Message) {
+        self.changes.said.push(message);
     }
 
     /// Sets the selection after the run. A later call replaces an earlier one.

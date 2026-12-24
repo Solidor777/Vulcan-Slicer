@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use eframe::egui_wgpu::{RenderState, WgpuConfiguration};
 use eframe::wgpu;
 #[cfg(feature = "profile")]
-use vulcan_render::gpu_timer::{GpuTimer, timer_features};
+use vulcan_render::gpu_timer::timer_features;
 
 #[cfg(test)]
 mod tests;
@@ -78,22 +78,6 @@ pub(crate) fn wgpu_options() -> WgpuConfiguration {
     WgpuConfiguration::default()
 }
 
-/// Puts a GPU timer into the callback resources of `state` when its device can time, and tells
-/// the scope recorder whether GPU time is measured.
-#[cfg(feature = "profile")]
-fn attach_timer(state: &RenderState) {
-    use vulcan_prof::GpuTiming;
-
-    let timing = match GpuTimer::new(&state.device, &state.queue) {
-        Some(timer) => {
-            state.renderer.write().callback_resources.insert(timer);
-            GpuTiming::Yes
-        }
-        None => GpuTiming::Unavailable,
-    };
-    vulcan_prof::set_gpu_timing(timing);
-}
-
 /// Prepares the GPU side of a new window.
 ///
 /// With a render state it installs the uncaptured-error handler and the device-lost callback of
@@ -103,8 +87,6 @@ pub(crate) fn attach(state: Option<&RenderState>) -> GpuHealth {
     let Some(state) = state else {
         return GpuHealth::unavailable();
     };
-    #[cfg(feature = "profile")]
-    attach_timer(state);
     let health = GpuHealth::available();
     let on_error = health.clone();
     state

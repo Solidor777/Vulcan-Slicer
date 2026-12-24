@@ -154,6 +154,17 @@ fn frame_fits_a_known_sphere_in_orthographic() {
 }
 
 #[test]
+fn a_small_framed_sphere_is_not_cut_by_the_near_plane() {
+    let start = Camera::fixed();
+    let framed = frame(&start, DVec3::ZERO, 4.0, 1.0);
+    assert!(
+        framed.eye.length() - 4.0 >= framed.near - MM,
+        "{}",
+        framed.eye
+    );
+}
+
+#[test]
 fn each_side_camera_looks_along_its_table_direction() {
     let table = [
         (ViewCamera::Front, DVec3::Y, DVec3::Z),

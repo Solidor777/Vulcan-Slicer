@@ -16,7 +16,8 @@ use crate::control::{
 };
 use crate::engine::{Engine, Ran};
 use crate::engine::{project_name, unknown_step};
-use crate::{CommandId, JobId, JobState, Selection};
+use crate::steps::step_kinds;
+use crate::{CommandBody, CommandId, JobId, JobState, Selection};
 
 /// A call that waits for a state.
 pub(crate) struct Waiting {
@@ -40,6 +41,9 @@ impl Engine {
         let PendingCall { request, on_reply } = call;
         let reply = match request {
             ControlRequest::ListCommands => Ok(ControlAnswer::Commands(self.command_list())),
+            ControlRequest::ListStepKinds => Ok(ControlAnswer::StepKinds(step_kinds(
+                self.session().registry().catalog(),
+            ))),
             ControlRequest::RunCommand { command, params } => self.run_answer(&command, &params),
             ControlRequest::ReadProject { objects } => {
                 Ok(ControlAnswer::Project(self.project_state(&objects)))
@@ -86,6 +90,7 @@ impl Engine {
                     shortcut: status.shortcut.map(|chord| chord.label(platform)),
                     can_run: status.enabled,
                     reason,
+                    job: matches!(def.body, CommandBody::Job(_)),
                 })
             })
             .collect()
@@ -110,7 +115,12 @@ impl Engine {
         Ok(ControlAnswer::Ran(CommandRan {
             undo,
             changes: object_changes(&before, editor.document()),
-            status: String::new(),
+            status: {
+                let session = self.session();
+                let said = session.said().iter();
+                let said = said.map(|message| session.registry().text(message));
+                said.collect::<Vec<_>>().join(" ")
+            },
             job: match ran {
                 Ran::Done => None,
                 Ran::Job(id) => Some(id.raw()),

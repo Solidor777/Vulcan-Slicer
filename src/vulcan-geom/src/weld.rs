@@ -32,7 +32,7 @@ type Keyed = ([u32; 3], u32);
 
 /// A point's exact position as bits, `-0.0` read as `0.0`: the key two vertices on the same
 /// point share, whichever sign of zero a cut gave each.
-pub fn point_key(point: Vec3) -> [u32; 3] {
+fn point_key(point: Vec3) -> [u32; 3] {
     point
         .to_array()
         .map(|coordinate| (coordinate + 0.0).to_bits())

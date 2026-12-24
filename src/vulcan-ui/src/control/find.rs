@@ -7,7 +7,6 @@ use vulcan_cmd::control::{ControlError, FindPlace, FoundPlace, FoundState};
 
 use crate::app::ShellApp;
 use crate::control::ControlText;
-use crate::screen_point;
 
 /// The panel that draws the 3D view.
 const VIEW_PANEL: &str = "view.view3d";
@@ -32,7 +31,7 @@ pub(super) fn find(
     if app.dock().panel_rect(&view).is_none() {
         return found(None, FoundState::Hidden);
     }
-    let Some(pos) = screen_point(DVec3::from_array(*at)) else {
+    let Some(pos) = app.view().screen_point(DVec3::from_array(*at)) else {
         return found(None, FoundState::Outside);
     };
     let under = ctx.layer_id_at(pos);

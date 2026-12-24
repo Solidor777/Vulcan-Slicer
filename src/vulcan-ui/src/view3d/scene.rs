@@ -5,14 +5,16 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glam::{DAffine3, DMat3, DVec3, EulerRot};
+use glam::{DAffine3, DMat3, DVec3};
 use vulcan_cmd::Session;
-use vulcan_cmd::objects::{PlaceTarget, place_target};
+use vulcan_cmd::objects::{PlaceFrame, Record, placed};
 use vulcan_geom::{Box3, Mesh};
 use vulcan_graph::eval::Evaluator;
+use vulcan_graph::frames::turn_of;
 use vulcan_graph::{Document, Object, ObjectId, Value, scene};
 
 use super::name;
+use crate::lists::kind_is as is_kind;
 
 /// The colour of a model that has none.
 const DEFAULT_COLOUR: [f32; 3] = [0.62, 0.66, 0.72];
@@ -55,10 +57,6 @@ impl Bounds {
     }
 }
 
-fn is_kind(object: &Object, kind: &str) -> bool {
-    object.kind().to_string() == kind
-}
-
 fn flag(object: &Object, setting: &str) -> Option<bool> {
     match object.value(&name(setting)) {
         Some(Value::Bool(value)) => Some(*value),
@@ -66,7 +64,7 @@ fn flag(object: &Object, setting: &str) -> Option<bool> {
     }
 }
 
-fn text<'a>(object: &'a Object, setting: &str) -> &'a str {
+pub(super) fn text<'a>(object: &'a Object, setting: &str) -> &'a str {
     match object.value(&name(setting)) {
         Some(Value::Text(value)) => value,
         _ => "",
@@ -77,13 +75,6 @@ fn vector(object: &Object, setting: &str) -> DVec3 {
     match object.value(&name(setting)) {
         Some(Value::Point3(value) | Value::Rotation(value)) => *value,
         _ => DVec3::ZERO,
-    }
-}
-
-fn number(object: &Object, setting: &str) -> f64 {
-    match object.value(&name(setting)) {
-        Some(Value::Number { value, .. }) => *value,
-        _ => 1.0,
     }
 }
 
@@ -105,6 +96,11 @@ fn line(document: &Document, id: ObjectId) -> impl Iterator<Item = &Object> {
     })
 }
 
+/// Whether neither `id` nor a group around it is hidden.
+fn visible(document: &Document, id: ObjectId) -> bool {
+    line(document, id).all(|node| flag(node, "visible") != Some(false))
+}
+
 /// Every visible model with the last good result of its shown step.
 pub(super) fn models(session: &Session, evaluator: &Evaluator) -> Vec<Model> {
     let document = session.editor().document();
@@ -113,9 +109,7 @@ pub(super) fn models(session: &Session, evaluator: &Evaluator) -> Vec<Model> {
         .objects()
         .filter(|object| is_kind(object, scene::MODEL));
     objects
-        .filter(|object| {
-            line(document, object.id()).all(|node| flag(node, "visible") != Some(false))
-        })
+        .filter(|object| visible(document, object.id()))
         .map(|object| {
             let drawn = evaluator.drawn(object.id());
             Model {
@@ -179,27 +173,7 @@ pub(super) struct Target {
     pub(super) linked: bool,
 }
 
-/// The turn by `angles` about X, then Y, then Z.
-pub(super) fn rotation(angles: DVec3) -> DMat3 {
-    DMat3::from_euler(EulerRot::ZYX, angles.z, angles.y, angles.x)
-}
-
-/// The angles of the turn `matrix`, about X, then Y, then Z.
-pub(super) fn angles(matrix: DMat3) -> DVec3 {
-    let (z, y, x) = matrix.to_euler(EulerRot::ZYX);
-    DVec3::new(x, y, z)
-}
-
-fn axes_of(frame: DAffine3) -> DMat3 {
-    let matrix = frame.matrix3;
-    DMat3::from_cols(
-        matrix.x_axis.normalize(),
-        matrix.y_axis.normalize(),
-        matrix.z_axis.normalize(),
-    )
-}
-
-/// What a command on the selection changes, or `None` when nothing selected has a place.
+/// What a command on the selection changes, or `None` when nothing selected shows.
 pub(super) fn target(
     session: &Session,
     evaluator: &Evaluator,
@@ -207,11 +181,13 @@ pub(super) fn target(
     bounds: &mut Bounds,
 ) -> Option<Target> {
     let nodes = selected_nodes(session);
+    let document = session.editor().document();
     match nodes[..] {
         [] => None,
-        [only] => single(session, evaluator, only),
+        [only] => visible(document, only)
+            .then(|| single(session, evaluator, only))
+            .flatten(),
         _ => {
-            let document = session.editor().document();
             let around = models
                 .iter()
                 .filter(|model| line(document, model.id).any(|node| nodes.contains(&node.id())))
@@ -235,57 +211,49 @@ fn single(session: &Session, evaluator: &Evaluator, node: ObjectId) -> Option<Ta
     let document = session.editor().document();
     let frames = evaluator.frames();
     let is_group = is_kind(document.object(node)?, scene::GROUP);
-    let (values, frame, end) = if is_group {
-        let start = frames.start(node);
-        (Some(document.object(node)?), start, frames.passed(node))
+    let now = placed(session, node, |frame| match frame {
+        PlaceFrame::Start(node) => frames.start(node),
+        PlaceFrame::Before(model, step) => frames.before(model, step),
+        PlaceFrame::End(model) => frames.end(model),
+    });
+    let at = now.at + now.moved;
+    let (centre, drawn) = if is_group {
+        (at, frames.passed(node))
     } else {
-        let end = frames.end(node);
-        match place_target(session, node) {
-            PlaceTarget::Edit(step) => {
-                (Some(document.object(step)?), frames.before(node, step), end)
-            }
-            PlaceTarget::NewAfter(after) => {
-                let steps = scene::steps_of(document, node);
-                let next = after
-                    .and_then(|after| steps.iter().position(|&step| step == after))
-                    .map_or(0, |index| index + 1);
-                let frame = steps
-                    .get(next)
-                    .map_or(end, |&next| frames.before(node, next));
-                (None, frame, end)
-            }
-        }
+        let steps = scene::steps_of(document, node);
+        // The frame of the model's shape once the step at `step`, or none, has run.
+        let after = |step: Option<ObjectId>| {
+            let next = step
+                .and_then(|step| steps.iter().position(|&known| known == step))
+                .map_or(0, |index| index + 1);
+            steps
+                .get(next)
+                .map_or_else(|| frames.end(node), |&next| frames.before(node, next))
+        };
+        let edited = match now.record {
+            Record::Existing(step) => Some(step),
+            Record::New { after, .. } => after,
+        };
+        // The model is drawn as its shown step leaves it, else as its last one does; the steps
+        // in between carry the edited step's pivot along.
+        let drawn = match session.shown().get(&node) {
+            Some(&shown) => after(Some(shown)),
+            None => frames.end(node),
+        };
+        let carried = drawn * after(edited).inverse();
+        (carried.transform_point3(at), drawn)
     };
-    let (pivot, moved, turn, scale, linked) = match values {
-        Some(values) => {
-            let scale = if is_group {
-                DVec3::splat(number(values, "scale"))
-            } else {
-                DVec3::from_array(["scale_x", "scale_y", "scale_z"].map(|id| number(values, id)))
-            };
-            (
-                vector(values, "pivot"),
-                vector(values, "move"),
-                vector(values, "turn"),
-                scale,
-                is_group || flag(values, "scale_linked") != Some(false),
-            )
-        }
-        None => {
-            let import = scene::steps_of(document, node).first().copied();
-            let pivot = import
-                .and_then(|step| document.object(step))
-                .map_or(DVec3::ZERO, |step| vector(step, "reference_point"));
-            (pivot, DVec3::ZERO, DVec3::ZERO, DVec3::ONE, true)
-        }
+    let linked = match now.record {
+        Record::Existing(id) => flag(document.object(id)?, "scale_linked") != Some(false),
+        Record::New { .. } => true,
     };
     Some(Target {
         nodes: vec![node],
-        centre: frame.transform_point3(pivot) + moved,
-        axes: axes_of(end),
-        moved,
-        turn,
-        scale,
+        centre,
+        axes: turn_of(drawn.matrix3),
+        moved: now.moved,
+        turn: now.turn,
+        scale: now.scale,
         linked,
     })
 }

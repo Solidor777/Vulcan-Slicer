@@ -3,7 +3,7 @@
 //! egui shows.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use eframe::egui;
 use eframe::egui_wgpu::{RenderState, wgpu};
@@ -23,6 +23,8 @@ const HOVER_LIFT: f32 = 0.35;
 
 /// What is drawn around the models.
 pub(super) struct Surroundings<'a> {
+    /// The number of the open project.
+    pub(super) project: u64,
     pub(super) camera: &'a Camera,
     /// The size of the picture, in pixels.
     pub(super) size: [u32; 2],
@@ -37,7 +39,12 @@ pub(super) struct Picture {
     renderer: ViewRenderer,
     /// The blocks being built, by mesh address and block number.
     building: HashMap<(usize, usize), (Arc<Mesh>, Task<MeshBlock>)>,
-    /// The newest parts of each model whose blocks are all on the graphics card.
+    /// The blocks whose building failed, by mesh address and block number. They are not built
+    /// again while their mesh lives.
+    failed: HashMap<(usize, usize), Weak<Mesh>>,
+    /// The number of the project that `ready` belongs to.
+    project: u64,
+    /// The newest parts of each model whose blocks are all on the graphics card or failed.
     ready: BTreeMap<ObjectId, Parts>,
     /// The model of each object number of the last drawn picture.
     numbers: Vec<ObjectId>,
@@ -51,6 +58,8 @@ impl Picture {
             renderer: ViewRenderer::new(&state.device, &state.queue),
             state: state.clone(),
             building: HashMap::new(),
+            failed: HashMap::new(),
+            project: 0,
             ready: BTreeMap::new(),
             numbers: Vec::new(),
             texture: None,
@@ -66,11 +75,17 @@ impl Picture {
         scene: &Surroundings<'_>,
     ) -> (egui::TextureId, bool) {
         let size = scene.size;
+        // Another project numbers its objects anew.
+        if self.project != scene.project {
+            self.project = scene.project;
+            self.ready.clear();
+        }
         for (key, (mesh, task)) in &mut self.building {
             match task.try_take() {
                 Some(TaskEnd::Done(block)) => self.renderer.add_block(mesh, key.1, block),
                 Some(TaskEnd::Panicked(error)) => {
                     tracing::error!(%error, "building a mesh block failed");
+                    self.failed.insert(*key, Arc::downgrade(mesh));
                 }
                 Some(TaskEnd::Cancelled) | None => {}
             }
@@ -79,7 +94,13 @@ impl Picture {
             .iter()
             .flat_map(|model| items(&model.parts, 0))
             .collect();
-        let missing = self.renderer.missing_blocks(&wanted);
+        let mut missing = self.renderer.missing_blocks(&wanted);
+        self.failed.retain(|_, mesh| mesh.strong_count() > 0);
+        missing.retain(|(mesh, index)| {
+            !self
+                .failed
+                .contains_key(&(Arc::as_ptr(mesh).addr(), *index))
+        });
         let keys: HashSet<(usize, usize)> = missing
             .iter()
             .map(|(mesh, index)| (Arc::as_ptr(mesh).addr(), *index))
@@ -183,6 +204,5 @@ fn items(parts: &Parts, object: u32) -> impl Iterator<Item = SceneItem> {
         placement: *placement,
         colour: [0.0; 3],
         selected: false,
-        faded: false,
     })
 }

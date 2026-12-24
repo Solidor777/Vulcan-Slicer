@@ -38,6 +38,75 @@ impl PlacementStep for Still {
 }
 
 #[test]
+fn moving_a_shared_step_leaves_the_other_models_chain_whole() {
+    let mut types = StepTypes::new();
+    let input = InputDef {
+        name: param("input"),
+        label: "Input".to_owned(),
+        needed: true,
+    };
+    types.add(Arc::new(Still {
+        schema: KindSchema {
+            id: kind(PLACE),
+            label: PLACE.to_owned(),
+            params: ParamSchema::empty(),
+        },
+        inputs: vec![input],
+    }));
+    let mut catalog = Catalog::new();
+    add_scene_kinds(&mut catalog).unwrap();
+    types.add_kinds(&mut catalog).unwrap();
+    let document = new_document(&catalog);
+    let plate = document.objects().next().unwrap().id();
+    let mut editor = Editor::from_parts(document, History::default(), Arc::new(catalog));
+    // One model is three steps; the other shares the first two and ends in its own.
+    let (model, other, [first, second, third, own]) = editor
+        .edit(&refusal("test.edit"), None, |edit| {
+            let step = |edit: &mut Transaction<'_>, input, label: &str| {
+                let values = ParamValues::from([
+                    (param("input"), Value::Ref(input)),
+                    (param("label"), Value::Text(label.to_owned())),
+                ]);
+                edit.insert(&kind(PLACE), values)
+            };
+            let first = step(edit, None, "first")?;
+            let second = step(edit, Some(first), "second")?;
+            let third = step(edit, Some(second), "third")?;
+            let own = step(edit, Some(second), "own")?;
+            let model = |edit: &mut Transaction<'_>, last| {
+                let values = ParamValues::from([
+                    (param("plate"), Value::Ref(Some(plate))),
+                    (param("last"), Value::Ref(Some(last))),
+                ]);
+                edit.insert(&kind(MODEL), values)
+            };
+            let models = (model(edit, third)?, model(edit, own)?);
+            Ok::<_, EditError>((models.0, models.1, [first, second, third, own]))
+        })
+        .unwrap();
+
+    editor
+        .edit(&refusal("test.edit"), None, |edit| {
+            insert_step(edit, model, second, Some(third))
+        })
+        .unwrap();
+
+    let document = editor.document();
+    assert_eq!(steps_of(document, model), [first, third, second]);
+    let chain = steps_of(document, other);
+    let labels: Vec<&Value> = chain
+        .iter()
+        .map(|&step| {
+            let object = document.object(step).unwrap();
+            object.value(&param("label")).unwrap()
+        })
+        .collect();
+    let expected = ["first", "second", "own"].map(|label| Value::Text(label.to_owned()));
+    assert_eq!(labels, expected.iter().collect::<Vec<_>>());
+    assert_eq!((chain[0], chain[2]), (first, own));
+}
+
+#[test]
 fn a_parent_loop_and_a_step_loop_are_refused() {
     let mut types = StepTypes::new();
     for (id, takes_input) in [(IMPORT, false), (PLACE, true)] {

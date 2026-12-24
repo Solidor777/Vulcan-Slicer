@@ -399,7 +399,6 @@ Versions and licences *read* from crates.io on 2026-12-23.
 | egui_inspection; egui_kittest (tests) | 0.38.1 | MIT or Apache-2.0 | Simulated input; window tests |
 | wgpu | 30.0.2 | MIT or Apache-2.0 | eframe 0.38 needs 30, not 31 |
 | glam | 0.34 | MIT or Apache-2.0 | Vectors; both sources use it |
-| stl_io | 0.11.1 | MIT | STL reading, binary and text |
 | blake3 | 1.8.9 | CC0-1.0 or Apache-2.0 | Result keys and mesh hashes |
 | zip; zstd | 9.10; 0.14 | MIT; BSD-3-Clause | Project file; mesh compression. zstd needs a C compiler to build |
 | rmcp, with tokio and hyper | 3.17; 1 | Apache-2.0; MIT | MCP server, as in Seamwright |

@@ -120,14 +120,16 @@ pub fn zoom(
 ///
 /// Perspective: the eye is at `centre - forward * radius / sin(min(fov_y, fov_x) / 2)` with
 /// `fov_x = 2 * atan(tan(fov_y / 2) * aspect)`, the distance at which the sphere touches the
-/// narrower field of view. Orthographic: the height is `2 * radius * max(1, 1 / aspect)` and the
+/// narrower field of view, or at `near + radius` when that is farther, so that the near plane
+/// cuts nothing off. Orthographic: the height is `2 * radius * max(1, 1 / aspect)` and the
 /// eye is at `centre - forward * (radius + 2 * near)`.
 pub fn frame(camera: &Camera, centre: DVec3, radius: f64, aspect: f64) -> Camera {
     let forward = (camera.target - camera.eye).normalize();
     let (projection, distance) = match camera.projection {
         Projection::Perspective { fov_y } => {
             let fov_x = 2.0 * ((fov_y / 2.0).tan() * aspect).atan();
-            (camera.projection, radius / (fov_y.min(fov_x) / 2.0).sin())
+            let touching = radius / (fov_y.min(fov_x) / 2.0).sin();
+            (camera.projection, touching.max(camera.near + radius))
         }
         Projection::Orthographic { .. } => (
             Projection::Orthographic {

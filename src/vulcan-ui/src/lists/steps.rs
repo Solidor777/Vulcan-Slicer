@@ -8,11 +8,24 @@ use vulcan_graph::eval::{StepInfo, StepState};
 use vulcan_graph::{Document, ObjectId, Value, scene};
 
 use super::{
-    ListText, MODEL, glyph, icon_text, is_kind, mark, message, model_of, refusal_at_pointer, run,
-    select, switch, text_of, value,
+    ListText, MODEL, glyph, icon_text, is_kind, mark, message, model_of, refusal_at_pointer,
+    row_menu, run, select, switch, text_of, value,
 };
+use crate::asks::addable_kinds;
 use crate::panel_context::{follow_focus, scrolled_rows};
-use crate::{Icon, PanelContext, PanelView, Strings, theme};
+use crate::{Icon, PanelContext, PanelView, Strings, Text, labels, theme};
+
+/// What the right-click menu of a row offers.
+const ROW_MENU: [&str; 8] = [
+    "step.rename",
+    "step.remove",
+    "step.set_colour",
+    "step.freeze",
+    "step.unfreeze",
+    "step.add",
+    "graph.fold",
+    "graph.unfold",
+];
 
 /// The widths of the columns of a row, in logical pixels.
 const NUMBER_WIDTH: f32 = 14.0;
@@ -176,6 +189,10 @@ impl StepsPanel {
             if response.clicked() {
                 select(cx, vec![model], Some(step));
             }
+            if response.secondary_clicked() && !selected {
+                select(cx, vec![model], Some(step));
+            }
+            row_menu(&response, cx, &ROW_MENU);
             cell(ui, TIME_WIDTH, egui::Align::Max, |ui| {
                 if let Some(time) = info.time {
                     let (key, amount) = if time < Duration::from_secs(1) {
@@ -251,14 +268,19 @@ impl StepsPanel {
                         || step_name(document, cx, *from),
                         |index| (index + 1).to_string(),
                     );
-                    ui.weak(cx.strings().format(ListText::WaitingFor, &[("step", &at)]));
+                    ui.weak(cx.strings().format(Text::WaitingForStep, &[("step", &at)]));
                 }
                 StepState::Unknown => {
                     ui.weak(cx.strings().text(ListText::Unknown));
                 }
-                _ => {
-                    ui.weak(&info.facts);
-                }
+                _ => match document.object(step) {
+                    Some(object) if is_kind(document, step, scene::PLACE) => {
+                        ui.weak(labels::placement_text(cx.strings(), object));
+                    }
+                    _ => {
+                        ui.weak(&info.facts);
+                    }
+                },
             }
         });
         head.response.rect.union(line.response.rect)
@@ -365,11 +387,7 @@ fn add_step(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
     let catalog = cx.session().editor().catalog();
     let text = cx.strings().text(ListText::AddStep);
     ui.menu_button(text, |ui| {
-        let kinds = catalog.kinds().filter(|kind| {
-            kind.id.to_string().starts_with("step.")
-                && kind.params.get(&super::param("input")).is_some()
-        });
-        for kind in kinds {
+        for kind in addable_kinds(catalog) {
             if ui.button(&kind.label).clicked() {
                 let settings = [
                     ("model", Value::Ref(Some(model))),

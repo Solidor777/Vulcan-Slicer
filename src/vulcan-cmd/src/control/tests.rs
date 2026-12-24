@@ -58,6 +58,7 @@ fn note_editor() -> (Editor, KindId) {
 fn examples() -> Vec<(&'static str, Json)> {
     vec![
         ("list_commands", json!({})),
+        ("list_step_kinds", json!({})),
         (
             "run_command",
             json!({ "command": "pattern.add_rect", "params": { "width": { "mm": 100.0 } } }),
@@ -733,6 +734,7 @@ fn a_parameter_listing_shows_the_form_a_value_is_written_in() {
         shortcut: None,
         can_run: true,
         reason: None,
+        job: false,
     };
     let listed = ControlAnswer::Commands(vec![info]).to_json();
     let params = listed["commands"][0]["params"].as_array().unwrap();
@@ -796,11 +798,11 @@ fn a_parameter_listing_carries_tag_range_choices_and_default() {
         json!({ "tools": [{
             "id": "geo.t", "label": "T", "on": true,
             "options": [
-                { "name": "width", "type": "number", "unit": "mm", "min": 1.0, "max": 9.0,
+                { "name": "width", "help": "", "type": "number", "unit": "mm", "min": 1.0, "max": 9.0,
                   "write": { "mm": 0.0 }, "default": { "mm": 5.0 } },
-                { "name": "side", "type": "choice", "choices": [{ "id": "left", "label": "Left" }],
+                { "name": "side", "help": "", "type": "choice", "choices": [{ "id": "left", "label": "Left" }],
                   "write": { "choice": "left" }, "default": null },
-                { "name": "count", "type": "int", "min": 0, "max": 3,
+                { "name": "count", "help": "", "type": "int", "min": 0, "max": 3,
                   "write": { "int": 0 }, "default": null },
             ],
         }] })
@@ -830,10 +832,11 @@ fn every_answer_writes_the_json_a_caller_reads() {
                 shortcut: Some("Mod+X".into()),
                 can_run: false,
                 reason: Some("No document is open.".into()),
+                job: true,
             }]),
             json!({ "commands": [{
                 "id": "geo.x", "label": "X", "params": [], "shortcut": "Mod+X",
-                "can_run": false, "reason": "No document is open.",
+                "can_run": false, "reason": "No document is open.", "job": true,
             }] }),
         ),
         (

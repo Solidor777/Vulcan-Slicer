@@ -126,7 +126,7 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-graph/src/project/view_json.rs` | Seamwright, `src/seamwright-doc/src/native/view_json.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-graph/src/project/values.rs` | Seamwright, `src/seamwright-doc/src/native/values.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-graph/src/project/records_json.rs` | Seamwright, `src/seamwright-doc/src/native/sections.rs`, `503432f`, changed | GPL-3.0-only |
-| `src/vulcan-graph/src/working_folder.rs` | Seamwright, `src/seamwright-cmd/src/recovery.rs` (and the recycle call of `retire.rs`), `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-graph/src/working_folder.rs` | Seamwright, `src/seamwright-cmd/src/recovery.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-cmd/src/lib.rs` | Seamwright, `src/seamwright-cmd/src/lib.rs`, 503432f, changed | GPL-3.0-only |
 | `src/vulcan-cmd/src/command.rs` | Seamwright, `src/seamwright-cmd/src/command.rs`, 503432f, changed | GPL-3.0-only |
 | `src/vulcan-cmd/src/registry.rs` | Seamwright, `src/seamwright-cmd/src/registry.rs`, 503432f, changed | GPL-3.0-only |
@@ -136,8 +136,7 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-cmd/src/keymap.rs` | Seamwright, `src/seamwright-cmd/src/keymap.rs`, 503432f, changed | GPL-3.0-only |
 | `src/vulcan-cmd/src/panel.rs` | Seamwright, `src/seamwright-cmd/src/panel.rs`, 503432f, changed | GPL-3.0-only |
 | `src/vulcan-cmd/src/selection.rs` | Seamwright, `src/seamwright-cmd/src/selection.rs`, 503432f, changed | GPL-3.0-only |
-| `src/vulcan-cmd/src/delete.rs` | Seamwright, `src/seamwright-cmd/src/delete.rs`, 503432f, changed | GPL-3.0-only |
-| `src/vulcan-cmd/src/retire.rs` | Seamwright, `src/seamwright-cmd/src/retire.rs`, 503432f, changed | GPL-3.0-only |
+| `src/vulcan-io/src/recycle.rs` | Seamwright, `src/seamwright-cmd/src/retire.rs`, 503432f, changed | GPL-3.0-only |
 | `src/vulcan-cmd/src/fixtures.rs` | Seamwright, `src/seamwright-cmd/src/fixtures.rs`, 503432f, changed | GPL-3.0-only |
 | `src/vulcan-cmd/src/keys/tests.rs` | Seamwright, `src/seamwright-cmd/src/keys/tests.rs`, 503432f, changed | GPL-3.0-only |
 | `src/vulcan-cmd/src/keymap/tests.rs` | Seamwright, `src/seamwright-cmd/src/keymap/tests.rs`, 503432f, changed | GPL-3.0-only |
@@ -191,13 +190,9 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-ui/src/menu_skeleton.rs` | Seamwright, `src/seamwright-ui/src/menu_skeleton.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-ui/src/menu.rs` | Seamwright, `src/seamwright-ui/src/menu.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-ui/src/panel_context.rs` | Seamwright, `src/seamwright-ui/src/panel_context.rs`, `503432f`, changed | GPL-3.0-only |
-| `src/vulcan-ui/src/slots.rs` | Seamwright, `src/seamwright-ui/src/slots.rs`, `503432f`, changed | GPL-3.0-only |
-| `src/vulcan-ui/src/button_row.rs` | Seamwright, `src/seamwright-ui/src/button_row.rs`, `503432f`, changed | GPL-3.0-only |
-| `src/vulcan-ui/src/top_bar.rs` | Seamwright, `src/seamwright-ui/src/top_bar.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-ui/src/palette.rs` | Seamwright, `src/seamwright-ui/src/palette.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-ui/src/property_heading.rs` | Seamwright, `src/seamwright-ui/src/property_heading.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-ui/src/properties.rs` | Seamwright, `src/seamwright-ui/src/properties.rs`, `503432f`, changed | GPL-3.0-only |
-| `src/vulcan-ui/src/generic_panel.rs` | Seamwright, `src/seamwright-ui/src/generic_panel.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-ui/src/menu/tests.rs` | Seamwright, `src/seamwright-ui/src/menu/tests.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-ui/src/menu_skeleton/tests.rs` | Seamwright, `src/seamwright-ui/src/menu_skeleton/tests.rs`, `503432f`, changed | GPL-3.0-only |
 | `src/vulcan-ui/src/palette/tests.rs` | Seamwright, `src/seamwright-ui/src/palette/tests.rs`, `503432f`, changed | GPL-3.0-only |
@@ -230,5 +225,3 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `tools/profile-viewer/parse.test.mjs` | Seamwright, `tools/profile-viewer/parse.test.mjs`, commit `503432f`, changed | GPL-3.0-only |
 | `tools/profile-viewer/viewer.css` | Seamwright, `tools/profile-viewer/viewer.css`, commit `503432f` | GPL-3.0-only |
 | `tools/profile-viewer/viewer.js` | Seamwright, `tools/profile-viewer/viewer.js`, commit `503432f`, changed | GPL-3.0-only |
-| `.claude/agents/vulcan-coder.md` | Seamwright, `.claude/agents/seamwright-coder.md`, `503432f`, changed | GPL-3.0-only |
-| `.claude/agents/vulcan-reviewer.md` | Seamwright, `.claude/agents/seamwright-code-reviewer.md`, `503432f`, changed | GPL-3.0-only |

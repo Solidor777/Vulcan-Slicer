@@ -3,9 +3,9 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Lines};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rmcp::ServiceExt;
@@ -36,7 +36,12 @@ async fn wait_for_copy(folder: &Folder, text: &str) {
         std::fs::read_to_string(slot.join(file)).is_ok_and(|found| found.contains(text))
     };
     for _ in 0..600 {
-        if holds("graph.json", text) && holds("run.json", "\"changed\":true") {
+        // The parts of a copy are written one after the other, so both that show the change are
+        // waited for.
+        if holds("graph.json", text)
+            && holds("history.json", text)
+            && holds("run.json", "\"changed\":true")
+        {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -74,6 +79,8 @@ impl Drop for Program {
 /// A running `vulcan serve` with a client connected to it.
 struct Served {
     program: Program,
+    /// What the program prints after the address and the key file.
+    output: Lines<BufReader<ChildStdout>>,
     client: RunningService<RoleClient, ()>,
 }
 
@@ -113,7 +120,11 @@ impl Served {
         let config = StreamableHttpClientTransportConfig::with_uri(url).auth_header(key);
         let transport = StreamableHttpClientTransport::from_config(config);
         let client = ().serve(transport).await.unwrap();
-        Served { program, client }
+        Served {
+            program,
+            output: lines,
+            client,
+        }
     }
 
     /// Calls the tool `name` and returns its answer.
@@ -141,6 +152,16 @@ impl Served {
         assert_eq!(waited["reached"], true);
     }
 
+    /// Recovers the first run the program offers.
+    async fn recover(&self) {
+        let offered = self.project().await;
+        let run = offered["crashed"][0]["id"]
+            .as_str()
+            .expect("a run to recover");
+        self.run("file.recover", json!({ "run": { "text": run } }))
+            .await;
+    }
+
     async fn project(&self) -> Value {
         self.call("read_project", json!({})).await
     }
@@ -149,14 +170,14 @@ impl Served {
         self.call("read_history", json!({})).await
     }
 
-    /// Sends Ctrl+C and waits until the program has ended in order.
-    fn stop(mut self) {
+    /// Sends Ctrl+C, waits until the program has ended in order and returns what it printed then.
+    fn stop(mut self) -> Vec<String> {
         interrupt(self.program.0.id());
         let until = Instant::now() + Duration::from_secs(30);
         loop {
             if let Some(status) = self.program.0.try_wait().unwrap() {
                 assert!(status.success(), "{status}");
-                return;
+                return self.output.map(Result::unwrap).collect();
             }
             assert!(Instant::now() < until, "the program did not end on Ctrl+C");
             std::thread::sleep(Duration::from_millis(20));
@@ -260,7 +281,11 @@ async fn the_whole_session_runs_over_mcp() {
     served.run("file.export_stl", export_group).await;
     assert_corners(&export, common::exported(REPLACEMENT));
 
-    served.stop();
+    // With nothing unsaved, closing keeps nothing and says nothing.
+    served
+        .run("file.new", json!({ "discard": { "bool": true } }))
+        .await;
+    assert_eq!(served.stop(), Vec::<String>::new());
     assert_eq!(runs(&folder), 0, "closing removes the working folder");
 
     let served = Served::start(&folder, Some(&saved)).await;
@@ -287,16 +312,23 @@ async fn a_killed_program_is_recovered_at_the_next_start() {
     drop(served);
 
     let served = Served::start(&folder, None).await;
-    let offered = served.project().await;
-    let run = offered["crashed"][0]["id"]
-        .as_str()
-        .expect("a run to recover");
-    served
-        .run("file.recover", json!({ "run": { "text": run } }))
-        .await;
+    served.recover().await;
     let after = served.project().await;
     assert_eq!(after["objects"], before["objects"]);
     assert_eq!(served.history().await, history);
+    assert_eq!(
+        served.stop(),
+        ["Unsaved changes are kept: the next start offers them for recovery."]
+    );
+
+    // A write of the key that stopped before its first byte.
+    let data = find(&folder.0, "recovery").unwrap();
+    std::fs::write(data.with_file_name("serve.key"), "").unwrap();
+    let served = Served::start(&folder, None).await;
+    served.recover().await;
+    assert_eq!(served.project().await["objects"], before["objects"]);
+    let saved = json!({ "path": { "path": folder.file("kept.vulcan") } });
+    served.run("file.save_as", saved).await;
     served.stop();
     assert_eq!(
         runs(&folder),

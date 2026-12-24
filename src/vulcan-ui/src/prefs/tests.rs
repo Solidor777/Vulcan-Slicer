@@ -52,10 +52,8 @@ fn preferences_save_to_their_file_and_load_back() {
         },
         remote: RemotePreferences {
             on: true,
-            keep_on: true,
             key: Some("k1".into()),
         },
-        frame_rate_cap: 144,
         memory_limit_bytes: Some(1 << 30),
     };
     let scratch = scratch_dir();
@@ -87,8 +85,7 @@ fn the_default_body_has_the_documented_shape() {
             "wheel": "zoom",
             "orbit_side_switches_free": false
         },
-        "remote": { "on": false, "keep_on": false, "key": null },
-        "frame_rate_cap": 60,
+        "remote": { "on": false, "key": null },
         "memory_limit_bytes": null
     });
     assert_eq!(
@@ -108,7 +105,6 @@ fn bad_fields_are_refused_by_name() {
         ("keymap", unknown_action),
         ("navigation", serde_json::json!({})),
         ("remote", serde_json::json!("yes")),
-        ("frame_rate_cap", serde_json::json!(9)),
         ("memory_limit_bytes", serde_json::json!(-1)),
     ] {
         let mut body = to_json(&Preferences::default());

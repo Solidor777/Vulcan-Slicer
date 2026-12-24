@@ -11,10 +11,10 @@ use vulcan_cmd::{Action, CheckKind, CommandDef, CommandId, PanelId, Session};
 use vulcan_graph::{ParamName, ParamType, ParamValues, Value};
 
 use crate::dock::Workspace;
-use crate::icons::ICON_FAMILY;
 use crate::menu_skeleton::{DynamicList, MENUS, SectionSpec, Slot};
 use crate::panel_context::{PanelEffect, PanelEnv};
-use crate::{Icon, Menu, Text, UiRegistry, labels};
+use crate::shell_mod::{CMD_FIND, command_id};
+use crate::{Menu, Text, UiRegistry, labels};
 
 /// The command that opens a project.
 const CMD_OPEN: &str = "file.open";
@@ -43,8 +43,6 @@ pub(crate) struct EntryLook<'a> {
     /// Whether a plain entry keeps the width of a mark free, so it lines up with the marked
     /// entries of its list. A marked entry ignores it.
     pub(crate) gutter: bool,
-    /// The icon drawn before the text, in the icon font; `None` for a text-only entry.
-    pub(crate) icon: Option<Icon>,
 }
 
 /// Draws one menu entry and returns whether it was clicked.
@@ -69,10 +67,6 @@ pub(crate) fn entry_response(ui: &mut egui::Ui, look: &EntryLook<'_>) -> egui::R
             egui::IdSalt::new("menu_mark_gutter"),
             egui::vec2(width, 0.0),
         ));
-    }
-    if let Some(icon) = look.icon {
-        let family = egui::FontFamily::Name(ICON_FAMILY.into());
-        atoms.push_right(egui::RichText::new(icon.0).family(family));
     }
     atoms.push_right(look.text);
     if let Some(shortcut) = look.shortcut {
@@ -201,8 +195,50 @@ impl MenuBar<'_> {
                     }
                 }
             }
+            ui.separator();
+            self.workspaces(ui, effects);
+            ui.separator();
+            self.find(ui, &mut chosen);
         });
         chosen
+    }
+
+    /// The switch between the workspaces, one button for each, after the menus.
+    fn workspaces(&self, ui: &mut egui::Ui, effects: &mut Vec<PanelEffect>) {
+        let session = self.env.session();
+        let command = command_id(CMD_WORKSPACE);
+        let defs = session
+            .registry()
+            .command(&command)
+            .map(|def| def.params.defs());
+        let options = defs.into_iter().flatten().find_map(|def| match &def.ty {
+            ParamType::Choice { options } => Some(options),
+            _ => None,
+        });
+        for option in options.into_iter().flatten() {
+            let on = option.id == self.workspace.key();
+            // The name sets the button apart from a panel tab of the same word.
+            let strings = self.env.strings;
+            let name = strings.format(Text::MenuWorkspace, &[("name", &option.label)]);
+            let button = ui.selectable_label(on, &option.label).accessible_name(name);
+            if button.clicked() && !on {
+                effects.extend(choice_effect(session, &command, &option.id));
+            }
+        }
+    }
+
+    /// The button that opens the command search, with its key.
+    fn find(&self, ui: &mut egui::Ui, chosen: &mut Vec<CommandId>) {
+        let session = self.env.session();
+        let command = command_id(CMD_FIND);
+        let mut button = egui::Button::new(self.env.strings.text(Text::MenuFind));
+        let action = Action::Command(command.clone());
+        if let Some(key) = labels::shortcut_text(session, &action, self.env.platform) {
+            button = button.shortcut_text(key);
+        }
+        if ui.add(button).clicked() {
+            chosen.push(command);
+        }
     }
 
     /// The entries of `menu`, top to bottom.
@@ -343,7 +379,7 @@ impl MenuBar<'_> {
             text: self.command_text(def),
             shortcut: self.shortcut(&action),
             enabled: session.is_enabled(id),
-            check: session.check_state(id),
+            check: None,
             reason,
             action,
         })
@@ -407,10 +443,9 @@ impl MenuBar<'_> {
     }
 
     /// One submenu for each namespace that has commands no mod placed, in namespace order, each
-    /// command in registration order. An internal command, the show-or-hide command of a panel
-    /// and a command that is a button in a panel's grid, or a choice of such a button's
-    /// press-and-hold pop-up, are not listed: the first has no menu, the others are reached
-    /// through the Panels list or the grid.
+    /// command in registration order. An internal command and the show-or-hide command of a
+    /// panel are not listed: the first has no menu, the other is reached through the Panels
+    /// list.
     fn unplaced_groups(&self) -> Vec<MenuEntry> {
         let registry = self.env.session().registry();
         let mut groups = Vec::new();
@@ -418,7 +453,6 @@ impl MenuBar<'_> {
             let commands = registry.commands().filter(|def| {
                 def.id.namespace() == namespace
                     && !self.placements.is_placed(&def.id)
-                    && !self.placements.is_in_a_grid(&def.id)
                     && !self.env.toggles.contains_key(&def.id)
             });
             let entries: Vec<MenuEntry> =
@@ -539,7 +573,6 @@ pub(crate) fn plain_entry(ui: &mut egui::Ui, text: &str, enabled: bool, gutter: 
         check: None,
         reason: None,
         gutter,
-        icon: None,
     };
     let clicked = entry(ui, &look);
     if clicked {
@@ -578,7 +611,6 @@ fn draw_column(
                     check: *check,
                     reason: reason.as_deref(),
                     gutter,
-                    icon: None,
                 };
                 if entry(ui, &look) {
                     match action {

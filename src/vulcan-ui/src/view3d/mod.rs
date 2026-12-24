@@ -6,43 +6,35 @@ mod drag;
 mod menu;
 mod picture;
 mod scene;
+#[cfg(test)]
+mod tests;
 mod view;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use eframe::egui::{Pos2, Rect};
+
+use self::bars::View3dText;
+use crate::TextKey;
 use glam::{DVec2, DVec3};
 use vulcan_cmd::{
-    CommandDef, CommandId, DockSide, Key, KeyChord, Mod, Modifiers, PanelContent, PanelDef,
-    PanelId, Registrar, RegistryError, Value,
+    CommandDef, DockSide, Key, KeyChord, Mod, Modifiers, PanelContent, PanelDef, PanelId,
+    Registrar, RegistryError, Value,
 };
 use vulcan_geom::view::ViewCamera;
-use vulcan_graph::{
-    ChoiceOption, ParamDef, ParamGroup, ParamName, ParamSchema, ParamType, QualifiedName,
-};
+use vulcan_graph::{ChoiceOption, ParamDef, ParamGroup, ParamSchema, ParamType, QualifiedName};
 use vulcan_render::Camera;
 
 use crate::sections::{VIEW_CAMERA, VIEW_MORE, VIEW_NAVIGATION};
+use crate::shell_mod::command_id;
 use crate::{UiMod, UiRegistrar, UiRegistryError};
+use vulcan_graph::built_in_name as name;
 
 /// The namespace of the panel and the window commands.
 const NAMESPACE: &str = "view";
 
 /// The id of the panel.
 const PANEL: &str = "view.view3d";
-
-/// The camera and area of the view drawn last.
-static DRAWN: Mutex<Option<(Camera, Rect)>> = Mutex::new(None);
-
-/// Where the point `world`, in millimetres, is on the screen in the 3D view drawn last, in egui
-/// points; `None` before a view is drawn and for a point behind the camera or outside the view.
-pub fn screen_point(world: DVec3) -> Option<Pos2> {
-    let (camera, rect) = (*lock(&DRAWN))?;
-    let size = DVec2::new(rect.width().into(), rect.height().into());
-    let at = camera.project(world, size)?;
-    let at = rect.min + eframe::egui::vec2(at.x as f32, at.y as f32);
-    rect.contains(at).then_some(at)
-}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -64,23 +56,31 @@ enum Tool {
 
 impl Tool {
     /// Every tool with its choice id and name.
-    const ALL: [(Tool, &str, &str); 4] = [
-        (Tool::Select, "select", "Select"),
-        (Tool::Move, "move", "Move"),
-        (Tool::Turn, "turn", "Turn"),
-        (Tool::Scale, "scale", "Scale"),
+    const ALL: [(Tool, &str, View3dText); 4] = [
+        (Tool::Select, "select", View3dText::Select),
+        (Tool::Move, "move", View3dText::Move),
+        (Tool::Turn, "turn", View3dText::Turn),
+        (Tool::Scale, "scale", View3dText::Scale),
     ];
+
+    /// The choice id of this tool.
+    fn id(self) -> &'static str {
+        Tool::ALL
+            .iter()
+            .find(|(tool, ..)| *tool == self)
+            .map_or("", |(_, id, _)| id)
+    }
 }
 
 /// Every camera with its name.
-const SIDES: [(ViewCamera, &str); 7] = [
-    (ViewCamera::Free, "Free"),
-    (ViewCamera::Top, "Top"),
-    (ViewCamera::Bottom, "Bottom"),
-    (ViewCamera::Front, "Front"),
-    (ViewCamera::Back, "Back"),
-    (ViewCamera::Left, "Left"),
-    (ViewCamera::Right, "Right"),
+const SIDES: [(ViewCamera, View3dText); 7] = [
+    (ViewCamera::Free, View3dText::Free),
+    (ViewCamera::Top, View3dText::Top),
+    (ViewCamera::Bottom, View3dText::Bottom),
+    (ViewCamera::Front, View3dText::Front),
+    (ViewCamera::Back, View3dText::Back),
+    (ViewCamera::Left, View3dText::Left),
+    (ViewCamera::Right, View3dText::Right),
 ];
 
 /// A change to the camera that a window command asks for.
@@ -101,25 +101,37 @@ enum Request {
 struct Shared {
     tool: Tool,
     requests: Vec<Request>,
+    /// The camera and area of the view drawn last.
+    drawn: Option<(Camera, Rect)>,
 }
 
 /// The 3D view as a mod of the engine, which holds its panel and window commands, and of the
-/// window, which holds its view. Clones share the active tool.
+/// window, which holds its view. Clones share the active tool and the view drawn last.
 #[derive(Clone, Debug, Default)]
 pub struct View3dUiMod {
     shared: Arc<Mutex<Shared>>,
 }
 
-fn command_id(text: &str) -> CommandId {
-    CommandId::parse(text).expect("a built-in command id is valid")
+impl View3dUiMod {
+    /// The choice id of the tool that is on.
+    pub(crate) fn tool(&self) -> &'static str {
+        lock(&self.shared).tool.id()
+    }
+
+    /// Where the point `world`, in millimetres, is on the screen in the 3D view drawn last, in
+    /// egui points; `None` before a view is drawn and for a point behind the camera or outside
+    /// the view.
+    pub(crate) fn screen_point(&self, world: DVec3) -> Option<Pos2> {
+        let (camera, rect) = lock(&self.shared).drawn?;
+        let size = DVec2::new(rect.width().into(), rect.height().into());
+        let at = camera.project(world, size)?;
+        let at = rect.min + eframe::egui::vec2(at.x as f32, at.y as f32);
+        rect.contains(at).then_some(at)
+    }
 }
 
 fn panel_id() -> PanelId {
     PanelId::parse(PANEL).expect("the panel id is valid")
-}
-
-fn name(text: &str) -> ParamName {
-    ParamName::new(text).expect("a built-in parameter name is valid")
 }
 
 /// A schema of one required choice.
@@ -176,7 +188,7 @@ impl Mod for View3dUiMod {
         .with_params(choice(
             "tool",
             "Tool",
-            Tool::ALL.map(|(_, id, label)| (id, label)),
+            Tool::ALL.map(|(_, id, label)| (id, label.english())),
         ));
         for (option, key) in [
             ("select", "V"),
@@ -200,6 +212,14 @@ impl Mod for View3dUiMod {
         }))?;
 
         let shared = Arc::clone(&self.shared);
+        let id = command_id("view.frame_all");
+        let label = View3dText::FrameAll.english();
+        registrar.command(CommandDef::new(id, label, move |_, _| {
+            lock(&shared).requests.push(Request::FrameAll);
+            Ok(())
+        }))?;
+
+        let shared = Arc::clone(&self.shared);
         let side = CommandDef::new(command_id("view.side"), "Look from", move |_, params| {
             if let Some(camera) = ViewCamera::from_id(chosen(params, "side")) {
                 lock(&shared).requests.push(Request::Side(camera));
@@ -209,7 +229,7 @@ impl Mod for View3dUiMod {
         registrar.command(side.with_params(choice(
             "side",
             "Side",
-            SIDES.map(|(camera, label)| (camera.id(), label)),
+            SIDES.map(|(camera, label)| (camera.id(), label.english())),
         )))?;
 
         let shared = Arc::clone(&self.shared);
@@ -254,6 +274,7 @@ impl UiMod for View3dUiMod {
             Arc::new(move || Box::new(view::View3dView::new(Arc::clone(&shared))) as _),
         )?;
         registrar.menu_item(VIEW_NAVIGATION, &command_id("view.frame"))?;
+        registrar.menu_item(VIEW_NAVIGATION, &command_id("view.frame_all"))?;
         registrar.menu_item(VIEW_CAMERA, &command_id("view.side"))?;
         registrar.menu_item(VIEW_CAMERA, &command_id("view.projection"))?;
         registrar.menu_item(VIEW_MORE, &command_id("view.tool"))

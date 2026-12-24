@@ -12,6 +12,9 @@ mod tests;
 /// The hash of a mesh's corners and triangles.
 pub type MeshHash = blake3::Hash;
 
+/// The corners, and the triangles, handed to the hasher in one block.
+const HASHED_AT_ONCE: usize = 4096;
+
 /// An indexed triangle mesh in its own coordinates, millimetres.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mesh {
@@ -46,17 +49,25 @@ impl Mesh {
     /// all little-endian, the counts as 64-bit numbers.
     pub fn hash(&self) -> MeshHash {
         let mut hasher = blake3::Hasher::new();
+        // The hasher is much faster on large blocks than on the four bytes of one value.
+        let mut block = Vec::new();
         hasher.update(&(self.vertices.len() as u64).to_le_bytes());
-        for corner in &self.vertices {
-            for value in corner.to_array() {
-                hasher.update(&value.to_le_bytes());
+        for corners in self.vertices.chunks(HASHED_AT_ONCE) {
+            block.clear();
+            for corner in corners {
+                for value in corner.to_array() {
+                    block.extend_from_slice(&value.to_le_bytes());
+                }
             }
+            hasher.update(&block);
         }
         hasher.update(&(self.faces.len() as u64).to_le_bytes());
-        for face in &self.faces {
-            for index in face {
-                hasher.update(&index.to_le_bytes());
+        for faces in self.faces.chunks(HASHED_AT_ONCE) {
+            block.clear();
+            for index in faces.as_flattened() {
+                block.extend_from_slice(&index.to_le_bytes());
             }
+            hasher.update(&block);
         }
         hasher.finalize()
     }

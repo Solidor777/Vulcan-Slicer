@@ -2,23 +2,15 @@
 //! The menu a right click opens in the picture: what can be done with the model under the
 //! pointer, or with the view on empty space.
 
-use std::sync::Mutex;
-
 use eframe::egui::{self, Align, Layout, Pos2, Ui};
 use vulcan_cmd::{ParamValues, Value};
 
 use super::bars::View3dText;
-use super::{Request, SIDES, Shared, command_id, lock, name};
+use super::{SIDES, command_id, name};
 use crate::PanelContext;
 
 /// Draws the menu at `at`, for a model or for empty space, and says whether it stays open.
-pub(super) fn show(
-    ui: &Ui,
-    cx: &mut PanelContext<'_>,
-    shared: &Mutex<Shared>,
-    at: Pos2,
-    on_model: bool,
-) -> bool {
+pub(super) fn show(ui: &Ui, cx: &mut PanelContext<'_>, at: Pos2, on_model: bool) -> bool {
     let mut open = true;
     egui::Popup::new(
         egui::Id::unique("view3d.menu"),
@@ -34,7 +26,7 @@ pub(super) fn show(
         if on_model {
             model_entries(ui, cx);
         } else {
-            empty_entries(ui, cx, shared);
+            empty_entries(ui, cx);
         }
     });
     open
@@ -57,14 +49,12 @@ fn model_entries(ui: &mut Ui, cx: &mut PanelContext<'_>) {
     }
 }
 
-fn empty_entries(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shared>) {
+fn empty_entries(ui: &mut Ui, cx: &mut PanelContext<'_>) {
     cx.command_menu_item(ui, &command_id("file.import_stl"));
-    if ui.button(cx.strings().text(View3dText::FrameAll)).clicked() {
-        lock(shared).requests.push(Request::FrameAll);
-    }
+    cx.command_menu_item(ui, &command_id("view.frame_all"));
     ui.menu_button(cx.strings().text(View3dText::LookFrom), |ui| {
         for (camera, label) in SIDES {
-            if ui.button(label).clicked() {
+            if ui.button(cx.strings().text(label)).clicked() {
                 let side = Value::Choice(camera.id().to_owned());
                 let settings = ParamValues::from([(name("side"), side)]);
                 cx.run_command(command_id("view.side"), settings, None);

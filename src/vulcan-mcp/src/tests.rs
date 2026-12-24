@@ -211,19 +211,17 @@ fn listing_interface(queue: ControlQueue) -> Interface {
     Interface::start(queue, |_| Some(Ok(ControlAnswer::Commands(Vec::new()))))
 }
 
-/// Starts a server on the ports `first` to `last`.
-fn started(first: u16, last: u16) -> (McpServer, SocketAddr, Interface) {
+/// Starts a server on a port the system chooses.
+fn started() -> (McpServer, SocketAddr, Interface) {
     let (handle, queue) = control_channel();
     let mut server = McpServer::new();
-    let address = server
-        .start_in(KEY, handle, first, last)
-        .expect("a port is free");
+    let address = server.start_in(KEY, handle, 0, 0).expect("a port is free");
     (server, address, listing_interface(queue))
 }
 
 #[test]
 fn a_call_without_the_key_or_with_a_wrong_one_is_refused() {
-    let (_server, address, interface) = started(47640, 47649);
+    let (_server, address, interface) = started();
     let body = tool_call("list_commands", json!({}));
     let no_key = read_reply(&mut send(address, &[], &body));
     let wrong_key = read_reply(&mut send(address, &bearer("wrong"), &body));
@@ -237,7 +235,7 @@ fn a_call_without_the_key_or_with_a_wrong_one_is_refused() {
 
 #[test]
 fn a_call_from_a_web_page_is_refused_even_with_the_key() {
-    let (_server, address, interface) = started(47650, 47659);
+    let (_server, address, interface) = started();
     let mut headers = bearer(KEY);
     headers.push(("Origin", "https://example.com".to_owned()));
     let page = read_reply(&mut send(
@@ -251,7 +249,7 @@ fn a_call_from_a_web_page_is_refused_even_with_the_key() {
 
 #[test]
 fn every_function_is_listed_and_a_call_reaches_the_queue() {
-    let (_server, address, interface) = started(47660, 47669);
+    let (_server, address, interface) = started();
     let listed = ask(address, &rpc("tools/list", json!({}))).json();
     let listed: Vec<String> = listed["result"]["tools"]
         .as_array()
@@ -273,7 +271,7 @@ fn every_function_is_listed_and_a_call_reaches_the_queue() {
 fn a_refusal_is_a_tool_error_with_its_text() {
     let (handle, queue) = control_channel();
     let mut server = McpServer::new();
-    let address = server.start_in(KEY, handle, 47670, 47679).expect("free");
+    let address = server.start_in(KEY, handle, 0, 0).expect("free");
     let _interface = Interface::start(queue, |_| {
         Some(Err(ControlError::Refused("The button is covered".into())))
     });
@@ -289,7 +287,7 @@ fn a_refusal_is_a_tool_error_with_its_text() {
 fn a_picture_is_also_an_image_block() {
     let (handle, queue) = control_channel();
     let mut server = McpServer::new();
-    let address = server.start_in(KEY, handle, 47680, 47689).expect("free");
+    let address = server.start_in(KEY, handle, 0, 0).expect("free");
     let _interface = Interface::start(queue, |_| {
         Some(Ok(ControlAnswer::Picture(vulcan_cmd::control::Picture {
             width: 1,
@@ -319,7 +317,7 @@ fn a_picture_is_also_an_image_block() {
 fn a_waiting_call_does_not_hold_up_another_caller() {
     let (handle, queue) = control_channel();
     let mut server = McpServer::new();
-    let address = server.start_in(KEY, handle, 47690, 47699).expect("free");
+    let address = server.start_in(KEY, handle, 0, 0).expect("free");
     let interface = Interface::start(queue, |request| match request {
         ControlRequest::Wait { .. } => None,
         _ => Some(Ok(ControlAnswer::Done)),
@@ -342,38 +340,30 @@ fn a_waiting_call_does_not_hold_up_another_caller() {
 }
 
 #[test]
-fn a_taken_port_moves_to_the_next_and_ten_taken_ports_are_named() {
+fn a_taken_port_moves_to_the_next_and_a_full_range_is_named() {
     let (handle, _queue) = control_channel();
-    let mut first = McpServer::new();
-    let mut second = McpServer::new();
-    let first_address = first
-        .start_in(KEY, handle.clone(), 47700, 47709)
-        .expect("free");
-    let second_address = second
-        .start_in(KEY, handle.clone(), 47700, 47709)
-        .expect("free");
-    assert_ne!(second_address.port(), first_address.port());
-    first.stop();
-    second.stop();
-    let held: Vec<TcpListener> = (47710..=47719)
-        .map(|port| TcpListener::bind(("127.0.0.1", port)).expect("free"))
-        .collect();
+    let held = TcpListener::bind(("127.0.0.1", 0)).expect("the system has a free port");
+    let taken = held.local_addr().expect("a bound port").port();
+    let mut server = McpServer::new();
+    let address = server
+        .start_in(KEY, handle.clone(), taken, taken.saturating_add(9))
+        .expect("one of the next ports is free");
+    assert_ne!(address.port(), taken);
     let mut full = McpServer::new();
     assert_eq!(
-        full.start_in(KEY, handle, 47710, 47719),
+        full.start_in(KEY, handle, taken, taken),
         Err(RemoteServerError::NoFreePort {
-            first: 47710,
-            last: 47719
+            first: taken,
+            last: taken
         })
     );
-    drop(held);
 }
 
 #[test]
 fn timed_a_connection_closed_during_a_call_releases_what_was_held() {
     let (handle, queue) = control_channel();
     let mut server = McpServer::new();
-    let address = server.start_in(KEY, handle, 47720, 47729).expect("free");
+    let address = server.start_in(KEY, handle, 0, 0).expect("free");
     let interface = Interface::start(queue, |_| None);
     let stream = send(
         address,
@@ -399,7 +389,7 @@ fn timed_a_connection_closed_during_a_call_releases_what_was_held() {
 fn timed_a_call_answered_after_its_connection_closed_releases_again() {
     let (handle, queue) = control_channel();
     let mut server = McpServer::new();
-    let address = server.start_in(KEY, handle, 47760, 47769).expect("free");
+    let address = server.start_in(KEY, handle, 0, 0).expect("free");
     let interface = Interface::start(queue, |_| None);
     let stream = send(
         address,
@@ -428,7 +418,7 @@ fn timed_a_call_answered_after_its_connection_closed_releases_again() {
 
 #[test]
 fn a_connection_that_ends_after_its_answer_releases_nothing() {
-    let (_server, address, interface) = started(47730, 47739);
+    let (_server, address, interface) = started();
     let answer = ask(address, &tool_call("list_commands", json!({})));
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(
@@ -441,7 +431,7 @@ fn a_connection_that_ends_after_its_answer_releases_nothing() {
 fn timed_stopping_frees_the_port_and_ends_a_running_call() {
     let (handle, queue) = control_channel();
     let mut server = McpServer::new();
-    let address = server.start_in(KEY, handle, 47740, 47749).expect("free");
+    let address = server.start_in(KEY, handle, 0, 0).expect("free");
     let interface = Interface::start(queue, |_| None);
     let mut running_call = send(
         address,
@@ -482,7 +472,7 @@ fn keys_are_sixty_four_hex_digits_and_differ() {
 fn timed_the_last_call_is_the_current_time_while_one_runs() {
     let (handle, queue) = control_channel();
     let mut server = McpServer::new();
-    let address = server.start_in(KEY, handle, 47750, 47759).expect("free");
+    let address = server.start_in(KEY, handle, 0, 0).expect("free");
     let interface = Interface::start(queue, |request| match request {
         ControlRequest::Wait { .. } => None,
         _ => Some(Ok(ControlAnswer::Done)),
@@ -509,19 +499,19 @@ fn timed_the_last_call_is_the_current_time_while_one_runs() {
 
 #[test]
 fn a_restart_forgets_the_callers_of_the_run_before() {
-    let (mut server, address, _interface) = started(47780, 47789);
+    let (mut server, address, _interface) = started();
     ask(address, &tool_call("list_commands", json!({})));
     std::thread::sleep(Duration::from_millis(50));
     assert!(server.last_call().is_some());
     let (handle, queue) = control_channel();
-    server.start_in(KEY, handle, 47790, 47799).expect("free");
+    server.start_in(KEY, handle, 0, 0).expect("free");
     let _interface = listing_interface(queue);
     assert!(server.last_call().is_none());
 }
 
 #[test]
 fn the_server_introduces_itself_as_vulcan_with_the_program_version() {
-    let (_server, address, _interface) = started(47770, 47779);
+    let (_server, address, _interface) = started();
     let reply = ask(
         address,
         &rpc(
@@ -559,7 +549,7 @@ fn closed_within_five_seconds(stream: &mut TcpStream) -> (bool, Duration) {
 
 #[test]
 fn timed_the_sixty_fifth_connection_is_closed_and_the_others_go_on_working() {
-    let (_server, address, _interface) = started(47800, 47809);
+    let (_server, address, _interface) = started();
     let mut held: Vec<TcpStream> = (0..64)
         .map(|_| TcpStream::connect(address).expect("the server listens"))
         .collect();
@@ -590,7 +580,7 @@ fn timed_a_connection_that_sends_nothing_is_closed_after_the_idle_time() {
         ..Limits::default()
     };
     let address = server
-        .start_limited(KEY, handle, 47810, 47819, limits)
+        .start_limited(KEY, handle, 0, 0, limits)
         .expect("free");
     let _interface = listing_interface(queue);
     let mut silent = TcpStream::connect(address).expect("the server listens");
@@ -607,7 +597,7 @@ fn timed_a_call_that_runs_longer_than_the_idle_time_is_not_cut_off() {
         ..Limits::default()
     };
     let address = server
-        .start_limited(KEY, handle, 47820, 47829, limits)
+        .start_limited(KEY, handle, 0, 0, limits)
         .expect("free");
     let interface = Interface::start(queue, |_| None);
     let mut waiting = send(

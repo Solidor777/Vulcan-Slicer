@@ -13,18 +13,18 @@ use glam::{DMat3, DVec2, DVec3};
 use vulcan_cmd::{ParamValues, Value};
 use vulcan_geom::Box3;
 use vulcan_geom::view::{CameraPose, Projection, ViewCamera};
-use vulcan_graph::{GestureId, ObjectId, Unit, scene};
+use vulcan_graph::{ObjectId, Unit, scene};
 use vulcan_render::navigate::{orbit, pan, side_camera, zoom};
 use vulcan_render::screen::ScreenRect;
 use vulcan_render::{Camera, Gizmo, GizmoDrawing, GizmoMode, GizmoSnap};
 
-use super::bars::{View3dText, empty_view, number_bar, step_bar, tool_rail};
+use super::bars::{NumberDrag, View3dText, empty_view, number_bar, step_bar, tool_rail};
 use super::drag::HandleDrag;
 use super::picture::{Picture, Surroundings};
 use super::scene::{Bounds, Model, Target, models, plate_size, target};
-use super::{DRAWN, Request, Shared, Tool, command_id, lock, menu, name};
+use super::{Request, Shared, Tool, command_id, lock, menu, name};
 use crate::theme;
-use crate::{NavAction, PanelContext, PanelView, WheelAction};
+use crate::{NavAction, PanelContext, PanelView, Text, WheelAction};
 
 /// The zoom factor per point of wheel travel, as its natural logarithm.
 const WHEEL_ZOOM: f64 = 0.002;
@@ -87,7 +87,7 @@ pub(super) struct View3dView {
     /// Where the pointer and the camera were when the hover was last asked for.
     asked: Option<(Pos2, Camera)>,
     /// The drag of a number in the number bar.
-    number_gesture: GestureId,
+    number: Option<NumberDrag>,
     /// The camera as the session holds it: of which project, which one and its pose.
     stored: Option<(u64, ViewCamera, Option<CameraPose>)>,
     /// Where the open menu stands, and whether it is for a model.
@@ -167,15 +167,20 @@ fn fit(camera: &Camera, points: &[DVec3], aspect: f64) -> Camera {
     }
 }
 
-/// Where the pointer ray meets the plate's plane, else the camera's target.
-fn plate_point(camera: &Camera, at: DVec2, viewport: DVec2) -> DVec3 {
+/// Where the pointer ray meets the plate's plane, else the camera's target. A ray near the horizon
+/// meets the plane far beyond what the camera looks at, so a meeting point more than twice the
+/// view's distance, or height, from the target counts as none. An orthographic ray starts at the
+/// eye's plane and runs both ways.
+pub(super) fn plate_point(camera: &Camera, at: DVec2, viewport: DVec2) -> DVec3 {
     let ray = camera.ray(at, viewport);
     let along = -ray.origin.z / ray.dir.z;
-    if along.is_finite() && along > 0.0 {
-        ray.at(along)
-    } else {
-        camera.target
-    }
+    let (reach, both_ways) = match camera.projection {
+        Projection::Perspective { .. } => (2.0 * (camera.target - camera.eye).length(), false),
+        Projection::Orthographic { height } => (2.0 * height, true),
+    };
+    let met = (along.is_finite() && (both_ways || along > 0.0)).then(|| ray.at(along));
+    met.filter(|point| point.distance(camera.target) <= reach)
+        .unwrap_or(camera.target)
 }
 
 /// The selection after a click on `hit`. With `toggle` the hit is added or, when already
@@ -203,27 +208,6 @@ fn select(cx: &mut PanelContext<'_>, ids: Vec<ObjectId>) {
     cx.run_command(command_id("select.set"), values, None);
 }
 
-/// Imports the STL files dropped on the window.
-fn take_dropped_files(ui: &Ui, cx: &mut PanelContext<'_>) {
-    let paths: Vec<Value> = ui.input(|input| {
-        input
-            .raw
-            .dropped_files
-            .iter()
-            .map(|file| file.path().to_path_buf())
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("stl"))
-            })
-            .map(Value::Path)
-            .collect()
-    });
-    if !paths.is_empty() {
-        let values = ParamValues::from([(name("paths"), Value::List(paths))]);
-        cx.run_command(command_id("file.import_stl"), values, None);
-    }
-}
-
 impl View3dView {
     pub(super) fn new(shared: Arc<Mutex<Shared>>) -> View3dView {
         View3dView {
@@ -239,7 +223,7 @@ impl View3dView {
             pending: None,
             hover: None,
             asked: None,
-            number_gesture: GestureId::fresh(),
+            number: None,
             stored: None,
             menu: None,
         }
@@ -280,8 +264,8 @@ impl View3dView {
             return;
         };
         let held = pose.map_or(self.home, |pose| Camera::from_pose(&pose));
-        let now = self.camera.to_pose(self.camera.target);
-        if self.drag.is_some() || (self.side == side && now == held.to_pose(held.target)) {
+        let now = self.camera.to_pose();
+        if self.drag.is_some() || (self.side == side && now == held.to_pose()) {
             return;
         }
         let (projection, key, value, unit) = match now.projection {
@@ -296,7 +280,6 @@ impl View3dView {
             (name("eye"), Value::Point3(now.eye)),
             (name("target"), Value::Point3(now.target)),
             (name("up"), Value::Point3(now.up)),
-            (name("pivot"), Value::Point3(now.pivot)),
             (name("projection"), choice(projection)),
             (name(key), Value::Number { value, unit }),
         ]);
@@ -684,7 +667,7 @@ impl View3dView {
         self.follow_requests(models, plate, viewport.x / viewport.y);
         let gizmo = Self::gizmo(tool, target);
         self.interact(ui, cx, &response, gizmo, target);
-        *lock(&DRAWN) = Some((self.camera, rect));
+        lock(&self.shared).drawn = Some((self.camera, rect));
 
         let (gizmo, highlighted) = match &self.drag {
             Some(Drag::Handle(drag)) => (Some(drag.gizmo()), Some(drag.handle)),
@@ -720,6 +703,7 @@ impl View3dView {
                 .map(|side| side.round().max(1.0) as u32);
             let hovered = self.hover.map(|(id, _)| id);
             let surroundings = Surroundings {
+                project: cx.session().project(),
                 camera: &self.camera,
                 size,
                 plate,
@@ -741,7 +725,7 @@ impl View3dView {
         self.pick(ui, cx, rect);
 
         if behind {
-            let words = cx.strings().text(View3dText::Updating);
+            let words = cx.strings().text(Text::Updating);
             text(
                 rect.left_top() + egui::vec2(8.0, 8.0),
                 Align2::LEFT_TOP,
@@ -782,7 +766,7 @@ impl View3dView {
         }
         self.store_camera(cx);
         if let Some((at, on_model)) = self.menu
-            && !menu::show(ui, cx, &self.shared, at, on_model)
+            && !menu::show(ui, cx, at, on_model)
         {
             self.menu = None;
         }
@@ -791,15 +775,14 @@ impl View3dView {
 
 impl PanelView for View3dView {
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
-        take_dropped_files(ui, cx);
         let tool = lock(&self.shared).tool;
         ui.horizontal_top(|ui| {
             theme::panel(ui, |ui| tool_rail(ui, cx, tool));
             ui.vertical(|ui| {
                 let models = models(cx.session(), cx.evaluator());
                 let target = target(cx.session(), cx.evaluator(), &models, &mut self.bounds);
-                if let Some(target) = &target {
-                    number_bar(ui, cx, tool, target, &mut self.number_gesture);
+                if tool != Tool::Select {
+                    number_bar(ui, cx, tool, target.as_ref(), &mut self.number);
                 }
                 step_bar(ui, cx);
                 self.view(ui, cx, tool, &models, target.as_ref());

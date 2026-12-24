@@ -15,14 +15,6 @@ mod tests;
 
 vulcan_prof::group!(TASK, "task");
 
-/// The span around the run of a task, by queue.
-static RUN_SITES: [Site; QUEUES] = [
-    site!("task.render"),
-    site!("task.interface"),
-    site!("task.live_preview"),
-    site!("task.background"),
-];
-
 /// The span from submission to start of a task, by queue.
 static WAIT_SITES: [Site; QUEUES] = [
     site!("task.wait.render"),
@@ -261,10 +253,11 @@ fn run_job(shared: &Shared, index: usize, job: Job) {
         let waited = u64::try_from(job.submitted.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let start = vulcan_prof::now_ns().saturating_sub(waited);
         let site = &WAIT_SITES[queue];
-        vulcan_prof::record_track_span("task waits", &TASK, site, 0, start, waited);
+        vulcan_prof::record_track_span(vulcan_prof::WAIT_TRACK, &TASK, site, 0, start, waited);
     }
     let deliver = {
-        let _scope = ScopeGuard::enter(&TASK, &RUN_SITES[queue]);
+        let name = job.name;
+        let _scope = ScopeGuard::enter_named(&TASK, move || name);
         (job.run)()
     };
     {

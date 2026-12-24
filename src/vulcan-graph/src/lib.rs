@@ -27,7 +27,7 @@ pub use document::{Document, DocumentContent};
 pub use editor::{EditError, Editor, Transaction};
 pub use history::{Entry, EntryId, GestureId, History};
 pub use message::Message;
-pub use name::{KindId, NameError, Namespace, ParamName, QualifiedName};
+pub use name::{KindId, NameError, Namespace, ParamName, QualifiedName, built_in_name};
 pub use object::{Object, ObjectId};
 pub use schema::{
     ChoiceOption, KindSchema, OPTIONS_GROUP, ParamDef, ParamGroup, ParamSchema, ParamType,

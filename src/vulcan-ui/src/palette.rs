@@ -104,7 +104,7 @@ pub(crate) enum PaletteAction {
 pub(crate) struct PaletteEntry {
     /// The entry's text, which the query is matched against.
     pub(crate) label: String,
-    /// The first chord that starts the entry, as the platform shows it.
+    /// The first chord that starts the entry, as the platform shows it, or why it cannot run.
     pub(crate) detail: Option<String>,
     /// Whether choosing the entry runs it.
     pub(crate) enabled: bool,
@@ -121,10 +121,15 @@ pub(crate) fn entries(env: PanelEnv<'_>, recent: &[PathBuf]) -> Vec<PaletteEntry
     let commands = registry.commands().filter(|def| !def.internal);
     let commands = commands.map(|def| {
         let action = Action::Command(def.id.clone());
+        let reason = env.session().disabled_reason(&def.id);
         PaletteEntry {
             label: labels::command_text(env.strings, registry, env.toggles, def),
-            detail: shortcut(&action),
-            enabled: env.session().is_enabled(&def.id),
+            enabled: reason.is_none(),
+            // A command that cannot run shows why in the place of its shortcut.
+            detail: match reason {
+                Some(reason) => Some(env.strings.message(&reason)),
+                None => shortcut(&action),
+            },
             action: PaletteAction::Command(def.id.clone()),
         }
     });

@@ -2,6 +2,8 @@
 //! What the pointer does in the graph: clicks, switches, menus and drags, and the commands they
 //! queue.
 
+use std::collections::BTreeSet;
+
 use egui::{Color32, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, WidgetInfo};
 use glam::DVec2;
 use vulcan_graph::scene;
@@ -11,6 +13,7 @@ use super::canvas::{Drag, Frame};
 use super::level::{Level, Node, Shape, Wire, stored_position};
 use super::{COLOURS, GraphText, GraphView, draw, param, run, set_fold_open};
 use crate::PanelContext;
+use crate::shell_mod::command_id;
 
 /// The space between the rows that the members of a fold get when they are moved, in graph units.
 const ROW: f64 = 58.0;
@@ -176,6 +179,7 @@ fn selected_nodes(view: &GraphView, cx: &PanelContext<'_>, level: &Level) -> Vec
         .collect()
 }
 
+/// Queues selecting `objects` and `step`.
 fn select(cx: &mut PanelContext<'_>, objects: Vec<ObjectId>, step: Option<ObjectId>) {
     let settings = [
         ("objects", Value::RefList(objects)),
@@ -246,6 +250,14 @@ fn menu(
 ) {
     let strings = cx.strings();
     let item = |ui: &mut egui::Ui, text| ui.button(strings.text(text)).clicked();
+    let commands: &[&str] = match node.shape {
+        Shape::Model | Shape::Step => &["object.rename", "object.delete", "step.add"],
+        Shape::Group => &["object.rename", "object.delete"],
+        Shape::Fold => &[],
+    };
+    for command in commands {
+        cx.command_menu_item(ui, &command_id(command));
+    }
     match node.shape {
         Shape::Model => {
             if item(ui, GraphText::MenuOpen) {
@@ -293,12 +305,13 @@ fn menu(
                 }
                 None => {
                     if item(ui, GraphText::MenuFold) {
-                        let mut steps: Vec<ObjectId> = view.canvas.marked.iter().copied().collect();
-                        if !steps.contains(&node.id) {
-                            steps = vec![node.id];
+                        if !view.canvas.marked.contains(&node.id) {
+                            view.canvas.marked = BTreeSet::from([node.id]);
                         }
-                        let name = strings.text(GraphText::FoldDefault).to_owned();
-                        view.naming = Some((steps, name));
+                        if let Some(model) = view.model {
+                            select(cx, vec![model], Some(node.id));
+                        }
+                        cx.invoke(command_id("graph.fold"));
                     }
                 }
             }
@@ -394,7 +407,13 @@ pub(super) fn background(
         view.canvas.camera = None;
         ui.ctx().request_repaint();
     }
+    if response.secondary_clicked()
+        && let Some(model) = view.model
+    {
+        select(cx, vec![model], None);
+    }
     response.context_menu(|ui| {
+        cx.command_menu_item(ui, &command_id("step.add"));
         if ui.button(cx.strings().text(GraphText::Tidy)).clicked() {
             view.tidy(cx);
         }

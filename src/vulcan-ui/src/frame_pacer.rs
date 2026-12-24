@@ -3,17 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use crate::prefs::FRAME_RATE_CAP_RANGE;
-
 #[cfg(test)]
 mod tests;
 
-/// The time from the start of one frame to the start of the next at `cap` frames per second.
-/// A cap outside `FRAME_RATE_CAP_RANGE` counts as the nearest end of the range.
-pub(crate) fn frame_interval(cap: u32) -> Duration {
-    let cap = cap.clamp(*FRAME_RATE_CAP_RANGE.start(), *FRAME_RATE_CAP_RANGE.end());
-    Duration::from_secs(1) / cap
-}
+/// The time from the start of one frame to the start of the next: the window draws at most
+/// 60 frames a second.
+pub(crate) const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 /// Keeps the starts of frames at least one interval apart on average.
 ///

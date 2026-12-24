@@ -4,12 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::DVec2;
+use vulcan_cmd::Session;
 use vulcan_graph::eval::StepState;
-use vulcan_graph::scene::{self, GROUP, MODEL};
+use vulcan_graph::scene::{self, GROUP, MODEL, PLACE};
 use vulcan_graph::{Document, Object, ObjectId, ParamName, ParamType, Value};
 
 use super::{GraphText, param};
-use crate::PanelContext;
+use crate::{PanelContext, Text, labels};
 
 /// The kind of the step that reads a file.
 const IMPORT: &str = "step.import";
@@ -147,8 +148,8 @@ pub(super) fn stored_position(object: &Object) -> Option<DVec2> {
 }
 
 /// What the person calls the record: its name or label, else the name of its kind.
-pub(super) fn name_of(cx: &PanelContext<'_>, id: ObjectId) -> String {
-    let Some(object) = document(cx).object(id) else {
+pub(crate) fn name_of(session: &Session, id: ObjectId) -> String {
+    let Some(object) = session.editor().document().object(id) else {
         return String::new();
     };
     let own = ["name", "label"]
@@ -156,7 +157,7 @@ pub(super) fn name_of(cx: &PanelContext<'_>, id: ObjectId) -> String {
         .map(|setting| text(object, setting))
         .find(|name| !name.is_empty());
     own.unwrap_or_else(|| {
-        let kind = cx.session().editor().catalog().kind(object.kind());
+        let kind = session.editor().catalog().kind(object.kind());
         kind.map_or_else(|| object.kind().to_string(), |kind| kind.label.clone())
     })
 }
@@ -318,6 +319,9 @@ fn step_node(
     if chain.contains(&id) {
         let info = cx.evaluator().state(model, id);
         facts = info.facts;
+        if object.kind().to_string() == PLACE {
+            facts = labels::placement_text(strings, object);
+        }
         notes.extend(info.warnings.iter().map(|warning| strings.message(warning)));
         warned = !info.warnings.is_empty() || info.kept_is_old;
         if info.kept_is_old {
@@ -331,7 +335,7 @@ fn step_node(
                 facts = match chain.iter().position(|&step| step == earlier) {
                     Some(index) => {
                         let number = (index + 1).to_string();
-                        strings.format(GraphText::Waiting, &[("number", &number)])
+                        strings.format(Text::WaitingForStep, &[("step", &number)])
                     }
                     None => strings.text(GraphText::WaitingUnnumbered).to_owned(),
                 };
@@ -369,7 +373,7 @@ fn step_node(
         shape: Shape::Step,
         members: vec![id],
         fold: reference(object, "fold"),
-        name: name_of(cx, id),
+        name: name_of(cx.session(), id),
         facts,
         notes,
         warned,
@@ -402,7 +406,7 @@ fn folded(
         id: first.id,
         shape: Shape::Fold,
         fold: Some(fold),
-        name: name_of(cx, fold),
+        name: name_of(cx.session(), fold),
         facts: match worst {
             Some(part) => part.facts.clone(),
             None if members.len() == 1 => cx.strings().text(GraphText::OneFolded).to_owned(),
@@ -449,7 +453,7 @@ fn scene_level(cx: &PanelContext<'_>, closed_groups: &BTreeSet<ObjectId>) -> Lev
             shape,
             members: vec![id],
             fold: None,
-            name: name_of(cx, id),
+            name: name_of(cx.session(), id),
             facts: String::new(),
             notes: Vec::new(),
             warned: false,
@@ -486,7 +490,7 @@ fn group_facts(cx: &PanelContext<'_>, node: &mut Node) {
     let strings = cx.strings();
     let count = scene::members(document(cx), Some(node.id)).len();
     node.facts = match count {
-        0 => strings.text(GraphText::EmptyGroup).to_owned(),
+        0 => strings.text(Text::DragModels).to_owned(),
         1 => strings.text(GraphText::OneInside).to_owned(),
         _ => strings.format(GraphText::Inside, &[("count", &count.to_string())]),
     };

@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 
 use vulcan_cmd::control::server::{RemoteServerError, endpoint_url};
 use vulcan_cmd::{Action, Key, KeyChord};
+use vulcan_graph::{ParamDef, ParamType};
 
 use crate::panel_context::PanelEnv;
 use crate::shortcuts::{plain, press_of};
@@ -29,6 +30,8 @@ define_texts! {
         ThemeLight => "prefs.theme.light" = "Light",
         ThemeDark => "prefs.theme.dark" = "Dark",
         Filter => "prefs.filter" = "Filter commands",
+        /// Placeholders: `command`, `option`.
+        ChoiceName => "prefs.choice_name" = "{command}: {option}",
         ResetShortcuts => "prefs.reset_shortcuts" = "Reset all keys",
         Conflict => "prefs.conflict" = "{chord} is the default of {kept} and of {dropped}. {kept} has it.",
         PressKeys => "prefs.press_keys" = "Press the new keys, or Escape to cancel.",
@@ -56,7 +59,7 @@ define_texts! {
 }
 
 /// The source of the interface id of the settings window.
-const WINDOW_ID: &str = "preferences_window";
+pub(crate) const WINDOW_ID: &str = "preferences_window";
 
 /// The width of the list of pages, in logical pixels.
 const PAGE_LIST_WIDTH: f32 = 140.0;
@@ -189,12 +192,6 @@ impl PrefsWindow {
         self.reserved = false;
     }
 
-    /// Whether the next key press is taken as a new chord. While it is, no shortcut starts
-    /// anything.
-    pub(crate) fn is_capturing(&self) -> bool {
-        self.capture.is_some()
-    }
-
     /// Draws the window over `ctx` and returns what the user decided.
     ///
     /// `preferences` are the stored preferences. `remote` is `None` when the program has no
@@ -318,7 +315,16 @@ impl PrefsWindow {
     fn keyboard(&mut self, ui: &mut egui::Ui, env: PanelEnv<'_>, answer: &mut PrefsAnswer) {
         let strings = env.strings;
         let registry = env.session().registry();
-        let name = |action: &Action| labels::action_text(strings, registry, env.toggles, action);
+        // A choice is named after its command too: an option label alone can read like a command.
+        let name = |action: &Action| {
+            let text = labels::action_text(strings, registry, env.toggles, action);
+            let Action::Choice { command, .. } = action else {
+                return text;
+            };
+            let command = labels::command_name(strings, registry, env.toggles, command);
+            let args = [("command", command.as_str()), ("option", text.as_str())];
+            strings.format(PrefsText::ChoiceName, &args)
+        };
         ui.horizontal(|ui| {
             let filter_name = strings.text(PrefsText::Filter);
             let field = egui::TextEdit::singleline(&mut self.filter)
@@ -349,10 +355,28 @@ impl PrefsWindow {
         if let Some(taken) = self.taken.clone() {
             self.show_taken(ui, env, &taken, &name(&taken.other), answer);
         }
-        let commands = registry.commands().filter(|def| !def.internal);
-        let commands = commands.map(|def| Action::Command(def.id.clone()));
+        let actions = registry
+            .commands()
+            .filter(|def| !def.internal)
+            .flat_map(|def| {
+                // A command whose one setting is a choice takes a key for each option.
+                let options = match def.params.defs() {
+                    [
+                        ParamDef {
+                            ty: ParamType::Choice { options },
+                            ..
+                        },
+                    ] => options.as_slice(),
+                    _ => &[],
+                };
+                let choices = options.iter().map(|option| Action::Choice {
+                    command: def.id.clone(),
+                    option: option.id.clone(),
+                });
+                std::iter::once(Action::Command(def.id.clone())).chain(choices)
+            });
         let wanted = self.filter.to_lowercase();
-        let rows: Vec<(Action, String)> = commands
+        let rows: Vec<(Action, String)> = actions
             .map(|action| {
                 let label = name(&action);
                 (action, label)

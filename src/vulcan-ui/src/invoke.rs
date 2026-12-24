@@ -5,16 +5,19 @@
 //! A missing file path is asked for through a picker when there is one, and any other missing
 //! parameter through a prompt generated from the command's schema.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::task::Poll;
 
+use egui::text::{CCursor, CCursorRange};
 use egui::{Context, Response};
 use glam::DVec3;
-use vulcan_cmd::{CommandDef, CommandId, PromptField, PromptLayout, Session};
-use vulcan_graph::{ChoiceOption, ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Value};
+use vulcan_cmd::{CommandDef, CommandId, Session};
+use vulcan_graph::{ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Value};
 
-use crate::editors::{names_its_axes, show_field};
+use crate::asks::Field;
+use crate::editors::{colour_picker, names_its_axes, show_field};
 use crate::status::file_title;
 use crate::strings::define_texts;
 use crate::{EditorEnv, FieldValue, ParamChange, ParamEdit, Strings};
@@ -229,6 +232,15 @@ fn takes_text(ty: &ParamType) -> bool {
     )
 }
 
+/// Selects the whole of `text` in the text field `field`.
+fn select_all(ctx: &Context, field: egui::Id, text: &str) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, field) {
+        let ends = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
+        state.cursor.set_char_range(Some(ends));
+        state.store(ctx, field);
+    }
+}
+
 /// What a prompt reads besides the command: the texts, the pickers and the session.
 #[derive(Clone, Copy)]
 pub(crate) struct PromptEnv<'a> {
@@ -255,8 +267,12 @@ pub(crate) enum PromptAnswer {
 pub(crate) struct ParamPrompt {
     /// The command the prompt runs.
     command: CommandId,
-    /// The parameters of the command.
+    /// The settings the prompt asks for.
     schema: ParamSchema,
+    /// The settings the command gets besides the asked ones.
+    fixed: ParamValues,
+    /// For an asked choice, the value each option id stands for.
+    stand_for: BTreeMap<ParamName, BTreeMap<String, Value>>,
     /// The window's title: the command's name.
     title: String,
     /// The value of each parameter, in schema order. A required parameter starts missing.
@@ -269,83 +285,62 @@ pub(crate) struct ParamPrompt {
     browsing: Option<(usize, PendingPick)>,
 }
 
-/// `param` limited to the choice options `field` lists, when it is a choice with at least one of
-/// them. Its default is dropped when no longer offered.
-fn offered(param: &ParamDef, field: &PromptField) -> ParamDef {
-    let (ParamType::Choice { options }, Some(ids)) = (&param.ty, &field.choices) else {
-        return param.clone();
-    };
-    let kept: Vec<ChoiceOption> = options
-        .iter()
-        .filter(|option| ids.contains(&option.id))
-        .cloned()
-        .collect();
-    if kept.is_empty() {
-        return param.clone();
-    }
-    let default = param.default.clone().filter(
-        |value| matches!(value, Value::Choice(id) if kept.iter().any(|option| &option.id == id)),
-    );
-    ParamDef {
-        ty: ParamType::Choice { options: kept },
-        default,
-        ..param.clone()
-    }
-}
-
 impl ParamPrompt {
     /// A prompt for `def`, titled `title`. Every parameter starts from its default, or missing
     /// when it has none.
     pub(crate) fn new(def: &CommandDef, title: String) -> ParamPrompt {
+        ParamPrompt::over(
+            def.id.clone(),
+            title,
+            def.params.clone(),
+            ParamValues::new(),
+        )
+    }
+
+    /// A prompt that asks only for `fields`, each starting from its default, and runs
+    /// `command` with them and `fixed`.
+    pub(crate) fn asking(
+        command: CommandId,
+        title: String,
+        fields: Vec<Field>,
+        fixed: ParamValues,
+    ) -> ParamPrompt {
+        let mut defs = Vec::new();
+        let mut stand_for = BTreeMap::new();
+        for (def, options) in fields {
+            if !options.is_empty() {
+                stand_for.insert(def.name.clone(), options.into_iter().collect());
+            }
+            defs.push(def);
+        }
+        let schema = ParamSchema::new(defs).expect("the asked settings of a built-in command");
+        let mut prompt = ParamPrompt::over(command, title, schema, fixed);
+        prompt.stand_for = stand_for;
+        prompt
+    }
+
+    fn over(
+        command: CommandId,
+        title: String,
+        schema: ParamSchema,
+        fixed: ParamValues,
+    ) -> ParamPrompt {
         let start = |param: &ParamDef| {
             let default = param.default.clone();
             default.map_or(FieldValue::Missing, FieldValue::Single)
         };
+        let values = schema.defs().iter().map(start).collect();
         ParamPrompt {
-            command: def.id.clone(),
-            schema: def.params.clone(),
+            command,
+            schema,
+            fixed,
+            stand_for: BTreeMap::new(),
             title,
-            values: def.params.defs().iter().map(start).collect(),
+            values,
             problem: None,
             focus_first: true,
             browsing: None,
         }
-    }
-
-    /// Makes the field of the parameter `name` open with `value`. Does nothing for a name the prompt
-    /// has no field for.
-    pub(crate) fn start_with(&mut self, name: &ParamName, value: Value) {
-        if let Some(index) = self
-            .schema
-            .defs()
-            .iter()
-            .position(|param| &param.name == name)
-        {
-            self.values[index] = FieldValue::Single(value);
-        }
-    }
-
-    /// A prompt for the fields of `layout`, titled `title`, each starting from its default. The
-    /// command runs with these values only, so every other parameter takes its default. A field
-    /// that lists choices offers those options only, in the schema's order; a field that names no
-    /// parameter is left out, and a list that names none of a parameter's options offers them all.
-    /// A default that is no longer offered leaves the field missing.
-    pub(crate) fn laid_out(def: &CommandDef, title: String, layout: &PromptLayout) -> ParamPrompt {
-        let kept: Vec<ParamDef> = def
-            .params
-            .defs()
-            .iter()
-            .filter_map(|param| {
-                let field = layout
-                    .fields
-                    .iter()
-                    .find(|field| field.name == param.name.as_str())?;
-                Some(offered(param, field))
-            })
-            .collect();
-        let mut subset = def.clone();
-        subset.params = ParamSchema::new(kept).expect("a subset of a valid schema is valid");
-        ParamPrompt::new(&subset, title)
     }
 
     /// The command the prompt runs.
@@ -372,10 +367,18 @@ impl ParamPrompt {
             }
         }
         add_save_extensions(&self.schema, &mut params);
-        match self.schema.resolve(&params) {
-            Ok(_) => Ok(params),
-            Err(error) => Err(error.to_string()),
+        if let Err(error) = self.schema.resolve(&params) {
+            return Err(error.to_string());
         }
+        for (name, options) in &self.stand_for {
+            if let Some(Value::Choice(id)) = params.get(name)
+                && let Some(value) = options.get(id)
+            {
+                params.insert(name.clone(), value.clone());
+            }
+        }
+        params.extend(self.fixed.clone());
+        Ok(params)
     }
 
     /// Draws the prompt as a modal window over `ctx` and returns what the user decided.
@@ -405,7 +408,11 @@ impl ParamPrompt {
                 let (change, response) = ui
                     .horizontal(|ui| {
                         let value = &self.values[index];
-                        let shown = show_field(ui, param, value, &editor);
+                        let shown = if param.name.as_str() == "colour" {
+                            colour_picker(ui, name, value, &editor)
+                        } else {
+                            show_field(ui, param, value, &editor)
+                        };
                         if matches!(param.ty, ParamType::FilePath { .. })
                             && let Some(dialogs) = env.dialogs
                         {
@@ -429,6 +436,10 @@ impl ParamPrompt {
                 if focus_wanted && takes_text(&param.ty) {
                     response.request_focus();
                     focus_wanted = false;
+                    // Typing into a field that starts with a text replaces the text.
+                    if let FieldValue::Single(Value::Text(text)) = &self.values[index] {
+                        select_all(ui.ctx(), response.id, text);
+                    }
                 }
                 let multiline = matches!(
                     param.ty,

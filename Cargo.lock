@@ -3510,12 +3510,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
-name = "stl_io"
-version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05905e001779cc299172fcb914c579135dbeb7f17730db539262d3ff1df823ef"
-
-[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4085,7 +4079,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "trash",
  "vulcan-cmd",
  "vulcan-mcp",
  "vulcan-prof",
@@ -4103,7 +4096,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.23",
  "tracing",
- "trash",
  "vulcan-geom",
  "vulcan-graph",
  "vulcan-io",
@@ -4134,7 +4126,6 @@ dependencies = [
  "sysinfo",
  "thiserror 2.0.23",
  "tracing",
- "trash",
  "vulcan-geom",
  "vulcan-io",
  "vulcan-prof",
@@ -4149,7 +4140,6 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "glam",
- "stl_io",
  "thiserror 2.0.23",
  "tracing",
  "trash",
@@ -4184,7 +4174,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.23",
  "tracing",
- "trash",
  "vulcan-geom",
  "vulcan-graph",
  "vulcan-prof",
@@ -4234,7 +4223,6 @@ dependencies = [
  "thiserror 2.0.23",
  "tracing",
  "tracing-subscriber",
- "trash",
  "vulcan-cmd",
  "vulcan-geom",
  "vulcan-graph",

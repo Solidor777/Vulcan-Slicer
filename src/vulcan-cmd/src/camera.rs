@@ -6,11 +6,12 @@ use std::f64::consts::FRAC_PI_4;
 
 use glam::DVec3;
 use vulcan_geom::view::{CameraPose, Projection, ViewCamera};
+use vulcan_graph::built_in_name as name;
 use vulcan_graph::{ChoiceOption, ParamDef, ParamSchema, ParamType, Unit};
 
 use crate::command::plain;
 use crate::{
-    CommandContext, CommandDef, CommandError, CommandId, Mod, ParamName, ParamValues, Registrar,
+    CommandContext, CommandDef, CommandError, CommandId, Mod, ParamValues, Registrar,
     RegistryError, Value,
 };
 
@@ -30,10 +31,6 @@ impl Mod for CameraMod {
             .internal();
         registrar.command(command)
     }
-}
-
-fn name(text: &str) -> ParamName {
-    ParamName::new(text).expect("a built-in parameter name is valid")
 }
 
 fn def(id: &str, label: &str, ty: ParamType, default: Option<Value>, help: &str) -> ParamDef {
@@ -76,7 +73,6 @@ fn schema() -> ParamSchema {
         point("eye", "Eye", "Where the camera stands."),
         point("target", "Target", "The point looked at."),
         point("up", "Up", "The up direction."),
-        point("pivot", "Pivot", "The point the camera orbits."),
         def(
             "projection",
             "Projection",
@@ -129,7 +125,6 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
         eye: point("eye"),
         target: point("target"),
         up: point("up"),
-        pivot: point("pivot"),
         projection,
     };
     pose.check().map_err(|fault| {

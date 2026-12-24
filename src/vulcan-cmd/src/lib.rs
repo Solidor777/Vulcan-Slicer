@@ -8,7 +8,6 @@ mod answers;
 mod camera;
 mod command;
 pub mod control;
-mod delete;
 pub mod engine;
 mod files;
 #[cfg(test)]
@@ -20,7 +19,6 @@ mod keys;
 pub mod objects;
 mod panel;
 mod registry;
-mod retire;
 mod selection;
 mod session;
 mod shapes;
@@ -29,22 +27,21 @@ pub mod steps;
 vulcan_prof::group!(pub(crate) CMD, "cmd");
 
 pub use command::{
-    AfterEditFn, CheckKind, CheckedFn, CommandBody, CommandContext, CommandDef, CommandError,
-    CommandStatus, EnabledFn, InterfaceSettings, JobFn, PromptField, PromptFn, PromptLayout, RunFn,
-    StartFn,
+    CheckKind, CommandBody, CommandContext, CommandDef, CommandError, CommandStatus, EnabledFn,
+    JobFn, RunFn,
 };
-pub use delete::{DeleteFn, DeletePromptFn, DeleteRule};
 pub use ids::{CommandId, PanelId};
 pub use jobs::{
-    JobFinish, JobId, JobInfo, JobPart, JobProgress, JobStart, JobState, JobWork, Jobs,
+    JobFinish, JobId, JobInfo, JobKind, JobPart, JobProgress, JobStart, JobState, JobWork, Jobs,
 };
 pub use keymap::{Action, Keymap, KeymapConflict};
 pub use keys::{Key, KeyChord, KeyParseError, Modifiers, Platform};
 pub use panel::{DockSide, PanelBuildFn, PanelContent, PanelDef, PanelItem};
 pub use registry::{MessageDef, Mod, Registrar, Registry, RegistryBuilder, RegistryError};
-pub use retire::recycle;
 pub use selection::Selection;
 pub use session::Session;
 pub use shapes::{Problem, Shapes};
 /// The names and values of a command's settings.
 pub use vulcan_graph::{ParamName, ParamValues, Value};
+/// Moves a file or a folder to the recycle bin.
+pub use vulcan_io::recycle;

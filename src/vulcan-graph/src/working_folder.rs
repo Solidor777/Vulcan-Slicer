@@ -11,11 +11,12 @@
 //! the run stores in it. Folders no longer needed go to the recycle bin.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value as Json, json};
+use vulcan_io::write_beside;
 
 #[cfg(test)]
 mod tests;
@@ -64,19 +65,7 @@ fn io_error(path: &Path, error: &io::Error) -> FolderError {
 
 /// Moves the folder `path` to the recycle bin.
 fn recycle(path: &Path) -> Result<(), FolderError> {
-    #[cfg(target_os = "macos")]
-    let moved = {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-
-        // The default method drives the file manager application, which needs an automation
-        // permission a headless run lacks; this method asks the operating system directly.
-        let mut context = trash::TrashContext::default();
-        context.set_delete_method(DeleteMethod::NsFileManager);
-        context.delete(path)
-    };
-    #[cfg(not(target_os = "macos"))]
-    let moved = trash::delete(path);
-    moved.map_err(|error| FolderError::Recycle {
+    vulcan_io::recycle(path).map_err(|error| FolderError::Recycle {
         path: path.to_owned(),
         message: error.to_string(),
     })
@@ -212,13 +201,13 @@ impl Slot {
         }
     }
 
-    /// Writes the manifest by way of a second file, so a failure leaves it as it was.
+    /// Writes the manifest so that a failure leaves it as it was.
     fn write_manifest(&self, manifest: &Manifest) -> Result<(), FolderError> {
         let path = self.dir.join(MANIFEST_FILE);
-        let temporary = self.dir.join(format!("{MANIFEST_FILE}.tmp"));
-        fs::write(&temporary, manifest.bytes())
-            .and_then(|()| fs::rename(&temporary, &path))
-            .map_err(|error| io_error(&path, &error))
+        let failed = |error: io::Error| io_error(&path, &error);
+        write_beside(&path, failed, |out| {
+            out.write_all(&manifest.bytes()).map_err(failed)
+        })
     }
 
     /// Releases the lock and moves the folder to the recycle bin. The lock file has to be shut

@@ -22,7 +22,8 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 | `properties.rs`, `editors.rs`, `units.rs` | The settings form drawn from schemas, and display units |
 | `strings.rs` | `define_texts!`, `Strings` |
 | `theme.rs`, `icons.rs`, `prefs.rs`, `prefs_window.rs`, `settings_file.rs`, `dirs.rs` | Look, preferences and the files they are kept in |
-| `invoke.rs`, `recovery_ui.rs`, `palette.rs`, `shortcuts.rs` | Prompts and pickers, dialogs, command palette, keys |
+| `asks.rs`, `invoke.rs`, `recovery_ui.rs`, `palette.rs`, `shortcuts.rs` | What a command asks for before it runs, prompts and pickers, dialogs, command palette, keys |
+| `status.rs`, `labels.rs` | The status bar, and the names of commands, keys and steps |
 | `control/` | Simulated mouse and keys, the control list, window pictures |
 | `profiler/` | The profiler panel (`profile` feature only) |
 
@@ -32,6 +33,8 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 
 - Only `vulcan-ui` and `vulcan` use egui. Anything a person can do here, a script or MCP client can do too, so a change to a project is a command, never code in a view.
 - A panel never changes anything itself. It reads through `PanelContext` and queues `run_command`, `invoke`, `cancel_gesture` or `cancel_job`. `invoke` asks for missing settings first, as a menu does.
+- A person can complete every command that the menus, the search and the keys offer: a command that needs a setting its schema cannot ask for gets it in `asks.rs`, and a command only a program or a panel runs is marked `internal` in its definition.
+- No key acts behind an open question or the Settings window.
 - A drag is one history entry: one `GestureId` for all its runs, `cancel_gesture` on Escape.
 - The interface thread does not wait. Slow work goes to the pool (`PanelContext::pool`, `Queue::Interface`), as the graph layout does.
 - Fixed text is declared with `define_texts!` in the module that shows it; command labels and messages come from the registry. An error shown to a person is one plain sentence.

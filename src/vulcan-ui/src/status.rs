@@ -14,6 +14,7 @@ use crate::{Strings, Text};
 define_texts! {
     enum StatusText {
         Stop => "status.stop" = "Stop",
+        SaveAs => "status.save_as" = "Save as…",
     }
 }
 
@@ -39,22 +40,47 @@ pub(crate) fn document_text(strings: &Strings, session: &Session) -> String {
     title
 }
 
-/// Draws the status bar into `ui`: `message`, or the ready text when there is none, then each
-/// running job of `jobs` with its progress and a Stop button, and the text of the project at the
-/// right edge, with `remote`, the remote-control text, left of it. Returns the job whose Stop was
-/// clicked.
+/// What the status bar shows at its left.
+pub(crate) struct Told<'a> {
+    /// The last message.
+    pub(crate) message: Option<&'a str>,
+    /// Whether the message is of a save that failed, so that Save as is offered beside it.
+    pub(crate) offer_save_as: bool,
+    /// What the pointer does with the tool that is on.
+    pub(crate) hint: Option<&'a str>,
+}
+
+/// What a click in the status bar asked for.
+pub(crate) enum Clicked {
+    /// Stop this job.
+    Stop(JobId),
+    /// Save the project to another file.
+    SaveAs,
+}
+
+/// Draws the status bar into `ui`: the message of `told`, or the ready text when there is none,
+/// its tool hint, then each running job of `jobs` with its progress and a Stop button, and the
+/// text of the project at the right edge, with `remote`, the remote-control text, left of it.
 pub(crate) fn show(
     ui: &mut egui::Ui,
     strings: &Strings,
     session: &Session,
     jobs: &Jobs,
-    message: Option<&str>,
+    told: Told<'_>,
     remote: Option<&str>,
-) -> Option<JobId> {
-    let mut stop = None;
+) -> Option<Clicked> {
+    let mut clicked = None;
     ui.horizontal(|ui| {
+        let message = told.message;
         let message = message.unwrap_or_else(|| strings.text(Text::StatusReady));
         mark_status(&ui.label(message));
+        if told.offer_save_as && ui.button(strings.text(StatusText::SaveAs)).clicked() {
+            clicked = Some(Clicked::SaveAs);
+        }
+        if let Some(hint) = told.hint {
+            ui.separator();
+            ui.weak(hint);
+        }
         for job in jobs.iter().filter(|job| job.state == JobState::Running) {
             ui.separator();
             mark_status(&ui.label(strings.message(&job.label)));
@@ -63,7 +89,7 @@ pub(crate) fn show(
                 .show_percentage();
             ui.add(bar);
             if ui.button(strings.text(StatusText::Stop)).clicked() {
-                stop = Some(job.id);
+                clicked = Some(Clicked::Stop(job.id));
             }
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
@@ -75,5 +101,5 @@ pub(crate) fn show(
             }
         });
     });
-    stop
+    clicked
 }

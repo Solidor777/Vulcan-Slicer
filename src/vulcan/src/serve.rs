@@ -39,7 +39,15 @@ pub(crate) fn serve(data: &Path, project: Option<PathBuf>) -> Result<(), String>
         }
         run(&mut engine, &wake, &data.join(KEY_FILE)).await
     });
-    let closed = engine.close().map_err(|error| error.to_string());
+    let closed = match engine.close_keeping_changes() {
+        Ok(true) => writeln!(
+            std::io::stdout().lock(),
+            "Unsaved changes are kept: the next start offers them for recovery."
+        )
+        .map_err(|error| format!("The kept changes could not be reported: {error}.")),
+        Ok(false) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    };
     served.and(closed)
 }
 
@@ -108,27 +116,44 @@ fn answer(engine: &mut Engine, queue: &mut ControlQueue) {
     }
 }
 
-/// The key in `file`, which is made with a new key when it does not exist.
+/// The key in `file`, without the space or line break an editor may have added around it. A new
+/// key is made when the file does not exist or holds no whole key, as after a write that stopped
+/// half way. The file is left holding the key and nothing else, for a client to read.
 fn access_key(server: &McpServer, file: &Path) -> Result<String, String> {
-    match std::fs::read_to_string(file) {
-        Ok(key) => Ok(key),
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            let key = server
-                .new_key()
-                .map_err(|error| format!("No access key could be made: {error}."))?;
-            write_private(file, &key)
-                .map_err(|error| format!("The access key could not be saved: {error}."))?;
-            Ok(key)
+    match std::fs::read(file) {
+        Ok(found) => {
+            if let Some(key) = whole_key(found.trim_ascii()) {
+                if found != key.as_bytes() {
+                    write_private(file, &key).map_err(|error| unsaved_key(&error))?;
+                }
+                return Ok(key);
+            }
         }
-        Err(error) => Err(format!("The access key could not be read: {error}.")),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("The access key could not be read: {error}.")),
     }
+    let key = server
+        .new_key()
+        .map_err(|error| format!("No access key could be made: {error}."))?;
+    write_private(file, &key).map_err(|error| unsaved_key(&error))?;
+    Ok(key)
 }
 
-/// Makes `file` with `text`. On Unix only its owner can read it; on Windows the folder of the
-/// user's application data sees to that.
+fn unsaved_key(error: &std::io::Error) -> String {
+    format!("The access key could not be saved: {error}.")
+}
+
+/// The key that `found` holds, when `found` is exactly one: 64 hexadecimal digits.
+fn whole_key(found: &[u8]) -> Option<String> {
+    let is_key = found.len() == 64 && found.iter().all(u8::is_ascii_hexdigit);
+    is_key.then(|| found.iter().map(|&byte| char::from(byte)).collect())
+}
+
+/// Writes `text` to `file`. On Unix only its owner can read a file this makes; on Windows the
+/// folder of the user's application data sees to that.
 fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
+    options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(file)?.write_all(text.as_bytes())

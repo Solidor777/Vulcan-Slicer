@@ -35,6 +35,11 @@ fn number_text_uses_display_units_and_a_dash_for_mixed() {
         number_text(Some(123.4), Unit::Millimetre, &strings),
         "123.40 mm"
     );
+    // A value that rounds to nothing has no sign.
+    assert_eq!(
+        number_text(Some(-1e-9), Unit::Millimetre, &strings),
+        "0.00 mm"
+    );
     assert_eq!(number_text(None, Unit::Millimetre, &strings), "—");
 }
 
@@ -467,6 +472,29 @@ fn invalid_arithmetic_stays_in_the_error_colour_and_writes_nothing() {
     let (role, text) = role_and_text(&harness, "Width");
     assert_eq!(role, egui::accesskit::Role::SpinButton);
     assert!(text.starts_with("15"), "{text}");
+}
+
+#[test]
+fn zero_in_a_field_that_must_be_positive_is_refused() {
+    let factor = ParamDef {
+        name: ParamName::new("factor").unwrap(),
+        help: String::new(),
+        label: "Factor".into(),
+        ty: ParamType::Number {
+            unit: Unit::Dimensionless,
+            min: 0.0001,
+            max: 10000.0,
+        },
+        default: None,
+    };
+    let one = FieldValue::Single(Value::Number {
+        value: 1.0,
+        unit: Unit::Dimensionless,
+    });
+    for text in ["0", "-2"] {
+        let change = type_into_field(&factor, &one, text);
+        assert!(change.is_none(), "{text}: {change:?}");
+    }
 }
 
 #[test]

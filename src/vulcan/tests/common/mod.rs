@@ -25,7 +25,10 @@ impl Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        let _ = trash::delete(&self.0);
+        // A panic here would hide the failure of a test that is already unwinding.
+        if let Err(error) = vulcan_cmd::recycle(&self.0) {
+            eprintln!("{} stays: {error}", self.0.display());
+        }
     }
 }
 

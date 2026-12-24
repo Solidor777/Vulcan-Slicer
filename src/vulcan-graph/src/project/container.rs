@@ -5,16 +5,17 @@
 //! to disk without being held in memory. Entries are stamped with the zip format's zero time, so
 //! the same project always gives the same bytes.
 
+use std::cell::OnceCell;
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use vulcan_geom::MeshHash;
-use vulcan_io::MeshStore;
+use vulcan_io::{MeshStore, write_beside};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
-use super::{ProjectError, discard, part_of};
+use super::ProjectError;
 
 /// The bytes copied between two calls of a progress function.
 const CHUNK: usize = 1 << 20;
@@ -47,7 +48,7 @@ impl Progress<'_> {
 /// Writes into `out` the zip of `entries` followed by the mesh files `meshes`. A failure to write
 /// names `target`.
 pub(super) fn write(
-    out: &mut File,
+    out: &mut BufWriter<File>,
     target: &Path,
     entries: &[(&str, Vec<u8>)],
     meshes: &[(MeshHash, PathBuf)],
@@ -72,7 +73,7 @@ pub(super) fn write(
     };
     progress.advance(0)?;
 
-    let mut writer = ZipWriter::new(BufWriter::new(out));
+    let mut writer = ZipWriter::new(out);
     for (name, content) in entries {
         writer.start_file(*name, options).map_err(zip_failed)?;
         writer.write_all(content).map_err(failed)?;
@@ -93,20 +94,45 @@ pub(super) fn write(
             progress.advance(read)?;
         }
     }
-    let mut out = writer.finish().map_err(zip_failed)?;
-    out.flush().map_err(failed)
+    writer.finish().map_err(zip_failed)?;
+    Ok(())
+}
+
+/// A source that keeps the first failure of a read of it in `fault`, which the zip reader does not
+/// tell apart from damage.
+pub(super) struct Noted<'a, R> {
+    pub(super) source: R,
+    pub(super) fault: &'a OnceCell<io::Error>,
+}
+
+impl<R: Read> Read for Noted<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.source.read(buffer).inspect_err(|error| {
+            // The caller reads again after an interruption.
+            if error.kind() != io::ErrorKind::Interrupted {
+                self.fault
+                    .get_or_init(|| io::Error::new(error.kind(), error.to_string()));
+            }
+        })
+    }
+}
+
+impl<R: Seek> Seek for Noted<'_, R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.source.seek(to)
+    }
 }
 
 /// An opened project file.
-pub(super) struct Reader {
-    archive: ZipArchive<BufReader<File>>,
+pub(super) struct Reader<R> {
+    archive: ZipArchive<BufReader<R>>,
 }
 
-impl Reader {
-    /// Reads the directory of the zip in `file`, which was opened from `path`.
-    pub(super) fn new(file: File, path: &Path) -> Result<Reader, ProjectError> {
+impl<R: Read + Seek> Reader<R> {
+    /// Reads the directory of the zip in `source`, the content of the file at `path`.
+    pub(super) fn new(source: R, path: &Path) -> Result<Reader<R>, ProjectError> {
         let archive =
-            ZipArchive::new(BufReader::new(file)).map_err(|_| ProjectError::NotProject {
+            ZipArchive::new(BufReader::new(source)).map_err(|_| ProjectError::NotProject {
                 file: super::file_name(path),
             })?;
         Ok(Reader { archive })
@@ -167,34 +193,30 @@ impl Reader {
             progress.advance(entry.size() as usize)?;
             return Ok(true);
         }
-        let failed = |error: std::io::Error| ProjectError::io(target, error);
+        let failed = |error: io::Error| ProjectError::io(target, error);
         if let Some(folder) = target.parent() {
             fs::create_dir_all(folder).map_err(failed)?;
         }
-        let part = part_of(target);
-        let mut out = File::create(&part).map_err(failed)?;
         let mut chunk = vec![0; CHUNK];
-        let copied = loop {
-            let read = match entry.read(&mut chunk) {
-                Ok(0) => break Ok(true),
-                Ok(read) => read,
-                Err(_) => break Ok(false),
-            };
-            if let Err(error) = out
-                .write_all(&chunk[..read])
-                .map_err(failed)
-                .and_then(|()| progress.advance(read))
-            {
-                break Err(error);
-            }
-        };
-        drop(out);
+        // The error is `None` for a copy the file does not hold whole.
+        let copied = write_beside(
+            target,
+            |error| Some(failed(error)),
+            |out| loop {
+                let read = match entry.read(&mut chunk) {
+                    Ok(0) => break Ok(()),
+                    Ok(read) => read,
+                    Err(_) => break Err(None),
+                };
+                out.write_all(&chunk[..read])
+                    .map_err(|error| Some(failed(error)))?;
+                progress.advance(read).map_err(Some)?;
+            },
+        );
         match copied {
-            Ok(true) => fs::rename(&part, target).map_err(failed).map(|()| true),
-            other => {
-                discard(&part);
-                other
-            }
+            Ok(()) => Ok(true),
+            Err(None) => Ok(false),
+            Err(Some(error)) => Err(error),
         }
     }
 }

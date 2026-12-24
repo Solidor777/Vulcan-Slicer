@@ -35,7 +35,6 @@ fn focus_outlines(dark: bool, focused: bool) -> usize {
         check: Some((CheckKind::Choice, true)),
         reason: None,
         gutter: false,
-        icon: None,
     };
     let id = std::cell::Cell::new(None);
     let frame = |ctx: &egui::Context| {

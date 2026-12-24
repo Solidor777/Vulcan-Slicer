@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
-use egui::color_picker::{Alpha, color_edit_button_srgba};
+use egui::color_picker::{Alpha, color_edit_button_srgba, color_picker_color32};
 use egui::emath::round_to_decimals;
 use egui::{Checkbox, Color32, ComboBox, DragValue, Id, Key, Response, TextEdit, Ui};
 use glam::DVec3;
@@ -577,7 +577,11 @@ fn drag_number(
     let old = to_display(unit, start);
     let mut display = old;
     let typed_suffix = suffix(unit);
-    let parse = |text: &str| parse_display(text, typed_suffix);
+    // A number that must be positive refuses zero and less, which clamping would turn into the
+    // smallest value.
+    let parse = |text: &str| {
+        parse_display(text, typed_suffix).filter(|&typed| *bounds.start() <= 0.0 || typed > 0.0)
+    };
     let id = ui.next_auto_id();
     if let Some(text) = refused_text(ui, id) {
         let (typed, response) = refused_field(ui, id, text, &parse);
@@ -895,6 +899,42 @@ fn colour_editor(
             ui.data_mut(|data| data.remove::<GestureId>(id));
         }
         (change, response.accessible_name(name))
+    })
+    .inner
+}
+
+/// A colour picker over a colour kept as `#rrggbb` text, with the choice of no own colour, the
+/// empty text.
+pub(crate) fn colour_picker(
+    ui: &mut Ui,
+    name: &str,
+    value: &FieldValue,
+    env: &EditorEnv<'_>,
+) -> (Option<ParamChange>, Response) {
+    let text = match value {
+        FieldValue::Single(Value::Text(text)) => text.as_str(),
+        _ => "",
+    };
+    let mut colour = Color32::from_hex(text).unwrap_or(Color32::GRAY);
+    ui.vertical(|ui| {
+        let automatic = env.strings.text(Text::FieldAutomatic);
+        let none = ui.radio(text.is_empty(), automatic);
+        let picked = color_picker_color32(ui, &mut colour, Alpha::Opaque);
+        let text = if picked {
+            Some(format!(
+                "#{:02x}{:02x}{:02x}",
+                colour.r(),
+                colour.g(),
+                colour.b()
+            ))
+        } else {
+            none.clicked().then(String::new)
+        };
+        let change = text.map(|text| ParamChange {
+            edit: ParamEdit::Set(Value::Text(text)),
+            gesture: None,
+        });
+        (change, none.accessible_name(name))
     })
     .inner
 }

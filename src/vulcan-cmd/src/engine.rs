@@ -15,7 +15,8 @@ use vulcan_graph::scene::{self, GROUP, MODEL, PLATE};
 use vulcan_graph::step::{StepType, StepTypes};
 use vulcan_graph::working_folder::{CrashedRun, FolderError, WorkingFolder};
 use vulcan_graph::{
-    Bodies, Catalog, Document, EntryId, GestureId, KindId, Message, ObjectId, ParamValues, Value,
+    Bodies, Catalog, Document, EntryId, GestureId, KindId, Message, ObjectId, ParamName,
+    ParamValues, Value,
 };
 use vulcan_io::MeshStore;
 use vulcan_task::{Pool, PoolConfig, Queue, Task, TaskEnd};
@@ -27,8 +28,8 @@ use crate::files::{self, FileMod, Runs, SharedRuns, StepFilesMod};
 use crate::objects::{EditMod, HistoryMod, ObjectMod, SelectMod};
 use crate::steps::{GraphMod, register_kind, register_messages};
 use crate::{
-    CommandError, CommandId, JobId, Jobs, Keymap, Mod, Problem, Registrar, Registry, RegistryError,
-    Session, Shapes,
+    CommandError, CommandId, JobId, JobKind, JobState, Jobs, Keymap, Mod, Problem, Registrar,
+    Registry, RegistryError, Session, Shapes,
 };
 
 #[cfg(test)]
@@ -36,6 +37,9 @@ mod tests;
 
 /// The shortest time between two starts of an autosave.
 const AUTOSAVE_EVERY: Duration = Duration::from_secs(1);
+
+/// The longest that closing waits for an autosave whose result is thrown away.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 /// The folder of the working folders inside the data folder.
 const RUNS_FOLDER: &str = "recovery";
@@ -73,7 +77,7 @@ pub enum EngineError {
     /// The working folder could not be used.
     #[error("{0}")]
     Folder(#[from] FolderError),
-    /// A save that was running when the engine closed failed. The recovery copy is kept.
+    /// The project could not be written while the engine closed. The recovery copy is kept.
     #[error("{0}")]
     Save(String),
 }
@@ -121,6 +125,8 @@ pub struct Engine {
     /// What the last started autosave holds.
     saved: SaveKey,
     saving: Option<Saving>,
+    /// The save of the project started last: its job, its project and the file it writes.
+    save_target: Option<(JobId, u64, PathBuf)>,
     last_save: Option<Instant>,
     autosave_problem: Option<Message>,
     /// The recovered runs that wait for the next autosave.
@@ -199,6 +205,7 @@ impl Engine {
             models: BTreeMap::new(),
             saved,
             saving: None,
+            save_target: None,
             last_save: None,
             autosave_problem: None,
             recovered: Vec::new(),
@@ -223,21 +230,53 @@ impl Engine {
             meshes: &self.meshes,
             models: &self.models,
         };
+        let mut settings = settings.clone();
+        // A save that names no file goes to the file the save still under way is writing, which
+        // the project takes on only when that one is done.
+        let target = ParamName::new("path").expect("a built-in name is valid");
+        if command.to_string() == files::SAVE
+            && !settings.contains_key(&target)
+            && let Some(path) = self.pending_save()
+        {
+            settings.insert(target.clone(), Value::Path(path));
+        }
         let work = self
             .session
-            .run(command, settings, gesture, &shapes, &self.meshes)?;
+            .run(command, &settings, gesture, &shapes, &self.meshes)?;
         let ran = match work {
             None => Ran::Done,
-            Some(work) => Ran::Job(self.jobs.start(
-                &self.pool,
-                self.session.project(),
-                command.clone(),
-                Message::new(command.name().clone()),
-                work,
-            )),
+            Some(work) => {
+                let job = self.jobs.start(
+                    &self.pool,
+                    self.session.project(),
+                    command.clone(),
+                    Message::new(command.name().clone()),
+                    work,
+                );
+                if is_save(command) {
+                    let path = match settings.get(&target) {
+                        Some(Value::Path(path)) if !path.as_os_str().is_empty() => {
+                            Some(path.clone())
+                        }
+                        _ => self.session.path().map(ToOwned::to_owned),
+                    };
+                    self.save_target = path.map(|path| (job, self.session.project(), path));
+                }
+                Ran::Job(job)
+            }
         };
         self.changed();
         Ok(ran)
+    }
+
+    /// The file the last save of the open project writes, while it has not ended.
+    fn pending_save(&self) -> Option<PathBuf> {
+        let (id, project, path) = self.save_target.as_ref()?;
+        let running = self
+            .jobs
+            .iter()
+            .any(|job| job.id == *id && job.state == JobState::Running);
+        (running && *project == self.session.project()).then(|| path.clone())
     }
 
     /// Finishes the ended jobs, takes in the evaluator's results, saves the recovery copy and
@@ -245,7 +284,7 @@ impl Engine {
     pub fn pump(&mut self) -> bool {
         vulcan_prof::scope!(crate::CMD, "engine.pump");
         let mut changed = false;
-        for (id, project, result) in self.jobs.take_ended() {
+        for (id, project, kind, result) in self.jobs.take_ended(&self.pool) {
             changed = true;
             let Some(job) = self.jobs.iter().find(|job| job.id == id) else {
                 continue;
@@ -267,10 +306,24 @@ impl Engine {
                     };
                     self.session.finish(&command, finish, &shapes)
                 }
+                // An edit of a project that is gone leaves nothing of the job.
+                Ok(_) if matches!(kind, JobKind::Edit | JobKind::Replace) => {
+                    self.jobs.drop_result(id);
+                    continue;
+                }
                 Ok(_) => Ok(()),
                 Err(error) => Err(error),
             };
             self.changed();
+            // The file may bring a mesh that steps failed for the lack of, without changing any
+            // setting.
+            if outcome.is_ok() && command.to_string() == files::REPLACE_FILE {
+                self.evaluator.retry();
+                let meshes = self.session.editor().document().meshes();
+                if meshes.into_iter().all(|mesh| self.meshes.has(mesh)) {
+                    self.session.forget_missing_meshes();
+                }
+            }
             let mut problems = parts;
             match outcome {
                 // A command that works again ends what it left to say.
@@ -386,6 +439,30 @@ impl Engine {
     /// Ends the run in order: lets running saves finish, cancels every other job and moves the
     /// working folder to the recycle bin.
     pub fn close(mut self) -> Result<(), EngineError> {
+        self.finish_jobs()?;
+        self.end_run()
+    }
+
+    /// Ends the run like `close`, except that a project with unsaved changes stays in its working
+    /// folder as a recovery copy, which the next start offers. True when it was kept.
+    pub fn close_keeping_changes(mut self) -> Result<bool, EngineError> {
+        self.finish_jobs()?;
+        if !self.session.editor().is_modified() {
+            self.end_run()?;
+            return Ok(false);
+        }
+        // No project has the number 0, so the copy is written anew, as the project is now.
+        self.saved.project = 0;
+        self.write_recovery_copy();
+        if let Some(problem) = &self.autosave_problem {
+            return Err(EngineError::Save(self.session.registry().text(problem)));
+        }
+        Ok(true)
+    }
+
+    /// Cancels every job but the saves and waits for those. Fails when the last save did, which
+    /// leaves the newest project unsaved.
+    fn finish_jobs(&mut self) -> Result<(), EngineError> {
         let (saves, others): (Vec<_>, Vec<_>) = self
             .jobs
             .iter()
@@ -395,6 +472,7 @@ impl Engine {
         for (id, _) in others {
             self.jobs.cancel(id);
         }
+        let mut failed = None;
         for (id, _) in saves {
             loop {
                 self.pump();
@@ -406,25 +484,48 @@ impl Engine {
                 match state {
                     Some(crate::JobState::Running) => std::thread::sleep(Duration::from_millis(5)),
                     Some(crate::JobState::Failed(why)) => {
-                        // The message promises a recovery copy of the project as it is now.
-                        let why = why.clone();
-                        self.write_recovery_copy();
-                        return Err(EngineError::Save(self.session.registry().text(&why)));
+                        failed = Some(why.clone());
+                        break;
                     }
-                    _ => break,
+                    _ => {
+                        failed = None;
+                        break;
+                    }
                 }
             }
         }
-        if let Some(saving) = self.saving.take() {
-            // The folder goes next, so what the autosave wrote no longer matters.
-            saving.task.wait();
+        if let Some(why) = failed {
+            // The message promises a recovery copy of the project as it is now.
+            self.write_recovery_copy();
+            return Err(EngineError::Save(self.session.registry().text(&why)));
+        }
+        Ok(())
+    }
+
+    /// Discards what the run no longer needs and moves its working folder to the recycle bin.
+    fn end_run(mut self) -> Result<(), EngineError> {
+        if let Some(mut saving) = self.saving.take() {
+            // The folder goes next, so what the autosave writes no longer matters. The wait only
+            // gives it time to let go of its files.
+            saving.task.cancel();
+            let until = Instant::now() + CLOSE_WAIT;
+            while saving.task.try_take().is_none() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             self.recovered.extend(saving.recovered);
         }
         // A recovered copy that no autosave has replaced yet goes with the run's own folder.
         for run in std::mem::take(&mut self.recovered) {
             self.discard(&run);
         }
-        Ok(self.folder.close()?)
+        match self.folder.close() {
+            // The folder is marked as closed by then, so a later start moves it.
+            Err(error @ FolderError::Recycle { .. }) => {
+                tracing::warn!(%error, "the working folder stays until a later start");
+                Ok(())
+            }
+            closed => Ok(closed?),
+        }
     }
 
     /// Saves the recovery copy now and waits until it is written.
@@ -494,6 +595,7 @@ impl Engine {
         }
         if project != self.seen.0 {
             self.job_problems.clear();
+            self.evaluator.reset();
         }
         self.evaluator.update(document, &seen.2);
         self.models = model_steps(document);

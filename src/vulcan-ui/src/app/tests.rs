@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use vulcan_cmd::control::{ControlAnswer, ControlReply, KeysAction};
+use vulcan_cmd::control::{ControlAnswer, ControlReply, ControlRequest, KeysAction};
 use vulcan_cmd::{JobState, KeyChord};
 
 use super::*;
@@ -71,7 +71,7 @@ impl Window {
     }
 
     /// Closes the program and starts it again over the same folders.
-    fn restart(&mut self) {
+    fn restart(&mut self, server: Option<Box<dyn RemoteServer>>) {
         if let Some(app) = self.harness.state_mut().take() {
             app.close();
         }
@@ -79,7 +79,11 @@ impl Window {
             config: self.folder.join("config"),
             data: self.folder.join("data"),
         };
-        let app = ShellApp::new(ShellConfig::new(dirs)).unwrap();
+        let mut config = ShellConfig::new(dirs);
+        if let Some(server) = server {
+            config = config.with_remote_server(server);
+        }
+        let app = ShellApp::new(config).unwrap();
         *self.harness.state_mut() = Some(app);
         self.frames();
     }
@@ -198,6 +202,90 @@ fn outside_control_is_off_until_turned_on() {
 }
 
 #[test]
+fn outside_control_that_was_turned_on_starts_again_with_the_program() {
+    let starts = Arc::new(AtomicUsize::new(0));
+    let server = || Box::new(Counting(Arc::clone(&starts)));
+    let mut window = Window::new(Some(server()));
+    window.app().invoke(&shell_mod::command_id("app.settings"));
+    window.frames();
+    window.harness.get_by_label("Outside control").click();
+    window.frames();
+    window
+        .harness
+        .get_by_label("Let programs on this computer control Vulcan")
+        .click();
+    window.frames();
+
+    window.restart(Some(server()));
+
+    assert!(window.app().preferences().remote.on);
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn quit_and_clear_history_ask_first() {
+    let mut window = Window::new(None);
+    window.change_project();
+    let entries = |window: &mut Window| window.app().session().editor().history().undo_len();
+    let before = entries(&mut window);
+
+    window.app().invoke(&shell_mod::command_id("history.clear"));
+    window.frames();
+    window.harness.get_by_label("Cancel").click();
+    window.frames();
+    assert_eq!(entries(&mut window), before);
+
+    window.app().invoke(&shell_mod::command_id("app.quit"));
+    window.harness.step();
+    let output = window.harness.output().viewport_output.values();
+    let mut commands = output.flat_map(|viewport| &viewport.commands);
+    assert!(commands.any(|command| *command == egui::ViewportCommand::Close));
+}
+
+#[test]
+fn settings_open_inside_a_small_window() {
+    let mut window = Window::new(None);
+    window.harness.set_size(egui::vec2(1280.0, 720.0));
+    window.frames();
+    window.app().invoke(&shell_mod::command_id("app.settings"));
+    window.frames();
+
+    let id = egui::Id::unique(crate::prefs_window::WINDOW_ID);
+    let shown = window.harness.ctx.memory(|memory| memory.area_rect(id));
+    let shown = shown.expect("the Settings window is open");
+    let screen = window.harness.ctx.content_rect();
+    assert!(screen.shrink(1.0).contains_rect(shown), "{shown:?}");
+    let off = shown.center() - screen.center();
+    assert!(off.length() < 20.0, "{shown:?}");
+
+    // The Keys page offers a key for each tool.
+    window.harness.get_by_label("Keys").click();
+    window.frames();
+    window.harness.get_by_label("Tool: Move");
+}
+
+#[test]
+fn scale_and_add_step_ask_before_they_run() {
+    let mut window = Window::new(None);
+    window.change_project();
+    for command in ["object.scale", "step.add"] {
+        window.app().prompt = None;
+        window.app().invoke(&shell_mod::command_id(command));
+        window.frames();
+        assert!(window.app().prompt.is_some(), "{command}");
+    }
+}
+
+#[test]
+fn a_right_click_on_an_object_offers_delete() {
+    let mut window = Window::new(None);
+    window.change_project();
+    window.harness.get_by_label("solid").click_secondary();
+    window.frames();
+    window.harness.get_by_label_contains("Delete");
+}
+
+#[test]
 fn closing_an_unchanged_project_is_not_held() {
     let mut window = Window::new(None);
     assert!(!window.close());
@@ -270,7 +358,7 @@ fn a_changed_shortcut_works_after_a_restart() {
     let app = window.app();
     save_settings(&app.preferences_file, prefs::to_json(app.preferences()));
 
-    window.restart();
+    window.restart(None);
     let keys = ControlRequest::Keys(KeysAction::Press(chord));
     assert_eq!(window.call(keys), Ok(ControlAnswer::Done));
     window.frames();

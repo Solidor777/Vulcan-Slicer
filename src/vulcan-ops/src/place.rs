@@ -2,11 +2,12 @@
 //! The step that moves, turns and scales a model.
 
 use glam::{DAffine3, DVec3};
+use vulcan_graph::built_in_name as name;
 use vulcan_graph::frames::placement;
 use vulcan_graph::scene::PLACE;
 use vulcan_graph::step::{InputDef, PlacementStep, StepType, Work};
 use vulcan_graph::{
-    KindId, KindSchema, ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Unit, Value,
+    KindId, KindSchema, ParamDef, ParamSchema, ParamType, ParamValues, Unit, Value,
 };
 
 #[cfg(test)]
@@ -16,10 +17,6 @@ mod tests;
 pub(crate) struct Place {
     schema: KindSchema,
     inputs: [InputDef; 1],
-}
-
-fn name(text: &str) -> ParamName {
-    ParamName::new(text).expect("a built-in parameter name is valid")
 }
 
 impl Place {

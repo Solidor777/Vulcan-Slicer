@@ -3,13 +3,14 @@
 
 use vulcan_graph::scene::{self, IMPORT};
 use vulcan_graph::step::StepTypes;
-use vulcan_graph::{Catalog, ObjectId, ParamType, ParamValues, Value};
+use vulcan_graph::{Catalog, KindSchema, ObjectId, ParamType, ParamValues, Value};
 
 use super::{
     def, is_step_kind, kind_of, link, model_of_params, model_of_step, name, reference, refused,
     register_kind, register_messages, schema, text, text_of,
 };
-use crate::objects::FACTORS;
+use crate::control::StepKindInfo;
+use crate::objects::{FACTORS, check_colour};
 use crate::{
     CommandContext, CommandDef, CommandError, CommandId, KeyChord, Mod, Registrar, RegistryError,
 };
@@ -159,6 +160,34 @@ fn commands() -> Vec<CommandDef> {
     ]
 }
 
+/// Every kind of step, with whether `step.add` adds it and the settings that are its own: those
+/// the other `step` commands do not set.
+pub(crate) fn step_kinds(catalog: &Catalog) -> Vec<StepKindInfo> {
+    let mut kinds: Vec<StepKindInfo> = catalog
+        .kinds()
+        .filter(|kind| is_step_kind(kind))
+        .map(|kind| StepKindInfo {
+            id: kind.id.to_string(),
+            label: kind.label.clone(),
+            can_add: is_addable(kind),
+            settings: kind
+                .params
+                .defs()
+                .iter()
+                .filter(|def| !SHARED.contains(&def.name.as_str()))
+                .cloned()
+                .collect(),
+        })
+        .collect();
+    kinds.sort_by(|a, b| a.id.cmp(&b.id));
+    kinds
+}
+
+/// Whether a step of this kind can be put into a chain: it takes the step before it.
+fn is_addable(kind: &KindSchema) -> bool {
+    kind.params.get(&name("input")).is_some()
+}
+
 /// The step the setting `step` names, else the selected one.
 fn target(context: &CommandContext<'_>, params: &ParamValues) -> Result<ObjectId, CommandError> {
     let step = reference(params, "step")
@@ -197,9 +226,12 @@ fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     let kind = vulcan_graph::KindId::parse(text_of(params, "kind"))
         .ok()
         .and_then(|id| catalog.kind(&id))
-        .filter(|kind| is_step_kind(kind) && kind.params.get(&name("input")).is_some())
+        .filter(|kind| is_step_kind(kind) && is_addable(kind))
         .ok_or_else(|| refused("step.kind"))?;
     let id = kind.id.clone();
+    if after.is_some_and(|after| !chain.contains(&after)) {
+        return Err(refused("step.not_in_model"));
+    }
 
     // A pivot starts at the model's centre: the reference point of its first step, the Import, is
     // the middle of the imported mesh's box.
@@ -217,6 +249,7 @@ fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     let step = context.edit(|tx| {
         let step = tx.insert(&id, values)?;
         scene::insert_step(tx, model, step, after)?;
+        scene::fit_fold(tx, model, step)?;
         Ok(step)
     })?;
     if shown.is_some() && shown == after {
@@ -226,12 +259,18 @@ fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     Ok(())
 }
 
-fn remove(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+pub(crate) fn remove(
+    context: &mut CommandContext<'_>,
+    params: &ParamValues,
+) -> Result<(), CommandError> {
     let step = target(context, params)?;
     if is_import(context, step) {
         return Err(refused("step.import_stays"));
     }
-    context.edit(|tx| Ok(scene::remove_step(tx, step)?))
+    context.edit(|tx| {
+        scene::remove_step(tx, step)?;
+        Ok(scene::remove_empty_folds(tx)?)
+    })
 }
 
 /// Moves `step` to the place `to` gives for its present one, both counted from 0. A place past the
@@ -255,7 +294,10 @@ fn reorder(
     let after = to.checked_sub(1).map(|index| chain[index]);
     scene::check_move_step(editor.document(), editor.catalog(), step, after)
         .map_err(CommandError::Failed)?;
-    context.edit(|tx| Ok(scene::insert_step(tx, model, step, after)?))
+    context.edit(|tx| {
+        scene::insert_step(tx, model, step, after)?;
+        Ok(scene::fit_fold(tx, model, step)?)
+    })
 }
 
 fn move_to(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
@@ -398,7 +440,10 @@ fn toggle_shown(
     Ok(())
 }
 
-fn rename(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+pub(crate) fn rename(
+    context: &mut CommandContext<'_>,
+    params: &ParamValues,
+) -> Result<(), CommandError> {
     let step = target(context, params)?;
     let label = text_of(params, "name").to_owned();
     store(context, step, "label", Value::Text(label))
@@ -406,6 +451,7 @@ fn rename(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
 
 fn set_colour(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
     let step = target(context, params)?;
-    let colour = text_of(params, "colour").to_owned();
-    store(context, step, "colour", Value::Text(colour))
+    let colour = Value::Text(text_of(params, "colour").to_owned());
+    check_colour(&colour)?;
+    store(context, step, "colour", colour)
 }

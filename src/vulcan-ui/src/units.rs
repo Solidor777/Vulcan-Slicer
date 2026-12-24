@@ -4,6 +4,7 @@
 //! A project stores lengths in millimetres, angles in radians and factors as plain numbers. The
 //! interface shows them in millimetres, degrees and percent, and converts back what a person types.
 
+use egui::emath::round_to_decimals;
 use vulcan_graph::Unit;
 
 #[cfg(test)]
@@ -45,6 +46,7 @@ pub(crate) fn suffix(unit: Unit) -> &'static str {
 /// The stored `value` of `unit` as the interface shows it: converted to the display unit, with
 /// its decimals, then a space and the suffix.
 pub(crate) fn display_number(unit: Unit, value: f64) -> String {
-    let shown = to_display(unit, value);
+    // Adding zero takes the sign off a value that rounds to nothing.
+    let shown = round_to_decimals(to_display(unit, value), DECIMALS) + 0.0;
     format!("{shown:.*} {}", DECIMALS, suffix(unit))
 }

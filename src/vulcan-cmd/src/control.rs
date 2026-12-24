@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use vulcan_graph::history_list::HistoryRow;
-use vulcan_graph::{Document, KindId, Message, Object, ObjectId, ParamSchema, ParamValues};
+use vulcan_graph::{
+    Document, KindId, Message, Object, ObjectId, ParamDef, ParamSchema, ParamValues,
+};
 
 use crate::{CommandId, JobInfo, KeyChord, Modifiers, PanelId, Problem, Registry};
 
@@ -32,6 +34,8 @@ pub type ControlReply = Result<ControlAnswer, ControlError>;
 pub enum ControlRequest {
     /// Lists every command with its parameters and whether it can run now.
     ListCommands,
+    /// Lists the kinds of steps with their settings.
+    ListStepKinds,
     /// Runs a command with the given parameters.
     RunCommand {
         /// The command to run.
@@ -225,6 +229,8 @@ pub enum ControlAnswer {
     Done,
     /// The answer to `ControlRequest::ListCommands`.
     Commands(Vec<CommandInfo>),
+    /// The answer to `ControlRequest::ListStepKinds`.
+    StepKinds(Vec<StepKindInfo>),
     /// The answer to `ControlRequest::RunCommand`.
     Ran(CommandRan),
     /// The answer to `ControlRequest::ListTools`.
@@ -304,6 +310,21 @@ pub struct CommandInfo {
     pub can_run: bool,
     /// The text a person would see saying why the command cannot run.
     pub reason: Option<String>,
+    /// Whether a run goes on as a job after the answer.
+    pub job: bool,
+}
+
+/// A kind of step as `ControlRequest::ListStepKinds` shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepKindInfo {
+    /// The kind's id.
+    pub id: String,
+    /// The kind's English label.
+    pub label: String,
+    /// Whether `step.add` adds a step of this kind.
+    pub can_add: bool,
+    /// The settings of this kind's own.
+    pub settings: Vec<ParamDef>,
 }
 
 /// What a command run did.

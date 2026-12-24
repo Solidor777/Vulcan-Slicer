@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Tests for the navigation mapping: its defaults and its conflicts.
+//! Tests for the navigation mapping: its defaults and its gestures.
 
 use super::*;
 
@@ -21,9 +21,9 @@ fn the_default_orbit_is_a_plain_right_drag() {
     assert!(!n.orbit_side_switches_free);
 }
 
-/// The default pan is a plain middle drag, and no two default gestures are equal.
+/// The default pan is a plain middle drag.
 #[test]
-fn the_default_gestures_do_not_conflict() {
+fn the_default_pan_is_a_plain_middle_drag() {
     let n = NavigationMap::default();
     assert_eq!(
         n.pan,
@@ -32,25 +32,6 @@ fn the_default_gestures_do_not_conflict() {
             modifiers: Modifiers::default(),
             held_key: None
         })
-    );
-    assert!(n.conflicts().is_empty());
-}
-
-/// Two actions with the same gesture are one conflict, listed in action order.
-#[test]
-fn equal_gestures_are_reported_as_conflicts() {
-    let mut n = NavigationMap::default();
-    n.set_gesture(NavAction::Orbit, n.pan);
-    assert_eq!(n.gesture(NavAction::Orbit), n.gesture(NavAction::Pan));
-    assert_eq!(n.conflicts(), [(NavAction::Pan, NavAction::Orbit)]);
-    n.set_gesture(NavAction::Zoom, n.pan);
-    assert_eq!(
-        n.conflicts(),
-        [
-            (NavAction::Pan, NavAction::Zoom),
-            (NavAction::Pan, NavAction::Orbit),
-            (NavAction::Zoom, NavAction::Orbit)
-        ]
     );
 }
 

@@ -51,6 +51,15 @@ impl Site {
 pub struct ScopeGuard;
 
 impl ScopeGuard {
+    /// Opens a scope in `group` whose name is known only at run time. `name` is not asked for.
+    #[inline(always)]
+    pub fn enter_named<S: AsRef<str>>(
+        _group: &'static Group,
+        _name: impl FnOnce() -> S,
+    ) -> ScopeGuard {
+        ScopeGuard
+    }
+
     /// Opens a scope of `site` in `group`.
     #[inline(always)]
     pub fn enter(_group: &'static Group, _site: &'static Site) -> ScopeGuard {

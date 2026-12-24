@@ -44,4 +44,3 @@ tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
 egui_kittest = { workspace = true }
-trash = { workspace = true }

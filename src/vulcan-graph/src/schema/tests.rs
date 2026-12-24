@@ -38,7 +38,7 @@ fn ab() -> ParamSchema {
 #[test]
 fn groups_must_cover_every_parameter_once() {
     let ok = ab().with_groups(vec![group("t.one", &["a", "b"])]).unwrap();
-    assert_eq!(ok.group_of(&n("b")).unwrap().id.to_string(), "t.one");
+    assert_eq!(ok.groups()[0].id.to_string(), "t.one");
     let reason = |groups: Vec<ParamGroup>| match ab().with_groups(groups) {
         Err(SchemaError::InvalidGroups { reason }) => reason,
         other => panic!("expected InvalidGroups, got {other:?}"),
@@ -128,7 +128,6 @@ fn number_check_enforces_type_unit_finiteness_and_range() {
             ..
         })
     ));
-    assert_eq!(w.unit(), Unit::Millimetre);
 }
 
 /// An integer is checked against its inclusive range.
@@ -152,7 +151,6 @@ fn int_check_enforces_the_range() {
             max: 4
         })
     );
-    assert_eq!(count.unit(), Unit::Dimensionless);
 }
 
 /// A text limit of three accepts three characters of any byte length.
@@ -252,7 +250,6 @@ fn point_path_and_mesh_check_only_the_variant() {
         point.check(&Value::Point3(glam::DVec3::new(1.0, 2.0, 3.0))),
         Ok(())
     );
-    assert_eq!(point.unit(), Unit::Millimetre);
     assert!(matches!(
         point.check(&Value::Bool(true)),
         Err(SchemaError::TypeMismatch {
@@ -551,7 +548,7 @@ fn list_definitions_refuse_nested_or_reference_items() {
 /// A list whose length limits are inverted is refused, and a list of lengths has the unit of its
 /// items.
 #[test]
-fn list_definitions_check_the_length_range_and_take_the_item_unit() {
+fn list_definitions_check_the_length_range_and_check_each_item() {
     let list = |min_len, max_len| ParamDef {
         name: n("l"),
         label: "L".into(),
@@ -574,7 +571,6 @@ fn list_definitions_check_the_length_range_and_take_the_item_unit() {
             reason: "inverted_range"
         }
     );
-    assert_eq!(list(0, 2).unit(), Unit::Millimetre);
     assert_eq!(
         list(0, 2).check(&Value::List(vec![Value::mm(2.0)])),
         Err(SchemaError::OutOfRange {
@@ -586,148 +582,8 @@ fn list_definitions_check_the_length_range_and_take_the_item_unit() {
     );
 }
 
-/// A height in millimetres from 0 to 1000, default 10.
-fn height() -> ParamDef {
-    ParamDef {
-        name: n("height"),
-        label: "Height".into(),
-        ..width()
-    }
-}
-
-/// A link joins two number parameters of one unit, changes no check, and is listed in order.
-#[test]
-fn ratio_link_joins_two_numbers_of_one_unit() {
-    let schema = ParamSchema::new(vec![width(), height()]).unwrap();
-    assert!(schema.ratio_links().is_empty());
-    let linked = schema
-        .clone()
-        .with_ratio_link(n("width"), n("height"))
-        .unwrap();
-    assert_eq!(linked.ratio_links(), &[(n("width"), n("height"))]);
-    let given = ParamValues::from([(n("width"), Value::mm(40.0))]);
-    assert_eq!(linked.resolve(&given), schema.resolve(&given));
-}
-
-/// An unknown name, a non-number, mixed units and a name linked to itself are refused.
-#[test]
-fn ratio_link_refuses_unsuitable_pairs() {
-    let flag = ParamDef {
-        name: n("flag"),
-        label: "Flag".into(),
-        ty: ParamType::Bool,
-        default: None,
-        help: String::new(),
-    };
-    let turn = ParamDef {
-        name: n("turn"),
-        label: "Turn".into(),
-        ty: ParamType::Number {
-            unit: Unit::Radian,
-            min: 0.0,
-            max: 7.0,
-        },
-        default: None,
-        help: String::new(),
-    };
-    let schema = ParamSchema::new(vec![width(), height(), flag, turn]).unwrap();
-    let invalid = |name: &str| {
-        Err(SchemaError::InvalidDefinition {
-            name: n(name),
-            reason: "invalid_ratio_link",
-        })
-    };
-    assert_eq!(
-        schema.clone().with_ratio_link(n("width"), n("missing")),
-        invalid("missing")
-    );
-    assert_eq!(
-        schema.clone().with_ratio_link(n("width"), n("flag")),
-        invalid("flag")
-    );
-    assert_eq!(
-        schema.clone().with_ratio_link(n("width"), n("turn")),
-        invalid("width")
-    );
-    assert_eq!(
-        schema.with_ratio_link(n("width"), n("width")),
-        invalid("width")
-    );
-}
-
-/// An applicability rule is stored, read back, and changes no check.
-#[test]
-fn applies_to_is_stored_and_read_back() {
-    let to = ParamDef {
-        name: n("to"),
-        label: "To".into(),
-        ty: ParamType::Ref {
-            kinds: Vec::new(),
-            optional: true,
-        },
-        default: None,
-        help: String::new(),
-    };
-    let schema = ParamSchema::new(vec![width(), to]).unwrap();
-    assert!(schema.applies_to(&n("width")).is_none());
-    let kind = KindId::parse("scene.sphere").unwrap();
-    let ruled = schema
-        .clone()
-        .with_applies_to(n("width"), n("to"), vec![kind.clone()])
-        .unwrap();
-    assert_eq!(ruled.applies_to(&n("width")), Some((&n("to"), &[kind][..])));
-    assert!(ruled.applies_to(&n("to")).is_none());
-    let given = ParamValues::from([(n("width"), Value::mm(40.0))]);
-    assert_eq!(ruled.resolve(&given), schema.resolve(&given));
-}
-
-/// An unknown parameter, an unknown or non-reference target of the rule and a parameter ruled by
-/// itself are refused.
-#[test]
-fn applies_to_refuses_unsuitable_rules() {
-    let to = ParamDef {
-        name: n("to"),
-        label: "To".into(),
-        ty: ParamType::Ref {
-            kinds: Vec::new(),
-            optional: true,
-        },
-        default: None,
-        help: String::new(),
-    };
-    let schema = ParamSchema::new(vec![width(), height(), to]).unwrap();
-    let invalid = |name: &str| {
-        Err(SchemaError::InvalidDefinition {
-            name: n(name),
-            reason: "invalid_applies_to",
-        })
-    };
-    assert_eq!(
-        schema
-            .clone()
-            .with_applies_to(n("missing"), n("to"), vec![]),
-        invalid("missing")
-    );
-    assert_eq!(
-        schema
-            .clone()
-            .with_applies_to(n("width"), n("missing"), vec![]),
-        invalid("missing")
-    );
-    assert_eq!(
-        schema
-            .clone()
-            .with_applies_to(n("width"), n("height"), vec![]),
-        invalid("height")
-    );
-    assert_eq!(
-        schema.with_applies_to(n("to"), n("to"), vec![]),
-        invalid("to")
-    );
-}
-
 /// A 3D point and a rotation each accept only their own variant and refuse a non-finite
-/// component, also under the any-type; their units are millimetres and radians.
+/// component, also under the any-type.
 #[test]
 fn point3_and_rotation_check_their_type_and_finiteness() {
     use glam::DVec3;
@@ -770,8 +626,6 @@ fn point3_and_rotation_check_their_type_and_finiteness() {
         def(ParamType::Any).check(&Value::Rotation(DVec3::new(0.0, f64::NAN, 0.0))),
         Err(SchemaError::NotFinite { .. })
     ));
-    assert_eq!(def(ParamType::Point3).unit(), Unit::Millimetre);
-    assert_eq!(def(ParamType::Rotation).unit(), Unit::Radian);
 }
 
 /// A list takes 3D point and rotation items, and checks each.

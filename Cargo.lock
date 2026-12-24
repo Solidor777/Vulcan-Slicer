@@ -4204,6 +4204,7 @@ dependencies = [
  "thread-priority",
  "tracing",
  "vulcan-prof",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

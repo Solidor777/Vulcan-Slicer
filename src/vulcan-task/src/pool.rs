@@ -212,7 +212,47 @@ fn lower_priority() {
     }
 }
 
+/// Asks Windows never to slow this thread to save power.
+///
+/// Unless a thread says so, Windows guesses how much it matters. It then keeps the threads of a
+/// program whose window is not in front on the slow cores of a processor that has fast and slow
+/// ones, where a below-normal thread gets no time while other programs fill those cores.
+///
+/// Source: Microsoft, `SetThreadInformation` and `THREAD_POWER_THROTTLING_STATE`: a control mask
+/// with the execution speed bit and an empty state mask turn the throttling off.
+#[cfg(windows)]
+fn keep_full_speed() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
+        ThreadPowerThrottling,
+    };
+
+    static REFUSED: Once = Once::new();
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    // SAFETY: the pointer is to a live value of the type that the information class names, with
+    // its size, and the call keeps neither.
+    let set = unsafe {
+        SetThreadInformation(
+            GetCurrentThread(),
+            ThreadPowerThrottling,
+            (&raw const state).cast(),
+            size_of_val(&state) as u32,
+        )
+    };
+    if set == 0 {
+        let error = std::io::Error::last_os_error();
+        REFUSED.call_once(|| tracing::warn!("a worker may run on slow cores only: {error}"));
+    }
+}
+
 fn work(shared: &Shared, index: usize, screen: bool) {
+    #[cfg(windows)]
+    keep_full_speed();
     if !screen {
         lower_priority();
     }

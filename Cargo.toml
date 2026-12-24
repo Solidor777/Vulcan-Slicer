@@ -7,6 +7,8 @@ members = [
     "src/vulcan-io",
     "src/vulcan-graph",
     "src/vulcan-ops",
+    "src/vulcan-resin",
+    "src/vulcan-profile",
     "src/vulcan-cmd",
     "src/vulcan-mcp",
     "src/vulcan-render",
@@ -27,6 +29,8 @@ vulcan-geom = { path = "src/vulcan-geom" }
 vulcan-io = { path = "src/vulcan-io" }
 vulcan-graph = { path = "src/vulcan-graph" }
 vulcan-ops = { path = "src/vulcan-ops" }
+vulcan-resin = { path = "src/vulcan-resin" }
+vulcan-profile = { path = "src/vulcan-profile" }
 vulcan-cmd = { path = "src/vulcan-cmd" }
 vulcan-mcp = { path = "src/vulcan-mcp" }
 vulcan-render = { path = "src/vulcan-render" }
@@ -34,18 +38,24 @@ vulcan-ui = { path = "src/vulcan-ui" }
 
 base64 = "0.23"
 blake3 = "1.8.9"
+earcutr = "0.5"
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"] }
 egui = "0.38.1"
 egui_inspection = { version = "0.38.1", default-features = false, features = ["plugin"] }
 egui_kittest = "0.38.1"
 egui_tiles = { version = "0.19.0", features = ["serde"] }
+fbxcel = { version = "0.9.0", features = ["writer"] }
 getrandom = "0.3"
 glam = "0.34"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 log = "0.4"
+parry3d = "0.31"
+ply-rs-bw = "4.0.1"
+png = "0.18"
 profiling = { version = "1.0", default-features = false, features = ["profile-with-tracing"] }
+quick-xml = "0.43"
 jiff = "1.1"
 rfd = "0.18"
 rmcp = { version = "3.17", default-features = false, features = ["server", "transport-streamable-http-server"] }
@@ -54,10 +64,12 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 sysinfo = "0.40"
 thiserror = "2"
 thread-priority = "3.1"
+tobj = "4.0.5"
 tokio = { version = "1", features = ["rt", "net", "sync", "macros", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "tracing-log"] }
 trash = "5.4"
+ufbx = "0.11.8"
 wgpu = "30.0.2"
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 winresource = "0.1.34"

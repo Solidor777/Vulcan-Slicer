@@ -20,11 +20,12 @@ static WAIT_SITES: [Site; QUEUES] = [
     site!("task.wait.render"),
     site!("task.wait.interface"),
     site!("task.wait.live_preview"),
+    site!("task.wait.slicing"),
     site!("task.wait.background"),
 ];
 
 /// How many queues there are.
-pub(crate) const QUEUES: usize = 4;
+pub(crate) const QUEUES: usize = 5;
 
 /// How many of the first queues a screen worker reads.
 const SCREEN_QUEUES: usize = 2;
@@ -41,6 +42,8 @@ pub enum Queue {
     Interface,
     /// Work for what is on screen.
     LivePreview,
+    /// Slicing a plate.
+    Slicing,
     /// Everything that can wait.
     Background,
 }

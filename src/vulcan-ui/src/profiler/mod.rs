@@ -42,6 +42,7 @@ define_texts! {
         Render => "profiler.queue_render" = "Render",
         Interface => "profiler.queue_interface" = "Interface",
         LivePreview => "profiler.queue_live_preview" = "Live preview",
+        Slicing => "profiler.queue_slicing" = "Slicing",
         Background => "profiler.queue_background" = "Background",
         Slowest => "profiler.slowest" = "Slowest scopes",
         Scope => "profiler.scope" = "Scope",
@@ -53,10 +54,11 @@ define_texts! {
 }
 
 /// The names of the queues, in the order of `PoolStats::queues`.
-const QUEUE_NAMES: [ProfilerText; 4] = [
+const QUEUE_NAMES: [ProfilerText; 5] = [
     ProfilerText::Render,
     ProfilerText::Interface,
     ProfilerText::LivePreview,
+    ProfilerText::Slicing,
     ProfilerText::Background,
 ];
 

@@ -1,0 +1,22 @@
+[package]
+name = "vulcan-profile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vulcan Slicer machine and resin profiles"
+
+[lib]
+doctest = false
+
+[features]
+# Records scope times. Off in every shipping build.
+profile = ["vulcan-prof/profile", "vulcan-graph/profile", "vulcan-io/profile"]
+
+[dependencies]
+vulcan-prof = { workspace = true }
+vulcan-graph = { workspace = true }
+vulcan-io = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

@@ -107,6 +107,10 @@ fn add_value(hasher: &mut blake3::Hasher, value: Option<&Value>) {
                     Unit::Dimensionless => 0,
                     Unit::Millimetre => 1,
                     Unit::Radian => 2,
+                    Unit::Second => 3,
+                    Unit::MillimetrePerSecond => 4,
+                    Unit::Celsius => 5,
+                    Unit::GramPerMillilitre => 6,
                 },
             );
             hasher.update(&value.to_le_bytes());

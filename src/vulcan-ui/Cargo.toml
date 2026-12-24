@@ -14,6 +14,7 @@ doctest = false
 profile = [
     "vulcan-prof/profile",
     "vulcan-cmd/profile",
+    "vulcan-profile/profile",
     "vulcan-render/profile",
     "vulcan-graph/profile",
     "vulcan-geom/profile",
@@ -25,6 +26,7 @@ profile = [
 [dependencies]
 vulcan-prof = { workspace = true }
 vulcan-cmd = { workspace = true }
+vulcan-profile = { workspace = true }
 vulcan-render = { workspace = true }
 vulcan-graph = { workspace = true }
 vulcan-geom = { workspace = true }

@@ -26,11 +26,17 @@ fn hold(pool: &Pool) -> (Sender<()>, Task<()>) {
 }
 
 #[test]
-fn render_work_starts_before_waiting_background_work() {
+fn waiting_work_starts_in_the_order_of_the_queues() {
     let pool = pool(1, 0);
     let (release, held) = hold(&pool);
     let (log, ran) = channel();
-    let tasks: Vec<Task<()>> = [Queue::Background, Queue::Render]
+    let submitted = [
+        Queue::Background,
+        Queue::Slicing,
+        Queue::LivePreview,
+        Queue::Render,
+    ];
+    let tasks: Vec<Task<()>> = submitted
         .into_iter()
         .flat_map(|queue| [queue; 10])
         .map(|queue| {
@@ -41,8 +47,14 @@ fn render_work_starts_before_waiting_background_work() {
         })
         .collect();
     release.send(()).expect("the held task waits");
-    let order: Vec<Queue> = ran.iter().take(20).collect();
-    assert_eq!(order[..10], [Queue::Render; 10]);
+    let order: Vec<Queue> = ran.iter().take(40).collect();
+    let expected = [
+        Queue::Render,
+        Queue::LivePreview,
+        Queue::Slicing,
+        Queue::Background,
+    ];
+    assert_eq!(order, expected.map(|queue| [queue; 10]).concat());
     drop((held, tasks));
 }
 
@@ -56,15 +68,18 @@ fn a_panic_in_a_task_leaves_the_worker_alive() {
 }
 
 #[test]
-fn a_screen_worker_leaves_background_work_alone() {
+fn a_screen_worker_leaves_slicing_and_background_work_alone() {
     let pool = pool(2, 1);
     let (release, held) = hold(&pool);
     let mut waiting = pool.submit(Queue::Background, "waiting", |_| ());
+    let mut slicing = pool.submit(Queue::Slicing, "slicing", |_| ());
     let render = pool.submit(Queue::Render, "render", |_| ());
     assert_eq!(render.wait(), TaskEnd::Done(()));
     assert_eq!(waiting.try_take(), None);
+    assert_eq!(slicing.try_take(), None);
     assert_eq!(pool.stats().queues[Queue::Background as usize].waiting, 1);
     release.send(()).expect("the held task waits");
+    assert_eq!(slicing.wait(), TaskEnd::Done(()));
     assert_eq!(waiting.wait(), TaskEnd::Done(()));
     drop(held);
 }

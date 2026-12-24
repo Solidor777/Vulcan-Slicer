@@ -18,9 +18,15 @@ vulcan-prof = { workspace = true }
 vulcan-geom = { workspace = true }
 vulcan-task = { workspace = true }
 blake3 = { workspace = true }
+fbxcel = { workspace = true }
 glam = { workspace = true }
+ply-rs-bw = { workspace = true }
+quick-xml = { workspace = true }
 sysinfo = { workspace = true }
 thiserror = { workspace = true }
+tobj = { workspace = true }
 tracing = { workspace = true }
 trash = { workspace = true }
+ufbx = { workspace = true }
+zip = { workspace = true, features = ["deflate"] }
 zstd = { workspace = true }

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Display units: millimetres, degrees and percent.
+//! Display units.
 //!
-//! A project stores lengths in millimetres, angles in radians and factors as plain numbers. The
-//! interface shows them in millimetres, degrees and percent, and converts back what a person types.
+//! A project stores angles in radians and factors as plain numbers. The interface shows them in
+//! degrees and percent, and converts back what a person types. It shows every other unit as
+//! stored.
 
 use egui::emath::round_to_decimals;
 use vulcan_graph::Unit;
@@ -17,14 +18,18 @@ pub(crate) const DECIMALS: usize = 2;
 /// How many shown units one stored unit of `unit` makes.
 fn shown_per_stored(unit: Unit) -> f64 {
     match unit {
-        Unit::Millimetre => 1.0,
+        Unit::Millimetre
+        | Unit::Second
+        | Unit::MillimetrePerSecond
+        | Unit::Celsius
+        | Unit::GramPerMillilitre => 1.0,
         Unit::Radian => 180.0 / std::f64::consts::PI,
         Unit::Dimensionless => 100.0,
     }
 }
 
-/// The stored `value` in the display unit: a length in millimetres as it is, an angle in radians
-/// as degrees, and a factor as a percentage.
+/// The stored `value` in the display unit: an angle in radians as degrees, a factor as a
+/// percentage, and a value of any other unit as it is.
 pub(crate) fn to_display(unit: Unit, value: f64) -> f64 {
     value * shown_per_stored(unit)
 }
@@ -39,6 +44,10 @@ pub(crate) fn suffix(unit: Unit) -> &'static str {
     match unit {
         Unit::Millimetre => "mm",
         Unit::Radian => "°",
+        Unit::Second => "s",
+        Unit::MillimetrePerSecond => "mm/s",
+        Unit::Celsius => "°C",
+        Unit::GramPerMillilitre => "g/ml",
         Unit::Dimensionless => "%",
     }
 }

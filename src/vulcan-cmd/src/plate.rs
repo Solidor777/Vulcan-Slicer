@@ -117,7 +117,7 @@ pub fn print_settings(document: &Document, plate: ObjectId) -> Option<PrintSetti
             mirrored: machine.mirrored,
         },
         build_height_mm: machine.size_mm.z,
-        machine: machine.name,
+        machine: machine.print_name,
         layer_mm: number("layer_height")?,
         exposure_s: number("exposure")?,
         bottom_exposure_s: number("bottom_exposure")?,
@@ -148,6 +148,38 @@ pub(crate) fn pick(
     profile: &Profile,
 ) -> Result<(), CommandError> {
     write(edit, plate, profile, &[])
+}
+
+/// Gives `plate` the `copy` of a resin. Where the plate uses the resin that was copied, the
+/// values the project has changed stay changed.
+pub(crate) fn pick_copy(
+    edit: &mut Transaction<'_>,
+    plate: ObjectId,
+    copy: &Profile,
+) -> Result<(), CommandError> {
+    let document = edit.document();
+    let same = picked_resin(document, plate)
+        .is_some_and(|used| copy.copied_from.as_ref() == Some(&used.name));
+    let kept = if same {
+        changes(document, plate)
+    } else {
+        Vec::new()
+    };
+    write(edit, plate, copy, &kept)
+}
+
+/// The name of the machine that the plate's resin names, when it is not the plate's machine.
+pub(crate) fn other_machine(
+    document: &Document,
+    plate: ObjectId,
+) -> Option<(Profile, String, String)> {
+    let resin = picked_resin(document, plate)?;
+    let used = machine(document, plate)?.name;
+    let own = match resin.values.get(&name("machine"))? {
+        Value::Text(own) if !own.is_empty() && *own != used => own.clone(),
+        _ => return None,
+    };
+    Some((resin, own, used))
 }
 
 /// Takes the changed `profile` to every plate that uses the one called `old`. Values that the

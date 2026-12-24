@@ -3,7 +3,7 @@
 //! recovery of a crashed run.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use vulcan_graph::built_in_name as name;
@@ -323,12 +323,6 @@ fn may_replace(session: &Session, given_up: Option<u64>) -> Result<(), CommandEr
         return Err(CommandError::UnsavedChanges);
     }
     Ok(())
-}
-
-/// The file's name as a person reads it.
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
 /// A share of the work done, for a reader or writer that stops when the task is cancelled.

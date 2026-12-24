@@ -14,10 +14,10 @@ use vulcan_graph::built_in_name as name;
 use vulcan_graph::copies::{self, CopySpot};
 use vulcan_graph::scene::{self, GROUP, IMPORT, MODEL, PLACE, PLATE};
 use vulcan_graph::{ParamValues, Value};
-use vulcan_io::{MeshIoError, MeshStore, NotRead, ReadCopy, ReadFile, read_models};
+use vulcan_io::{MeshIoError, MeshStore, NotRead, ReadCopy, ReadFile, file_name, read_models};
 use vulcan_task::{Queue, TaskContext};
 
-use super::{failure, file_name, kind, path, refusal, watch};
+use super::{failure, kind, path, refusal, watch};
 use crate::command::plain;
 use crate::{CommandContext, CommandError, JobFinish, JobKind, JobStart, JobWork, Selection};
 

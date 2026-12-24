@@ -13,6 +13,8 @@ mod tests;
 use std::io;
 use std::path::Path;
 
+use vulcan_io::{file_name, io_failure};
+
 pub use code::layer_png;
 pub use layers::{LayerFacts, LayerFile, Layers, PackedLayer, pack, write_pp1m};
 pub use reader::PrintFile;
@@ -94,7 +96,7 @@ impl Moves {
 /// Everything a print file states besides its layers and pictures.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrintSettings {
-    /// The machine's name.
+    /// The machine's name as its print files write it.
     pub machine: String,
     /// The exposure screen the layers are drawn for.
     pub screen: Screen,
@@ -160,12 +162,9 @@ pub enum PrintError {
 impl PrintError {
     /// The error of a failed file operation on `path`.
     fn io(path: &Path, error: &io::Error) -> PrintError {
-        if error.kind() == io::ErrorKind::StorageFull {
-            return PrintError::DiskFull;
-        }
-        PrintError::Io {
-            file: file_name(path),
-            reason: error.to_string(),
+        match io_failure(path, error) {
+            Some((file, reason)) => PrintError::Io { file, reason },
+            None => PrintError::DiskFull,
         }
     }
 
@@ -179,12 +178,4 @@ impl PrintError {
             },
         }
     }
-}
-
-/// The last part of `path`, as a person knows the file.
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
 }

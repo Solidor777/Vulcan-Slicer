@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 
 use glam::{DAffine3, DMat3, DQuat, DVec3};
-use vulcan_geom::placed_bounds;
 use vulcan_graph::scene::{self, MODEL};
 use vulcan_graph::{ObjectId, ParamDef, ParamType, ParamValues, Value};
 
@@ -30,7 +29,7 @@ fn lowest(
     })?;
     Ok(parts
         .iter()
-        .filter_map(|(mesh, placement)| placed_bounds(mesh, &(by * *placement)))
+        .filter_map(|(mesh, placement)| context.shapes().bounds(mesh, &(by * *placement)))
         .map(|bounds| bounds.min.z)
         .reduce(f64::min))
 }

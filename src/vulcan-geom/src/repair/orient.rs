@@ -22,7 +22,8 @@ pub(super) fn orient_outward(mesh: &mut Mesh, task: &TaskContext) -> Result<usiz
         return Ok(0);
     }
 
-    let (links, touches_open_edge) = links(mesh, task)?;
+    let uses = edge_uses(mesh, task)?;
+    let (links, touches_open_edge) = links(mesh.faces.len(), &uses, task)?;
     let flip = settle(mesh.faces.len(), &links, task)?;
     let joins = links.iter().map(|link| link.faces);
     let (shell, shells) = Components::joined(mesh.faces.len(), joins, task)?.labels();
@@ -41,16 +42,33 @@ pub(super) fn orient_outward(mesh: &mut Mesh, task: &TaskContext) -> Result<usiz
     Ok(invert.iter().filter(|wanted| **wanted).count())
 }
 
+/// How many shells [`orient_outward`] would turn inside out as a whole in a mesh without open
+/// edges, whose edge uses are `uses`. Such a mesh already winds each shell one way.
+pub(super) fn inward_shells(
+    mesh: &Mesh,
+    uses: &[EdgeUse],
+    task: &TaskContext,
+) -> Result<usize, Cancelled> {
+    let (links, open) = links(mesh.faces.len(), uses, task)?;
+    let joins = links.iter().map(|link| link.faces);
+    let (shell, shells) = Components::joined(mesh.faces.len(), joins, task)?.labels();
+    let invert = shells_to_invert(mesh, &shell, shells, &open, task)?;
+    Ok(invert.iter().filter(|wanted| **wanted).count())
+}
+
 /// The links between faces across shared edges, and for each face whether it has an edge an odd
 /// number of faces use, which leaves its shell open. An edge two faces use links them. An edge
 /// more faces use, four where two bodies touch, is split between the faces that belong together:
 /// two faces of it that are joined across other edges are linked to each other.
-fn links(mesh: &Mesh, task: &TaskContext) -> Result<(Vec<Link>, Vec<bool>), Cancelled> {
-    let uses = edge_uses(mesh, task)?;
+fn links(
+    faces: usize,
+    uses: &[EdgeUse],
+    task: &TaskContext,
+) -> Result<(Vec<Link>, Vec<bool>), Cancelled> {
     let mut links = Vec::new();
     let mut shared = Vec::new();
-    let mut open = vec![false; mesh.faces.len()];
-    for group in edge_groups(&uses) {
+    let mut open = vec![false; faces];
+    for group in edge_groups(uses) {
         if let [first, second] = group {
             links.push(Link::between(first, second));
             continue;
@@ -65,7 +83,7 @@ fn links(mesh: &Mesh, task: &TaskContext) -> Result<(Vec<Link>, Vec<bool>), Canc
     }
 
     let joins = links.iter().map(|link| link.faces);
-    let (body, _) = Components::joined(mesh.faces.len(), joins, task)?.labels();
+    let (body, _) = Components::joined(faces, joins, task)?.labels();
     for group in shared {
         task.check()?;
         let mut by_body: Vec<&EdgeUse> = group.iter().collect();

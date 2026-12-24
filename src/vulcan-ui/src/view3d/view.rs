@@ -125,6 +125,8 @@ pub(super) struct View3dView {
     layer_wheel: f32,
     /// Whether the view has seen the models of the project since there were none.
     seen_models: bool,
+    /// The layer Preview last showed as the top one without being asked for it.
+    auto_top: Option<u32>,
 }
 
 fn point(pos: Pos2, rect: Rect) -> DVec2 {
@@ -263,6 +265,7 @@ impl View3dView {
             copies: None,
             layer_text: None,
             layer_wheel: 0.0,
+            auto_top: None,
             seen_models: false,
         }
     }
@@ -309,6 +312,10 @@ impl View3dView {
         let Some(around) = boxes.reduce(Box3::union) else {
             return;
         };
+        // Models imported together are worked out one by one. The one look waits for them all.
+        if !models.iter().all(|model| model.current) {
+            return;
+        }
         let held = matches!(self.stored, Some((.., Some(_))));
         if std::mem::replace(&mut self.seen_models, true) || held || self.camera != self.home {
             return;
@@ -949,12 +956,19 @@ impl PanelView for View3dView {
         let top = slice.layers.checked_sub(1);
         // Preview opens at the top layer, where the whole model shows.
         let opening = preview && topped != Some(cx.session().project());
+        // The top layer that the view chose by itself stays the top one of another slice.
+        let follows = preview && self.auto_top == Some(view.layer);
         if let Some(top) = top.filter(|&top| opening || view.layer > top) {
             // A new slice with fewer layers shows the nearest one it has.
             section::show_layer(cx, top);
+        } else if let Some(top) = top.filter(|&top| follows && view.layer < top) {
+            section::show_layer(cx, top);
+        }
+        if opening || follows {
+            self.auto_top = top.or(self.auto_top);
         }
         let layer = match top {
-            Some(top) if opening => top,
+            Some(top) if opening || follows => top,
             _ => view.layer.min(top.unwrap_or(u32::MAX)),
         };
         let cut = section.and_then(|held| Cut::new(held, layer, preview, &slice));

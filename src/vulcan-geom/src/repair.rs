@@ -19,7 +19,7 @@ use vulcan_task::{Cancelled, TaskContext};
 
 use crate::Mesh;
 use crate::weld::join_equal_corners;
-use topology::{edge_groups, edge_uses};
+use topology::{EdgeUse, edge_groups, edge_uses};
 
 #[cfg(test)]
 mod tests;
@@ -124,12 +124,43 @@ pub fn repair(
     })
 }
 
+/// What keeps a mesh from enclosing its volume the right way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Flaws {
+    /// The edges walked more often one way than the other.
+    pub open_edges: usize,
+    /// The shells a repair would turn inside out as a whole: a shell with nothing around it that
+    /// faces inwards, and what it holds. A cavity, which faces inwards inside a body, is none.
+    /// Counted only while no edge is open.
+    pub inward_shells: usize,
+}
+
+/// The [`Flaws`] of `mesh`, whose corners must be joined.
+pub fn flaws(mesh: &Mesh, task: &TaskContext) -> Result<Flaws, Cancelled> {
+    let uses = edge_uses(mesh, task)?;
+    let open_edges = unbalanced(&uses).count();
+    let inward_shells = if open_edges == 0 {
+        orient::inward_shells(mesh, &uses, task)?
+    } else {
+        0
+    };
+    Ok(Flaws {
+        open_edges,
+        inward_shells,
+    })
+}
+
+/// The groups of `uses` walked more often one way than the other.
+fn unbalanced(uses: &[EdgeUse]) -> impl Iterator<Item = &[EdgeUse]> {
+    edge_groups(uses)
+        .filter(|group| 2 * group.iter().filter(|one| one.forward).count() != group.len())
+}
+
 /// The edges of `mesh` walked more often one way than the other, each once, as its two ends. A
 /// mesh without any encloses a volume.
 pub fn open_edges(mesh: &Mesh, task: &TaskContext) -> Result<Vec<[Vec3; 2]>, Cancelled> {
     let uses = edge_uses(mesh, task)?;
-    Ok(edge_groups(&uses)
-        .filter(|group| 2 * group.iter().filter(|one| one.forward).count() != group.len())
+    Ok(unbalanced(&uses)
         .map(|group| {
             let (low, high) = group[0].edge;
             [mesh.vertices[low as usize], mesh.vertices[high as usize]]

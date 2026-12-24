@@ -141,8 +141,9 @@ fn picker(
             let mut choice = |ui: &mut Ui, profile: &String| {
                 let selected = picked == Some(profile.as_str());
                 // Choosing the resin already named takes its saved values into the project.
-                let again = selected && kind == Kind::Resin;
-                if ui.selectable_label(selected, profile).clicked() && (!selected || again) {
+                if ui.selectable_label(selected, profile).clicked()
+                    && (!selected || kind == Kind::Resin)
+                {
                     chosen = Some(profile.clone());
                 }
             };

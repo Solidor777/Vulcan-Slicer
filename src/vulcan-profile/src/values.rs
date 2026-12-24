@@ -11,8 +11,8 @@ use crate::Profile;
 pub struct MachineValues {
     /// The profile's name.
     pub name: String,
-    /// Who makes the machine.
-    pub maker: String,
+    /// The machine's name as its print files write it.
+    pub print_name: String,
     /// The width, depth and height that can be printed, in millimetres.
     pub size_mm: DVec3,
     /// The screen's pixels across and deep.
@@ -21,8 +21,6 @@ pub struct MachineValues {
     pub mirrored: bool,
     /// The smallest and largest layer height, in millimetres.
     pub layer_mm: [f64; 2],
-    /// The id of the print file format.
-    pub format: String,
 }
 
 impl MachineValues {
@@ -51,7 +49,7 @@ impl MachineValues {
         };
         MachineValues {
             name: profile.name.clone(),
-            maker: text("maker"),
+            print_name: text("print_name"),
             size_mm: match value("size") {
                 Value::Point3(size) => *size,
                 _ => panic!("size is a point"),
@@ -59,7 +57,6 @@ impl MachineValues {
             pixels: [whole("pixels_x"), whole("pixels_y")],
             mirrored: matches!(value("mirrored"), Value::Bool(true)),
             layer_mm: [number("layer_min"), number("layer_max")],
-            format: text("format"),
         }
     }
 

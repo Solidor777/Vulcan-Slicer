@@ -19,7 +19,7 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 | `vulcan-cmd/src/{objects,steps,files.rs,files,camera.rs}` | History, selection, object (move, lay, drop, copy, arrange), step, graph, file (import, export) and camera commands |
 | `vulcan-cmd/src/slice.rs`, `slice/` | The slice of each plate: `SliceInfo`, `Refusal`, `look_at`, `slice.run`, `slice.save`, `PlatePictures` |
 | `vulcan-cmd/src/plate.rs`, `profiles.rs` | The machine and resin of a plate (`print_settings`, `plate.` commands), `profile.` commands |
-| `vulcan-cmd/src/shapes.rs`, `mesh_facts.rs`, `problems.rs` | `Shapes`, `Problem`, `Fix`, `FixAct`; `MeshFacts` (hull, open edges); problem texts and buttons |
+| `vulcan-cmd/src/shapes.rs`, `mesh_facts.rs`, `problems.rs` | `Shapes`, `Problem`, `Fix`, `FixAct`; `MeshFacts` (hull, open edges, inward shells); problem texts and buttons |
 | `vulcan-cmd/src/control`, `answers.rs` | `ControlRequest`, `ControlAnswer`, their JSON form, the server trait; `Engine::answer` |
 | `vulcan-mcp` | `McpServer`: the control functions as MCP tools over local HTTP |
 | `vulcan/src/serve.rs` | `vulcan serve [project]`, the program with no window |
@@ -45,7 +45,7 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 - A setting's type is what outside programs see in `list_commands`. Give it the narrowest type that describes it.
 - A step or object is changed through its own command (`step.set`, `object.set` and their siblings), which hold the checks. Do not write records around them.
 - The engine holds a slice per plate; it is not part of the project. `SliceKey` holds what the pixels depend on (screen, build height, layer height, edges, smoothing, and each model's `ShapeKey` and frame): anything new that changes pixels goes there, with its reason in `difference`. The other values are read anew for the numbers and the print file. A run whose plate no longer fits its key is cancelled (`Slices::refresh`).
-- `Shapes::parts` names a mesh that is not in memory (`MeshSource::Stored`) without reading it; slicing, export and `FactStore` read it on a worker. The hull and open edges of a mesh are worked out there too (`Engine::mesh_facts` gives none until then).
+- `Shapes::parts` names a mesh that is not in memory (`MeshSource::Stored`) without reading it; slicing, export and `FactStore` read it on a worker. The hull, open edges and inward shells of a mesh are worked out there too (`Engine::mesh_facts` gives none until then). `Shapes::bounds` takes the hull once it is known.
 - A plate holds the text of its machine and resin profiles, and its Slice step the resin values in use. Picking another resin drops the changes and says so.
 - `Engine::library` returns a lock guard: drop it before running a command.
 - Wakers are cloned out of their lock and called without it (`Engine::wake_at`, the control queue).

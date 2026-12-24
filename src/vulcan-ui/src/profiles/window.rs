@@ -70,6 +70,8 @@ pub(crate) struct ProfilesWindow {
     leaving: Option<Leave>,
     /// Whether a text field had the keys after the frame drawn last.
     typing: bool,
+    /// The program waits to close until the changes just asked to be saved are saved.
+    quitting: bool,
 }
 
 impl ProfilesWindow {
@@ -139,6 +141,11 @@ impl ProfilesWindow {
         }
         let saved = self.saved(cx);
         self.edits.settle(&saved);
+        if std::mem::take(&mut self.quitting) && self.edits.changed().is_empty() {
+            self.open = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         // A field, a menu and a drag each keep their own Escape.
         let escape = escape_closes
             && self.leaving.is_none()
@@ -478,7 +485,17 @@ impl ProfilesWindow {
         ];
         match show_dialog(ctx, "profiles.unsaved", &title, &[], &buttons, Some(2)) {
             DialogAnswer::Open => return,
-            DialogAnswer::Button(0) => self.save(cx, saved),
+            DialogAnswer::Button(0) => {
+                self.save(cx, saved);
+                if matches!(self.leaving, Some(Leave::Quit)) {
+                    // The program closes only once the save has worked, which the next frame
+                    // shows.
+                    self.leaving = None;
+                    self.quitting = true;
+                    ctx.request_repaint();
+                    return;
+                }
+            }
             DialogAnswer::Button(1) => {}
             DialogAnswer::Button(_) => {
                 self.leaving = None;

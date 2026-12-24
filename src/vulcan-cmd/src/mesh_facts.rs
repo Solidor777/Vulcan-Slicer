@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! What is worked out once for each mesh: its hull and how many of its edges are open. Both read
-//! the whole mesh, so a worker does it. The result is known by the mesh's hash, so that a mesh
+//! What is worked out once for each mesh: its hull, how many of its edges are open and how many
+//! of its shells face the wrong way. All read the whole mesh, so a worker does it. The result is known by the mesh's hash, so that a mesh
 //! that was dropped from memory and read again needs no new facts.
 
 use std::collections::HashMap;
@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use vulcan_geom::hull::{Hull, convex_hull};
-use vulcan_geom::repair::open_edges;
+use vulcan_geom::repair::flaws;
 use vulcan_geom::{Mesh, MeshHash};
 use vulcan_graph::eval::MeshSource;
 use vulcan_io::MeshStore;
@@ -21,6 +21,8 @@ pub struct MeshFacts {
     pub hull: Hull,
     /// The edges walked more often one way than the other. A mesh without any encloses a volume.
     pub open_edges: usize,
+    /// The shells that face the wrong way, counted while no edge is open.
+    pub inward_shells: usize,
 }
 
 /// Where the facts of one mesh stand.
@@ -199,7 +201,7 @@ fn work_out(
     if lock(known).contains_key(&hash) {
         return Some(hash);
     }
-    let open_edges = open_edges(&mesh, task).ok()?.len();
+    let flaws = flaws(&mesh, task).ok()?;
     task.check().ok()?;
     // The hull library asserts on some meshes. Every corner then stands for the hull, as
     // `convex_hull` does for its errors: the box is right and no area is offered.
@@ -210,6 +212,11 @@ fn work_out(
             faces: Vec::new(),
         }
     });
-    lock(known).insert(hash, Arc::new(MeshFacts { hull, open_edges }));
+    let facts = MeshFacts {
+        hull,
+        open_edges: flaws.open_edges,
+        inward_shells: flaws.inward_shells,
+    };
+    lock(known).insert(hash, Arc::new(facts));
     Some(hash)
 }

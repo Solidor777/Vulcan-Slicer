@@ -39,8 +39,8 @@ struct Scene {
 }
 
 impl Scene {
-    /// A scene whose box, in the file called `name`, is left `open` by one triangle or not.
-    fn new(test: &str, name: &str, open: bool) -> Scene {
+    /// A scene whose box, in the file called `name`, has its triangles changed by `change`.
+    fn new(test: &str, name: &str, change: impl FnOnce(&mut Vec<[u32; 3]>)) -> Scene {
         let folder = format!("vulcan-problems-{test}-{}", std::process::id());
         let folder = std::env::temp_dir().join(folder);
         fs::create_dir_all(&folder).unwrap();
@@ -63,9 +63,7 @@ impl Scene {
             .into_iter()
             .flat_map(|[a, b, c, d]| [[a, b, c], [a, c, d]])
             .collect();
-        if open {
-            triangles.pop();
-        }
+        change(&mut triangles);
         let mesh = Mesh::new(corners, triangles);
         write_stl(&path, &[(mesh.into(), DAffine3::IDENTITY)], &mut |_| true).unwrap();
         let engine = Engine::new(EngineConfig {
@@ -116,6 +114,18 @@ impl Scene {
         }
     }
 
+    /// Slices the plate at 0.1 mm with a saved resin.
+    fn slice(&mut self) {
+        let mut resin = Profile::new(Kind::Resin, "My grey");
+        let layer_height = ParamName::new("layer_height").unwrap();
+        resin.set(&layer_height, Value::mm(0.1)).unwrap();
+        self.engine.library().save(resin).unwrap();
+        let plate = Value::Ref(Some(self.first(PLATE)));
+        let name = Value::Text("My grey".to_owned());
+        self.run("plate.set_resin", &[("plate", plate), ("name", name)]);
+        self.run("slice.run", &[]);
+    }
+
     fn first(&self, kind: &str) -> ObjectId {
         let kind = KindId::parse(kind).unwrap();
         let document = self.engine.session().editor().document();
@@ -154,7 +164,9 @@ impl Scene {
 
 #[test]
 fn an_open_model_offers_repair_and_the_offer_works() {
-    let mut scene = Scene::new("open", "knob", true);
+    let mut scene = Scene::new("open", "knob", |triangles| {
+        triangles.pop();
+    });
     let problems = scene.problems();
     let [(text, problem)] = &problems[..] else {
         panic!("{problems:?}");
@@ -175,8 +187,40 @@ fn an_open_model_offers_repair_and_the_offer_works() {
 }
 
 #[test]
+fn a_model_wound_inwards_offers_repair_and_is_sliced_after_it() {
+    let mut scene = Scene::new("inwards", "cup", |triangles| {
+        for triangle in triangles {
+            triangle.swap(1, 2);
+        }
+    });
+    let problems = scene.problems();
+    let [(text, problem)] = &problems[..] else {
+        panic!("{problems:?}");
+    };
+    assert_eq!(text, "cup has a surface that faces the wrong way.");
+    let [fix] = &problem.fixes[..] else {
+        panic!("{problem:?}");
+    };
+    let FixAct::Run { command, params } = &fix.act else {
+        panic!("{fix:?}");
+    };
+
+    scene.engine.run(command, params, None).unwrap();
+    scene.settle();
+
+    let problems = scene.problems();
+    assert!(problems.is_empty(), "{problems:?}");
+    scene.slice();
+    let slice = scene.call("read_slice", json!({})).to_json();
+    assert!(
+        slice["numbers"]["resin_ml"].as_f64().unwrap() > 0.9,
+        "{slice}"
+    );
+}
+
+#[test]
 fn a_model_over_the_edge_says_side_and_distance() {
-    let mut scene = Scene::new("over", "lid", false);
+    let mut scene = Scene::new("over", "lid", |_| {});
     let model = scene.first(MODEL);
     let plate = scene.first(PLATE);
     let document = scene.engine.session().editor().document();
@@ -207,15 +251,8 @@ fn a_model_over_the_edge_says_side_and_distance() {
 
 #[test]
 fn profiles_slice_and_layer_are_read_over_control() {
-    let mut scene = Scene::new("control", "tile", false);
-    let mut resin = Profile::new(Kind::Resin, "My grey");
-    let layer_height = ParamName::new("layer_height").unwrap();
-    resin.set(&layer_height, Value::mm(0.1)).unwrap();
-    scene.engine.library().save(resin).unwrap();
-    let plate = Value::Ref(Some(scene.first(PLATE)));
-    let name = Value::Text("My grey".to_owned());
-    scene.run("plate.set_resin", &[("plate", plate), ("name", name)]);
-    scene.run("slice.run", &[]);
+    let mut scene = Scene::new("control", "tile", |_| {});
+    scene.slice();
     let waited = scene.call("wait", json!({ "until": "steps_ready" }));
     assert_eq!(waited, ControlAnswer::Waited { reached: true });
 

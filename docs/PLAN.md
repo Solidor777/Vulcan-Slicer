@@ -12,19 +12,6 @@ Rules for every milestone:
 - We walk through its design together, then a task-by-task plan is written for that milestone only.
 - Copied code gets its `docs/PROVENANCE.md` line in the same commit.
 
-## Milestone 2: First resin slice
-
-- **Formats:** OBJ, PLY, 3MF, AMF and FBX, in and out, from any step.
-- **Placement:** lay on face, arrange, drop to plate, copies, out-of-bounds warning.
-- **Machine and resin profiles:** edit, import, export, copy to another machine.
-- **Repair:** the basic stages, since slicing needs closed meshes. Repair keeps hollow interiors (tested with a hollow box); a mesh it cannot repair is refused with an error.
-- **Slicing:** layers, anti-aliasing, exposure settings, `.pp1m` export.
-- **Preview workspace:** layer slider, layer image, cross-section, time and resin estimate.
-- **Every-layer comparison:** all layers against the other slicer's file, at its pixel pitch. Explain the remaining missing region and the errors at thin parts and corners, and settle the 11 settings differences (`docs/research/milestone-0-results.md`).
-- **Speed:** the large test job (11.7 million triangles, 2,829 layers) goes from STL to saved file in 82 s or less on the owner's computer. Chitubox takes about 4 minutes (the owner's timing). The four files of the MultiBenchy are timed too.
-
-**Done when:** a test set of models gives layer images that match your current slicer's within one pixel at the edges, sliced for the same screen size, and the files open correctly in UVtools and Photon Workshop.
-
 ## Milestone 3: Resin supports
 
 - Standard resin supports with light, medium and heavy presets, rafts and bracing.

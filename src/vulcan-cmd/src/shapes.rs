@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use glam::DAffine3;
-use vulcan_geom::Box3;
+use vulcan_geom::{Box3, Mesh, placed_bounds};
 use vulcan_graph::eval::{MeshSource, ShapeKey};
 use vulcan_graph::{Bodies, Message, ObjectId, ParamName, ParamValues};
 
@@ -30,6 +30,10 @@ pub trait Shapes {
     /// The box around the model as it is shown, in world millimetres, or `None` when it has no
     /// shape.
     fn world_box(&self, model: ObjectId) -> Option<Box3>;
+    /// The box around `mesh` after `placement`, or `None` for a mesh without corners.
+    fn bounds(&self, mesh: &Arc<Mesh>, placement: &DAffine3) -> Option<Box3> {
+        placed_bounds(mesh, placement)
+    }
     /// The frame a graph node starts from.
     fn start_frame(&self, node: ObjectId) -> DAffine3;
     /// The frame of the model's shape before the step runs.

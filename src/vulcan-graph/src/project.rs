@@ -18,7 +18,7 @@ pub use values::{value_from_json, value_to_json};
 
 use vulcan_geom::MeshHash;
 use vulcan_geom::view::{CameraPose, ViewCamera};
-use vulcan_io::{MeshIoError, MeshStore, write_beside};
+use vulcan_io::{MeshIoError, MeshStore, file_name, io_failure, write_beside};
 
 use crate::{Catalog, Document, History, ObjectId};
 
@@ -162,22 +162,11 @@ pub enum ProjectError {
 impl ProjectError {
     /// The error for a failure on `path`: `DiskFull` when there is no room, else `Io`.
     fn io(path: &Path, error: &io::Error) -> ProjectError {
-        if error.kind() == io::ErrorKind::StorageFull {
-            return ProjectError::DiskFull;
-        }
-        ProjectError::Io {
-            file: file_name(path),
-            reason: error.to_string(),
+        match io_failure(path, error) {
+            Some((file, reason)) => ProjectError::Io { file, reason },
+            None => ProjectError::DiskFull,
         }
     }
-}
-
-/// The last part of `path`, as a person knows the file.
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
 }
 
 /// Saves `project` to `path`, with every mesh the document or the history names that `meshes`

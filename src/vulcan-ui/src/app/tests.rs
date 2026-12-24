@@ -776,6 +776,47 @@ fn closing_while_a_print_file_is_written_asks_first() {
 }
 
 #[test]
+fn the_program_stays_open_when_saving_the_profile_before_it_closes_fails() {
+    let mut window = Window::new(None);
+    let resin = || Value::Choice("resin".to_owned());
+    let name = || Value::Text("My grey".to_owned());
+    window.edit("profile.new", &[("kind", resin()), ("name", name())]);
+    // A folder where the profile's file was takes no save.
+    let resins = window.folder.join("data").join("profiles").join("resins");
+    let file = std::fs::read_dir(resins).unwrap().next().unwrap();
+    let file = file.unwrap().path();
+    std::fs::rename(&file, window.folder.join("moved.json")).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let at = OpenProfiles::Show(Kind::Resin, "My grey".to_owned());
+    window.app().profiles.open(at);
+    window.frames();
+    let field = window
+        .harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Exposure");
+    field.click();
+    window.frames();
+    window
+        .harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.harness.event(egui::Event::Text("2.6".to_owned()));
+    window.harness.key_press(egui::Key::Enter);
+    window.frames();
+
+    assert!(window.close());
+    window.harness.get_by_label("Save to My grey").click();
+
+    for _ in 0..4 {
+        window.harness.step();
+        let output = window.harness.output().viewport_output.values();
+        let closes = output
+            .flat_map(|viewport| &viewport.commands)
+            .any(|command| *command == egui::ViewportCommand::Close);
+        assert!(!closes, "the program stays open");
+    }
+    assert!(window.app().message.is_some(), "the failure is told");
+}
+
+#[test]
 fn closing_with_unsaved_profile_changes_asks_the_profiles_question() {
     let mut window = Window::new(None);
     let resin = || Value::Choice("resin".to_owned());

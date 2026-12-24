@@ -12,7 +12,7 @@ use vulcan_geom::{Box3, Mesh, MeshHash, placed_bounds};
 use vulcan_graph::eval::{
     Evaluator, MeshSource, ShapeKey, StepState, default_memory_limit, visible,
 };
-use vulcan_graph::project::{self, LoadWarning, ProjectError, ViewState};
+use vulcan_graph::project::{self, LoadWarning, ViewState};
 use vulcan_graph::scene::{self, GROUP, MODEL, PLATE};
 use vulcan_graph::step::{StepType, StepTypes};
 use vulcan_graph::working_folder::{self, CrashedRun, FolderError, WorkingFolder};
@@ -20,8 +20,8 @@ use vulcan_graph::{
     Bodies, Catalog, Document, EntryId, GestureId, KindId, Message, ObjectId, ParamName,
     ParamValues, Value,
 };
-use vulcan_io::{MeshIoError, MeshStore};
-use vulcan_profile::Library;
+use vulcan_io::MeshStore;
+use vulcan_profile::{Kind, Library};
 use vulcan_task::{Pool, PoolConfig, Queue, Task, TaskEnd};
 
 use crate::answers::{LayerCall, Waiting};
@@ -30,7 +30,7 @@ use crate::command::plain;
 use crate::files::{self, FileMod, Runs, SharedRuns, StepFilesMod};
 use crate::mesh_facts::{FactStore, MeshFacts};
 use crate::objects::{EditMod, HistoryMod, ObjectMod, SelectMod};
-use crate::plate::PlateMod;
+use crate::plate::{self, PlateMod};
 use crate::problems::{self, ProblemMod};
 use crate::profiles::{self, ProfileMod, SharedLibrary};
 use crate::slice::{self, PlatePictures, SharedSlices, SliceMod, Slices};
@@ -271,7 +271,6 @@ impl Engine {
     ) -> Result<Ran, CommandError> {
         let shapes = EngineShapes {
             evaluator: &self.evaluator,
-            meshes: &self.meshes,
             models: &self.models,
             facts: &self.facts,
             pool: &self.pool,
@@ -351,7 +350,6 @@ impl Engine {
                 Ok(finish) if current => {
                     let shapes = EngineShapes {
                         evaluator: &self.evaluator,
-                        meshes: &self.meshes,
                         models: &self.models,
                         facts: &self.facts,
                         pool: &self.pool,
@@ -450,7 +448,6 @@ impl Engine {
     pub fn world_box(&self, model: ObjectId) -> Option<Box3> {
         EngineShapes {
             evaluator: &self.evaluator,
-            meshes: &self.meshes,
             models: &self.models,
             facts: &self.facts,
             pool: &self.pool,
@@ -491,8 +488,9 @@ impl Engine {
     }
 
     /// What is wrong with the project and the saved profiles: what could not be read, the failed
-    /// steps, the models that are not closed or cannot be printed where they stand, the gaps that
-    /// slicing closed, and what went wrong in jobs and autosaves.
+    /// steps, the models that are not closed, have a surface facing the wrong way or cannot be
+    /// printed where they stand, the resins made for another machine, the gaps that slicing
+    /// closed, and what went wrong in jobs and autosaves.
     pub fn problems(&self) -> Vec<Problem> {
         let mut problems: Vec<Problem> = self
             .session
@@ -520,7 +518,8 @@ impl Engine {
                 problems.push(failed);
             }
         }
-        problems.extend(self.open_meshes());
+        problems.extend(self.broken_meshes());
+        problems.extend(self.foreign_resins());
         problems.extend(slice::lock(&self.slices).problems());
         problems.extend(problems::unread_profiles(&self.library()));
         problems.extend(self.job_problems.iter().map(|(_, problem)| problem.clone()));
@@ -529,8 +528,30 @@ impl Engine {
         problems
     }
 
-    /// The visible models whose meshes are not closed.
-    fn open_meshes(&self) -> impl Iterator<Item = Problem> {
+    /// The plates whose resin is made for another machine.
+    fn foreign_resins(&self) -> impl Iterator<Item = Problem> {
+        let document = self.session.editor().document();
+        let kind = KindId::parse(PLATE).expect("a built-in kind id is valid");
+        let plates: Vec<ObjectId> = document
+            .objects_of_kind(&kind)
+            .map(|plate| plate.id())
+            .collect();
+        plates.into_iter().filter_map(move |plate| {
+            let (resin, own, used) = plate::other_machine(document, plate)?;
+            let wanted = format!("{} on {used}", resin.name);
+            let copy = self.library().free_name(Kind::Resin, &wanted);
+            Some(problems::other_machine(
+                plate,
+                &resin.name,
+                &own,
+                &used,
+                copy,
+            ))
+        })
+    }
+
+    /// The visible models whose meshes are not closed or have a surface facing the wrong way.
+    fn broken_meshes(&self) -> impl Iterator<Item = Problem> {
         let document = self.session.editor().document();
         self.models.keys().filter_map(move |&model| {
             let object = document.object(model)?;
@@ -538,11 +559,19 @@ impl Engine {
                 return None;
             }
             let parts = self.evaluator.parts(model, None).ok()?;
-            let edges = parts
+            let facts = parts
                 .iter()
-                .map(|(source, _)| Some(self.facts.of(&self.pool, source).facts()?.open_edges))
-                .sum::<Option<usize>>()?;
-            (edges > 0).then(|| problems::not_closed(model, &problems::title(object), edges))
+                .map(|(source, _)| self.facts.of(&self.pool, source).facts())
+                .collect::<Option<Vec<_>>>()?;
+            let edges = facts.iter().map(|facts| facts.open_edges).sum();
+            if edges > 0 {
+                let title = problems::title(object);
+                return Some(problems::not_closed(model, &title, edges));
+            }
+            facts
+                .iter()
+                .any(|facts| facts.inward_shells > 0)
+                .then(|| problems::wrong_way(model, &problems::title(object)))
         })
     }
 
@@ -844,21 +873,10 @@ impl Engine {
             .pool
             .submit(Queue::Background, "engine.autosave", move |task| {
                 let text = |error: &dyn std::fmt::Display| error.to_string();
-                // Said without "Could not save", as this is put into a sentence that says it.
-                let full = || "the disk is full".to_owned();
-                meshes.write_waiting().map_err(|error| match error {
-                    MeshIoError::DiskFull => full(),
-                    error => text(&error),
-                })?;
+                meshes.write_waiting().map_err(|error| text(&error))?;
                 let copy = working_folder::next_copy(&folder).map_err(|error| text(&error))?;
-                project::write_small_files(&copy.folder(), &snapshot).map_err(
-                    |error| match error {
-                        ProjectError::DiskFull | ProjectError::Mesh(MeshIoError::DiskFull) => {
-                            full()
-                        }
-                        error => text(&error),
-                    },
-                )?;
+                project::write_small_files(&copy.folder(), &snapshot)
+                    .map_err(|error| text(&error))?;
                 // A run that is ending has marked its folder closed, which this must not undo.
                 task.check().map_err(|_| "it was stopped".to_owned())?;
                 copy.record(&name, original.as_deref(), changed)
@@ -885,6 +903,8 @@ impl Engine {
             None => self.autosave_problem = None,
             Some(reason) => {
                 tracing::warn!(%reason, "the recovery copy could not be saved");
+                // A full disk says "Could not save" itself, which this sentence already says.
+                let reason = reason.trim_start_matches("Could not save: ");
                 self.autosave_problem = Some(plain(format!(
                     "Could not save the recovery copy: {}.",
                     reason.trim_end_matches('.')
@@ -1000,15 +1020,13 @@ fn load_problem(warning: &LoadWarning) -> Problem {
 /// What the commands read from the evaluator.
 pub(crate) struct EngineShapes<'a> {
     evaluator: &'a Evaluator,
-    meshes: &'a MeshStore,
     models: &'a BTreeMap<ObjectId, (Vec<ObjectId>, Option<MeshHash>)>,
     facts: &'a FactStore,
     pool: &'a Pool,
 }
 
-impl EngineShapes<'_> {
-    /// The box of `mesh` after `placement`, from its hull once that is known and from all its
-    /// corners until then.
+impl Shapes for EngineShapes<'_> {
+    /// From the hull of `mesh` once that is known, and from all its corners until then.
     fn bounds(&self, mesh: &Arc<Mesh>, placement: &DAffine3) -> Option<Box3> {
         let source = MeshSource::Held(Arc::clone(mesh));
         match self.facts.of(self.pool, &source).facts() {
@@ -1016,9 +1034,7 @@ impl EngineShapes<'_> {
             None => placed_bounds(mesh, placement),
         }
     }
-}
 
-impl Shapes for EngineShapes<'_> {
     fn world_box(&self, model: ObjectId) -> Option<Box3> {
         if let Some(drawn) = self.evaluator.drawn(model).filter(|drawn| drawn.current) {
             return drawn
@@ -1028,10 +1044,12 @@ impl Shapes for EngineShapes<'_> {
                 .filter_map(|body| self.bounds(&body.mesh, &body.placement))
                 .reduce(Box3::union);
         }
-        // Until the result is there, the imported mesh stands where the model ends up.
+        // Until the result is there, the imported mesh stands where the model ends up. It is not
+        // read on this thread: its hull is known, or a worker is on it.
         let (_, mesh) = self.models.get(&model)?;
-        let mesh = self.meshes.get((*mesh)?).ok()?;
-        self.bounds(&mesh, &self.evaluator.frames().end(model))
+        let source = MeshSource::Stored((*mesh)?);
+        let facts = self.facts.of(self.pool, &source).facts()?;
+        facts.hull.bounds(&self.evaluator.frames().end(model))
     }
 
     fn start_frame(&self, node: ObjectId) -> DAffine3 {

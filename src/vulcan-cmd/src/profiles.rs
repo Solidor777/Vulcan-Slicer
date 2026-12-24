@@ -10,7 +10,7 @@ use vulcan_graph::scene::PLATE;
 use vulcan_graph::{
     KindId, Message, ObjectId, ParamDef, ParamName, ParamType, ParamValues, QualifiedName, Value,
 };
-use vulcan_profile::{Kind, Library, Profile, ProfileError};
+use vulcan_profile::{Kind, Library, MachineValues, Profile, ProfileError};
 use vulcan_resin::print::{Moves, PrintFile};
 
 pub(crate) use crate::command::{command_id, schema};
@@ -82,6 +82,7 @@ impl Mod for ProfileMod {
                     name_setting(None),
                     to(),
                     line("machine", "Machine", None, "The machine the copy is for."),
+                    picking_plate_setting(),
                 ],
             ),
             (
@@ -158,6 +159,16 @@ pub(crate) fn plate_setting() -> ParamDef {
         optional: false,
     };
     setting("plate", "Plate", ty, None, "The plate of the project.")
+}
+
+/// The `plate` setting of a command that may give what it makes to a plate.
+fn picking_plate_setting() -> ParamDef {
+    let ty = ParamType::Ref {
+        kinds: vec![KindId::parse(PLATE).expect("a built-in kind id is valid")],
+        optional: true,
+    };
+    let help = "The plate that gets the copy; empty for none.";
+    setting("plate", "Plate", ty, Some(Value::Ref(None)), help)
 }
 
 fn kind_setting(default: Option<Value>) -> ParamDef {
@@ -360,8 +371,9 @@ fn renamed(kind: Kind, old: &str, new: &str, setting: &ParamName, value: &Value)
     Some(Value::Text(profile.to_text()))
 }
 
+/// Saves a copy of a resin for another machine, and gives it to the plate the run names.
 fn copy_to(
-    _context: &mut CommandContext<'_>,
+    context: &mut CommandContext<'_>,
     library: &SharedLibrary,
     params: &ParamValues,
 ) -> Result<(), CommandError> {
@@ -372,7 +384,13 @@ fn copy_to(
     let mut saved = lock(library);
     let resin = found(&saved, Kind::Resin, text(params, "name"))?;
     let machine = found(&saved, Kind::Machine, text(params, "machine"))?;
-    save_new(&mut saved, resin.for_machine(&machine, to))
+    let copy = resin.for_machine(&machine, to);
+    save_new(&mut saved, copy.clone())?;
+    drop(saved);
+    match params.get(&name("plate")) {
+        Some(&Value::Ref(Some(plate))) => context.edit(|edit| plate::pick_copy(edit, plate, &copy)),
+        _ => Ok(()),
+    }
 }
 
 fn import(
@@ -397,20 +415,17 @@ fn import(
     saved.save(resin).map_err(failure)
 }
 
-/// Gives `resin` the name of the machine of `library` that its machine setting writes as maker
-/// and name, when there is one.
+/// Gives `resin` the name of the first machine of `library` whose name in print files is the one
+/// its machine setting holds, when there is one.
 fn name_known_machine(resin: &mut Profile, library: &Library) -> Result<(), ProfileError> {
     let of = name("machine");
-    let maker = name("maker");
     let Some(Value::Text(written)) = resin.values.get(&of) else {
         return Ok(());
     };
-    let known = library.all(Kind::Machine).iter().find(|machine| {
-        matches!(
-            machine.values.get(&maker),
-            Some(Value::Text(maker)) if *written == format!("{maker} {}", machine.name)
-        )
-    });
+    let known = library
+        .all(Kind::Machine)
+        .iter()
+        .find(|machine| MachineValues::of(machine).print_name == *written);
     match known {
         Some(machine) => resin.set(&of, Value::Text(machine.name.clone())),
         None => Ok(()),
@@ -509,9 +524,7 @@ pub(crate) fn resin_from_print(file: &Path, name: &str) -> Result<Profile, Messa
     let held = print.settings();
     let name = if name.is_empty() { &held.resin } else { name };
     let mut resin = Profile::new(Kind::Resin, name);
-    let file_name = file
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let file_name = vulcan_io::file_name(file);
     let text = |text: &str| Value::Text(text.to_owned());
     let mut values = vec![
         ("layer_height".to_owned(), Value::number(held.layer_mm)),

@@ -25,6 +25,9 @@ const BACK: &str = "problem.back";
 const TOP: &str = "problem.top";
 const BELOW: &str = "problem.below";
 const BESIDE: &str = "problem.beside";
+const WRONG_WAY: &str = "problem.wrong_way";
+const OTHER_MACHINE: &str = "problem.other_machine";
+const COPY_HERE: &str = "problem.copy_here";
 const GAP: &str = "problem.gap";
 const GAPS: &str = "problem.gaps";
 const GO_TO: &str = "problem.go_to";
@@ -33,7 +36,7 @@ pub(crate) const ARRANGE: &str = "problem.arrange";
 const DROP: &str = "problem.drop";
 const SHOW: &str = "problem.show";
 
-const TEXTS: [(&str, &str); 16] = [
+const TEXTS: [(&str, &str); 19] = [
     (OPEN_EDGE, "{name} is not closed: 1 open edge."),
     (OPEN_EDGES, "{name} is not closed: {count} open edges."),
     (LEFT, "{name} sticks out {distance} mm on the left."),
@@ -43,6 +46,9 @@ const TEXTS: [(&str, &str); 16] = [
     (TOP, "{name} sticks out {distance} mm at the top."),
     (BELOW, "{name} sticks out {distance} mm below the plate."),
     (BESIDE, "{name} is beside the plate."),
+    (WRONG_WAY, "{name} has a surface that faces the wrong way."),
+    (OTHER_MACHINE, "{resin} is made for {machine}."),
+    (COPY_HERE, "Copy to this machine"),
     (GAP, "{name}: 1 gap closed, layers {first}-{last}."),
     (GAPS, "{name}: {count} gaps closed, layers {first}-{last}."),
     (GO_TO, "Go to"),
@@ -163,6 +169,43 @@ pub(crate) fn not_closed(model: ObjectId, name_of: &str, edges: usize) -> Proble
         model: Some(model),
         step: None,
         fixes: vec![repair(model)],
+    }
+}
+
+/// The problem of a model whose mesh has a surface that faces the wrong way.
+pub(crate) fn wrong_way(model: ObjectId, name_of: &str) -> Problem {
+    Problem {
+        text: named(WRONG_WAY, name_of),
+        model: Some(model),
+        step: None,
+        fixes: vec![repair(model)],
+    }
+}
+
+/// The problem of `plate`, whose resin `resin` is made for the machine `own` and not for its
+/// machine `used`. The fix saves the copy `copy` for that machine and picks it.
+pub(crate) fn other_machine(
+    plate: ObjectId,
+    resin: &str,
+    own: &str,
+    used: &str,
+    copy: String,
+) -> Problem {
+    let text = |value: &str| Value::Text(value.to_owned());
+    let params = ParamValues::from([
+        (name("kind"), Value::Choice("resin".to_owned())),
+        (name("name"), text(resin)),
+        (name("to"), Value::Text(copy)),
+        (name("machine"), text(used)),
+        (name("plate"), Value::Ref(Some(plate))),
+    ]);
+    Problem {
+        text: message(OTHER_MACHINE)
+            .with_arg(name("resin"), text(resin))
+            .with_arg(name("machine"), text(own)),
+        model: None,
+        step: None,
+        fixes: vec![run(COPY_HERE, "profile.copy_to", params)],
     }
 }
 

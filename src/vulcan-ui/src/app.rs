@@ -221,8 +221,6 @@ enum Closing {
 /// A file picker a command waits on.
 enum Picking {
     One(PickInFlight),
-    /// The profile file to import, whose resin the plate gets.
-    Resin(PickInFlight, ObjectId),
     /// The files to import.
     Many(PendingPick<Vec<PathBuf>>),
 }
@@ -692,7 +690,7 @@ impl ShellApp {
         }
         let title = def.label.clone();
         // Only the import that follows the bar's entry gives its resin to the plate.
-        let resin_for = self.resin_for.take();
+        let resin_for = picks.then(|| self.resin_for.take()).flatten();
         if command.to_string() == CMD_CLEAR_HISTORY {
             self.clearing = Some(self.core.engine.clearable_bytes());
             return;
@@ -753,10 +751,8 @@ impl ShellApp {
                 param: first.name.clone(),
                 given,
             };
-            self.picking = Some(match resin_for {
-                Some(plate) => Picking::Resin(flight, plate),
-                None => Picking::One(flight),
-            });
+            self.resin_for = resin_for;
+            self.picking = Some(Picking::One(flight));
             return;
         }
         self.prompt = Some(if given.is_empty() {
@@ -777,8 +773,7 @@ impl ShellApp {
     fn finish_pick(&mut self, ctx: &egui::Context) {
         match self.picking.take() {
             None => {}
-            Some(Picking::One(one)) => self.finish_one(ctx, one, None),
-            Some(Picking::Resin(one, plate)) => self.finish_one(ctx, one, Some(plate)),
+            Some(Picking::One(one)) => self.finish_one(ctx, one),
             Some(Picking::Many(pick)) => match pick.poll() {
                 Poll::Pending => {
                     ctx.request_repaint_after(PICK_POLL);
@@ -790,16 +785,13 @@ impl ShellApp {
         }
     }
 
-    /// Runs the command of a picker for one file once it has answered; `resin_for` is the plate
-    /// that gets the resin the command brings.
-    fn finish_one(&mut self, ctx: &egui::Context, one: PickInFlight, resin_for: Option<ObjectId>) {
+    /// Runs the command of a picker for one file once it has answered. The plate in `resin_for`
+    /// gets the resin the command brings.
+    fn finish_one(&mut self, ctx: &egui::Context, one: PickInFlight) {
         match one.pick.poll() {
             Poll::Pending => {
                 ctx.request_repaint_after(PICK_POLL);
-                self.picking = Some(match resin_for {
-                    Some(plate) => Picking::Resin(one, plate),
-                    None => Picking::One(one),
-                });
+                self.picking = Some(Picking::One(one));
             }
             Poll::Ready(Some(path)) => {
                 let mut params = one.given;
@@ -811,7 +803,7 @@ impl ShellApp {
                 let before = self.resin_names();
                 self.run(one.command, params, None);
                 let mut after = self.resin_names().into_iter();
-                if let Some(plate) = resin_for
+                if let Some(plate) = self.resin_for.take()
                     && let Some(new) = after.find(|name| !before.contains(name))
                 {
                     let settings = ParamValues::from([
@@ -821,7 +813,7 @@ impl ShellApp {
                     self.run(shell_mod::command_id("plate.set_resin"), settings, None);
                 }
             }
-            Poll::Ready(None) => {}
+            Poll::Ready(None) => self.resin_for = None,
         }
     }
 

@@ -2,7 +2,7 @@
 //! Copying models and groups, and taking a copy out of its set.
 
 use glam::{DVec2, DVec3};
-use vulcan_geom::{Box3, placed_bounds};
+use vulcan_geom::Box3;
 use vulcan_graph::copies::{self, CopySpot};
 use vulcan_graph::scene::{self, GROUP, MODEL, PLATE};
 use vulcan_graph::{
@@ -234,7 +234,7 @@ pub(super) fn copy(
         let models = models_under(document, &[node]);
         let bounds = parts_of(context.shapes(), &models, |_| None)?
             .iter()
-            .filter_map(|(mesh, placement)| placed_bounds(mesh, placement))
+            .filter_map(|(mesh, placement)| context.shapes().bounds(mesh, placement))
             .reduce(Box3::union);
         if let (Some(bounds), Some(plate)) = (bounds, plate_size(document, node)) {
             copies.push((node, places(bounds, count, plate, &mut taken)));

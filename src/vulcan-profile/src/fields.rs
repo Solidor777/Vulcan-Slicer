@@ -161,7 +161,12 @@ fn machine_fields() -> Vec<Field> {
         whole(name, label, 1, 100_000, start, help)
     };
     vec![
-        text("maker", "Maker", "", "Who makes the machine."),
+        text(
+            "print_name",
+            "Name in print files",
+            "Anycubic Photon P1 Max",
+            "The machine's name as its own print files write it.",
+        ),
         field(
             "size",
             "Build size",
@@ -188,12 +193,6 @@ fn machine_fields() -> Vec<Field> {
             "Thickest layer",
             0.15,
             "The largest layer height.",
-        ),
-        choice(
-            "format",
-            "File format",
-            &[("pp1m", ".pp1m")],
-            "The print file the machine reads.",
         ),
     ]
 }

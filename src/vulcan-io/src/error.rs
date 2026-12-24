@@ -81,18 +81,21 @@ pub enum MeshIoError {
 impl MeshIoError {
     /// The error for a failure on `path`: `DiskFull` when there is no room, else `Io`.
     pub(crate) fn io(path: &Path, error: &io::Error) -> MeshIoError {
-        if error.kind() == io::ErrorKind::StorageFull {
-            return MeshIoError::DiskFull;
-        }
-        MeshIoError::Io {
-            file: file_name(path),
-            reason: error.to_string(),
+        match io_failure(path, error) {
+            Some((file, reason)) => MeshIoError::Io { file, reason },
+            None => MeshIoError::DiskFull,
         }
     }
 }
 
+/// What a person is told about a failed file operation on `path`: the file's name and the
+/// reason, or `None` when the disk has no room.
+pub fn io_failure(path: &Path, error: &io::Error) -> Option<(String, String)> {
+    (error.kind() != io::ErrorKind::StorageFull).then(|| (file_name(path), error.to_string()))
+}
+
 /// The last part of `path`, as a person knows the file.
-pub(crate) fn file_name(path: &Path) -> String {
+pub fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()

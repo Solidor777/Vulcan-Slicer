@@ -307,3 +307,37 @@ fn undo_after_a_rename_keeps_the_new_name() {
     assert_eq!(picked.name, "Grey two");
     assert!(lock(&bench.library).get(Kind::Resin, "Grey two").is_some());
 }
+
+#[test]
+fn a_copied_and_renamed_machine_keeps_its_name_in_print_files() {
+    let mut bench = Bench::new("print-name");
+    bench.resin("My grey", 2.4, 30.0);
+    bench.pick_resin("My grey");
+    let machine = |name: &str| {
+        [
+            ("kind", Value::Choice("machine".to_owned())),
+            ("name", Value::Text(name.to_owned())),
+        ]
+    };
+    let mut changed = machine("Photon P1 Max").to_vec();
+    changed.push(("values", Value::Text(r#"{"mirrored": false}"#.to_owned())));
+    bench.run("profile.set", &changed);
+    let mut renamed = machine("My Photon P1 Max").to_vec();
+    renamed.push(("to", Value::Text("Workshop".to_owned())));
+    bench.run("profile.rename", &renamed);
+    let document = bench.engine.session().editor().document();
+    let settings = plate::print_settings(document, bench.plate()).unwrap();
+    assert_eq!(settings.machine, "Anycubic Photon P1 Max");
+
+    let file = print_file(&bench.folder, &settings);
+    let import = [
+        ("kind", Value::Choice("resin".to_owned())),
+        ("name", Value::Text("Read".to_owned())),
+        ("path", Value::Path(file)),
+    ];
+    bench.run("profile.import", &import);
+
+    let read = lock(&bench.library).get(Kind::Resin, "Read").cloned();
+    let of = &read.unwrap().values[&ParamName::new("machine").unwrap()];
+    assert_eq!(*of, Value::Text("Photon P1 Max".to_owned()));
+}

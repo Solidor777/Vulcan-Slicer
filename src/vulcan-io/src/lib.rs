@@ -16,7 +16,7 @@ mod stl;
 mod three_mf;
 mod xml;
 
-pub use error::MeshIoError;
+pub use error::{MeshIoError, file_name, io_failure};
 pub use mesh_store::MeshStore;
 pub use models::{
     Format, NotRead, ReadCopy, ReadFile, ReadModel, WriteModel, read_models, write_models,

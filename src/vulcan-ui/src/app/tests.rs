@@ -9,6 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use vulcan_cmd::control::{ControlAnswer, ControlReply, ControlRequest, KeysAction};
 use vulcan_cmd::{JobState, KeyChord};
+use vulcan_graph::{ObjectId, Value, scene};
 
 use super::*;
 use crate::fixtures::{ScratchDir, scratch_dir};
@@ -363,4 +364,112 @@ fn a_changed_shortcut_works_after_a_restart() {
     assert_eq!(window.call(keys), Ok(ControlAnswer::Done));
     window.frames();
     assert!(window.app().palette.is_some());
+}
+
+impl Window {
+    /// Runs a command on the engine, with the settings named, and draws the result.
+    fn run(&mut self, command: &str, settings: &[(&str, Value)]) {
+        let settings: ParamValues = settings
+            .iter()
+            .map(|(name, value)| (ParamName::new(name).unwrap(), value.clone()))
+            .collect();
+        let id = CommandId::parse(command).unwrap();
+        self.app().core.engine.run(&id, &settings, None).unwrap();
+        self.frames();
+    }
+
+    /// The model selected last and its chain of steps.
+    fn chain(&mut self) -> (ObjectId, Vec<ObjectId>) {
+        let session = self.app().session();
+        let model = session.selection().primary().expect("a model is selected");
+        (model, scene::steps_of(session.editor().document(), model))
+    }
+}
+
+/// The graph node, or the list row, named `name`.
+fn node<'a>(window: &'a Window, name: &'a str) -> egui_kittest::Node<'a> {
+    window
+        .harness
+        .get_by_role_and_label(egui::Role::Button, name)
+}
+
+#[test]
+fn a_right_click_delete_removes_the_model_not_the_step_selected_after_it() {
+    let mut window = Window::new(None);
+    window.change_project();
+    let (model, chain) = window.chain();
+    let settings = [
+        ("objects", Value::RefList(vec![model])),
+        ("step", Value::Ref(Some(chain[1]))),
+    ];
+    window.run("select.set", &settings);
+
+    // The name in Objects, which comes before the Settings panel's name field.
+    node(&window, "solid").click_secondary();
+    window.frames();
+    window.harness.get_by_label_contains("Delete").click();
+    window.frames();
+    let document = window.app().session().editor().document();
+    assert!(document.object(model).is_none());
+}
+
+#[test]
+fn a_right_click_among_marked_nodes_acts_on_that_node_and_deletes_every_marked_one() {
+    let mut window = Window::new(None);
+    window.change_project();
+    let kind = Value::Text("step.place".to_owned());
+    window.run("step.add", &[("kind", kind)]);
+    let (_, chain) = window.chain();
+    for (step, name) in [(chain[1], "first"), (chain[2], "second")] {
+        let settings = [
+            ("step", Value::Ref(Some(step))),
+            ("name", Value::Text(name.to_owned())),
+        ];
+        window.run("step.rename", &settings);
+    }
+    let graph = Value::Choice("graph".to_owned());
+    window.run("workspace.show", &[("workspace", graph)]);
+    node(&window, "solid").click_secondary();
+    window.frames();
+    window.harness.get_by_label("Open").click();
+    window.frames();
+
+    node(&window, "first").click();
+    window.frames();
+    node(&window, "second").click_modifiers(egui::Modifiers::SHIFT);
+    window.frames();
+    assert_eq!(window.app().session().selected_step(), Some(chain[2]));
+    node(&window, "first").click_secondary();
+    window.frames();
+    assert_eq!(window.app().session().selected_step(), Some(chain[1]));
+
+    let entries = window.app().session().editor().history().undo_len();
+    window.harness.get_by_label_contains("Delete").click();
+    window.frames();
+    assert_eq!(window.chain().1, chain[..1]);
+    let after = window.app().session().editor().history().undo_len();
+    assert_eq!(after, entries + 1);
+}
+
+#[test]
+fn enter_in_the_set_colour_prompt_accepts_the_colour_shown() {
+    let mut window = Window::new(None);
+    window.change_project();
+    let (model, _) = window.chain();
+    let red = Value::Text("#aa3322".to_owned());
+    let settings = [
+        ("objects", Value::RefList(vec![model])),
+        ("colour", red.clone()),
+    ];
+    window.run("object.set_colour", &settings);
+    window
+        .app()
+        .invoke(&shell_mod::command_id("object.set_colour"));
+    window.frames();
+    window.harness.key_press(egui::Key::Enter);
+    window.frames();
+    assert!(window.app().prompt.is_none());
+    let document = window.app().session().editor().document();
+    let name = ParamName::new("colour").unwrap();
+    assert_eq!(document.object(model).unwrap().value(&name), Some(&red));
 }

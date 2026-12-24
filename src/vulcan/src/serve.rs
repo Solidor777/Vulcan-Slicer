@@ -77,7 +77,7 @@ async fn open(engine: &mut Engine, wake: &Notify, path: PathBuf) -> Result<(), S
 /// calls until Ctrl+C.
 async fn run(engine: &mut Engine, wake: &Arc<Notify>, key_file: &Path) -> Result<(), String> {
     let mut server = McpServer::new();
-    let key = access_key(&server, key_file)?;
+    let (key, replaced) = access_key(&server, key_file)?;
     let (calls, mut queue) = control_channel();
     let waker = Arc::clone(wake);
     queue.set_waker(move || waker.notify_one());
@@ -91,6 +91,13 @@ async fn run(engine: &mut Engine, wake: &Arc<Notify>, key_file: &Path) -> Result
         key_file.display()
     )
     .map_err(|error| format!("The address could not be printed: {error}."))?;
+    if replaced {
+        writeln!(
+            std::io::stdout().lock(),
+            "The key file did not hold a valid key, so a new key replaced its content."
+        )
+        .map_err(|error| format!("The new key could not be reported: {error}."))?;
+    }
 
     let mut stop = std::pin::pin!(tokio::signal::ctrl_c());
     loop {
@@ -118,25 +125,27 @@ fn answer(engine: &mut Engine, queue: &mut ControlQueue) {
 
 /// The key in `file`, without the space or line break an editor may have added around it. A new
 /// key is made when the file does not exist or holds no whole key, as after a write that stopped
-/// half way. The file is left holding the key and nothing else, for a client to read.
-fn access_key(server: &McpServer, file: &Path) -> Result<String, String> {
-    match std::fs::read(file) {
+/// half way. The file is left holding the key and nothing else, for a client to read. True when
+/// the new key replaced what an existing file held.
+fn access_key(server: &McpServer, file: &Path) -> Result<(String, bool), String> {
+    let replaced = match std::fs::read(file) {
         Ok(found) => {
             if let Some(key) = whole_key(found.trim_ascii()) {
                 if found != key.as_bytes() {
                     write_private(file, &key).map_err(|error| unsaved_key(&error))?;
                 }
-                return Ok(key);
+                return Ok((key, false));
             }
+            true
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
         Err(error) => return Err(format!("The access key could not be read: {error}.")),
-    }
+    };
     let key = server
         .new_key()
         .map_err(|error| format!("No access key could be made: {error}."))?;
     write_private(file, &key).map_err(|error| unsaved_key(&error))?;
-    Ok(key)
+    Ok((key, replaced))
 }
 
 fn unsaved_key(error: &std::io::Error) -> String {

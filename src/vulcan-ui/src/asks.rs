@@ -2,7 +2,7 @@
 //! What the window asks for before it runs a command from a menu, the search or a key, so that a
 //! person can complete every command those offer.
 
-use vulcan_cmd::{CommandDef, Session};
+use vulcan_cmd::{CommandDef, CommandId, Session};
 use vulcan_graph::scene::{self, GROUP, MODEL};
 use vulcan_graph::{
     Catalog, ChoiceOption, Document, KindSchema, ObjectId, ParamDef, ParamType, ParamValues, Value,
@@ -32,6 +32,8 @@ pub(crate) enum Asked {
     Run(ParamValues),
     /// The person is asked first.
     Prompt(Box<ParamPrompt>),
+    /// Another command runs in its place, with these settings.
+    Instead(CommandId, ParamValues),
 }
 
 /// The step types that can be added after another step.
@@ -95,6 +97,10 @@ pub(crate) fn ask(
                 one(setting, Value::Ref(Some(target))),
             )
         }
+        "object.delete" | "step.remove" if graph.marked_steps(step).len() > 1 => {
+            let steps = Value::RefList(graph.marked_steps(step));
+            Asked::Instead(command_id("step.remove"), one("steps", steps))
+        }
         "object.group" if !nodes.is_empty() => {
             let start = def
                 .params
@@ -151,7 +157,15 @@ pub(crate) fn ask(
             let kinds = addable_kinds(session.editor().catalog())
                 .map(|kind| (kind.label.clone(), Value::Text(kind.id.to_string())));
             let kind = choice_field("kind", &field("kind", None), kinds);
-            prompt(&id, vec![kind], one("model", Value::Ref(model)))
+            let mut fixed = one("model", Value::Ref(model));
+            // The new step follows the selected one, when that is a step of this model.
+            let chain = model.map(|model| scene::steps_of(document, model));
+            if let (Some(step), Some(chain)) = (step, chain)
+                && chain.contains(&step)
+            {
+                fixed.insert(built_in_name("after"), Value::Ref(Some(step)));
+            }
+            prompt(&id, vec![kind], fixed)
         }
         "graph.fold" => {
             let steps = Value::RefList(graph.marked_steps(step));

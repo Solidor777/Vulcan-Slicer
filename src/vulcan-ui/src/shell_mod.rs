@@ -7,8 +7,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use vulcan_cmd::{
-    CommandDef, CommandId, DockSide, Key, KeyChord, Mod, Modifiers, PanelContent, PanelDef,
-    PanelId, Registrar, RegistryError,
+    CommandDef, CommandId, DockSide, Key, KeyChord, Mod, Modifiers, PanelDef, PanelId, Registrar,
+    RegistryError,
 };
 use vulcan_graph::{
     ChoiceOption, ParamDef, ParamGroup, ParamName, ParamSchema, ParamType, ParamValues,
@@ -213,7 +213,6 @@ impl Mod for AppMod {
             id: panel_id(PANEL_PROPERTIES),
             label: "Settings".to_owned(),
             default_dock: DockSide::Right,
-            build: Arc::new(|_| PanelContent { items: Vec::new() }),
         })
     }
 }

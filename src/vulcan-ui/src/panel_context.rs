@@ -11,10 +11,10 @@ use eframe::egui_wgpu::RenderState;
 use vulcan_cmd::engine::Engine;
 use vulcan_cmd::{CommandId, JobId, Jobs, PanelId, Platform, Problem, Session};
 use vulcan_graph::eval::Evaluator;
-use vulcan_graph::{GestureId, ParamValues};
+use vulcan_graph::{GestureId, Message, ObjectId, ParamValues};
 use vulcan_task::Pool;
 
-use crate::{NavigationMap, Strings, labels, menu};
+use crate::{GraphUiMod, NavigationMap, Strings, labels, menu};
 
 /// One change a panel asks the window to make.
 #[derive(Debug, PartialEq)]
@@ -43,6 +43,7 @@ pub(crate) struct PanelEnv<'a> {
     pub(crate) strings: &'a Strings,
     pub(crate) navigation: &'a NavigationMap,
     pub(crate) toggles: &'a BTreeMap<CommandId, PanelId>,
+    pub(crate) graph: &'a GraphUiMod,
     pub(crate) platform: Platform,
     pub(crate) gpu: Option<&'a RenderState>,
     pub(crate) keys_blocked: bool,
@@ -53,6 +54,23 @@ impl<'a> PanelEnv<'a> {
     pub(crate) fn session(&self) -> &'a Session {
         self.engine.session()
     }
+
+    /// Why the menu entry of `command` cannot run now, `None` while it can.
+    pub(crate) fn disabled_reason(&self, command: &CommandId) -> Option<Message> {
+        let session = self.session();
+        let given = self.graph.offered(command, session);
+        session.disabled_reason_for(command, &given)
+    }
+}
+
+/// The selection that a right click on `node` leaves: a selection that holds it stays, with
+/// `node` last, which makes it the one single-object commands act on; else `node` alone.
+pub(crate) fn right_clicked(selected: &[ObjectId], node: ObjectId) -> Vec<ObjectId> {
+    if !selected.contains(&node) {
+        return vec![node];
+    }
+    let others = selected.iter().copied().filter(|&id| id != node);
+    others.chain([node]).collect()
 }
 
 /// Lays out rows in an area that scrolls both ways when they do not fit.
@@ -83,13 +101,13 @@ pub(crate) fn command_entry(ui: &mut egui::Ui, env: PanelEnv<'_>, command: &Comm
     let text = labels::command_text(env.strings, registry, env.toggles, def);
     let action = vulcan_cmd::Action::Command(command.clone());
     let shortcut = labels::shortcut_text(session, &action, env.platform);
-    let reason = session
+    let reason = env
         .disabled_reason(command)
         .map(|message| env.strings.message(&message));
     let look = menu::EntryLook {
         text: &text,
         shortcut: shortcut.as_deref(),
-        enabled: session.is_enabled(command),
+        enabled: reason.is_none(),
         check: None,
         reason: reason.as_deref(),
         gutter: false,

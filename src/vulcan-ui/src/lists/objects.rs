@@ -11,7 +11,7 @@ use super::{
     GROUP, ListText, command_id, glyph, icon_text, is_kind, refusal_at_pointer, row_menu, run,
     select, switch, text_of, value,
 };
-use crate::panel_context::{follow_focus, scrolled_rows};
+use crate::panel_context::{follow_focus, right_clicked, scrolled_rows};
 use crate::theme;
 use crate::{Icon, PanelContext, PanelView, Text};
 
@@ -148,8 +148,9 @@ impl ObjectsPanel {
             if response.double_clicked() {
                 cx.invoke(command_id("object.rename"));
             }
-            if response.secondary_clicked() && !selected {
-                select(cx, vec![node], None);
+            if response.secondary_clicked() {
+                let ids = right_clicked(cx.session().selection().ids(), node);
+                select(cx, ids, None);
             }
             row_menu(&response, cx, &ROW_MENU);
             let (icon, key) = if visible {

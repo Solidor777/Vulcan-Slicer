@@ -9,7 +9,6 @@ mod safe_write;
 mod stl;
 
 pub use error::MeshIoError;
-pub use mesh_file::{read_mesh, write_mesh};
 pub use mesh_store::MeshStore;
 pub use recycle::recycle;
 pub use safe_write::write_beside;

@@ -20,7 +20,7 @@ use vulcan_graph::{
 
 use crate::icons::install_fonts;
 use crate::panel_context::{PaneFocus, PanelEffect, PanelEnv};
-use crate::{NavigationMap, PanelContext, PanelView, Strings};
+use crate::{GraphUiMod, NavigationMap, PanelContext, PanelView, Strings};
 
 /// Strings over a registry with no mods.
 pub(crate) fn strings() -> Strings {
@@ -137,6 +137,7 @@ impl BenchState {
             strings: &self.strings,
             navigation: &navigation,
             toggles: &toggles,
+            graph: &GraphUiMod::default(),
             platform: Platform::current(),
             gpu: self.gpu.as_ref(),
             keys_blocked: false,

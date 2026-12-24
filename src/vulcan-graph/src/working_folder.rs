@@ -7,8 +7,12 @@
 //! cannot be taken belongs to a run that is still alive, so it is skipped: that is what tells a
 //! crash apart from a second running copy of the program.
 //!
-//! A slot holds the lock file, the manifest `run.json`, the folder `meshes` and whatever else
-//! the run stores in it. Folders no longer needed go to the recycle bin.
+//! A slot holds the lock file, the manifest `run.json`, the folder `meshes`, the folders `a` and
+//! `b` and whatever else the run stores in it. Folders no longer needed go to the recycle bin.
+//!
+//! A recovery copy is written into whichever of `a` and `b` the manifest does not name. Writing the
+//! manifest then takes it on, so the manifest always describes the whole copy it names, whenever
+//! the program dies.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -31,6 +35,8 @@ const LOCK_FILE: &str = "lock";
 const MANIFEST_FILE: &str = "run.json";
 /// The name of a slot's folder of meshes.
 const MESH_FOLDER: &str = "meshes";
+/// The names of the two folders of a slot that take turns holding the recovery copy.
+const COPY_FOLDERS: [&str; 2] = ["a", "b"];
 /// What the name of a slot folder starts with; a decimal number follows.
 const SLOT_PREFIX: &str = "slot-";
 
@@ -84,11 +90,18 @@ struct Manifest {
     changed: bool,
     /// When the manifest was written, in milliseconds of Unix time.
     time_ms: u64,
+    /// The one of `COPY_FOLDERS` that holds the recovery copy.
+    copy: &'static str,
 }
 
 impl Manifest {
-    /// A manifest written now for a run that is running.
-    fn running(project: &str, original: Option<&Path>, changed: bool) -> Manifest {
+    /// A manifest written now for a run that is running, whose copy is in `copy`.
+    fn running(
+        project: &str,
+        original: Option<&Path>,
+        changed: bool,
+        copy: &'static str,
+    ) -> Manifest {
         Manifest {
             closed: false,
             project: project.to_owned(),
@@ -99,6 +112,7 @@ impl Manifest {
                 .map_or(0, |since| {
                     u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
                 }),
+            copy,
         }
     }
 
@@ -121,7 +135,9 @@ impl Manifest {
             Json::String(path) => Some(PathBuf::from(path)),
             _ => return None,
         };
+        let copy = json.get("copy")?.as_str()?;
         Some(Manifest {
+            copy: COPY_FOLDERS.into_iter().find(|&name| name == copy)?,
             closed,
             project: json.get("project")?.as_str()?.to_owned(),
             original,
@@ -150,6 +166,7 @@ impl Manifest {
             "original": original,
             "changed": self.changed,
             "time_ms": self.time_ms,
+            "copy": self.copy,
         })
         .to_string()
         .into_bytes()
@@ -201,15 +218,6 @@ impl Slot {
         }
     }
 
-    /// Writes the manifest so that a failure leaves it as it was.
-    fn write_manifest(&self, manifest: &Manifest) -> Result<(), FolderError> {
-        let path = self.dir.join(MANIFEST_FILE);
-        let failed = |error: io::Error| io_error(&path, &error);
-        write_beside(&path, failed, |out| {
-            out.write_all(&manifest.bytes()).map_err(failed)
-        })
-    }
-
     /// Releases the lock and moves the folder to the recycle bin. The lock file has to be shut
     /// before its folder can move.
     fn retire(self) -> Result<(), FolderError> {
@@ -221,12 +229,67 @@ impl Slot {
     /// Marks the slot closed, so that no run offers it even if it cannot be moved, then retires
     /// it.
     fn close(self) -> Result<(), FolderError> {
-        self.write_manifest(&Manifest {
-            closed: true,
-            ..Manifest::running("", None, false)
-        })?;
+        write_manifest(
+            &self.dir,
+            &Manifest {
+                closed: true,
+                ..Manifest::running("", None, false, COPY_FOLDERS[0])
+            },
+        )?;
         self.retire()
     }
+}
+
+/// Writes the manifest of the slot folder `dir` so that a failure leaves it as it was.
+fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<(), FolderError> {
+    let path = dir.join(MANIFEST_FILE);
+    let failed = |error: io::Error| io_error(&path, &error);
+    write_beside(&path, failed, |out| {
+        out.write_all(&manifest.bytes()).map_err(failed)
+    })
+}
+
+/// Where the next recovery copy of a slot goes. The manifest keeps naming the copy before it until
+/// [`record`](NextCopy::record) is called.
+#[derive(Debug)]
+pub struct NextCopy {
+    /// The slot folder.
+    slot: PathBuf,
+    /// The one of `COPY_FOLDERS` the manifest does not name.
+    copy: &'static str,
+}
+
+impl NextCopy {
+    /// The folder to write the copy into.
+    pub fn folder(&self) -> PathBuf {
+        self.slot.join(self.copy)
+    }
+
+    /// Records that the folder now holds the copy of the project: its name, the file it was saved
+    /// in, and whether it has changes that file does not hold. Writes to the disk and waits.
+    pub fn record(
+        self,
+        name: &str,
+        original: Option<&Path>,
+        changed: bool,
+    ) -> Result<(), FolderError> {
+        write_manifest(
+            &self.slot,
+            &Manifest::running(name, original, changed, self.copy),
+        )
+    }
+}
+
+/// The place of the next recovery copy of the slot folder `slot`, which this process holds.
+pub fn next_copy(slot: &Path) -> Result<NextCopy, FolderError> {
+    let path = slot.join(MANIFEST_FILE);
+    let bytes = fs::read(&path).map_err(|error| io_error(&path, &error))?;
+    let named = Manifest::parse(&bytes).map(|manifest| manifest.copy);
+    let [first, second] = COPY_FOLDERS;
+    Ok(NextCopy {
+        slot: slot.to_owned(),
+        copy: if named == Some(first) { second } else { first },
+    })
 }
 
 /// The numbers of the slot folders under `root`, ascending.
@@ -266,14 +329,21 @@ pub struct CrashedRun {
     pub original: Option<PathBuf>,
     /// When the run last recorded its project, in milliseconds of Unix time.
     pub time_ms: u64,
+    /// The one of `COPY_FOLDERS` that holds the recovery copy.
+    copy: &'static str,
     /// The run's folder and its lock.
     slot: Slot,
 }
 
 impl CrashedRun {
-    /// The run's folder.
-    pub fn path(&self) -> &Path {
-        &self.slot.dir
+    /// The folder that holds the recovery copy.
+    pub fn copy_folder(&self) -> PathBuf {
+        self.slot.dir.join(self.copy)
+    }
+
+    /// The folder of the run's meshes.
+    pub fn meshes(&self) -> PathBuf {
+        self.slot.dir.join(MESH_FOLDER)
     }
 
     /// Moves the folder to the recycle bin. No later run offers it.
@@ -328,6 +398,7 @@ impl WorkingFolder {
                         project: manifest.project,
                         original: manifest.original,
                         time_ms: manifest.time_ms,
+                        copy: manifest.copy,
                         slot,
                     });
                 }
@@ -339,10 +410,15 @@ impl WorkingFolder {
             }
         }
         let slot = Slot::create(root, numbers.last().copied())?;
-        slot.write_manifest(&Manifest::running("", None, false))?;
+        write_manifest(
+            &slot.dir,
+            &Manifest::running("", None, false, COPY_FOLDERS[0]),
+        )?;
         let folder = WorkingFolder { slot };
-        let meshes = folder.meshes();
-        fs::create_dir(&meshes).map_err(|error| io_error(&meshes, &error))?;
+        for name in COPY_FOLDERS.into_iter().chain([MESH_FOLDER]) {
+            let dir = folder.slot.dir.join(name);
+            fs::create_dir(&dir).map_err(|error| io_error(&dir, &error))?;
+        }
         Ok((folder, crashed))
     }
 
@@ -354,18 +430,6 @@ impl WorkingFolder {
     /// The folder for this run's meshes.
     pub fn meshes(&self) -> PathBuf {
         self.slot.dir.join(MESH_FOLDER)
-    }
-
-    /// Records which project the folder holds: its name, the file it was saved in, and whether
-    /// it has changes that file does not hold.
-    pub fn set_project(
-        &mut self,
-        name: &str,
-        original: Option<&Path>,
-        changed: bool,
-    ) -> Result<(), FolderError> {
-        self.slot
-            .write_manifest(&Manifest::running(name, original, changed))
     }
 
     /// Ends the run in order and moves its folder to the recycle bin.

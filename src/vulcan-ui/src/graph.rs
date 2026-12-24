@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use vulcan_cmd::{CommandId, PanelId};
+use vulcan_cmd::{CommandId, PanelId, Session};
 use vulcan_graph::built_in_name as param;
 use vulcan_graph::{GestureId, ObjectId, ParamValues, Value};
 
@@ -18,6 +18,9 @@ mod canvas;
 mod draw;
 mod input;
 mod level;
+
+/// The command that takes folds apart, which acts on the marked steps.
+const CMD_UNFOLD: &str = "graph.unfold";
 
 use canvas::Canvas;
 pub(crate) use level::name_of;
@@ -85,6 +88,8 @@ struct Shared {
     level: Option<ObjectId>,
     /// The steps selected along with the selected one.
     marked: BTreeSet<ObjectId>,
+    /// Set while the panel has been drawn in the window's frame.
+    drawn: bool,
     /// Set when the graph has been tidied from outside and is to be brought into view.
     frame: bool,
 }
@@ -103,6 +108,24 @@ impl GraphUiMod {
         match selected {
             Some(step) if shared.marked.contains(&step) => shared.marked.iter().copied().collect(),
             selected => selected.into_iter().collect(),
+        }
+    }
+
+    /// The settings the window sends with the command `command` that decide whether it can run.
+    pub(crate) fn offered(&self, command: &CommandId, session: &Session) -> ParamValues {
+        if command.to_string() != CMD_UNFOLD {
+            return ParamValues::new();
+        }
+        let steps = self.marked_steps(session.selected_step());
+        ParamValues::from([(param("steps"), Value::RefList(steps))])
+    }
+
+    /// Forgets the marks when the graph was not drawn since the last call: no list on the screen
+    /// shows them as selected then.
+    pub(crate) fn drop_hidden_marks(&self) {
+        let mut shared = lock(&self.shared);
+        if !std::mem::take(&mut shared.drawn) {
+            shared.marked.clear();
         }
     }
 
@@ -177,6 +200,7 @@ impl PanelView for GraphView {
         let level = level::build(cx, self.model, folds, &self.closed_groups);
         canvas::show(self, ui, cx, &level);
         let mut shared = lock(&self.shared);
+        shared.drawn = true;
         shared.level = self.model;
         shared.marked.clone_from(&self.canvas.marked);
     }

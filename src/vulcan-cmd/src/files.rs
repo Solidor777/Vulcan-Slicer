@@ -34,14 +34,22 @@ pub(crate) const REPLACE_FILE: &str = "step.replace_file";
 /// The space between two models of an import, in millimetres.
 const GAP_MM: f64 = 5.0;
 
-/// The folder of the meshes inside a run's working folder.
-const MESHES: &str = "meshes";
+/// Where the project of a crashed run is.
+#[derive(Clone)]
+pub(crate) struct Offered {
+    /// The folder of its recovery copy.
+    pub(crate) copy: PathBuf,
+    /// The folder of its meshes.
+    pub(crate) meshes: PathBuf,
+    /// The file it was saved in, if it was.
+    pub(crate) original: Option<PathBuf>,
+}
 
 /// The crashed runs, as the recovery commands see them.
 #[derive(Default)]
 pub(crate) struct Runs {
-    /// The runs still offered, by name: the run's folder and the file its project was saved in.
-    pub(crate) offered: BTreeMap<String, (PathBuf, Option<PathBuf>)>,
+    /// The runs still offered, by name.
+    pub(crate) offered: BTreeMap<String, Offered>,
     /// The runs whose folder is to go at once.
     pub(crate) discarded: Vec<String>,
     /// The runs whose folder is to go once this run holds their project.
@@ -702,7 +710,11 @@ fn recover(
 ) -> Result<JobWork, CommandError> {
     may_replace(start.session, false)?;
     let run = text(params, "run");
-    let (folder, original) = lock(runs)
+    let Offered {
+        copy,
+        meshes: source,
+        original,
+    } = lock(runs)
         .offered
         .get(&run)
         .cloned()
@@ -715,20 +727,22 @@ fn recover(
         queue: Queue::LivePreview,
         parts: Vec::new(),
         work: Box::new(move |_, task| {
-            let loaded = project::read_small_files(&folder, &catalog).map_err(failure)?;
+            let loaded = project::read_small_files(&copy, &catalog).map_err(failure)?;
             let Snapshot {
                 document,
                 history,
                 view,
             } = loaded.snapshot;
             let mut warnings = loaded.warnings;
-            let source = MeshStore::new(folder.join(MESHES));
+            let source = MeshStore::new(source);
             let mut named = document.meshes();
             named.extend(history.meshes());
             for hash in named {
                 task.check().map_err(|_| failure(MeshIoError::Stopped))?;
                 match source.get(hash) {
                     Ok(mesh) => meshes.add(hash, mesh),
+                    // The file may read at a later try, so the run stays offered.
+                    Err(error @ MeshIoError::Io { .. }) => return Err(failure(error)),
                     Err(_) => warnings.push(LoadWarning::MeshMissing(hash)),
                 }
             }

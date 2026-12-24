@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use glam::DAffine3;
 use vulcan_geom::{Box3, MeshHash, placed_bounds};
 use vulcan_graph::eval::{Evaluator, StepState, default_memory_limit};
-use vulcan_graph::project::{self, LoadWarning, ProjectError, ViewState};
+use vulcan_graph::project::{self, LoadWarning, ViewState};
 use vulcan_graph::scene::{self, GROUP, MODEL, PLATE};
 use vulcan_graph::step::{StepType, StepTypes};
-use vulcan_graph::working_folder::{CrashedRun, FolderError, WorkingFolder};
+use vulcan_graph::working_folder::{self, CrashedRun, FolderError, WorkingFolder};
 use vulcan_graph::{
     Bodies, Catalog, Document, EntryId, GestureId, KindId, Message, ObjectId, ParamName,
     ParamValues, Value,
@@ -95,13 +95,9 @@ struct SaveKey {
 
 /// An autosave on its way.
 struct Saving {
-    task: Task<Result<(), ProjectError>>,
-    /// The project's name, file and whether it has changes, for the folder's manifest.
-    name: String,
-    original: Option<PathBuf>,
-    changed: bool,
-    /// The recovered runs whose project this save holds.
-    recovered: Vec<String>,
+    task: Task<Result<(), String>>,
+    /// The recovered runs whose project this save holds, until it has discarded them.
+    recovered: Arc<Mutex<Vec<CrashedRun>>>,
 }
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -147,7 +143,11 @@ impl Engine {
             offered: crashed
                 .iter()
                 .map(|run| {
-                    let at = (run.path().to_owned(), run.original.clone());
+                    let at = files::Offered {
+                        copy: run.copy_folder(),
+                        meshes: run.meshes(),
+                        original: run.original.clone(),
+                    };
                     (run.id.clone(), at)
                 })
                 .collect(),
@@ -512,7 +512,9 @@ impl Engine {
             while saving.task.try_take().is_none() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            self.recovered.extend(saving.recovered);
+            take_runs(&saving.recovered)
+                .into_iter()
+                .for_each(discard_run);
         }
         // A recovered copy that no autosave has replaced yet goes with the run's own folder.
         for run in std::mem::take(&mut self.recovered) {
@@ -575,13 +577,16 @@ impl Engine {
         self.autosave();
     }
 
+    /// Takes the crashed run `run` out of those left to recover.
+    fn take_crashed(&mut self, run: &str) -> Option<CrashedRun> {
+        let at = self.crashed.iter().position(|crashed| crashed.id == run)?;
+        Some(self.crashed.remove(at))
+    }
+
     /// Moves the folder of the crashed run `run` to the recycle bin.
     fn discard(&mut self, run: &str) {
-        let Some(at) = self.crashed.iter().position(|crashed| crashed.id == run) else {
-            return;
-        };
-        if let Err(error) = self.crashed.remove(at).discard() {
-            tracing::warn!(%error, "a recovery copy could not be discarded");
+        if let Some(run) = self.take_crashed(run) {
+            discard_run(run);
         }
     }
 
@@ -631,54 +636,74 @@ impl Engine {
         let snapshot = files::snapshot(&self.session);
         let meshes = Arc::clone(&self.meshes);
         let folder = self.folder.path().to_owned();
+        let path = self.session.path();
+        let name = project_name(path);
+        let original = path.map(ToOwned::to_owned);
+        let changed = key.modified;
+        let runs = std::mem::take(&mut self.recovered)
+            .iter()
+            .filter_map(|run| self.take_crashed(run))
+            .collect();
+        let recovered = Arc::new(Mutex::new(runs));
+        let replaced = Arc::clone(&recovered);
         let task = self
             .pool
-            .submit(Queue::Background, "engine.autosave", move |_| {
-                meshes.write_waiting()?;
-                project::write_small_files(&folder, &snapshot)
+            .submit(Queue::Background, "engine.autosave", move |task| {
+                let text = |error: &dyn std::fmt::Display| error.to_string();
+                meshes.write_waiting().map_err(|error| text(&error))?;
+                let copy = working_folder::next_copy(&folder).map_err(|error| text(&error))?;
+                project::write_small_files(&copy.folder(), &snapshot)
+                    .map_err(|error| text(&error))?;
+                // A run that is ending has marked its folder closed, which this must not undo.
+                task.check().map_err(|_| "it was stopped".to_owned())?;
+                copy.record(&name, original.as_deref(), changed)
+                    .map_err(|error| text(&error))?;
+                // The new copy holds what these did.
+                take_runs(&replaced).into_iter().for_each(discard_run);
+                Ok(())
             });
-        let path = self.session.path();
-        self.saving = Some(Saving {
-            task,
-            name: project_name(path),
-            original: path.map(ToOwned::to_owned),
-            changed: key.modified,
-            recovered: std::mem::take(&mut self.recovered),
-        });
+        self.saving = Some(Saving { task, recovered });
         self.saved = key;
         self.last_save = Some(Instant::now());
         ended
     }
 
-    /// Records in the folder's manifest what an ended autosave wrote.
-    fn saved_recovery_copy(&mut self, saving: Saving, end: TaskEnd<Result<(), ProjectError>>) {
+    /// Takes in how an autosave ended.
+    fn saved_recovery_copy(&mut self, saving: Saving, end: TaskEnd<Result<(), String>>) {
         let failed = match end {
-            TaskEnd::Done(Ok(())) => self
-                .folder
-                .set_project(&saving.name, saving.original.as_deref(), saving.changed)
-                .err()
-                .map(|error| error.to_string()),
-            TaskEnd::Done(Err(error)) => Some(error.to_string()),
+            TaskEnd::Done(Ok(())) => None,
+            TaskEnd::Done(Err(error)) => Some(error),
             TaskEnd::Cancelled => Some("it was stopped".to_owned()),
             TaskEnd::Panicked(text) => Some(text),
         };
         match failed {
-            None => {
-                self.autosave_problem = None;
-                for run in saving.recovered {
-                    self.discard(&run);
-                }
-            }
+            None => self.autosave_problem = None,
             Some(reason) => {
                 tracing::warn!(%reason, "the recovery copy could not be saved");
                 self.autosave_problem = Some(plain(format!(
                     "Could not save the recovery copy: {}.",
                     reason.trim_end_matches('.')
                 )));
-                self.recovered.extend(saving.recovered);
+                // The copies this one was to replace wait for the next.
+                for run in take_runs(&saving.recovered) {
+                    self.recovered.push(run.id.clone());
+                    self.crashed.push(run);
+                }
             }
         }
     }
+}
+
+/// Moves the folder of `run` to the recycle bin.
+fn discard_run(run: CrashedRun) {
+    if let Err(error) = run.discard() {
+        tracing::warn!(%error, "a recovery copy could not be discarded");
+    }
+}
+
+/// Takes the crashed runs an autosave has not discarded.
+fn take_runs(runs: &Mutex<Vec<CrashedRun>>) -> Vec<CrashedRun> {
+    std::mem::take(&mut runs.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// Whether `command` saves the project.

@@ -23,7 +23,7 @@ impl Mod for EditMod {
                 Ok(())
             })
             .with_shortcut(chord("Mod+Z"))
-            .with_enabled(|session| session.editor().can_undo()),
+            .with_enabled(|session, _| session.editor().can_undo()),
         )?;
         registrar.command(
             CommandDef::new(command_id("edit.redo"), "Redo", |context, _params| {
@@ -31,7 +31,7 @@ impl Mod for EditMod {
                 Ok(())
             })
             .with_shortcut(chord("Mod+Y"))
-            .with_enabled(|session| session.editor().can_redo()),
+            .with_enabled(|session, _| session.editor().can_redo()),
         )
     }
 }

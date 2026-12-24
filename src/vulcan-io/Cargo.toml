@@ -19,6 +19,7 @@ vulcan-geom = { workspace = true }
 vulcan-task = { workspace = true }
 blake3 = { workspace = true }
 glam = { workspace = true }
+sysinfo = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 trash = { workspace = true }

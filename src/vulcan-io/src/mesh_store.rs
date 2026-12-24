@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use vulcan_geom::{Mesh, MeshHash};
 
-use crate::{MeshIoError, read_mesh, write_beside, write_mesh};
+use crate::mesh_file::{read_mesh, write_mesh};
+use crate::{MeshIoError, write_beside};
 
 #[cfg(test)]
 mod tests;

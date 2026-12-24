@@ -18,8 +18,8 @@ use self::bars::View3dText;
 use crate::TextKey;
 use glam::{DVec2, DVec3};
 use vulcan_cmd::{
-    CommandDef, DockSide, Key, KeyChord, Mod, Modifiers, PanelContent, PanelDef, PanelId,
-    Registrar, RegistryError, Value,
+    CommandDef, DockSide, Key, KeyChord, Mod, Modifiers, PanelDef, PanelId, Registrar,
+    RegistryError, Value,
 };
 use vulcan_geom::view::ViewCamera;
 use vulcan_graph::{ChoiceOption, ParamDef, ParamGroup, ParamSchema, ParamType, QualifiedName};
@@ -257,7 +257,6 @@ impl Mod for View3dUiMod {
             id: panel_id(),
             label: "3D View".to_owned(),
             default_dock: DockSide::Center,
-            build: Arc::new(|_| PanelContent { items: Vec::new() }),
         })
     }
 }

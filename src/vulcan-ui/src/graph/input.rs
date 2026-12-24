@@ -13,6 +13,7 @@ use super::canvas::{Drag, Frame};
 use super::level::{Level, Node, Shape, Wire, stored_position};
 use super::{COLOURS, GraphText, GraphView, draw, param, run, set_fold_open};
 use crate::PanelContext;
+use crate::panel_context::right_clicked;
 use crate::shell_mod::command_id;
 
 /// The space between the rows that the members of a fold get when they are moved, in graph units.
@@ -48,8 +49,12 @@ pub(super) fn node(
     if body.double_clicked() {
         open(view, cx, node);
     }
-    if body.secondary_clicked() && !selected {
-        click(view, ui, cx, node);
+    if body.secondary_clicked() {
+        if selected {
+            aim(view, cx, node);
+        } else {
+            click(view, ui, cx, node);
+        }
     }
     body.context_menu(|ui| menu(view, ui, cx, frame.level, node));
     let lines = std::iter::once(&node.facts).chain(&node.notes);
@@ -219,6 +224,18 @@ fn click(view: &mut GraphView, ui: &egui::Ui, cx: &mut PanelContext<'_>, node: &
             ids = vec![node.id];
         }
         select(cx, ids, None);
+    }
+}
+
+/// Makes a selected node the one its menu acts on: the selected step, with the marks kept, or
+/// the model or group selected last.
+fn aim(view: &GraphView, cx: &mut PanelContext<'_>, node: &Node) {
+    match view.model {
+        Some(model) => select(cx, vec![model], node.members.first().copied()),
+        None => {
+            let ids = right_clicked(cx.session().selection().ids(), node.id);
+            select(cx, ids, None);
+        }
     }
 }
 

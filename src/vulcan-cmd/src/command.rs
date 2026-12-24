@@ -18,7 +18,7 @@ use vulcan_graph::{
 use crate::{CommandId, JobStart, JobWork, KeyChord, PanelId, Selection, Session, Shapes};
 
 /// Decides from the session whether a command can run now.
-pub type EnabledFn = Arc<dyn Fn(&Session) -> bool + Send + Sync>;
+pub type EnabledFn = Arc<dyn Fn(&Session, &ParamValues) -> bool + Send + Sync>;
 
 /// The kind of mark a command's menu entry carries while its check holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -113,7 +113,7 @@ impl CommandDef {
             choice_shortcuts: Vec::new(),
             shortcut_panel: None,
             params: ParamSchema::empty(),
-            enabled: Arc::new(|_| true),
+            enabled: Arc::new(|_, _| true),
             body,
             internal: false,
             disabled_reason: None,
@@ -151,10 +151,11 @@ impl CommandDef {
         self
     }
 
-    /// Sets the test for whether the command can run now.
+    /// Sets the test for whether the command can run now. The test gets the settings of the run,
+    /// and none where the command is only offered.
     pub fn with_enabled(
         mut self,
-        enabled: impl Fn(&Session) -> bool + Send + Sync + 'static,
+        enabled: impl Fn(&Session, &ParamValues) -> bool + Send + Sync + 'static,
     ) -> CommandDef {
         self.enabled = Arc::new(enabled);
         self
@@ -164,7 +165,7 @@ impl CommandDef {
     /// why it cannot while the test fails.
     pub fn with_enabled_because(
         mut self,
-        enabled: impl Fn(&Session) -> bool + Send + Sync + 'static,
+        enabled: impl Fn(&Session, &ParamValues) -> bool + Send + Sync + 'static,
         reason: QualifiedName,
     ) -> CommandDef {
         self.enabled = Arc::new(enabled);

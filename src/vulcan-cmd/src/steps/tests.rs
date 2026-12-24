@@ -10,7 +10,7 @@ use vulcan_io::MeshStore;
 
 use super::{GraphMod, StepMod, name, register_kind};
 use crate::fixtures::cmd;
-use crate::{Mod, Registrar, Registry, RegistryError, Selection, Session, Shapes};
+use crate::{CommandError, Mod, Registrar, Registry, RegistryError, Selection, Session, Shapes};
 
 struct SceneKinds;
 
@@ -212,6 +212,34 @@ fn a_wire_says_what_it_cut_off_and_can_put_a_step_at_the_end() {
 }
 
 #[test]
+fn a_command_that_would_do_nothing_is_greyed_and_refused() {
+    let (mut session, _, [_, place]) = session();
+    let reason = |session: &Session, command: &str| {
+        let why = session.disabled_reason(&cmd(command));
+        why.map(|message| session.registry().text(&message))
+    };
+    for (command, why) in [
+        ("step.remove", "Select a step first."),
+        ("step.rename", "Select a step first."),
+        ("step.set_colour", "Select a step first."),
+        ("step.freeze", "Select a step that is not frozen."),
+        ("step.unfreeze", "Select a frozen step first."),
+        ("graph.unfold", "Select a folded step first."),
+    ] {
+        assert_eq!(reason(&session, command).as_deref(), Some(why), "{command}");
+    }
+
+    session.select_step(Some(place));
+    assert_eq!(reason(&session, "step.freeze"), None);
+    let meshes = Arc::new(MeshStore::new(
+        std::env::temp_dir().join("vulcan-steps-test"),
+    ));
+    let named = ParamValues::from([(name("step"), Value::Ref(Some(place)))]);
+    let refused = session.run(&cmd("step.unfreeze"), &named, None, &NoShapes, &meshes);
+    assert!(matches!(refused, Err(CommandError::Disabled { .. })));
+}
+
+#[test]
 fn a_fold_stays_in_one_piece_and_goes_with_its_last_step() {
     let (mut session, model, [_, place]) = session();
     let second = add_last(&mut session, model);
@@ -252,4 +280,62 @@ fn a_fold_stays_in_one_piece_and_goes_with_its_last_step() {
         panic!("{fold:?}");
     };
     assert!(session.editor().document().object(fold).is_none());
+
+    // A fold of one step goes when the step moves into another fold.
+    let (mut session, model, [_, first]) = self::session();
+    let [second, third] = [(); 2].map(|()| add_last(&mut session, model));
+    let fold = |session: &mut Session, steps: Vec<ObjectId>, title: &str| {
+        let folded = [
+            ("steps", Value::RefList(steps)),
+            ("name", Value::Text(title.to_owned())),
+        ];
+        run(session, "graph.fold", &folded);
+    };
+    fold(&mut session, vec![first], "One");
+    fold(&mut session, vec![second, third], "Two");
+    let one = fold_of(&session, first);
+    let between = [("step", Value::Ref(Some(first))), ("to", Value::Int(3))];
+    run(&mut session, "step.move", &between);
+    assert_eq!(fold_of(&session, first), fold_of(&session, second));
+    let Some(Value::Ref(Some(one))) = one else {
+        panic!("{one:?}");
+    };
+    assert!(session.editor().document().object(one).is_none());
+
+    // A wire that puts a step of a fold past another step leaves the fold in one piece.
+    let (mut session, model, [import, first]) = self::session();
+    let [second, third] = [(); 2].map(|()| add_last(&mut session, model));
+    fold(&mut session, vec![first, second], "One");
+    for (from, to) in [(first, third), (third, second)] {
+        let wire = [
+            ("from", Value::Ref(Some(from))),
+            ("to", Value::Ref(Some(to))),
+            ("input", Value::Text("input".to_owned())),
+        ];
+        run(&mut session, "graph.connect", &wire);
+    }
+    let chain = scene::steps_of(session.editor().document(), model);
+    assert_eq!(chain, [import, first, third, second]);
+    assert_ne!(fold_of(&session, first), Some(Value::Ref(None)));
+    assert_eq!(fold_of(&session, second), Some(Value::Ref(None)));
+
+    // One wire can bring steps in between two longer runs of a fold.
+    let (mut session, model, [import, first]) = self::session();
+    let [y, z, third, fourth] = [(); 4].map(|()| add_last(&mut session, model));
+    let wire = |session: &mut Session, from, to| {
+        let settings = [
+            ("from", Value::Ref(Some(from))),
+            ("to", Value::Ref(Some(to))),
+            ("input", Value::Text("input".to_owned())),
+        ];
+        run(session, "graph.connect", &settings);
+    };
+    wire(&mut session, first, third);
+    fold(&mut session, vec![first, third, fourth], "One");
+    wire(&mut session, z, third);
+    let chain = scene::steps_of(session.editor().document(), model);
+    assert_eq!(chain, [import, first, y, z, third, fourth]);
+    for step in [third, fourth] {
+        assert_eq!(fold_of(&session, step), Some(Value::Ref(None)));
+    }
 }

@@ -75,6 +75,7 @@ define_texts! {
         /// Placeholders: `name`.
         StillRunning => "shell.still_running" = "{name} is still running. Closing stops it.",
         CloseAnyway => "shell.close_anyway" = "Close anyway",
+        PickerOpen => "shell.picker_open" = "Close the open file window first.",
         SelectHint => "shell.select_hint" = "Click a model to select it.",
         HandleHint => "shell.handle_hint" = "Drag a handle. Ctrl: snap. Esc: cancel.",
         ClearTitle => "shell.clear_title" = "Clear history",
@@ -223,6 +224,8 @@ struct Core {
     platform: Platform,
     gpu: GpuHealth,
     render_state: Option<RenderState>,
+    /// The graph view's mod, which shares what the view shows.
+    graph: GraphUiMod,
 }
 
 impl Core {
@@ -232,6 +235,7 @@ impl Core {
             strings: &self.strings,
             navigation: &self.preferences.navigation,
             toggles: &self.toggles,
+            graph: &self.graph,
             platform: self.platform,
             gpu: self
                 .render_state
@@ -271,8 +275,6 @@ pub struct ShellApp {
     view: View3dUiMod,
     /// The files the window starts with, until the first frame has taken them.
     start_files: Vec<PathBuf>,
-    /// The graph view's mod, which shares what the view shows.
-    graph: GraphUiMod,
     /// The bytes the question whether to clear the history names, while it is open.
     clearing: Option<u64>,
     dialogs: Option<Box<dyn FileDialogs>>,
@@ -353,6 +355,7 @@ impl ShellApp {
 
         let mut app = ShellApp {
             core: Core {
+                graph,
                 engine,
                 strings,
                 preferences,
@@ -380,7 +383,6 @@ impl ShellApp {
             told: BTreeSet::new(),
             view,
             start_files: config.files,
-            graph,
             clearing: None,
             dialogs: config.file_dialogs,
             control,
@@ -623,15 +625,18 @@ impl ShellApp {
         let Some(def) = session.registry().command(command).cloned() else {
             return;
         };
-        if let Some(reason) = session.disabled_reason(command) {
+        if let Some(reason) = self.core.env(false).disabled_reason(command) {
             self.message = Some(self.core.strings.message(&reason));
             return;
         }
         // While a file picker is open, nothing that would open a second one starts.
-        let picks =
-            def.params.defs().iter().any(|param| {
-                param.default.is_none() && matches!(param.ty, ParamType::FilePath { .. })
-            });
+        let picks = def.params.defs().iter().any(|param| {
+            let ty = match &param.ty {
+                ParamType::List { item, .. } => item,
+                ty => ty,
+            };
+            param.default.is_none() && matches!(ty, ParamType::FilePath { .. })
+        });
         if picks && self.picking() {
             return;
         }
@@ -640,9 +645,13 @@ impl ShellApp {
             self.clearing = Some(self.core.engine.clearable_bytes());
             return;
         }
-        match asks::ask(&def, session, &self.core.strings, &self.graph) {
+        match asks::ask(&def, session, &self.core.strings, &self.core.graph) {
             Some(Asked::Run(params)) => {
                 self.run(command.clone(), params, None);
+                return;
+            }
+            Some(Asked::Instead(other, params)) => {
+                self.run(other, params, None);
                 return;
             }
             Some(Asked::Prompt(prompt)) => {
@@ -864,6 +873,7 @@ impl ShellApp {
         egui::CentralPanel::default().show(ui, |ui| {
             self.dock.ui(ui, env, &self.ui_registry, effects);
         });
+        self.core.graph.drop_hidden_marks();
     }
 
     /// The palette, the settings window and the dialogs.
@@ -1093,6 +1103,9 @@ impl ShellApp {
             Ok(Ran::Done) => {}
             Err(CommandError::NoPath) => {
                 if self.picking() {
+                    // The question stays until the picker that is open has answered.
+                    self.message = Some(self.core.strings.text(ShellText::PickerOpen).to_owned());
+                    self.closing = Some(Closing::Asking(then));
                     return;
                 }
                 let Some(dialogs) = &self.dialogs else {
@@ -1359,7 +1372,7 @@ fn default_slots() -> [Slots; 2] {
         centre: vec![panel("graph.view")],
         bottom,
         right: vec![vec![panel(shell_mod::PANEL_PROPERTIES)]],
-        shares: [0.3, 0.48, 0.22],
+        shares: [0.26, 0.48, 0.26],
     };
     [prepare, graph]
 }

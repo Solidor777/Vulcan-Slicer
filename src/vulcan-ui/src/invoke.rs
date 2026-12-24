@@ -405,10 +405,11 @@ impl ParamPrompt {
             for (index, param) in self.schema.defs().iter().enumerate() {
                 let name = &param.label;
                 let label = ui.label(name);
+                let colour = param.name.as_str() == "colour";
                 let (change, response) = ui
                     .horizontal(|ui| {
                         let value = &self.values[index];
-                        let shown = if param.name.as_str() == "colour" {
+                        let shown = if colour {
                             colour_picker(ui, name, value, &editor)
                         } else {
                             show_field(ui, param, value, &editor)
@@ -433,7 +434,8 @@ impl ParamPrompt {
                     })
                     .inner;
                 attach_label(&response, &label, name, param);
-                if focus_wanted && takes_text(&param.ty) {
+                // The colour picker's response is its "Automatic" choice, which Enter would click.
+                if focus_wanted && takes_text(&param.ty) && !colour {
                     response.request_focus();
                     focus_wanted = false;
                     // Typing into a field that starts with a text replaces the text.

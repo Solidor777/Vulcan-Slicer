@@ -320,8 +320,7 @@ fn read_parts(
         .collect();
     let history = history
         .and_then(|bytes| history_json::from_json(&values::parse(&bytes)?, catalog))
-        // The parts are swapped in one at a time, so a crash can leave a history that does not
-        // lead to the document. Walking it back to the start shows that.
+        // A damaged history may not lead to the document. Walking it back to the start shows that.
         .filter(|history| history.clone().jump(None, &mut document.clone()).is_ok())
         .unwrap_or_else(|| {
             warnings.push(LoadWarning::HistoryLost);

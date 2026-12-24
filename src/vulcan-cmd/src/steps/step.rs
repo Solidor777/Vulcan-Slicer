@@ -3,16 +3,17 @@
 
 use vulcan_graph::scene::{self, IMPORT};
 use vulcan_graph::step::StepTypes;
-use vulcan_graph::{Catalog, KindSchema, ObjectId, ParamType, ParamValues, Value};
+use vulcan_graph::{Catalog, KindSchema, ObjectId, ParamType, ParamValues, QualifiedName, Value};
 
 use super::{
-    def, is_step_kind, kind_of, link, model_of_params, model_of_step, name, reference, refused,
-    register_kind, register_messages, schema, text, text_of,
+    def, is_step_kind, kind_of, link, model_of_params, model_of_step, name, reference, references,
+    refused, register_kind, register_messages, schema, text, text_of,
 };
 use crate::control::StepKindInfo;
 use crate::objects::{FACTORS, check_colour};
 use crate::{
     CommandContext, CommandDef, CommandError, CommandId, KeyChord, Mod, Registrar, RegistryError,
+    Session,
 };
 
 /// The settings all steps share, which `step.set` leaves to the commands made for them.
@@ -29,9 +30,14 @@ const SHARED: [&str; 10] = [
     "kept_key",
 ];
 
-const TEXTS: [(&str, &str); 8] = [
+const TEXTS: [(&str, &str); 10] = [
     ("step.no_model", "Select a model first."),
     ("step.no_step", "Select a step first."),
+    (
+        "step.nothing_to_freeze",
+        "Select a step that is not frozen.",
+    ),
+    ("step.nothing_to_unfreeze", "Select a frozen step first."),
     ("step.not_in_model", "That step is not part of this model."),
     ("step.not_a_step", "That is not a step."),
     ("step.kind", "That kind of step cannot be added."),
@@ -91,11 +97,34 @@ fn key_command(
     chord: &str,
     run: fn(&mut CommandContext<'_>, &ParamValues) -> Result<(), CommandError>,
 ) -> CommandDef {
-    let reason = vulcan_graph::QualifiedName::parse("step.no_step")
-        .expect("a built-in message key is valid");
     command(id, label, run)
         .with_shortcut(KeyChord::parse(chord).expect("a built-in chord is valid"))
-        .with_enabled_because(|session| session.selected_step().is_some(), reason)
+        .with_enabled_because(
+            |session, _| session.selected_step().is_some(),
+            key("step.no_step"),
+        )
+}
+
+fn key(text: &str) -> QualifiedName {
+    QualifiedName::parse(text).expect("a built-in message key is valid")
+}
+
+/// The step a run with the settings `given` acts on: the one they name, else the selected one.
+fn acted_on(session: &Session, given: &ParamValues) -> Option<ObjectId> {
+    reference(given, "step").or_else(|| session.selected_step())
+}
+
+fn is_frozen(session: &Session, step: ObjectId) -> bool {
+    let object = session.editor().document().object(step);
+    object.is_some_and(|object| object.value(&name("frozen")) == Some(&Value::Bool(true)))
+}
+
+/// `command`, which can run while there is a step for it to act on.
+fn on_step(command: CommandDef) -> CommandDef {
+    command.with_enabled_because(
+        |session, given| acted_on(session, given).is_some(),
+        key("step.no_step"),
+    )
 }
 
 fn commands() -> Vec<CommandDef> {
@@ -115,7 +144,23 @@ fn commands() -> Vec<CommandDef> {
                 "The step it follows; empty for the shown step, else the end.",
             ),
         ])),
-        command("step.remove", "Remove step", remove).with_params(schema(vec![step()])),
+        command("step.remove", "Remove step", remove)
+            .with_params(schema(vec![
+                step(),
+                def(
+                    "steps",
+                    "Steps",
+                    ParamType::RefList { kinds: Vec::new() },
+                    Some(Value::RefList(Vec::new())),
+                    "Several steps to remove at once; empty for the one step.",
+                ),
+            ]))
+            .with_enabled_because(
+                |session, given| {
+                    !references(given, "steps").is_empty() || acted_on(session, given).is_some()
+                },
+                key("step.no_step"),
+            ),
         command("step.move", "Move step", move_to)
             .with_params(schema(vec![
                 step(),
@@ -138,8 +183,22 @@ fn commands() -> Vec<CommandDef> {
             ]))
             .internal(),
         key_command("step.toggle", "Step on or off", "B", toggle),
-        command("step.freeze", "Freeze step", freeze).with_params(schema(vec![step()])),
-        command("step.unfreeze", "Unfreeze step", unfreeze).with_params(schema(vec![step()])),
+        command("step.freeze", "Freeze step", freeze)
+            .with_params(schema(vec![step()]))
+            .with_enabled_because(
+                |session, given| {
+                    acted_on(session, given).is_some_and(|step| !is_frozen(session, step))
+                },
+                key("step.nothing_to_freeze"),
+            ),
+        command("step.unfreeze", "Unfreeze step", unfreeze)
+            .with_params(schema(vec![step()]))
+            .with_enabled_because(
+                |session, given| {
+                    acted_on(session, given).is_some_and(|step| is_frozen(session, step))
+                },
+                key("step.nothing_to_unfreeze"),
+            ),
         command("step.show", "Show step", show)
             .with_params(schema(vec![
                 model(),
@@ -151,9 +210,9 @@ fn commands() -> Vec<CommandDef> {
             ]))
             .internal(),
         key_command("step.toggle_shown", "Show step or final", "P", toggle_shown),
-        command("step.rename", "Rename step", rename)
+        on_step(command("step.rename", "Rename step", rename))
             .with_params(schema(vec![step(), text("name", "Name", "Its new name.")])),
-        command("step.set_colour", "Colour step", set_colour).with_params(schema(vec![
+        on_step(command("step.set_colour", "Colour step", set_colour)).with_params(schema(vec![
             step(),
             text("colour", "Colour", "As #rrggbb; empty for none."),
         ])),
@@ -263,12 +322,22 @@ pub(crate) fn remove(
     context: &mut CommandContext<'_>,
     params: &ParamValues,
 ) -> Result<(), CommandError> {
-    let step = target(context, params)?;
-    if is_import(context, step) {
-        return Err(refused("step.import_stays"));
+    let mut steps = references(params, "steps").to_vec();
+    if steps.is_empty() {
+        steps.push(target(context, params)?);
+    }
+    for &step in &steps {
+        if !kind_of(context, step).is_some_and(is_step_kind) {
+            return Err(refused("step.not_a_step"));
+        }
+        if is_import(context, step) {
+            return Err(refused("step.import_stays"));
+        }
     }
     context.edit(|tx| {
-        scene::remove_step(tx, step)?;
+        for step in steps {
+            scene::remove_step(tx, step)?;
+        }
         Ok(scene::remove_empty_folds(tx)?)
     })
 }
@@ -296,7 +365,8 @@ fn reorder(
         .map_err(CommandError::Failed)?;
     context.edit(|tx| {
         scene::insert_step(tx, model, step, after)?;
-        Ok(scene::fit_fold(tx, model, step)?)
+        scene::fit_fold(tx, model, step)?;
+        Ok(scene::remove_empty_folds(tx)?)
     })
 }
 

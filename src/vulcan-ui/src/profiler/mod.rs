@@ -6,8 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vulcan_cmd::{
-    CommandDef, CommandError, CommandId, DockSide, Mod, PanelContent, PanelDef, PanelId, Registrar,
-    RegistryError, Session,
+    CommandDef, CommandError, CommandId, DockSide, Mod, PanelDef, PanelId, Registrar, RegistryError,
 };
 use vulcan_graph::{ParamDef, ParamName, ParamSchema, ParamType, Value};
 use vulcan_prof::{LiveFrame, LiveProfile};
@@ -86,7 +85,6 @@ impl Mod for ProfilerUiMod {
             id: panel_id(),
             label: "Profiler".to_owned(),
             default_dock: DockSide::Bottom,
-            build: Arc::new(|_: &Session| PanelContent { items: Vec::new() }),
         })?;
         let params = ParamSchema::new(vec![ParamDef {
             name: path_name(),

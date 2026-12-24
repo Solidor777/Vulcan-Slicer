@@ -121,7 +121,7 @@ pub(crate) fn entries(env: PanelEnv<'_>, recent: &[PathBuf]) -> Vec<PaletteEntry
     let commands = registry.commands().filter(|def| !def.internal);
     let commands = commands.map(|def| {
         let action = Action::Command(def.id.clone());
-        let reason = env.session().disabled_reason(&def.id);
+        let reason = env.disabled_reason(&def.id);
         PaletteEntry {
             label: labels::command_text(env.strings, registry, env.toggles, def),
             enabled: reason.is_none(),

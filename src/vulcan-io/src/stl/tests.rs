@@ -139,6 +139,26 @@ fn a_triangle_with_a_corner_that_is_not_finite_is_left_out() {
 }
 
 #[test]
+fn a_text_corner_written_as_nan_with_a_note_leaves_its_triangle_out() {
+    let up = facet("0 0 1");
+    let broken = up.replace("vertex 1 0 0", "vertex -nan(ind) 0 0");
+    let text = format!("solid\n{up}{broken}endsolid\n");
+    let soup = read("noted-nan", text.as_bytes()).unwrap();
+    assert_eq!(soup.faces.len(), 2);
+    let pool = Pool::new(PoolConfig {
+        workers: 1,
+        screen_workers: 0,
+    });
+    let task = pool.submit(Queue::Background, "join", move |context| {
+        weld::join_equal_corners(&soup, context)
+    });
+    let TaskEnd::Done(Ok(joined)) = task.wait() else {
+        panic!("the join was neither cancelled nor broken");
+    };
+    assert_eq!(joined.left_out, 1);
+}
+
+#[test]
 fn a_stopped_export_leaves_nothing() {
     let folder = std::env::temp_dir().join(format!("vulcan-io-stop-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();

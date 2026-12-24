@@ -3,9 +3,7 @@
 
 use std::sync::Arc;
 
-use vulcan_cmd::{
-    DockSide, Mod, PanelContent, PanelDef, PanelId, Registrar, RegistryError, Session,
-};
+use vulcan_cmd::{DockSide, Mod, PanelDef, PanelId, Registrar, RegistryError};
 use vulcan_graph::built_in_name as param;
 use vulcan_graph::{Document, Message, Object, ObjectId, ParamValues, Value, scene};
 
@@ -148,7 +146,6 @@ impl Mod for ListsUiMod {
                 id: panel_id(id),
                 label: label.to_owned(),
                 default_dock,
-                build: Arc::new(|_: &Session| PanelContent { items: Vec::new() }),
             })?;
         }
         Ok(())

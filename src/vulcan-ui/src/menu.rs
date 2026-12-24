@@ -371,14 +371,14 @@ impl MenuBar<'_> {
             return Some(group);
         }
         let action = Action::Command(id.clone());
-        let session = self.env.session();
-        let reason = session
+        let reason = self
+            .env
             .disabled_reason(id)
             .map(|message| self.env.strings.message(&message));
         Some(MenuEntry::Item {
             text: self.command_text(def),
             shortcut: self.shortcut(&action),
-            enabled: session.is_enabled(id),
+            enabled: reason.is_none(),
             check: None,
             reason,
             action,

@@ -13,7 +13,7 @@ None of these crates uses egui. Load `vulcan-codebase-cmd` for the commands that
 |---|---|
 | `vulcan-graph` | Records and history (`Document`, `Object`, `Editor`, `Transaction`, `History`), schemas (`Catalog`, `KindSchema`, `ParamSchema`, `ParamDef`, `Value`, `Unit`, `Message`), and the modules `scene`, `step`, `frames`, `eval`, `project`, `working_folder`, `layout`, `history_list` |
 | `vulcan-ops` | The step types (Import and Place), `register` and the message texts `TEXTS` |
-| `vulcan-io` | STL (`read_stl`, `write_stl`), the mesh file (`read_mesh`, `write_mesh`), `MeshStore` |
+| `vulcan-io` | STL (`read_stl`, `write_stl`), the mesh files (`MeshStore`) |
 | `vulcan-geom` | `Mesh`, `MeshHash`, `Box3`, `weld::join_equal_corners`, camera types in `view` |
 | `vulcan-task` | `Pool`, `Queue`, `Task`, `TaskContext`, parallel loops over fixed chunks |
 

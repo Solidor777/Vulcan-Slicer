@@ -14,8 +14,7 @@ use vulcan_io::MeshStore;
 use crate::command::{SessionChanges, plain};
 use crate::{
     Action, CommandBody, CommandContext, CommandDef, CommandError, CommandId, CommandStatus,
-    JobFinish, JobStart, JobWork, Keymap, KeymapConflict, PanelContent, PanelId, Platform,
-    Registry, Selection, Shapes,
+    JobFinish, JobStart, JobWork, Keymap, KeymapConflict, Platform, Registry, Selection, Shapes,
 };
 
 /// One open project and what is done with it.
@@ -220,7 +219,7 @@ impl Session {
         let command = registry
             .command(id)
             .ok_or_else(|| CommandError::UnknownCommand(id.clone()))?;
-        if let Some(reason) = self.disabled_reason(id) {
+        if let Some(reason) = self.disabled_reason_for(id, given) {
             return Err(CommandError::Disabled {
                 command: id.clone(),
                 reason,
@@ -275,14 +274,20 @@ impl Session {
     pub fn is_enabled(&self, id: &CommandId) -> bool {
         self.registry
             .command(id)
-            .is_some_and(|command| (command.enabled)(self))
+            .is_some_and(|command| (command.enabled)(self, &ParamValues::new()))
     }
 
     /// Why the command `id` cannot run now: its declared reason, or a general one. `None`
     /// while it can run and for an id that is not registered.
     pub fn disabled_reason(&self, id: &CommandId) -> Option<Message> {
+        self.disabled_reason_for(id, &ParamValues::new())
+    }
+
+    /// Why a run of the command `id` with the settings `given` cannot happen now, as
+    /// [`disabled_reason`](Session::disabled_reason) says it.
+    pub fn disabled_reason_for(&self, id: &CommandId, given: &ParamValues) -> Option<Message> {
         let command = self.registry.command(id)?;
-        if (command.enabled)(self) {
+        if (command.enabled)(self, given) {
             return None;
         }
         Some(match &command.disabled_reason {
@@ -309,7 +314,7 @@ impl Session {
                 id: command.id.clone(),
                 label: command.label.clone(),
                 shortcut: default.or_else(|| self.keymap.chords_for(&action).first().copied()),
-                enabled: (command.enabled)(self),
+                enabled: (command.enabled)(self, &ParamValues::new()),
             }
         };
         self.registry.commands().map(status).collect()
@@ -329,11 +334,6 @@ impl Session {
     /// was made.
     pub fn keymap_conflicts(&self) -> &[KeymapConflict] {
         &self.keymap_conflicts
-    }
-
-    /// What the panel `id` shows now. `None` for an id that is not registered.
-    pub fn panel_content(&self, id: &PanelId) -> Option<PanelContent> {
-        Some((self.registry.panel(id)?.build)(self))
     }
 
     /// Shows `step` on `model`, or nothing in particular.

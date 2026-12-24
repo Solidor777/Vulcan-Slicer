@@ -4140,6 +4140,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "glam",
+ "sysinfo",
  "thiserror 2.0.23",
  "tracing",
  "trash",

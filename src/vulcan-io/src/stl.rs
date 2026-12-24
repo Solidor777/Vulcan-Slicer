@@ -264,14 +264,18 @@ impl<R: BufRead> Words<R> {
         }
     }
 
-    /// Reads a coordinate. The C runtime of Microsoft writes numbers that are not finite with a
-    /// `#`, as in `-1.#IND`.
+    /// Reads a coordinate. The C runtimes of Microsoft write numbers that are not finite with a
+    /// `#`, as in `-1.#IND`, or with a note after `nan`, as in `-nan(ind)`.
     fn coordinate(&mut self) -> io::Result<f32> {
         self.read()?;
+        let unsigned = self.word.strip_prefix(b"-").unwrap_or(&self.word);
+        let noted_nan = unsigned
+            .get(..4)
+            .is_some_and(|start| start.eq_ignore_ascii_case(b"nan("));
         std::str::from_utf8(&self.word)
             .ok()
             .and_then(|word| word.parse().ok())
-            .or_else(|| self.word.contains(&b'#').then_some(f32::NAN))
+            .or_else(|| (self.word.contains(&b'#') || noted_nan).then_some(f32::NAN))
             .ok_or_else(|| self.wrong())
     }
 

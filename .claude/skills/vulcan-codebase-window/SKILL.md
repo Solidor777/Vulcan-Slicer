@@ -46,7 +46,7 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 
 ## Add a panel
 
-1. In the mod of its namespace, register a `PanelDef` (`id`, `label`, `default_dock`, `build`) with `Registrar::panel`. `ListsUiMod` and its `PANELS` table are the pattern.
+1. In the mod of its namespace, register a `PanelDef` (`id`, `label`, `default_dock`) with `Registrar::panel`. `ListsUiMod` and its `PANELS` table are the pattern.
 2. Implement `PanelView::ui(ui, cx)`. State the view keeps between frames lives in the view; state of the project does not.
 3. Implement `UiMod::register_ui`: `panel_view(&id, factory)`, and `menu_item` for its commands.
 4. Add the mod to `mods` and `ui_mods` in `ShellApp::new`, or pass it with `ShellConfig::with_mod` and `with_ui_mod`.

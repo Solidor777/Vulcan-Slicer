@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The graph panel and the commands of the graph: wires, node positions and folds.
 
-use std::sync::Arc;
-
 use vulcan_graph::scene::{self, FOLD, GROUP, MODEL};
-use vulcan_graph::{Catalog, KindId, Message, ObjectId, ParamType, ParamValues, Unit, Value};
+use vulcan_graph::{
+    Catalog, KindId, Message, ObjectId, ParamType, ParamValues, QualifiedName, Unit, Value,
+};
 
 use super::{
     def, is_step_kind, kind_of, link, links, model_of_step, name, reference, references, refused,
     register_kind, register_messages, schema, text, text_of,
 };
 use crate::{
-    CommandContext, CommandDef, CommandError, CommandId, DockSide, Mod, PanelContent, PanelDef,
-    PanelId, Registrar, RegistryError,
+    CommandContext, CommandDef, CommandError, CommandId, DockSide, Mod, PanelDef, PanelId,
+    Registrar, RegistryError, Session,
 };
 
-const TEXTS: [(&str, &str); 6] = [
+const TEXTS: [(&str, &str); 7] = [
     ("graph.history_start", "Start of the project"),
     (
         "graph.steps_only",
@@ -27,6 +27,7 @@ const TEXTS: [(&str, &str); 6] = [
     ),
     ("graph.neighbours", "Only neighbouring steps can be folded."),
     ("graph.folded", "A step is already folded. Unfold it first."),
+    ("graph.nothing_folded", "Select a folded step first."),
     ("graph.cut_off", "Steps no longer part of {model}: {count}."),
 ];
 
@@ -56,7 +57,6 @@ impl Mod for GraphMod {
             id: PanelId::parse("graph.view").expect("a built-in panel id is valid"),
             label: "Graph".to_owned(),
             default_dock: DockSide::Center,
-            build: Arc::new(|_| PanelContent { items: Vec::new() }),
         })
     }
 }
@@ -114,7 +114,13 @@ fn commands() -> Vec<CommandDef> {
             steps(),
             text("name", "Name", "What the fold is called."),
         ])),
-        command("graph.unfold", "Unfold steps", unfold).with_params(schema(vec![steps()])),
+        command("graph.unfold", "Unfold steps", unfold)
+            .with_params(schema(vec![steps()]))
+            .with_enabled_because(
+                has_folded,
+                QualifiedName::parse("graph.nothing_folded")
+                    .expect("a built-in message key is valid"),
+            ),
         command("graph.open_fold", "Open or close fold", open_fold)
             .with_params(schema(vec![
                 def(
@@ -197,6 +203,17 @@ fn connect(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
         for &model in &extended {
             tx.set(model, &name("last"), Value::Ref(Some(to)))?;
         }
+        for (model, before) in &chains {
+            let model = *model;
+            if scene::steps_of(tx.document(), model).contains(&to) {
+                // A step the wire brings in between two steps of one fold joins that fold.
+                if !before.contains(&from) {
+                    scene::fit_fold(tx, model, from)?;
+                }
+                scene::fit_fold(tx, model, to)?;
+                scene::part_folds(tx, model)?;
+            }
+        }
         Ok(())
     })?;
     say_cut_off(context, &chains);
@@ -261,9 +278,20 @@ fn tidy(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Co
     })
 }
 
+/// Whether a step an unfold with the settings `given` acts on is in a fold: one of those they
+/// name, else the selected one.
+fn has_folded(session: &Session, given: &ParamValues) -> bool {
+    let folded = |&step: &ObjectId| fold_of(session, step).is_some();
+    if given.contains_key(&name("steps")) {
+        references(given, "steps").iter().any(folded)
+    } else {
+        session.selected_step().as_ref().is_some_and(folded)
+    }
+}
+
 /// The fold `step` belongs to.
-fn fold_of(context: &CommandContext<'_>, step: ObjectId) -> Option<ObjectId> {
-    let object = context.session().editor().document().object(step)?;
+fn fold_of(session: &Session, step: ObjectId) -> Option<ObjectId> {
+    let object = session.editor().document().object(step)?;
     match object.value(&name("fold"))? {
         Value::Ref(fold) => *fold,
         _ => None,
@@ -285,7 +313,10 @@ fn fold(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Co
     if places.windows(2).any(|pair| pair[1] != pair[0] + 1) {
         return Err(apart());
     }
-    if steps.iter().any(|&step| fold_of(context, step).is_some()) {
+    if steps
+        .iter()
+        .any(|&step| fold_of(context.session(), step).is_some())
+    {
         return Err(refused("graph.folded"));
     }
     let kind = KindId::parse(FOLD).expect("a built-in kind id is valid");
@@ -302,7 +333,7 @@ fn fold(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Co
 fn unfold(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
     let mut folds: Vec<ObjectId> = references(params, "steps")
         .iter()
-        .filter_map(|&step| fold_of(context, step))
+        .filter_map(|&step| fold_of(context.session(), step))
         .collect();
     folds.sort_unstable();
     folds.dedup();

@@ -36,7 +36,7 @@ pub use jobs::{
 };
 pub use keymap::{Action, Keymap, KeymapConflict};
 pub use keys::{Key, KeyChord, KeyParseError, Modifiers, Platform};
-pub use panel::{DockSide, PanelBuildFn, PanelContent, PanelDef, PanelItem};
+pub use panel::{DockSide, PanelDef};
 pub use registry::{MessageDef, Mod, Registrar, Registry, RegistryBuilder, RegistryError};
 pub use selection::Selection;
 pub use session::Session;

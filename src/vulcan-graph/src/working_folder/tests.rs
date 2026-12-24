@@ -11,8 +11,9 @@ fn a_folder_held_by_a_running_program_is_not_a_crash() {
         .join("..")
         .join("temp");
     let root = temp.join(format!("vulcan-graph-{}-working", std::process::id()));
-    let (mut first, _) = WorkingFolder::open(&root).unwrap();
-    first.set_project("Kit", None, true).unwrap();
+    let (first, _) = WorkingFolder::open(&root).unwrap();
+    let copy = next_copy(first.path()).unwrap();
+    copy.record("Kit", None, true).unwrap();
 
     let (second, crashed) = WorkingFolder::open(&root).unwrap();
     assert!(crashed.is_empty());

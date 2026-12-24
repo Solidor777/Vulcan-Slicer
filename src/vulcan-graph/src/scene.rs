@@ -403,6 +403,24 @@ pub fn fit_fold(
     edit.set(step, &name, Value::Ref(fold))
 }
 
+/// Takes out of its fold every step of `model` that stands apart from the fold's first run of
+/// steps, so that each fold is in one piece after several steps changed places.
+pub fn part_folds(edit: &mut Transaction<'_>, model: ObjectId) -> Result<(), EditError> {
+    let name = param("fold");
+    let mut begun = BTreeSet::new();
+    let mut last = None;
+    for step in steps_of(edit.document(), model) {
+        let fold = target(edit.document(), step, &name);
+        if fold != last && fold.is_some_and(|fold| !begun.insert(fold)) {
+            edit.set(step, &name, Value::Ref(None))?;
+            last = None;
+        } else {
+            last = fold;
+        }
+    }
+    Ok(())
+}
+
 /// Deletes every fold that no step is in.
 pub fn remove_empty_folds(edit: &mut Transaction<'_>) -> Result<(), EditError> {
     let name = param("fold");

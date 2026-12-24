@@ -23,6 +23,7 @@ use super::drag::HandleDrag;
 use super::picture::{Picture, Surroundings};
 use super::scene::{Bounds, Model, Target, models, plate_size, target};
 use super::{Request, Shared, Tool, command_id, lock, menu, name};
+use crate::panel_context::right_clicked;
 use crate::theme;
 use crate::{NavAction, PanelContext, PanelView, Text, WheelAction};
 
@@ -601,10 +602,8 @@ impl View3dView {
                 }
                 Some(Pick::Menu(at)) => {
                     let hit = first.map(|(id, _)| id);
-                    if let Some(id) = hit
-                        && !selection.contains(&id)
-                    {
-                        select(cx, vec![id]);
+                    if let Some(id) = hit {
+                        select(cx, right_clicked(selection, id));
                     }
                     self.menu = Some((at, hit.is_some()));
                 }

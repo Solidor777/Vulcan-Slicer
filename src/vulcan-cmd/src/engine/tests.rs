@@ -243,6 +243,37 @@ fn of_two_projects_opened_in_a_row_the_second_opens() {
     engine.close().unwrap();
 }
 
+#[test]
+fn a_recovery_that_cannot_read_a_mesh_fails_and_keeps_the_run() {
+    let folder = Folder::new("unreadable");
+    let path = folder.0.join("a.stl");
+    solid(&path);
+    let mut engine = folder.engine();
+    let id = import(&mut engine, &[path]);
+    finish(&mut engine, id);
+    assert!(engine.close_keeping_changes().unwrap());
+    // A folder where the mesh file was: it exists and reading it fails.
+    let meshes = folder.0.join("data/recovery/slot-0/meshes");
+    let mesh = fs::read_dir(meshes)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    vulcan_io::recycle(&mesh).unwrap();
+    fs::create_dir(&mesh).unwrap();
+    let mut engine = folder.engine();
+    let run = engine.crashed()[0].id.clone();
+
+    let id = start(&mut engine, "file.recover", "run", Value::Text(run));
+    finish(&mut engine, id);
+
+    assert!(matches!(state(&engine, id), JobState::Failed(_)));
+    assert_eq!(models(&engine), 0);
+    engine.close().unwrap();
+    assert_eq!(folder.engine().crashed().len(), 1);
+}
+
 /// Closing neither waits for an autosave that cannot run nor fails over a file that is still open
 /// in the working folder, which Windows then refuses to move.
 #[test]

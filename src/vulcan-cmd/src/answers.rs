@@ -115,7 +115,10 @@ impl Engine {
         Ok(ControlAnswer::Ran(CommandRan {
             undo,
             changes: object_changes(&before, editor.document()),
-            status: {
+            // A job has said nothing yet: what the session holds is of an earlier run.
+            status: if matches!(ran, Ran::Job(_)) {
+                String::new()
+            } else {
                 let session = self.session();
                 let said = session.said().iter();
                 let said = said.map(|message| session.registry().text(message));

@@ -36,12 +36,13 @@ async fn wait_for_copy(folder: &Folder, text: &str) {
         std::fs::read_to_string(slot.join(file)).is_ok_and(|found| found.contains(text))
     };
     for _ in 0..600 {
-        // The parts of a copy are written one after the other, so both that show the change are
-        // waited for.
-        if holds("graph.json", text)
-            && holds("history.json", text)
-            && holds("run.json", "\"changed\":true")
-        {
+        // The manifest names the folder of the whole copy, one of two that take turns.
+        let copied = ["a", "b"].into_iter().any(|copy| {
+            holds("run.json", &format!("\"copy\":\"{copy}\""))
+                && holds(&format!("{copy}/graph.json"), text)
+                && holds(&format!("{copy}/history.json"), text)
+        });
+        if copied && holds("run.json", "\"changed\":true") {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -280,6 +281,14 @@ async fn the_whole_session_runs_over_mcp() {
     served.run("step.replace_file", replace).await;
     served.run("file.export_stl", export_group).await;
     assert_corners(&export, common::exported(REPLACEMENT));
+
+    // A wire past a step says so, and the save that follows says nothing of its own.
+    let wire = json!({ "command": "graph.connect", "params": {
+        "from": { "ref": 2 }, "to": { "ref": 3 }, "input": { "text": "input" } } });
+    assert_ne!(served.call("run_command", wire).await["status"], "");
+    let copy = json!({ "path": { "path": folder.file("cut.vulcan") } });
+    let save = json!({ "command": "file.save_as", "params": copy });
+    assert_eq!(served.call("run_command", save).await["status"], "");
 
     // With nothing unsaved, closing keeps nothing and says nothing.
     served

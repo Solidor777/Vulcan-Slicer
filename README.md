@@ -4,7 +4,7 @@
 
 Vulcan Slicer is an open-source slicer for resin and filament 3D printers, written in Rust for Windows, macOS and Linux.
 
-**Status: design finished, no program yet.** There is nothing to download or run.
+**Status: early.** The program opens, places and groups STL models, keeps every change as an editable step, and saves projects. It does not slice yet, and there is nothing to download. To try it, build it from source.
 
 ## What it will do
 
@@ -17,7 +17,7 @@ The full design is in `docs/superpowers/specs/2026-12-22-vulcan-slicer-design.md
 
 ## Working on it
 
-You need Node.js 22 and pnpm. `pnpm install` also sets up the git hooks. `pnpm gate:commit` runs every check.
+You need Node.js 22 and pnpm. `pnpm install` also sets up the git hooks. `pnpm gate:commit` runs the quick checks and `pnpm gate:push` runs all of them. `cargo run --release` builds and starts the program.
 
 ## Licence
 

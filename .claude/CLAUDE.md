@@ -5,14 +5,14 @@
 - Every operation is an editable step in a graph. Any step can be changed, re-ordered or previewed later.
 - Built to be driven by others: everything a person can do in the window, a script, a test or an MCP client can do too.
 - Stack: Rust, wgpu, egui. Licence: AGPL-3.0-only.
-- State: milestone 0 done, milestone 1 (the core) in progress.
+- State: milestones 0 and 1 done. The core runs: scene, steps, history, project files, window and MCP server. Milestone 2 (first resin slice) is next.
 
 ## Reference Docs
 | Doc | Role |
 |---|---|
 | `docs/superpowers/specs/2026-12-22-vulcan-slicer-design.md` | Source of truth: what is built and why. Section 14 holds the owner's decisions |
 | `docs/PLAN.md` | Roadmap: only unbuilt work. Remove items when they are done |
-| `docs/TODO.md` | Deferred work and open bugs. Create it with the first entry |
+| `docs/TODO.md` | Deferred work and open bugs |
 | `docs/PROVENANCE.md` | Every file copied or translated from another project |
 | `docs/research/README.md` | Index of the studies of other slicers, formats and tools, with source commits |
 | `docs/superpowers/plans/` | Task plans, one per milestone |
@@ -32,9 +32,17 @@
 | `pnpm lint:license-headers` | a source file does not start with the licence line and is not listed in `docs/PROVENANCE.md` |
 | `pnpm lint:identity` | a commit or tracked file identifies the author or their machine |
 | `pnpm run test:scripts` | a test of the check scripts fails, or a tracked script deletes permanently |
+| `pnpm lint:module-docs` | a `mod` line carries a `///` comment; a module is documented by `//!` in its own file |
+| `pnpm lint:inline-tests` | a Rust test body is not in a sibling `tests.rs` |
+| `pnpm lint:debug-code` | debug output or a debugging macro is left in the code |
+| `pnpm lint:test-seams` | a public item named like a test helper is not behind `#[cfg(test)]` |
+| `pnpm lint:crate-deps` | a crate depends on one that the script's table does not allow |
+| `cargo fmt`, `cargo clippy`, `cargo test` | the code is not formatted, has a lint or an undocumented public item, or a test fails. Clippy and the tests run with and without the `vulcan/profile` feature |
+| `pnpm docs:api:rust` | `cargo doc` gives a warning |
+| `pnpm lint:binary-size`, `pnpm lint:profile-compiled-out` | the release program is too large, or holds a profiler name |
 
 - Gates are retroactive: a violation already in the tree is a defect to fix, not a precedent.
-- The Rust gates join with the first crate. They exist in Seamwright and are copied from there, not rewritten.
+- `pnpm gate:commit` does not run clippy, the tests or the documentation check. Before calling code done, run clippy as the gate does: `cargo clippy --all-targets -- -D warnings -D missing-docs`.
 - Run cargo builds, tests and clippy as `node scripts/limited-cargo.mjs cargo <args>`. It leaves half of the machine free.
 - On a crash, read the crash output yourself before reporting.
 
@@ -152,6 +160,7 @@
 
 ## Skills and Agents
 - UI design: `desktop-ui:creative-editor-ux-design` (plates, supports, node graph, presets), `desktop-ui:desktop-ux-design` (3D view, panels, dialogs), `ui-core:ux-foundation` (principles).
+- This code base: `vulcan-codebase-graph` (scene, steps, evaluation, files), `vulcan-codebase-cmd` (commands, jobs, MCP), `vulcan-codebase-view` (3D view, camera, picking, handles), `vulcan-codebase-window` (docking, panels, settings, texts).
 - UI code: `desktop-ui:egui-rust`. 3D view rendering: `3d-engine-development:realtime-rendering-3d`.
 - Load the matching skill before substantive work in its area. Subagents do not load skills on their own: name the skill in the brief.
 - Implementation, review and research go to the global `sdd-*` agents.

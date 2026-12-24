@@ -12,24 +12,6 @@ Rules for every milestone:
 - We walk through its design together, then a task-by-task plan is written for that milestone only.
 - Copied code gets its `docs/PROVENANCE.md` line in the same commit.
 
-## Milestone 1: The core
-
-The parts that are costly to add later.
-
-- Build and test runs for the Rust code on all three systems. The repository, licence, provenance list and script checks exist.
-- Rust checks from Seamwright, added with the first crate: formatting, clippy, documentation, crate directions, test layout, debug code, timing tests, binary size, profiler compiled out.
-- Codebase skills, project agents and a code graph, once there are crates for them to describe.
-- Profiler, worker pool with queues, cancel and progress.
-- Scene graph with groups and parent links, step graph for each model, stored results, edit history with side branches, project file, autosave and crash recovery.
-- Command registry, job interface, MCP server, running with no window.
-- Window: docking, workspaces, 3D view, gizmos, command search, changeable keys.
-- App icon from `assets/icon/`: the window, the taskbar and the Windows program file.
-- Step list with drag to re-order, on/off, freeze and preview.
-- Graph workspace with both levels: scene and steps.
-- First steps: import STL, move, turn, scale. Export STL is a command that works from any step.
-
-**Done when:** you can import models, group them, stack steps, re-order them, preview each one, jump through the edit history, save and reopen. The same session also runs from an MCP client with no window.
-
 ## Milestone 2: First resin slice
 
 - **Formats:** OBJ, PLY, 3MF, AMF and FBX, in and out, from any step.

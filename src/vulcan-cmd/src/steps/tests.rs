@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::{Box3, Mesh};
+use vulcan_graph::eval::MeshSource;
 use vulcan_graph::eval::{Evaluator, ShapeKey, StepState};
 use vulcan_graph::project::ViewState;
 use vulcan_graph::scene::{self, IMPORT, MODEL, PLACE, PLATE};
@@ -62,6 +63,13 @@ impl Shapes for NoShapes {
         None
     }
     fn bodies(&self, _model: ObjectId, _step: Option<ObjectId>) -> Result<Arc<Bodies>, Message> {
+        Err(Message::parse("step.no_step").unwrap())
+    }
+    fn parts(
+        &self,
+        _model: ObjectId,
+        _step: Option<ObjectId>,
+    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
         Err(Message::parse("step.no_step").unwrap())
     }
 }

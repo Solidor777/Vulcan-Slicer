@@ -3,8 +3,8 @@
 
 use std::time::{Duration, Instant};
 
-use vulcan_cmd::JobId;
 use vulcan_cmd::slice::{Refusal, SliceInfo, SliceState};
+use vulcan_cmd::{JobId, JobState};
 use vulcan_graph::{Message, Value, built_in_name as name};
 
 use crate::lists::problems::fix_button;
@@ -121,9 +121,13 @@ pub(super) fn state_line(
         SliceState::Nothing | SliceState::Ready => None,
         SliceState::Stopped { why: None } => Some(strings.text(SummaryText::Stopped).to_owned()),
         SliceState::Stopped { why: Some(why) } => {
-            let why = strings.message(why);
             // A failed job tells a whole sentence, a change to the plate only what changed.
-            Some(if why.ends_with('.') {
+            let failed = cx
+                .jobs()
+                .iter()
+                .any(|job| matches!(&job.state, JobState::Failed(told) if told == why));
+            let why = strings.message(why);
+            Some(if failed {
                 why
             } else {
                 strings.format(SummaryText::StoppedBy, &[("why", &why)])

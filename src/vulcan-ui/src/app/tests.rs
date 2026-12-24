@@ -14,6 +14,7 @@ use vulcan_profile::{Kind, Profile};
 
 use super::*;
 use crate::fixtures::{ScratchDir, scratch_dir};
+use crate::profiles::OpenProfiles;
 use crate::properties::slice_step;
 
 /// A remote server that only counts its starts.
@@ -718,7 +719,7 @@ fn a_slice_run_opens_preview_and_shows_the_numbers() {
     assert_eq!(window.app().dock().workspace(), Workspace::Prepare);
     window.slice();
     assert_eq!(window.app().dock().workspace(), Workspace::Preview);
-    window.wait_for_label("Layer 1 of 100");
+    window.wait_for_label("Layer 100 of 100");
     window.harness.get_by_label("100 layers");
     window.harness.get_by_label_contains("about ");
     window.harness.get_by_label_contains(" ml");
@@ -740,9 +741,67 @@ fn an_empty_plate_says_so_and_a_change_marks_the_slice_old() {
     window.harness.get_by_label("Go to Prepare");
     window.ready_to_slice();
     window.slice();
-    window.wait_for_label("Layer 1 of 100");
+    window.wait_for_label("Layer 100 of 100");
     let by = Value::Point3(glam::DVec3::X);
     window.edit("object.move", &[("by", by)]);
     window.harness.get_by_label("Out of date: solid was moved.");
     window.harness.get_by_label("Slice again");
+}
+
+#[test]
+fn closing_while_a_print_file_is_written_asks_first() {
+    let mut window = Window::new(None);
+    window.ready_to_slice();
+    let project = window.folder.join("saved.vulcan");
+    window.edit("file.save_as", &[("path", Value::Path(project))]);
+    window.finish_jobs();
+    window.slice();
+    assert!(!window.app().session().editor().is_modified());
+
+    let print = window.folder.join("print.pp1m");
+    let path = ParamName::new("path").unwrap();
+    let settings = ParamValues::from([(path, Value::Path(print))]);
+    let save = CommandId::parse("slice.save").unwrap();
+    window
+        .app()
+        .core
+        .engine
+        .run(&save, &settings, None)
+        .unwrap();
+
+    assert!(window.close());
+    window.harness.get_by_label("Close anyway");
+    window.click("Cancel");
+    window.finish_jobs();
+}
+
+#[test]
+fn closing_with_unsaved_profile_changes_asks_the_profiles_question() {
+    let mut window = Window::new(None);
+    let resin = || Value::Choice("resin".to_owned());
+    let name = || Value::Text("My grey".to_owned());
+    window.edit("profile.new", &[("kind", resin()), ("name", name())]);
+    let at = OpenProfiles::Show(Kind::Resin, "My grey".to_owned());
+    window.app().profiles.open(at);
+    window.frames();
+    let field = window
+        .harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Exposure");
+    field.click();
+    window.frames();
+    window
+        .harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.harness.event(egui::Event::Text("2.6".to_owned()));
+    window.harness.key_press(egui::Key::Enter);
+    window.frames();
+
+    assert!(window.close());
+    window.harness.get_by_label("Throw changes away").click();
+    window.harness.step();
+    let output = window.harness.output().viewport_output.values();
+    let asked_again = output
+        .flat_map(|viewport| &viewport.commands)
+        .any(|command| *command == egui::ViewportCommand::Close);
+    assert!(asked_again, "the program closes once the window knows");
 }

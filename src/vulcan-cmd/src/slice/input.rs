@@ -173,6 +173,8 @@ pub(super) struct Input {
     hidden: BTreeSet<ObjectId>,
     /// The visible models whose box is not known yet, or whose step failed.
     unplaced: BTreeSet<ObjectId>,
+    /// The visible models whose shape is still being worked out.
+    waiting: BTreeSet<ObjectId>,
     /// The name of each model that was found on the plate.
     pub(super) names: BTreeMap<ObjectId, String>,
     /// The bodies to be sliced.
@@ -188,6 +190,7 @@ struct Found {
     bodies: Vec<Body>,
     owners: Vec<ObjectId>,
     unplaced: BTreeSet<ObjectId>,
+    waiting: BTreeSet<ObjectId>,
     top_mm: f64,
     broken: Option<Refusal>,
     unreadable: Option<Refusal>,
@@ -237,6 +240,7 @@ pub(super) fn read(
         strays: found.strays,
         hidden: found.hidden,
         unplaced: found.unplaced,
+        waiting: found.waiting,
         names: found.names,
         bodies: found.bodies,
         plate_mm: volume.unwrap_or(DVec3::ZERO),
@@ -356,6 +360,7 @@ fn find(
                 fix: None,
             });
         } else if parts.is_none() || unread {
+            found.waiting.insert(id);
             found.busy.get_or_insert_with(|| Refusal {
                 why: named(BUSY, &title),
                 fix: None,
@@ -590,4 +595,18 @@ pub(super) fn difference(
         !now.unplaced.contains(&new.model) && !key.models.iter().any(|old| old.model == new.model)
     })?;
     Some(named(ADDED, called(new.model)))
+}
+
+/// The name of a model that is not in `key` and whose shape is still being worked out: it may turn
+/// out to stand on the plate. `names` names the models.
+pub(super) fn awaited<'a>(
+    key: &SliceKey,
+    now: &Input,
+    names: &'a BTreeMap<ObjectId, String>,
+) -> Option<&'a str> {
+    let new = now
+        .waiting
+        .iter()
+        .find(|&&id| !key.models.iter().any(|old| old.model == id))?;
+    Some(names.get(new).map_or("", String::as_str))
 }

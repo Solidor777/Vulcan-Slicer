@@ -2,7 +2,7 @@
 //! The Problems panel.
 
 use vulcan_cmd::{Fix, FixAct};
-use vulcan_graph::{Value, scene};
+use vulcan_graph::{Value, built_in_name, scene};
 
 use super::{ListText, glyph, icon_text, model_of, run, select, text_of};
 use crate::panel_context::scrolled_rows;
@@ -43,6 +43,11 @@ fn problems(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
                 || text.clone(),
                 |model| {
                     let name = text_of(document, model, "name");
+                    // A sentence that names its model is not given the name a second time.
+                    let named = problem.text.args().get(&built_in_name("name"));
+                    if matches!(named, Some(Value::Text(named)) if named == name) {
+                        return text.clone();
+                    }
                     let number = problem.step.and_then(|step| {
                         let chain = scene::steps_of(document, model);
                         let index = chain.iter().position(|&id| id == step)?;

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use glam::DAffine3;
 use vulcan_geom::Box3;
+use vulcan_graph::eval::MeshSource;
 use vulcan_graph::eval::ShapeKey;
 use vulcan_graph::{Bodies, KindId, ObjectId, ParamValues};
 use vulcan_task::PoolConfig;
@@ -39,6 +40,13 @@ impl Shapes for NoShapes {
         None
     }
     fn bodies(&self, _model: ObjectId, _step: Option<ObjectId>) -> Result<Arc<Bodies>, Message> {
+        Err(Message::new(qn("geo.refused")))
+    }
+    fn parts(
+        &self,
+        _model: ObjectId,
+        _step: Option<ObjectId>,
+    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
         Err(Message::new(qn("geo.refused")))
     }
 }

@@ -32,7 +32,7 @@ use self::input::{Facts, Input, Prepared, Unplanned};
 use self::run::Looked;
 use crate::control::Picture;
 use crate::engine::Engine;
-use crate::problems::{gaps_closed, message, run_on, strayed};
+use crate::problems::{gaps_closed, message, named, run_on, strayed};
 use crate::profiles::{command_id, schema};
 use crate::steps::register_messages;
 use crate::{
@@ -56,6 +56,7 @@ const LAYER_RANGE: &str = "slice.layer_range";
 const MISSING: &str = "slice.missing";
 const NO_SLICE: &str = "slice.no_slice";
 const OUT_OF_DATE: &str = "slice.out_of_date";
+const PENDING: &str = "slice.pending";
 const STILL_RUNNING: &str = "slice.still_running";
 const MOVED: &str = "slice.moved";
 const CHANGED: &str = "slice.changed";
@@ -71,7 +72,7 @@ const AGAIN: &str = "slice.again";
 const START: &str = "slice.start";
 const SHOW: &str = "slice.show";
 
-const TEXTS: [(&str, &str); 25] = [
+const TEXTS: [(&str, &str); 26] = [
     (NOTHING, "Nothing to slice. Add a model in Prepare."),
     (NO_RESIN, "Choose a resin first."),
     (NO_LAYER_HEIGHT, "{resin} has no layer height."),
@@ -87,6 +88,7 @@ const TEXTS: [(&str, &str); 25] = [
     (NO_SLICE, "There is no slice yet."),
     (OUT_OF_DATE, "The slice is out of date."),
     (STILL_RUNNING, "The plate is still being sliced."),
+    (PENDING, "{name} is still being worked out"),
     (MOVED, "{name} was moved"),
     (CHANGED, "{name} was changed"),
     (ADDED, "{name} was added"),
@@ -306,10 +308,7 @@ impl PlateSlice {
         if self.run.is_some() {
             return SliceState::Running;
         }
-        let differs = self
-            .made
-            .as_ref()
-            .map(|made| self.difference(&made.prepared));
+        let differs = self.made.as_ref().map(|made| self.stale(&made.prepared));
         match (differs, &self.stopped) {
             (Some(None), _) => SliceState::Ready,
             (_, Some(why)) => SliceState::Stopped { why: why.clone() },
@@ -323,11 +322,19 @@ impl PlateSlice {
         input::difference(&of.key, &self.now, &self.names)
     }
 
+    /// Why a slice made from `of` is not up to date: the first difference, or else a new model that
+    /// is still being worked out.
+    fn stale(&self, of: &Prepared) -> Option<Message> {
+        self.difference(of).or_else(|| {
+            input::awaited(&of.key, &self.now, &self.names).map(|name| named(PENDING, name))
+        })
+    }
+
     /// The finished slice, when it fits the plate.
     fn current(&self) -> Option<&Arc<Made>> {
         self.made
             .as_ref()
-            .filter(|made| self.difference(&made.prepared).is_none())
+            .filter(|made| self.stale(&made.prepared).is_none())
     }
 
     /// Takes in what the plate holds now. What was made ready from the same is kept, with its
@@ -345,6 +352,15 @@ impl PlateSlice {
         }
         self.names.extend(now.names.clone());
         self.now = now;
+        // A picture holds what it was drawn from, with its cutting plan.
+        let current = [
+            self.run.as_ref().map(|run| &run.prepared),
+            self.made.as_ref().map(|made| &made.prepared),
+            self.now.ready.as_ref().ok(),
+        ];
+        self.look
+            .pictures
+            .retain(|(of, _)| current.iter().flatten().any(|held| held.key == of.key));
     }
 
     fn cannot_save(&self, plate: ObjectId) -> Option<Refusal> {
@@ -355,11 +371,14 @@ impl PlateSlice {
         if self.run.is_some() {
             return refusal(message(STILL_RUNNING), None);
         }
-        if self.made.is_none() {
+        let Some(made) = &self.made else {
             return refusal(message(NO_SLICE), Some(run_on(START, RUN, plate)));
-        }
-        if self.current().is_none() {
+        };
+        if self.difference(&made.prepared).is_some() {
             return refusal(message(OUT_OF_DATE), Some(run_on(AGAIN, RUN, plate)));
+        }
+        if let Some(name) = input::awaited(&made.prepared.key, &self.now, &self.names) {
+            return refusal(named(BUSY, name), None);
         }
         self.now.incomplete.clone()
     }

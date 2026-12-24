@@ -13,6 +13,7 @@ use vulcan_task::Queue;
 
 use super::{failure, kind, path, refusal, watch};
 use crate::command::plain;
+use crate::shapes::written_colour;
 use crate::{CommandError, JobFinish, JobKind, JobStart, JobWork, Session};
 
 /// The models an export writes: those named, a group standing for its contents; with none named,
@@ -108,17 +109,9 @@ pub(super) fn export(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWo
             Some(Value::Text(text)) => text.clone(),
             _ => String::new(),
         };
-        // A colour is written as #rrggbb, or is empty.
-        let colour = text("colour")
-            .strip_prefix('#')
-            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
-            .map(|number| {
-                let [_, red, green, blue] = number.to_be_bytes();
-                [red, green, blue]
-            });
         let model = WriteModel {
             name: text("name"),
-            colour,
+            colour: written_colour(&text("colour")),
             parts: Vec::new(),
         };
         written.push((model, parts));

@@ -4,11 +4,14 @@
 use std::sync::Arc;
 
 use egui::{Color32, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
+use vulcan_cmd::plate::machine;
 use vulcan_cmd::slice::SeenLayer;
+use vulcan_profile::MachineValues;
 use vulcan_task::{Queue, Task, TaskEnd};
 
 use super::summary::{TimeLeft, grouped, state_line};
 use crate::panel_context::follow_focus;
+use crate::properties::slice_step;
 use crate::strings::define_texts;
 use crate::theme;
 use crate::{PanelContext, PanelView};
@@ -49,6 +52,27 @@ struct Part {
     zoom: f64,
     /// The picture's size, screen pixels.
     size: [u32; 2],
+    /// Whether the machine's screen is mirrored, which the picture turns back.
+    mirrored: bool,
+}
+
+/// The grey bytes of `part` of a layer, row by row, as the plate is seen from above.
+fn greys(seen: &SeenLayer, part: Part) -> Vec<u8> {
+    let runs = &seen.runs;
+    let step = part.zoom.recip();
+    let mut from = part.from;
+    // A mirrored screen holds the layer flipped along X: the flipped part of it is read and each
+    // row turned around.
+    if part.mirrored {
+        from[0] = f64::from(runs.width()) - from[0] - f64::from(part.size[0]) * step;
+    }
+    let mut grey = runs.picture(from, step, part.size);
+    if part.mirrored {
+        for row in grey.chunks_exact_mut(part.size[0] as usize) {
+            row.reverse();
+        }
+    }
+    grey
 }
 
 /// Where the person has zoomed and panned to.
@@ -126,7 +150,9 @@ impl LayerPanel {
         let size = egui::vec2(ui.available_width(), height);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         self.picture(ui, cx, rect, response, &seen);
-        let height = format!("{:.2}", seen.z_mm);
+        // The layer is looked at through its middle; its number counts up to its top.
+        let number = f64::from(seen.index);
+        let height = format!("{:.2}", seen.z_mm * (number + 1.0) / (number + 0.5));
         let area = grouped(seen.area_mm2.round() as u64);
         let args = [("height", height.as_str()), ("area", &area)];
         ui.label(strings.format(LayerText::Measures, &args));
@@ -233,7 +259,10 @@ impl LayerPanel {
             self.look = Some(look);
         }
 
+        let document = cx.session().editor().document();
+        let machine = slice_step(document).and_then(|(plate, _)| machine(document, plate));
         let part = Part {
+            mirrored: machine.is_some_and(|machine| MachineValues::of(&machine).mirrored),
             from: [0, 1].map(|axis| look.centre[axis] - dots[axis] / 2.0 / look.zoom),
             zoom: look.zoom,
             size: dots.map(|side| side as u32),
@@ -279,6 +308,10 @@ impl LayerPanel {
                 painter.hline(first.x..=last.x, y, stroke);
             }
         }
+        // The edge of the build area, which black pixels alone do not show.
+        let build_area = Rect::from_min_max(at(0.0, 0.0), at(layer[0], layer[1]));
+        let edge = Stroke::new(1.0, Color32::from_gray(110));
+        painter.rect_stroke(build_area, 0.0, edge, egui::StrokeKind::Outside);
         if response.has_focus() {
             let stroke = ui.visuals().widgets.active.bg_stroke;
             painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
@@ -320,7 +353,7 @@ impl LayerPanel {
         let task = cx
             .pool()
             .submit(Queue::Interface, "preview.layer", move |_| {
-                let grey = of.runs.picture(part.from, part.zoom.recip(), part.size);
+                let grey = greys(&of, part);
                 egui::ColorImage::from_gray(part.size.map(|side| side as usize), &grey)
             });
         self.drawing = Some(Drawing {

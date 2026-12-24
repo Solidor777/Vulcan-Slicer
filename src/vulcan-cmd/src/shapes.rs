@@ -13,15 +13,16 @@ use crate::CommandId;
 /// The colour of a model whose `colour` setting reads `text`, as red, green and blue from 0 to 1:
 /// the one written as `#rrggbb`, or else the colour of a model that has none.
 pub fn model_colour(text: &str) -> [f32; 3] {
-    let written = || {
-        let digits = text.strip_prefix('#')?;
-        let channel = |at: usize| {
-            let pair = digits.get(at..at + 2)?;
-            Some(f32::from(u8::from_str_radix(pair, 16).ok()?) / 255.0)
-        };
-        Some([channel(0)?, channel(2)?, channel(4)?])
-    };
-    written().unwrap_or([0.62, 0.66, 0.72])
+    written_colour(text).map_or([0.62, 0.66, 0.72], |colour| {
+        colour.map(|channel| f32::from(channel) / 255.0)
+    })
+}
+
+/// The colour that `text` writes as `#rrggbb`, as red, green and blue.
+pub(crate) fn written_colour(text: &str) -> Option<[u8; 3]> {
+    let digits = text.strip_prefix('#')?;
+    let channel = |at: usize| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?])
 }
 
 /// What commands read from the evaluated shapes.
@@ -50,15 +51,7 @@ pub trait Shapes {
         &self,
         model: ObjectId,
         step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
-        let bodies = self.bodies(model, step)?;
-        let held = |mesh| MeshSource::Held(Arc::clone(mesh));
-        Ok(bodies
-            .bodies
-            .iter()
-            .map(|body| (held(&body.mesh), body.placement))
-            .collect())
-    }
+    ) -> Result<Vec<(MeshSource, DAffine3)>, Message>;
 }
 
 /// One thing wrong with the project, as a person is told about it.

@@ -11,9 +11,10 @@ use vulcan_io::write_stl;
 use vulcan_profile::{Kind, Profile};
 use vulcan_task::PoolConfig;
 
-use super::{SliceInfo, SliceState};
+use super::{SliceInfo, SliceState, lock};
 use crate::engine::{Engine, EngineConfig, Ran};
 use crate::fixtures::cmd;
+use crate::mesh_facts::Lookup;
 use crate::{FixAct, JobId, JobState};
 
 /// A folder for one test, moved to the recycle bin at the end.
@@ -307,6 +308,26 @@ fn stop_and_a_change_leave_the_last_good_slice() {
     };
     assert_eq!(plate.text(&why), "box was moved");
     assert_eq!(info.numbers, good);
+}
+
+#[test]
+fn a_new_model_without_facts_stops_the_save() {
+    let folder = Folder::new("unread");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    plate.slice();
+    let paths = Value::List(vec![Value::Path(folder.0.join("box.stl"))]);
+    let import = plate.run("file.import", &[("paths", paths)]);
+    plate.finish(import);
+    let engine = &plate.engine;
+    // The plate as it is read before the facts of any mesh have arrived.
+    lock(&engine.slices).refresh(
+        engine.session().editor().document(),
+        engine.evaluator(),
+        &|_| Lookup::Working,
+    );
+    assert!(plate.out_of_date().ends_with(" is still being worked out"));
+    let why = plate.info().cannot_save.unwrap().why;
+    assert!(plate.text(&why).ends_with(" is still being worked out."));
 }
 
 #[test]

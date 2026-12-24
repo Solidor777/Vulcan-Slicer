@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The commands on the saved profiles of machines and resins.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value as Json};
@@ -314,13 +314,25 @@ fn rename(
 ) -> Result<(), CommandError> {
     let (kind, old) = (kind_of(params), text(params, "name"));
     let to = new_name(params, "to")?;
-    lock(library).rename(kind, old, to).map_err(failure)?;
+    let left = lock(library).rename(kind, old, to).map_err(failure)?;
     context
         .editor_mut()
         .rewrite(|setting, value| renamed(kind, old, to, setting, value));
     let key = QualifiedName::parse(RENAME_STAYS).expect("a built-in message key is valid");
     context.say(Message::new(key));
-    Ok(())
+    recycle_file(left)
+}
+
+/// Moves the file of a profile that left the library to the recycle bin.
+fn recycle_file(file: Option<PathBuf>) -> Result<(), CommandError> {
+    let Some(file) = file else {
+        return Ok(());
+    };
+    vulcan_io::recycle(&file).map_err(|error| {
+        failure(ProfileError::Io {
+            reason: error.to_string(),
+        })
+    })
 }
 
 /// `value`, held as `setting`, with the profile of `kind` called `old` given the name `new`, or
@@ -420,9 +432,10 @@ fn delete(
     library: &SharedLibrary,
     params: &ParamValues,
 ) -> Result<(), CommandError> {
-    lock(library)
+    let left = lock(library)
         .delete(kind_of(params), text(params, "name"))
-        .map_err(failure)
+        .map_err(failure)?;
+    recycle_file(left)
 }
 
 /// Saves what the plate holds as the profile of the name given, new or not, and picks it there.

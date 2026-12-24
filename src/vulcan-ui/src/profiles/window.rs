@@ -3,7 +3,6 @@
 
 use egui::{Button, Modifiers, TextEdit, Ui};
 use serde_json::{Map, Value as Json};
-use vulcan_cmd::CommandId;
 use vulcan_cmd::plate::machine;
 use vulcan_graph::{ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Kind, Profile, ProfileError, fields};
@@ -13,6 +12,7 @@ use super::{OpenProfiles, ProfileText, invoke, kind_value, run};
 use crate::PanelContext;
 use crate::properties::slice_step;
 use crate::recovery_ui::{DialogAnswer, show_dialog};
+use crate::shell_mod::command_id;
 
 /// The width of the list of profiles, in logical pixels.
 const LIST_WIDTH: f32 = 190.0;
@@ -28,6 +28,8 @@ type Key = (Kind, String);
 enum NameFor {
     Machine,
     Resin,
+    /// A resin that the plate is given once it is made.
+    PlateResin,
     /// A copy of the profile shown, with its changes.
     Copy,
     /// The profile shown, under another name.
@@ -48,6 +50,8 @@ enum Leave {
     Open(OpenProfiles),
     Name(NameFor),
     CopyTo(String),
+    /// The program closes.
+    Quit,
 }
 
 /// The window over the saved profiles.
@@ -95,13 +99,23 @@ impl ProfilesWindow {
         self.open
     }
 
+    /// Whether the program has to wait because the window holds unsaved changes; the window then
+    /// asks what happens to them, and closes the program once it knows.
+    pub(crate) fn holds_close(&mut self) -> bool {
+        let unsaved = self.open && !self.edits.changed().is_empty();
+        if unsaved {
+            self.leaving = Some(Leave::Quit);
+        }
+        unsaved
+    }
+
     fn turn_to(&mut self, at: OpenProfiles) {
         self.open = true;
         self.wanted = None;
         self.naming = None;
         match at {
             OpenProfiles::Show(kind, name) => self.shown = Some((kind, name)),
-            OpenProfiles::NewResin => self.name(NameFor::Resin),
+            OpenProfiles::NewResin => self.name(NameFor::PlateResin),
         }
     }
 
@@ -139,6 +153,8 @@ impl ProfilesWindow {
             .open(&mut open)
             .collapsible(false)
             .default_size(SIZE)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
@@ -328,7 +344,7 @@ impl ProfilesWindow {
         let strings = cx.strings();
         let kind = match naming.what {
             NameFor::Machine => Kind::Machine,
-            NameFor::Resin => Kind::Resin,
+            NameFor::Resin | NameFor::PlateResin => Kind::Resin,
             NameFor::Copy | NameFor::Rename => saved.kind,
         };
         let own = naming.what == NameFor::Rename && naming.name == saved.name;
@@ -386,7 +402,7 @@ impl ProfilesWindow {
         run(cx, "profile.new", settings);
         let values = match what {
             NameFor::Machine | NameFor::Rename => None,
-            NameFor::Resin => {
+            NameFor::Resin | NameFor::PlateResin => {
                 // A new resin is for the machine of the plate.
                 let document = cx.session().editor().document();
                 let machine = slice_step(document).and_then(|(plate, _)| machine(document, plate));
@@ -398,6 +414,16 @@ impl ProfilesWindow {
         };
         if let Some(values) = values {
             set(cx, kind, &name, values);
+        }
+        let document = cx.session().editor().document();
+        if what == NameFor::PlateResin
+            && let Some((plate, _)) = slice_step(document)
+        {
+            let settings = vec![
+                ("plate", Value::Ref(Some(plate))),
+                ("name", Value::Text(name.clone())),
+            ];
+            run(cx, "plate.set_resin", settings);
         }
         self.wanted = Some((kind, name));
     }
@@ -460,6 +486,10 @@ impl ProfilesWindow {
             }
         }
         if let Some(leave) = self.leaving.take() {
+            if matches!(leave, Leave::Quit) {
+                // The close is asked for again, now with nothing here to hold it.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             self.leave(cx, saved, leave);
         }
     }
@@ -469,7 +499,7 @@ impl ProfilesWindow {
         self.edits = Edits::default();
         self.naming = None;
         match leave {
-            Leave::Close => self.open = false,
+            Leave::Close | Leave::Quit => self.open = false,
             Leave::Open(at) => self.turn_to(at),
             Leave::Name(what) => {
                 self.name(what);
@@ -497,12 +527,11 @@ impl ProfilesWindow {
 
 /// Queues writing `profile` to a file the person picks.
 fn export(cx: &mut PanelContext<'_>, profile: &Profile) {
-    let id = CommandId::parse("profile.export").expect("a built-in command id is valid");
     let given = ParamValues::from([
         (built_in_name("kind"), kind_value(profile.kind)),
         (built_in_name("name"), Value::Text(profile.name.clone())),
     ]);
-    cx.invoke_with(id, given);
+    cx.invoke_with(command_id("profile.export"), given);
 }
 
 /// The `values` of the file of `profile`.

@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use vulcan_graph::{ParamName, Value};
-use vulcan_io::{recycle, write_beside};
+use vulcan_io::write_beside;
 
 use crate::{Kind, Profile, ProfileError, built_in};
 
@@ -97,11 +97,17 @@ impl Library {
     }
 
     /// Gives a saved profile another name, and its file the name that goes with it. The resins
-    /// made for a renamed machine take its new name.
-    pub fn rename(&mut self, kind: Kind, from: &str, to: &str) -> Result<(), ProfileError> {
+    /// made for a renamed machine take its new name. Returns the file of the old name, which the
+    /// caller moves to the recycle bin, as [`Library::delete`] does.
+    pub fn rename(
+        &mut self,
+        kind: Kind,
+        from: &str,
+        to: &str,
+    ) -> Result<Option<PathBuf>, ProfileError> {
         let mut profile = self.saved(kind, from)?.clone();
         if from == to {
-            return Ok(());
+            return Ok(None);
         }
         if self.get(kind, to).is_some() {
             return Err(ProfileError::NameTaken {
@@ -113,7 +119,7 @@ impl Library {
         write(&path, &profile.to_text())?;
         self.files.insert((kind, to.to_owned()), path);
         self.put(profile);
-        self.delete(kind, from)?;
+        let old = self.delete(kind, from)?;
         if kind == Kind::Machine {
             let setting = ParamName::new("machine").expect("a built-in name is valid");
             let before = Value::Text(from.to_owned());
@@ -130,21 +136,16 @@ impl Library {
                 self.save(resin)?;
             }
         }
-        Ok(())
+        Ok(old)
     }
 
-    /// Moves a saved profile's file to the recycle bin.
-    pub fn delete(&mut self, kind: Kind, name: &str) -> Result<(), ProfileError> {
+    /// Takes a saved profile out of the library and returns its file. The caller moves the file
+    /// to the recycle bin, which is slow and so is done without the library locked.
+    pub fn delete(&mut self, kind: Kind, name: &str) -> Result<Option<PathBuf>, ProfileError> {
         self.saved(kind, name)?;
-        let key = (kind, name.to_owned());
-        if let Some(path) = self.files.get(&key) {
-            recycle(path).map_err(|error| ProfileError::Io {
-                reason: error.to_string(),
-            })?;
-        }
-        self.files.remove(&key);
+        let file = self.files.remove(&(kind, name.to_owned()));
         self.list(kind).retain(|profile| profile.name != name);
-        Ok(())
+        Ok(file)
     }
 
     /// Saves the profile in `file` under its name, numbered when that is taken, and returns the

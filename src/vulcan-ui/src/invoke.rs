@@ -133,12 +133,17 @@ pub(crate) fn start_pick(
     ty: &ParamType,
     strings: &Strings,
     session: &Session,
+    named: Option<&str>,
 ) -> Option<PendingPick> {
     let ParamType::FilePath { save, extensions } = ty else {
         return None;
     };
     Some(if *save {
-        let suggested = suggested_name(strings, session, extensions);
+        // What is exported under a name of its own is offered under that name.
+        let suggested = match (named, extensions.first()) {
+            (Some(named), Some(first)) => format!("{named}.{first}"),
+            _ => suggested_name(strings, session, extensions),
+        };
         dialogs.pick_save(title, extensions, &suggested)
     } else {
         dialogs.pick_open(title, extensions)
@@ -435,6 +440,7 @@ impl ParamPrompt {
                                     &param.ty,
                                     env.strings,
                                     env.session,
+                                    None,
                                 );
                                 self.browsing = pick.map(|pick| (index, pick));
                             }

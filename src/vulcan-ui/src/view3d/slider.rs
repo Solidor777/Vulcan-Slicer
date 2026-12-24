@@ -16,6 +16,9 @@ pub(super) const WIDTH: f32 = 56.0;
 const TRACK: f32 = 16.0;
 const KNOB: f32 = 6.0;
 
+/// The width of the line that marks the sliced layers, in logical pixels.
+const LINE: f32 = 4.0;
+
 /// The distance between the lines of the hatching, in logical pixels.
 const HATCH: f32 = 5.0;
 
@@ -69,6 +72,42 @@ fn hatch(painter: &egui::Painter, area: Rect) {
     }
 }
 
+/// The layers that the turns of the mouse wheel in this frame ask for: one a notch, ten with
+/// Shift, upwards positive. `part` keeps what a fine wheel or a touchpad has not yet filled.
+fn notches(ui: &Ui, part: &mut f32) -> i32 {
+    let a_notch = ui
+        .ctx()
+        .options(|options| options.input_options.line_scroll_speed);
+    ui.input(|input| {
+        let mut steps = 0;
+        for event in &input.events {
+            let egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            // Some systems turn the wheel sideways while Shift is held.
+            let turned = if modifiers.shift {
+                delta.x + delta.y
+            } else {
+                delta.y
+            };
+            *part += match unit {
+                egui::MouseWheelUnit::Point => turned / a_notch,
+                egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => turned,
+            };
+            let whole = part.trunc();
+            *part -= whole;
+            steps += whole as i32 * if modifiers.shift { 10 } else { 1 };
+        }
+        steps
+    })
+}
+
 /// The slider of the `layers` of a slice, with layer `layer` shown.
 pub(super) fn show(
     ui: &mut Ui,
@@ -76,6 +115,7 @@ pub(super) fn show(
     slice: &SliceInfo,
     layer: u32,
     text: &mut Option<String>,
+    wheel: &mut f32,
 ) {
     ui.vertical(|ui| {
         ui.set_width(WIDTH);
@@ -89,9 +129,10 @@ pub(super) fn show(
         let painter = ui.painter_at(area);
         painter.rect_filled(track, 2.0, ui.visuals().extreme_bg_color);
         hatch(&painter, track);
+        // A line, not the whole width, so that a sliced track does not look like a full bar.
+        let line = egui::Rangef::point(track.center().x).expand(LINE / 2.0);
         for done in &slice.done {
-            let part =
-                Rect::from_x_y_ranges(track.x_range(), y(done.end as f32)..=y(done.start as f32));
+            let part = Rect::from_x_y_ranges(line, y(done.end as f32)..=y(done.start as f32));
             painter.rect_filled(part, 0.0, ui.visuals().selection.bg_fill);
         }
         let knob = Rect::from_center_size(
@@ -109,11 +150,9 @@ pub(super) fn show(
             wanted = Some(below.floor().clamp(0.0, top as f32) as u32);
         }
         if response.hovered() {
-            let wheel = ui.input(|input| input.smooth_scroll_delta().y);
-            if wheel > 0.0 {
-                wanted = Some(layer.saturating_add(1).min(top));
-            } else if wheel < 0.0 {
-                wanted = Some(layer.saturating_sub(1));
+            let steps = notches(ui, wheel);
+            if steps != 0 {
+                wanted = Some(layer.saturating_add_signed(steps).min(top));
             }
         }
         if let Some(wanted) = wanted.filter(|&wanted| wanted != layer) {

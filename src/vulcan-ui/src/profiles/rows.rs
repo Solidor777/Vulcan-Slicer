@@ -70,6 +70,18 @@ pub(super) fn rows(
     let wanted = filter.find.to_lowercase();
     let draft = edits.draft(saved);
     let missing = draft.missing();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    // The names stand in a column as wide as the widest, so that the values line up.
+    let column = fields(saved.kind)
+        .iter()
+        .map(|field| {
+            let label = field.def.label.clone();
+            let colour = egui::Color32::PLACEHOLDER;
+            let text = ui.painter().layout_no_wrap(label, font.clone(), colour);
+            text.size().x
+        })
+        .fold(0.0_f32, f32::max)
+        .ceil();
     let mut group = None;
     for field in fields(saved.kind) {
         let name = &field.def.name;
@@ -87,7 +99,7 @@ pub(super) fn rows(
             }
         }
         let needed = missing.iter().any(|missing| missing.def.name == *name);
-        row(ui, strings, field, saved, &draft, needed, edits);
+        row(ui, strings, field, column, (saved, &draft), needed, edits);
     }
 }
 
@@ -104,8 +116,8 @@ fn row(
     ui: &mut Ui,
     strings: &Strings,
     field: &Field,
-    saved: &Profile,
-    draft: &Profile,
+    column: f32,
+    (saved, draft): (&Profile, &Profile),
     needed: bool,
     edits: &mut Edits,
 ) {
@@ -122,7 +134,14 @@ fn row(
         if changed {
             text = text.strong();
         }
-        let label = ui.label(text);
+        let size = egui::vec2(column, ui.spacing().interact_size.y);
+        let side = egui::Layout::left_to_right(egui::Align::Center);
+        let label = ui
+            .allocate_ui_with_layout(size, side, |ui| {
+                ui.set_min_width(column);
+                ui.add(egui::Label::new(text).extend())
+            })
+            .inner;
         let env = EditorEnv {
             strings,
             enabled: true,

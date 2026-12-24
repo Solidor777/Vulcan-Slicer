@@ -129,7 +129,9 @@ pub(super) fn register(
         min: 0,
         max: u32::MAX.into(),
     };
-    let mut layer = CommandDef::new(command_id("view.layer"), "Layer", |context, params| {
+    let chosen_in = Arc::clone(shared);
+    let mut layer = CommandDef::new(command_id("view.layer"), "Layer", move |context, params| {
+        lock(&chosen_in).topped = Some(context.session().project());
         let mut view = context.session().view_state().clone();
         let number = match params.get(&name("layer")) {
             Some(&Value::Int(number)) => u32::try_from(number).unwrap_or(u32::MAX),
@@ -168,10 +170,15 @@ pub(super) fn register(
     };
     let id = command_id("view.section");
     let section = CommandDef::new(id, "Cross-section", move |context, params| {
-        let middle = lock(&shared).around.centre();
-        let mut view = context.session().view_state().clone();
-        view.section = changed(view.section, params, middle);
-        context.set_view_state(view);
+        let mut shared = lock(&shared);
+        let middle = shared.around.centre();
+        if shared.preview {
+            shared.preview_section = changed(shared.preview_section, params, middle);
+        } else {
+            let mut view = context.session().view_state().clone();
+            view.section = changed(view.section, params, middle);
+            context.set_view_state(view);
+        }
         Ok(())
     })
     .with_params(schema(vec![
@@ -206,13 +213,27 @@ pub(super) fn show_layer(cx: &mut PanelContext<'_>, layer: u32) {
     cx.run_command(command_id("view.layer"), values, None);
 }
 
-/// The buttons that choose which way the section cuts, while there is one.
-pub(super) fn axis_choice(ui: &mut Ui, cx: &mut PanelContext<'_>) {
-    let Some(held) = cx.session().view_state().section else {
+/// The section of the workspace that shows the view. Prepare's is part of the project; Preview's
+/// stays in the window, so that what Preview cuts never reaches Prepare or a saved project.
+pub(super) fn shown(cx: &PanelContext<'_>, shared: &Shared) -> Option<Section> {
+    if shared.preview {
+        shared.preview_section
+    } else {
+        cx.session().view_state().section
+    }
+}
+
+/// The switch of the cross-section and, while there is one, the buttons that choose which way
+/// it cuts.
+pub(super) fn axis_choice(ui: &mut Ui, cx: &mut PanelContext<'_>, held: Option<Section>) {
+    ui.separator();
+    let label = cx.strings().text(View3dText::Section);
+    if ui.selectable_label(held.is_some(), label).clicked() {
+        cx.run_command(command_id("view.section"), ParamValues::new(), None);
+    }
+    let Some(held) = held else {
         return;
     };
-    ui.separator();
-    ui.label(cx.strings().text(View3dText::Section));
     for (axis, id) in AXES {
         let label = match axis {
             SectionAxis::Layers => View3dText::Layers,
@@ -225,17 +246,6 @@ pub(super) fn axis_choice(ui: &mut Ui, cx: &mut PanelContext<'_>) {
             cx.run_command(command_id("view.section"), values, None);
         }
     }
-}
-
-/// Gives a workspace its own section when the view moves to or from the Preview workspace.
-pub(super) fn follow_workspace(cx: &mut PanelContext<'_>, shared: &mut Shared) {
-    if shared.preview == shared.followed_preview {
-        return;
-    }
-    shared.followed_preview = shared.preview;
-    let held = cx.session().view_state().section;
-    let wanted = std::mem::replace(&mut shared.other_section, held);
-    set(cx, wanted);
 }
 
 /// The height of the middle of layer `layer`, millimetres.
@@ -254,15 +264,25 @@ pub(super) struct Cut {
 }
 
 impl Cut {
-    pub(super) fn new(section: Section, layer: u32, preview: bool, slice: &SliceInfo) -> Cut {
-        let follows = (preview && section.axis == SectionAxis::Layers && slice.layer_mm > 0.0)
-            .then_some(slice.layer_mm);
+    /// The cut of `section`; `None` in Preview along the layers while they have no height, where
+    /// there is no layer to cut at.
+    pub(super) fn new(
+        section: Section,
+        layer: u32,
+        preview: bool,
+        slice: &SliceInfo,
+    ) -> Option<Cut> {
+        let layered = preview && section.axis == SectionAxis::Layers;
+        if layered && slice.layer_mm <= 0.0 {
+            return None;
+        }
+        let follows = layered.then_some(slice.layer_mm);
         let at_mm = follows.map_or(section.at_mm, |layer_mm| middle_of(layer, layer_mm));
-        Cut {
+        Some(Cut {
             section: Section { at_mm, ..section },
             follows,
             layers: slice.layers,
-        }
+        })
     }
 
     /// The plane that cuts the picture. What lies above the layers, beyond the position along X

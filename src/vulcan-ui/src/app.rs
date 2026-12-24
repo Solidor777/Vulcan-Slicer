@@ -20,7 +20,10 @@ use vulcan_cmd::engine::{Engine, EngineConfig, EngineError, Ran};
 use vulcan_cmd::{
     Action, CommandError, CommandId, JobId, JobState, Key, Keymap, Mod, PanelId, Platform,
 };
-use vulcan_graph::{ChoiceOption, ParamDef, ParamName, ParamType, ParamValues, Value};
+use vulcan_graph::{
+    ChoiceOption, ObjectId, ParamDef, ParamName, ParamType, ParamValues, Value, built_in_name,
+};
+use vulcan_profile::Kind;
 use vulcan_task::PoolConfig;
 
 use crate::asks::{self, Asked};
@@ -43,7 +46,7 @@ use crate::pictures::ViewPictures;
 use crate::prefs::{self, KeymapOverrides, PREFERENCES_FILE, PREFERENCES_TAG, Preferences};
 use crate::prefs_window::{PrefsChange, PrefsWindow, RemoteView};
 use crate::preview::{Follow, PreviewUiMod};
-use crate::profiles::{ProfilesWindow, plate_bar};
+use crate::profiles::{BarAsk, ProfilesWindow, plate_bar};
 use crate::recovery_ui::{
     DialogAnswer, Offer, RECENT_FILE, RECENT_TAG, RecentFiles, RecoveryDialog, recent_from_json,
     recent_to_json, show_dialog,
@@ -112,6 +115,7 @@ const CMD_EXPORT: &str = "file.export";
 const CMD_TOOL: &str = "view.tool";
 const CMD_CLEAR_HISTORY: &str = "history.clear";
 const CMD_SLICE: &str = "slice.run";
+const CMD_SAVE_PRINT: &str = "slice.save";
 /// The panel that draws the 3D view.
 const VIEW_PANEL: &str = "view.view3d";
 
@@ -217,6 +221,8 @@ enum Closing {
 /// A file picker a command waits on.
 enum Picking {
     One(PickInFlight),
+    /// The profile file to import, whose resin the plate gets.
+    Resin(PickInFlight, ObjectId),
     /// The files to import.
     Many(PendingPick<Vec<PathBuf>>),
 }
@@ -279,6 +285,8 @@ pub struct ShellApp {
     opening: Option<(JobId, CommandId, ParamValues)>,
     /// Asks for the picture of the layer the Preview workspace looks at.
     follow: Follow,
+    /// The plate that gets the resin of the import the bar asked for.
+    resin_for: Option<ObjectId>,
     /// The status bar's message.
     message: Option<String>,
     /// The message of the save that failed last.
@@ -399,6 +407,7 @@ impl ShellApp {
             closing: None,
             opening: None,
             follow: Follow::default(),
+            resin_for: None,
             message: (!messages.is_empty()).then(|| messages.join(" ")),
             told: BTreeSet::new(),
             view,
@@ -682,6 +691,8 @@ impl ShellApp {
             return;
         }
         let title = def.label.clone();
+        // Only the import that follows the bar's entry gives its resin to the plate.
+        let resin_for = self.resin_for.take();
         if command.to_string() == CMD_CLEAR_HISTORY {
             self.clearing = Some(self.core.engine.clearable_bytes());
             return;
@@ -718,6 +729,13 @@ impl ShellApp {
             self.run(command.clone(), given, None);
             return;
         };
+        // An exported profile is offered under its own name rather than the project's.
+        let named = match given.get(&built_in_name("name")) {
+            Some(Value::Text(name)) if command.to_string() == "profile.export" => {
+                Some(name.clone())
+            }
+            _ => None,
+        };
         if more.is_none()
             && let Some(dialogs) = &self.dialogs
             && let Some(pick) = start_pick(
@@ -726,14 +744,19 @@ impl ShellApp {
                 &first.ty,
                 &self.core.strings,
                 session,
+                named.as_deref(),
             )
         {
-            self.picking = Some(Picking::One(PickInFlight {
+            let flight = PickInFlight {
                 pick,
                 command: command.clone(),
                 param: first.name.clone(),
                 given,
-            }));
+            };
+            self.picking = Some(match resin_for {
+                Some(plate) => Picking::Resin(flight, plate),
+                None => Picking::One(flight),
+            });
             return;
         }
         self.prompt = Some(if given.is_empty() {
@@ -754,22 +777,8 @@ impl ShellApp {
     fn finish_pick(&mut self, ctx: &egui::Context) {
         match self.picking.take() {
             None => {}
-            Some(Picking::One(one)) => match one.pick.poll() {
-                Poll::Pending => {
-                    ctx.request_repaint_after(PICK_POLL);
-                    self.picking = Some(Picking::One(one));
-                }
-                Poll::Ready(Some(path)) => {
-                    let mut params = one.given;
-                    params.insert(one.param, Value::Path(path));
-                    let registry = self.core.engine.session().registry();
-                    if let Some(def) = registry.command(&one.command) {
-                        add_save_extensions(&def.params, &mut params);
-                    }
-                    self.run(one.command, params, None);
-                }
-                Poll::Ready(None) => {}
-            },
+            Some(Picking::One(one)) => self.finish_one(ctx, one, None),
+            Some(Picking::Resin(one, plate)) => self.finish_one(ctx, one, Some(plate)),
             Some(Picking::Many(pick)) => match pick.poll() {
                 Poll::Pending => {
                     ctx.request_repaint_after(PICK_POLL);
@@ -779,6 +788,48 @@ impl ShellApp {
                 Poll::Ready(None) => {}
             },
         }
+    }
+
+    /// Runs the command of a picker for one file once it has answered; `resin_for` is the plate
+    /// that gets the resin the command brings.
+    fn finish_one(&mut self, ctx: &egui::Context, one: PickInFlight, resin_for: Option<ObjectId>) {
+        match one.pick.poll() {
+            Poll::Pending => {
+                ctx.request_repaint_after(PICK_POLL);
+                self.picking = Some(match resin_for {
+                    Some(plate) => Picking::Resin(one, plate),
+                    None => Picking::One(one),
+                });
+            }
+            Poll::Ready(Some(path)) => {
+                let mut params = one.given;
+                params.insert(one.param, Value::Path(path));
+                let registry = self.core.engine.session().registry();
+                if let Some(def) = registry.command(&one.command) {
+                    add_save_extensions(&def.params, &mut params);
+                }
+                let before = self.resin_names();
+                self.run(one.command, params, None);
+                let mut after = self.resin_names().into_iter();
+                if let Some(plate) = resin_for
+                    && let Some(new) = after.find(|name| !before.contains(name))
+                {
+                    let settings = ParamValues::from([
+                        (built_in_name("plate"), Value::Ref(Some(plate))),
+                        (built_in_name("name"), Value::Text(new)),
+                    ]);
+                    self.run(shell_mod::command_id("plate.set_resin"), settings, None);
+                }
+            }
+            Poll::Ready(None) => {}
+        }
+    }
+
+    /// The names of the saved resins.
+    fn resin_names(&self) -> Vec<String> {
+        let library = self.core.engine.library();
+        let resins = library.all(Kind::Resin).iter();
+        resins.map(|resin| resin.name.clone()).collect()
     }
 
     fn import(&mut self, paths: Vec<PathBuf>) {
@@ -938,8 +989,11 @@ impl ShellApp {
             let view = shell_mod::panel_id(VIEW_PANEL);
             let mut cx = PanelContext::new(env, &view, PaneFocus::default(), effects);
             let top = egui::Panel::top("plate_bar");
-            if let Some(at) = top.show(ui, |ui| plate_bar(ui, &mut cx)).inner {
-                self.profiles.open(at);
+            match top.show(ui, |ui| plate_bar(ui, &mut cx)).inner {
+                Some(BarAsk::Profiles(at)) => self.profiles.open(at),
+                Some(BarAsk::ImportResin(plate)) => self.resin_for = Some(plate),
+                Some(BarAsk::Say(words)) => self.message = Some(words),
+                None => {}
             }
         }
         // The tools act in the 3D view of the Prepare workspace.
@@ -1133,6 +1187,10 @@ impl ShellApp {
         if !requested || self.should_close {
             return;
         }
+        if self.profiles.holds_close() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return;
+        }
         if !self.session().editor().is_modified() && self.writing().is_empty() {
             return;
         }
@@ -1143,7 +1201,7 @@ impl ShellApp {
         }
     }
 
-    /// The names of the exports and imports that still run, which closing would stop.
+    /// The names of the exports, imports and print file writes that still run, which closing would stop.
     fn writing(&self) -> Vec<String> {
         let registry = self.core.engine.session().registry();
         self.core
@@ -1152,7 +1210,8 @@ impl ShellApp {
             .iter()
             .filter(|job| {
                 job.state == JobState::Running
-                    && [CMD_EXPORT, CMD_IMPORT].contains(&job.command.to_string().as_str())
+                    && [CMD_EXPORT, CMD_IMPORT, CMD_SAVE_PRINT]
+                        .contains(&job.command.to_string().as_str())
             })
             .map(|job| {
                 let strings = &self.core.strings;

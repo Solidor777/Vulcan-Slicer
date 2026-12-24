@@ -12,7 +12,7 @@ use vulcan_geom::{Box3, Mesh, MeshHash, placed_bounds};
 use vulcan_graph::eval::{
     Evaluator, MeshSource, ShapeKey, StepState, default_memory_limit, visible,
 };
-use vulcan_graph::project::{self, LoadWarning, ViewState};
+use vulcan_graph::project::{self, LoadWarning, ProjectError, ViewState};
 use vulcan_graph::scene::{self, GROUP, MODEL, PLATE};
 use vulcan_graph::step::{StepType, StepTypes};
 use vulcan_graph::working_folder::{self, CrashedRun, FolderError, WorkingFolder};
@@ -20,7 +20,7 @@ use vulcan_graph::{
     Bodies, Catalog, Document, EntryId, GestureId, KindId, Message, ObjectId, ParamName,
     ParamValues, Value,
 };
-use vulcan_io::MeshStore;
+use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_profile::Library;
 use vulcan_task::{Pool, PoolConfig, Queue, Task, TaskEnd};
 
@@ -778,7 +778,7 @@ impl Engine {
         if project != self.seen.0 {
             self.job_problems.clear();
             self.evaluator.reset();
-            self.facts.retry();
+            self.facts.clear();
             for job in slice::lock(&self.slices).clear() {
                 self.jobs.cancel(job);
             }
@@ -844,10 +844,21 @@ impl Engine {
             .pool
             .submit(Queue::Background, "engine.autosave", move |task| {
                 let text = |error: &dyn std::fmt::Display| error.to_string();
-                meshes.write_waiting().map_err(|error| text(&error))?;
+                // Said without "Could not save", as this is put into a sentence that says it.
+                let full = || "the disk is full".to_owned();
+                meshes.write_waiting().map_err(|error| match error {
+                    MeshIoError::DiskFull => full(),
+                    error => text(&error),
+                })?;
                 let copy = working_folder::next_copy(&folder).map_err(|error| text(&error))?;
-                project::write_small_files(&copy.folder(), &snapshot)
-                    .map_err(|error| text(&error))?;
+                project::write_small_files(&copy.folder(), &snapshot).map_err(
+                    |error| match error {
+                        ProjectError::DiskFull | ProjectError::Mesh(MeshIoError::DiskFull) => {
+                            full()
+                        }
+                        error => text(&error),
+                    },
+                )?;
                 // A run that is ending has marked its folder closed, which this must not undo.
                 task.check().map_err(|_| "it was stopped".to_owned())?;
                 copy.record(&name, original.as_deref(), changed)
@@ -876,10 +887,7 @@ impl Engine {
                 tracing::warn!(%reason, "the recovery copy could not be saved");
                 self.autosave_problem = Some(plain(format!(
                     "Could not save the recovery copy: {}.",
-                    // A full disk's sentence already says what could not be done.
-                    reason
-                        .trim_start_matches("Could not save: ")
-                        .trim_end_matches('.')
+                    reason.trim_end_matches('.')
                 )));
                 // The copies this one was to replace wait for the next.
                 for run in take_runs(&saving.recovered) {

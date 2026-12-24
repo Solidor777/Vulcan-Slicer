@@ -8,17 +8,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::project::{self, LoadWarning, ProjectError, Snapshot, ViewState};
-use vulcan_graph::{
-    Catalog, Editor, History, KindId, ParamDef, ParamSchema, ParamType, ParamValues, Value,
-};
+use vulcan_graph::{Catalog, Editor, History, KindId, ParamDef, ParamType, ParamValues, Value};
 use vulcan_io::{Format, MeshIoError, MeshStore};
 use vulcan_task::{Queue, TaskContext};
 
-use crate::command::plain;
+use crate::command::{command_id, plain, schema, setting};
 use crate::steps::StepMod;
 use crate::{
-    CommandContext, CommandDef, CommandError, CommandId, JobFinish, JobKind, JobStart, JobWork,
-    KeyChord, Mod, Registrar, RegistryError, Session,
+    CommandContext, CommandDef, CommandError, JobFinish, JobKind, JobStart, JobWork, KeyChord, Mod,
+    Registrar, RegistryError, Session,
 };
 
 mod export;
@@ -81,7 +79,7 @@ impl Mod for FileMod {
 
     fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
         let discard = || {
-            def(
+            setting(
                 "discard",
                 "Discard changes",
                 ParamType::Bool,
@@ -114,7 +112,7 @@ impl Mod for FileMod {
                 }])),
             job("file.import", "Import", import::import)
                 .with_shortcut(chord("Mod+I"))
-                .with_params(schema(vec![def(
+                .with_params(schema(vec![setting(
                     "paths",
                     "Files",
                     ParamType::List {
@@ -135,14 +133,14 @@ impl Mod for FileMod {
                         help: overwritten.to_owned(),
                         ..model_path(true)
                     },
-                    def(
+                    setting(
                         "models",
                         "Models",
                         ParamType::RefList { kinds: Vec::new() },
                         Some(Value::RefList(Default::default())),
                         "Empty for the selected models, or all visible ones.",
                     ),
-                    def(
+                    setting(
                         "step",
                         "Step",
                         ParamType::Ref {
@@ -158,7 +156,7 @@ impl Mod for FileMod {
             registrar.command(command)?;
         }
         let run = || {
-            def(
+            setting(
                 "run",
                 "Recovery copy",
                 ParamType::Text {
@@ -171,16 +169,18 @@ impl Mod for FileMod {
         };
         let runs = Arc::clone(&self.runs);
         registrar.command(
-            CommandDef::job(id("file.recover"), "Recover", move |start, params| {
-                recover(&runs, start, params)
-            })
+            CommandDef::job(
+                command_id("file.recover"),
+                "Recover",
+                move |start, params| recover(&runs, start, params),
+            )
             .with_params(schema(vec![run(), discard()]))
             .internal(),
         )?;
         let runs = Arc::clone(&self.runs);
         registrar.command(
             CommandDef::new(
-                id("file.discard_recovery"),
+                command_id("file.discard_recovery"),
                 "Discard recovery copy",
                 move |_context, params| {
                     let run = text(params, "run");
@@ -208,7 +208,7 @@ impl Mod for StepFilesMod {
 
     fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
         StepMod.register(registrar)?;
-        let step = def(
+        let step = setting(
             "step",
             "Step",
             ParamType::Ref {
@@ -225,10 +225,6 @@ impl Mod for StepFilesMod {
     }
 }
 
-fn id(text: &str) -> CommandId {
-    CommandId::parse(text).expect("a built-in command id is valid")
-}
-
 fn chord(text: &str) -> KeyChord {
     KeyChord::parse(text).expect("a built-in shortcut is valid")
 }
@@ -242,7 +238,7 @@ fn command(
     label: &str,
     run: fn(&mut CommandContext<'_>, &ParamValues) -> Result<(), CommandError>,
 ) -> CommandDef {
-    CommandDef::new(id(command), label, run)
+    CommandDef::new(command_id(command), label, run)
 }
 
 fn job(
@@ -250,17 +246,7 @@ fn job(
     label: &str,
     start: fn(&JobStart<'_>, &ParamValues) -> Result<JobWork, CommandError>,
 ) -> CommandDef {
-    CommandDef::job(id(command), label, start)
-}
-
-fn def(id: &str, label: &str, ty: ParamType, default: Option<Value>, help: &str) -> ParamDef {
-    ParamDef {
-        name: name(id),
-        label: label.to_owned(),
-        help: help.to_owned(),
-        ty,
-        default,
-    }
+    CommandDef::job(command_id(command), label, start)
 }
 
 fn path_def(id: &str, save: bool, extensions: &[&str], default: Option<Value>) -> ParamDef {
@@ -268,7 +254,7 @@ fn path_def(id: &str, save: bool, extensions: &[&str], default: Option<Value>) -
         save,
         extensions: extensions.iter().map(|text| (*text).to_owned()).collect(),
     };
-    def(id, "File", ty, default, "The file.")
+    setting(id, "File", ty, default, "The file.")
 }
 
 /// The file endings of every format of a model file.
@@ -286,13 +272,7 @@ fn model_path(save: bool) -> ParamDef {
         save,
         extensions: model_extensions(),
     };
-    def("path", "File", ty, None, "The file.")
-}
-
-fn schema(defs: Vec<ParamDef>) -> ParamSchema {
-    ParamSchema::new(defs)
-        .expect("a built-in command schema is valid")
-        .grouped_as_options()
+    setting("path", "File", ty, None, "The file.")
 }
 
 /// The file the run names, as a full path, so that it stays the same file when the program is

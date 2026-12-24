@@ -6,14 +6,14 @@ mod bar;
 mod rows;
 mod window;
 
-pub(crate) use bar::plate_bar;
+pub(crate) use bar::{BarAsk, plate_bar};
 pub(crate) use window::ProfilesWindow;
 
-use vulcan_cmd::CommandId;
 use vulcan_graph::{ParamValues, Value};
 use vulcan_profile::Kind;
 
 use crate::PanelContext;
+use crate::shell_mod::command_id;
 use crate::strings::define_texts;
 
 #[cfg(test)]
@@ -67,6 +67,9 @@ define_texts! {
         Movement => "profiles.movement" = "Movement",
         AntiAliasing => "profiles.anti_aliasing" = "Anti-aliasing",
         ResinGroup => "profiles.resin_group" = "Resin",
+        ChooseResin => "profiles.choose_resin" = "Choose a resin",
+        /// Placeholder: `name`.
+        Missing => "profiles.missing" = "The resin {name} is not among the saved resins.",
         /// Placeholder: `value`.
         Was => "profiles.was" = "was {value}",
         /// Placeholder: `name`.
@@ -93,12 +96,11 @@ define_texts! {
 
 /// Queues the profile or plate command `id` with `settings`.
 fn run(cx: &mut PanelContext<'_>, id: &str, settings: Vec<(&str, Value)>) {
-    let id = CommandId::parse(id).expect("a built-in command id is valid");
     let settings: ParamValues = settings
         .into_iter()
         .map(|(name, value)| (vulcan_graph::built_in_name(name), value))
         .collect();
-    cx.run_command(id, settings, None);
+    cx.run_command(command_id(id), settings, None);
 }
 
 /// The choice that names `kind` to a profile command.
@@ -112,5 +114,5 @@ fn kind_value(kind: Kind) -> Value {
 
 /// Queues the command of a menu entry that needs no settings from here.
 fn invoke(cx: &mut PanelContext<'_>, id: &str) {
-    cx.invoke(CommandId::parse(id).expect("a built-in command id is valid"));
+    cx.invoke(command_id(id));
 }

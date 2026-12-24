@@ -11,8 +11,18 @@ use super::{OpenProfiles, ProfileText, invoke, run};
 use crate::PanelContext;
 use crate::properties::slice_step;
 
-/// Draws the bar and returns where the Profiles window is to open, when the person asks for it.
-pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<OpenProfiles> {
+/// What the bar leaves to the window.
+pub(crate) enum BarAsk {
+    /// Open the Profiles window.
+    Profiles(OpenProfiles),
+    /// Give the plate the resin that the import just asked for brings.
+    ImportResin(ObjectId),
+    /// Say this in the status bar.
+    Say(String),
+}
+
+/// Draws the bar and returns what it asks of the window.
+pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk> {
     let document = cx.session().editor().document();
     let (plate, _) = slice_step(document)?;
     let machine = machine(document, plate).map(|profile| profile.name);
@@ -25,15 +35,25 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<OpenPr
         let of = machine.as_deref();
         if picker(ui, cx, plate, Kind::Machine, of, of) == Some(Entry::Open) {
             let name = machine.clone().unwrap_or_else(|| first_machine(cx));
-            open = Some(OpenProfiles::Show(Kind::Machine, name));
+            open = Some(BarAsk::Profiles(OpenProfiles::Show(Kind::Machine, name)));
         }
         match picker(ui, cx, plate, Kind::Resin, resin.as_deref(), of) {
-            Some(Entry::Import) => invoke(cx, "profile.import"),
-            Some(Entry::New) => open = Some(OpenProfiles::NewResin),
+            Some(Entry::Import) => {
+                invoke(cx, "profile.import");
+                open = Some(BarAsk::ImportResin(plate));
+            }
+            Some(Entry::New) => open = Some(BarAsk::Profiles(OpenProfiles::NewResin)),
             Some(Entry::Open) => {
                 open = Some(match &resin {
-                    Some(name) => OpenProfiles::Show(Kind::Resin, name.clone()),
-                    None => OpenProfiles::Show(Kind::Machine, first_machine(cx)),
+                    Some(name) if cx.library().get(Kind::Resin, name).is_none() => {
+                        let args = [("name", name.as_str())];
+                        BarAsk::Say(strings.format(ProfileText::Missing, &args))
+                    }
+                    Some(name) => BarAsk::Profiles(OpenProfiles::Show(Kind::Resin, name.clone())),
+                    None => {
+                        let name = first_machine(cx);
+                        BarAsk::Profiles(OpenProfiles::Show(Kind::Machine, name))
+                    }
                 });
             }
             None => {}
@@ -113,11 +133,16 @@ fn picker(
     let mut chosen = None;
     let mut entry = None;
     ComboBox::from_id_salt(command)
-        .selected_text(picked.unwrap_or_default())
+        .selected_text(picked.unwrap_or_else(|| match kind {
+            Kind::Machine => "",
+            Kind::Resin => strings.text(ProfileText::ChooseResin),
+        }))
         .show_ui(ui, |ui| {
             let mut choice = |ui: &mut Ui, profile: &String| {
                 let selected = picked == Some(profile.as_str());
-                if ui.selectable_label(selected, profile).clicked() && !selected {
+                // Choosing the resin already named takes its saved values into the project.
+                let again = selected && kind == Kind::Resin;
+                if ui.selectable_label(selected, profile).clicked() && (!selected || again) {
                     chosen = Some(profile.clone());
                 }
             };

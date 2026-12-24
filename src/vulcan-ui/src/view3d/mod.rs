@@ -115,10 +115,11 @@ struct Shared {
     drawn: Option<(Camera, Rect, Option<CutPlane>)>,
     /// Whether the Preview workspace shows the view.
     preview: bool,
-    /// What `preview` was when the view last gave its workspace a section.
-    followed_preview: bool,
-    /// The section of the workspace that is not shown.
-    other_section: Option<Section>,
+    /// The section of the Preview workspace; Prepare's is in the view state of the project.
+    preview_section: Option<Section>,
+    /// The number of the project whose layer shown is chosen: the top layer once, then what
+    /// `view.layer` says.
+    topped: Option<u64>,
     /// The box around what the view drew last, where a section without a position stands.
     around: Box3,
     /// The bar is to ask how many copies to make.
@@ -134,12 +135,12 @@ impl Default for Shared {
             requests: Vec::new(),
             drawn: None,
             preview: false,
-            followed_preview: false,
             // The Preview workspace starts with a cut along the layers.
-            other_section: Some(Section {
+            preview_section: Some(Section {
                 axis: SectionAxis::Layers,
                 at_mm: 0.0,
             }),
+            topped: None,
             around: Box3 {
                 min: DVec3::ZERO,
                 max: DVec3::ZERO,
@@ -343,6 +344,7 @@ impl UiMod for View3dUiMod {
         registrar.menu_item(VIEW_NAVIGATION, &command_id("view.frame_all"))?;
         registrar.menu_item(VIEW_CAMERA, &command_id("view.side"))?;
         registrar.menu_item(VIEW_CAMERA, &command_id("view.projection"))?;
-        registrar.menu_item(VIEW_MORE, &command_id("view.tool"))
+        registrar.menu_item(VIEW_MORE, &command_id("view.tool"))?;
+        registrar.menu_item(VIEW_MORE, &command_id("view.section"))
     }
 }

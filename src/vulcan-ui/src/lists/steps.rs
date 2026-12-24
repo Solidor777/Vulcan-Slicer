@@ -85,7 +85,9 @@ impl StepsPanel {
         let document = cx.session().editor().document();
         scrolled_rows(ui, |ui| {
             let name = text_of(document, model, "name");
-            ui.strong(cx.strings().format(ListText::StepsOf, &[("name", name)]));
+            let heading = cx.strings().format(ListText::StepsOf, &[("name", name)]);
+            // One line, cut where the panel ends; the whole text shows on hover.
+            ui.add(egui::Label::new(egui::RichText::new(heading).strong()).truncate());
             let chain = scene::steps_of(document, model);
             self.running_since.retain(|step, _| chain.contains(step));
             let mut drawn = Vec::new();
@@ -260,6 +262,8 @@ impl StepsPanel {
             self.state_mark(ui, cx, step, &info);
         });
         let line = ui.horizontal(|ui| {
+            // A long result is cut rather than widen the panel; the whole text shows on hover.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             ui.add_space(indent);
             match &info.state {
                 StepState::Failed(why) => {

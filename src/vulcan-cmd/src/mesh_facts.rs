@@ -161,6 +161,13 @@ impl FactStore {
         lock(&self.asked).retain(|_, entry| !matches!(entry.state, State::Failed));
     }
 
+    /// Forgets every mesh, for another project.
+    pub(crate) fn clear(&mut self) {
+        // A new table: a worker on an old mesh still puts its facts into the old one.
+        self.known = Known::default();
+        self.asked = Mutex::default();
+    }
+
     /// Whether no facts are on their way.
     pub(crate) fn is_settled(&self) -> bool {
         !lock(&self.asked)

@@ -121,6 +121,10 @@ pub(super) struct View3dView {
     copies: Option<String>,
     /// The text being typed in the box of the layer slider.
     layer_text: Option<String>,
+    /// The part of a notch of the mouse wheel over the layer slider not yet acted on.
+    layer_wheel: f32,
+    /// Whether the view has seen the models of the project since there were none.
+    seen_models: bool,
 }
 
 fn point(pos: Pos2, rect: Rect) -> DVec2 {
@@ -258,6 +262,8 @@ impl View3dView {
             areas: Areas::default(),
             copies: None,
             layer_text: None,
+            layer_wheel: 0.0,
+            seen_models: false,
         }
     }
 
@@ -288,6 +294,46 @@ impl View3dView {
             self.free = home;
         }
         self.home = home;
+    }
+
+    /// Draws back when the first models reach above or beside what the untouched camera shows,
+    /// so that an import into an empty project is seen whole.
+    fn show_models_whole(&mut self, models: &[Model], plate: DVec3, viewport: DVec2) {
+        if models.is_empty() {
+            self.seen_models = false;
+            return;
+        }
+        let boxes = models
+            .iter()
+            .filter_map(|model| self.bounds.around(&model.parts));
+        let Some(around) = boxes.reduce(Box3::union) else {
+            return;
+        };
+        let held = matches!(self.stored, Some((.., Some(_))));
+        if std::mem::replace(&mut self.seen_models, true) || held || self.camera != self.home {
+            return;
+        }
+        let corners: [DVec3; 8] = std::array::from_fn(|corner| {
+            let pick = |bit: usize, low: f64, high: f64| {
+                if corner & bit == 0 { low } else { high }
+            };
+            DVec3::new(
+                pick(1, around.min.x, around.max.x),
+                pick(2, around.min.y, around.max.y),
+                pick(4, around.min.z, around.max.z),
+            )
+        });
+        let outside = |point: &DVec3| {
+            self.camera
+                .project(*point, viewport)
+                .is_none_or(|at| at.cmplt(DVec2::ZERO).any() || at.cmpgt(viewport).any())
+        };
+        if corners.iter().any(outside) {
+            let mut points = corners.to_vec();
+            points.extend(plate_corners(plate));
+            self.camera = fit(&Camera::fixed(), &points, viewport.x / viewport.y);
+            self.free = self.camera;
+        }
     }
 
     /// Hands the camera to the session once no drag holds it, so that the project keeps it.
@@ -756,6 +802,7 @@ impl View3dView {
         let viewport = size_of_rect(rect);
         self.follow_shape(plate, viewport.x / viewport.y);
         self.follow_session(cx);
+        self.show_models_whole(models, plate, viewport);
         self.follow_requests(models, plate, viewport.x / viewport.y);
         let gizmo = Self::gizmo(tool, target);
         let around = self.around(models, plate, false);
@@ -889,25 +936,28 @@ impl View3dView {
 impl PanelView for View3dView {
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let slice = cx.slice();
-        let (tool, preview) = {
+        let (tool, preview, section, topped) = {
             let mut shared = lock(&self.shared);
-            section::follow_workspace(cx, &mut shared);
             if std::mem::take(&mut shared.copy_asked) {
                 self.copies = Some("1".to_owned());
             }
-            (shared.tool, shared.preview)
+            let section = section::shown(cx, &shared);
+            (shared.tool, shared.preview, section, shared.topped)
         };
         self.leave_tool(ui, cx, tool);
         let view = cx.session().view_state();
         let top = slice.layers.checked_sub(1);
-        // A new slice with fewer layers shows the nearest one it has.
-        if let Some(top) = top.filter(|&top| view.layer > top) {
+        // Preview opens at the top layer, where the whole model shows.
+        let opening = preview && topped != Some(cx.session().project());
+        if let Some(top) = top.filter(|&top| opening || view.layer > top) {
+            // A new slice with fewer layers shows the nearest one it has.
             section::show_layer(cx, top);
         }
-        let layer = view.layer.min(top.unwrap_or(u32::MAX));
-        let cut = view
-            .section
-            .map(|held| Cut::new(held, layer, preview, &slice));
+        let layer = match top {
+            Some(top) if opening => top,
+            _ => view.layer.min(top.unwrap_or(u32::MAX)),
+        };
+        let cut = section.and_then(|held| Cut::new(held, layer, preview, &slice));
         ui.horizontal_top(|ui| {
             theme::panel(ui, |ui| tool_rail(ui, cx, tool));
             ui.vertical(|ui| {
@@ -921,8 +971,13 @@ impl PanelView for View3dView {
                         self.copies = None;
                     }
                 } else {
-                    ui.horizontal(|ui| {
+                    // In a narrow panel the bar takes a second row rather than lose a control.
+                    ui.horizontal_wrapped(|ui| {
                         if matches!(tool, Tool::Select | Tool::LayOnFace) {
+                            if preview {
+                                // Nothing is copied or arranged in Preview.
+                                return section::axis_choice(ui, cx, section);
+                            }
                             // The bar draws on a copy, so no lock is held while it does.
                             let mut arrange = lock(&self.shared).arrange;
                             let copy = arrange.show(ui, cx, !models.is_empty());
@@ -933,7 +988,7 @@ impl PanelView for View3dView {
                         } else {
                             number_bar(ui, cx, tool, target.as_ref(), &mut self.number);
                         }
-                        section::axis_choice(ui, cx);
+                        section::axis_choice(ui, cx, section);
                     });
                 }
                 let slides = preview && slice.layers > 0 && slice.layer_mm > 0.0;
@@ -950,7 +1005,8 @@ impl PanelView for View3dView {
                     };
                     self.view(ui, cx, &content, size);
                     if slides {
-                        slider::show(ui, cx, &slice, layer, &mut self.layer_text);
+                        let typed = &mut self.layer_text;
+                        slider::show(ui, cx, &slice, layer, typed, &mut self.layer_wheel);
                     }
                 });
             });

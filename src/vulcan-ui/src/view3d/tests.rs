@@ -95,8 +95,8 @@ fn a_click_on_a_flat_area_lays_the_model_on_it() {
     assert!(lowest.abs() < 1e-6, "{lowest}");
 }
 
-#[test]
-fn the_slider_and_the_cut_show_the_same_layer() {
+/// The view with commands over a model, with a resin whose layers are 0.05 mm, in Preview.
+fn view_of_layers() -> (PanelBench, View3dUiMod) {
     let (mut bench, ui_mod) = view_with_commands();
     bench.import();
     let text = |text: &str| Value::Text(text.to_owned());
@@ -124,6 +124,55 @@ fn the_slider_and_the_cut_show_the_same_layer() {
     bench.run("step.set", &height);
     ui_mod.set_in_preview(true);
     bench.wait_for_steps();
+    (bench, ui_mod)
+}
+
+#[test]
+fn what_preview_cuts_never_reaches_prepare_or_the_project() {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.import();
+    ui_mod.set_in_preview(true);
+    bench.harness.run();
+
+    // With no layer height there is no layer to cut at.
+    let cut = lock(&ui_mod.shared).drawn.and_then(|(.., cut)| cut);
+    assert!(cut.is_none(), "{cut:?}");
+    // What a project saved now holds.
+    assert_eq!(bench.engine().session().view_state().section, None);
+}
+
+#[test]
+fn a_notch_of_the_wheel_over_the_slider_is_one_layer_and_ten_with_shift() {
+    let (mut bench, _ui_mod) = view_of_layers();
+    let layer = |bench: &PanelBench| bench.engine().session().view_state().layer;
+    bench.run("view.layer", &[("layer", Value::Int(20))]);
+    let below_box = bench.harness.get_by_label("Layer").rect().center_bottom();
+    bench
+        .harness
+        .hover_at(below_box + eframe::egui::vec2(0.0, 100.0));
+    bench.harness.run();
+
+    let notch = |bench: &mut PanelBench, up: f32, modifiers| {
+        bench.harness.event(eframe::egui::Event::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Line,
+            delta: eframe::egui::vec2(0.0, up),
+            phase: eframe::egui::TouchPhase::Move,
+            modifiers,
+            source: eframe::egui::MouseWheelSource::Unknown,
+        });
+        // The wheel's smoothing, if it is read, has run out by the end.
+        bench.harness.run();
+        layer(bench)
+    };
+    let none = eframe::egui::Modifiers::NONE;
+    assert_eq!(notch(&mut bench, 1.0, none), 21);
+    assert_eq!(notch(&mut bench, -1.0, none), 20);
+    assert_eq!(notch(&mut bench, 1.0, eframe::egui::Modifiers::SHIFT), 30);
+}
+
+#[test]
+fn the_slider_and_the_cut_show_the_same_layer() {
+    let (mut bench, ui_mod) = view_of_layers();
 
     bench.run("view.layer", &[("layer", Value::Int(5))]);
     bench.harness.run();

@@ -247,21 +247,34 @@ impl PanelBench {
         let Ran::Job(id) = self.run("file.import_stl", &[("paths", paths)]) else {
             panic!("an import is a job");
         };
+        self.wait_until("the import ends", |engine| {
+            !engine
+                .jobs()
+                .iter()
+                .any(|job| job.id == id && job.state == JobState::Running)
+        });
+        self.engine().session().selection().primary().unwrap()
+    }
+
+    /// Waits until every step has its result, and draws it.
+    pub(crate) fn wait_for_steps(&mut self) {
+        self.wait_until("the steps are worked out", |engine| {
+            engine.evaluator().is_settled()
+        });
+    }
+
+    /// Pumps the engine until `done`, which `what` names, and draws the result.
+    fn wait_until(&mut self, what: &str, done: impl Fn(&Engine) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             self.harness.state_mut().engine_mut().pump();
-            let jobs = self.engine().jobs();
-            if !jobs
-                .iter()
-                .any(|job| job.id == id && job.state == JobState::Running)
-            {
+            if done(self.engine()) {
                 break;
             }
-            assert!(Instant::now() < deadline, "the import did not end");
+            assert!(Instant::now() < deadline, "waited too long until {what}");
             std::thread::sleep(Duration::from_millis(5));
         }
         self.harness.run();
-        self.engine().session().selection().primary().unwrap()
     }
 }
 

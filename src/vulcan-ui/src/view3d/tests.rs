@@ -339,6 +339,8 @@ fn a_frozen_later_step_leaves_the_turn_numbers_of_the_step_itself() {
     let (mut bench, ui_mod) = view();
     let first = DVec3::new(20.0_f64.to_radians(), 0.0, 0.0);
     let (_, [_, later]) = turned_by_a_later_step(&mut bench, first);
+    // Only a step that has its result can be frozen.
+    bench.wait_for_steps();
     bench.run("step.freeze", &[("step", Value::Ref(Some(later)))]);
     lock(&ui_mod.shared).tool = Tool::Turn;
     bench.harness.run();

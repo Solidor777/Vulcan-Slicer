@@ -21,7 +21,7 @@ Rules for every milestone:
 - **Slicing:** layers, anti-aliasing, exposure settings, `.pp1m` export.
 - **Preview workspace:** layer slider, layer image, cross-section, time and resin estimate.
 - **Every-layer comparison:** all layers against the other slicer's file, at its pixel pitch. Explain the remaining missing region and the errors at thin parts and corners, and settle the 11 settings differences (`docs/research/milestone-0-results.md`).
-- **Speed:** the large test job (11.7 million triangles, 2,829 layers) goes from STL to saved file in 82 s or less on the owner's computer, or in Chitubox's time if that is faster.
+- **Speed:** the large test job (11.7 million triangles, 2,829 layers) goes from STL to saved file in 82 s or less on the owner's computer. Chitubox takes about 4 minutes (the owner's timing). The four files of the MultiBenchy are timed too.
 
 **Done when:** a test set of models gives layer images that match your current slicer's within one pixel at the edges, sliced for the same screen size, and the files open correctly in UVtools and Photon Workshop.
 

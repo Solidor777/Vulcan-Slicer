@@ -116,9 +116,6 @@ if (isDirectEntry(import.meta.url)) {
   const result = spawnSync(program, args, {
     stdio: "inherit",
     env: { ...process.env, ...limitEnv(args, limit) },
-    // Windows finds `cargo` (no `.exe` given) only through a shell lookup of PATHEXT; any other
-    // program is spawned directly so its arguments are not re-parsed by a shell.
-    shell: process.platform === "win32" && program === "cargo",
   });
   process.exit(result.status ?? 1);
 }

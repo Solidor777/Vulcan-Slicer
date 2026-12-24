@@ -23,7 +23,7 @@ pub trait TextKey: Copy + 'static {
 }
 
 /// Declares an enum of fixed strings from one list of rows, each a variant, its key and its
-/// English, and implements `TextKey` for it.
+/// English, and implements `TextKey` for it. The documentation of a variant ends with its English.
 macro_rules! define_texts {
     ($vis:vis enum $name:ident {
         $($(#[doc = $doc:literal])* $variant:ident => $key:literal = $english:literal),* $(,)?
@@ -31,7 +31,11 @@ macro_rules! define_texts {
         /// The fixed strings of one part of the interface.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         $vis enum $name {
-            $($(#[doc = $doc])* $variant,)*
+            $(
+                $(#[doc = $doc])*
+                #[doc = concat!("English: \"", $english, "\".")]
+                $variant,
+            )*
         }
 
         impl $crate::TextKey for $name {

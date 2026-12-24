@@ -180,9 +180,11 @@ pub(super) fn centre_of(
 pub enum Record {
     /// A group or an existing Place step.
     Existing(ObjectId),
-    /// A new Place step of `model`.
+    /// A new Place step.
     New {
+        /// The model that gets the step.
         model: ObjectId,
+        /// The step it follows, or `None` when it goes first.
         after: Option<ObjectId>,
     },
 }
@@ -190,11 +192,13 @@ pub enum Record {
 /// The placement of one node as it is before a move, turn or scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {
+    /// Where the settings are written.
     pub record: Record,
     /// The pivot in its own coordinates.
     pub pivot: DVec3,
     /// The pivot in the plate, before the move.
     pub at: DVec3,
+    /// The move setting, in millimetres.
     pub moved: DVec3,
     /// The turn about X, then Y, then Z, in radians.
     pub turn: DVec3,

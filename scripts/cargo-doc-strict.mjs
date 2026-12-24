@@ -30,9 +30,6 @@ if (isDirectEntry(import.meta.url)) {
   const result = spawnSync(limited ? process.execPath : "cargo", limited ? [launcher, "cargo", ...invocation.args] : invocation.args, {
     stdio: "inherit",
     env: { ...process.env, ...invocation.env },
-    // Windows finds `cargo` (no `.exe` given) only through a shell lookup of PATHEXT. The launcher
-    // is started by Node's own full path, which needs no shell.
-    shell: !limited && process.platform === "win32",
   });
   process.exit(result.status ?? 1);
 }

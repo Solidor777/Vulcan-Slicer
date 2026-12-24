@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use glam::DAffine3;
 use vulcan_geom::Box3;
+use vulcan_graph::eval::ShapeKey;
 use vulcan_graph::{Bodies, KindId, ObjectId, ParamValues};
 use vulcan_task::PoolConfig;
 
@@ -33,6 +34,9 @@ impl Shapes for NoShapes {
     }
     fn kept(&self, _model: ObjectId, _step: ObjectId) -> Result<ParamValues, Message> {
         Ok(ParamValues::new())
+    }
+    fn shape_key(&self, _model: ObjectId) -> Option<ShapeKey> {
+        None
     }
     fn bodies(&self, _model: ObjectId, _step: Option<ObjectId>) -> Result<Arc<Bodies>, Message> {
         Err(Message::new(qn("geo.refused")))

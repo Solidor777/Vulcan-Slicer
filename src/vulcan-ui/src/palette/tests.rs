@@ -105,7 +105,7 @@ fn typing_filters_and_enter_runs_the_top_entry() {
             .document()
             .objects()
             .count(),
-        1
+        2
     );
 }
 

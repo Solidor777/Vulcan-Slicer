@@ -22,6 +22,7 @@ fbxcel = { workspace = true }
 glam = { workspace = true }
 ply-rs-bw = { workspace = true }
 quick-xml = { workspace = true }
+serde_json = { workspace = true }
 sysinfo = { workspace = true }
 thiserror = { workspace = true }
 tobj = { workspace = true }

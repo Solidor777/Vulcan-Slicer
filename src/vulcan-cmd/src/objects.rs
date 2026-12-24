@@ -4,13 +4,17 @@
 //! A mod registers ids in one namespace only, so there is one mod per namespace: [`EditMod`],
 //! [`HistoryMod`], [`SelectMod`] and [`ObjectMod`].
 
+mod arrange;
+mod copy;
 mod edit;
+mod lay;
 mod object;
 mod place;
 mod select;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use arrange::arrange_command;
 pub use edit::{EditMod, HistoryMod};
 pub use object::ObjectMod;
 pub(crate) use object::check_colour;
@@ -18,13 +22,39 @@ pub(crate) use place::FACTORS;
 pub use place::{PlaceFrame, PlaceTarget, Placed, Record, common_centre, place_target, placed};
 pub use select::SelectMod;
 
+use std::sync::Arc;
+
+use glam::DAffine3;
+use vulcan_geom::Mesh;
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::{GROUP, MODEL};
 use vulcan_graph::{
     Document, Object, ObjectId, ParamDef, ParamSchema, ParamType, ParamValues, Value,
 };
 
-use crate::CommandId;
+use crate::{CommandError, CommandId, Shapes};
+
+/// Every body of `models`, each at the step `at` names for its model or else at its last step, with
+/// its placement on the plate.
+fn parts_of(
+    shapes: &dyn Shapes,
+    models: &[ObjectId],
+    at: impl Fn(ObjectId) -> Option<ObjectId>,
+) -> Result<Vec<(Arc<Mesh>, DAffine3)>, CommandError> {
+    let mut parts = Vec::new();
+    for &model in models {
+        let bodies = shapes
+            .bodies(model, at(model))
+            .map_err(CommandError::Failed)?;
+        parts.extend(
+            bodies
+                .bodies
+                .iter()
+                .map(|body| (Arc::clone(&body.mesh), body.placement)),
+        );
+    }
+    Ok(parts)
+}
 
 /// The command id `text`.
 fn command_id(text: &str) -> CommandId {

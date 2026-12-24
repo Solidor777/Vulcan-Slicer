@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Tests of one profile.
+
+use vulcan_graph::{ParamName, Value};
+
+use crate::{Kind, Profile, ProfileError};
+
+fn name(text: &str) -> ParamName {
+    ParamName::new(text).expect("a setting name")
+}
+
+fn seconds(value: f64) -> Value {
+    Value::Number {
+        value,
+        unit: vulcan_graph::Unit::Second,
+    }
+}
+
+#[test]
+fn a_copy_for_another_machine_marks_what_depends_on_it() {
+    let mut resin = Profile::new(Kind::Resin, "Grey");
+    resin.set(&name("exposure"), seconds(2.4)).unwrap();
+    resin
+        .set(
+            &name("density"),
+            Value::Number {
+                value: 1.1,
+                unit: vulcan_graph::Unit::GramPerMillilitre,
+            },
+        )
+        .unwrap();
+
+    let machine = Profile::new(Kind::Machine, "Other");
+    let mut copy = resin.for_machine(&machine, "Grey on Other");
+
+    assert!(copy.to_check.contains(&name("exposure")));
+    assert!(!copy.to_check.contains(&name("density")));
+    copy.set(&name("exposure"), seconds(2.4)).unwrap();
+    assert!(!copy.to_check.contains(&name("exposure")));
+}
+
+#[test]
+fn a_value_outside_its_limits_names_the_field() {
+    let text = r#"{"vulcan": "resin", "version": 1, "name": "Grey", "values": {"exposure": 601}}"#;
+
+    let error = Profile::from_text(text).unwrap_err();
+
+    assert!(matches!(error, ProfileError::Field { .. }));
+    assert!(error.to_string().contains("Exposure"), "{error}");
+}

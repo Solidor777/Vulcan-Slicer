@@ -12,7 +12,7 @@ use crate::{MenuSection, UiRegistrar, UiRegistryError};
 const TREE: &[(MenuSection, &[&str])] = &[
     (FILE_DOCUMENT, &["file.new", "file.open"]),
     (FILE_SAVE, &["file.save", "file.save_as"]),
-    (FILE_EXCHANGE, &["file.import_stl", "file.export_stl"]),
+    (FILE_EXCHANGE, &["file.import", "file.export"]),
     (FILE_QUIT, &["app.quit"]),
     (EDIT_HISTORY, &["edit.undo", "edit.redo"]),
     (EDIT_DELETE, &["object.delete"]),

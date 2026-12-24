@@ -191,6 +191,7 @@ impl PanelBench {
             memory_limit_bytes: None,
             mods: Vec::new(),
             steps: Vec::new(),
+            pictures: None,
         })
         .unwrap();
         let strings = Strings::new(Arc::clone(engine.session().registry()));
@@ -244,7 +245,7 @@ impl PanelBench {
         text.push_str("endsolid t\n");
         std::fs::write(&path, text).unwrap();
         let paths = Value::List(vec![Value::Path(path)]);
-        let Ran::Job(id) = self.run("file.import_stl", &[("paths", paths)]) else {
+        let Ran::Job(id) = self.run("file.import", &[("paths", paths)]) else {
             panic!("an import is a job");
         };
         self.wait_until("the import ends", |engine| {

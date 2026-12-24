@@ -3,7 +3,7 @@
 //! person can complete every command those offer.
 
 use vulcan_cmd::{CommandDef, CommandId, Session};
-use vulcan_graph::scene::{self, GROUP, MODEL};
+use vulcan_graph::scene::{self, GROUP, MODEL, SLICE};
 use vulcan_graph::{
     Catalog, ChoiceOption, Document, KindSchema, ObjectId, ParamDef, ParamType, ParamValues, Value,
     built_in_name,
@@ -39,8 +39,9 @@ pub(crate) enum Asked {
 /// The step types that can be added after another step.
 pub(crate) fn addable_kinds(catalog: &Catalog) -> impl Iterator<Item = &KindSchema> {
     catalog.kinds().filter(|kind| {
-        kind.id.to_string().starts_with("step.")
-            && kind.params.get(&built_in_name("input")).is_some()
+        let id = kind.id.to_string();
+        // The Slice step stands on its plate and follows no step.
+        id.starts_with("step.") && id != SLICE && kind.params.get(&built_in_name("input")).is_some()
     })
 }
 

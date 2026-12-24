@@ -39,6 +39,7 @@ use crate::labels;
 use crate::menu::{MenuBar, choice_effect, open_recent_effect};
 use crate::palette::{Palette, PaletteAction, PaletteAnswer, entries};
 use crate::panel_context::{PanelEffect, PanelEnv};
+use crate::pictures::ViewPictures;
 use crate::prefs::{self, KeymapOverrides, PREFERENCES_FILE, PREFERENCES_TAG, Preferences};
 use crate::prefs_window::{PrefsChange, PrefsWindow, RemoteView};
 use crate::recovery_ui::{
@@ -101,8 +102,8 @@ const CMD_OPEN: &str = "file.open";
 const CMD_RECOVER: &str = "file.recover";
 const CMD_SAVE: &str = "file.save";
 const CMD_SAVE_AS: &str = "file.save_as";
-const CMD_IMPORT: &str = "file.import_stl";
-const CMD_EXPORT: &str = "file.export_stl";
+const CMD_IMPORT: &str = "file.import";
+const CMD_EXPORT: &str = "file.export";
 const CMD_TOOL: &str = "view.tool";
 const CMD_CLEAR_HISTORY: &str = "history.clear";
 
@@ -146,7 +147,7 @@ impl ShellConfig {
         }
     }
 
-    /// Sets the files the window starts with: a project is opened and STL files are imported, as
+    /// Sets the files the window starts with: a project is opened and model files are imported, as
     /// if they had been dropped on the window.
     pub fn with_files(mut self, files: Vec<PathBuf>) -> ShellConfig {
         self.files = files;
@@ -315,6 +316,7 @@ impl ShellApp {
             memory_limit_bytes: preferences.memory_limit_bytes,
             mods,
             steps: Vec::new(),
+            pictures: Some(Arc::new(ViewPictures::default())),
         })?;
         let registry = Arc::clone(engine.session().registry());
         preferences.keymap.apply(engine.keymap_mut(), &registry);
@@ -674,7 +676,7 @@ impl ShellApp {
         if command.to_string() == CMD_IMPORT
             && let Some(dialogs) = &self.dialogs
         {
-            let pick = dialogs.pick_open_many(&title, &["stl".to_owned()]);
+            let pick = dialogs.pick_open_many(&title, &self.model_extensions());
             self.picking = Some(Picking::Many(pick));
             return;
         }
@@ -746,6 +748,23 @@ impl ShellApp {
         self.run(command, ParamValues::from([(name, paths)]), None);
     }
 
+    /// The file endings that the import command reads, as its setting lists them.
+    fn model_extensions(&self) -> Vec<String> {
+        let command = CommandId::parse(CMD_IMPORT).expect("a built-in command id is valid");
+        let registry = self.core.engine.session().registry();
+        let def = registry.command(&command);
+        match def
+            .and_then(|def| def.params.defs().first())
+            .map(|def| &def.ty)
+        {
+            Some(ParamType::List { item, .. }) => match item.as_ref() {
+                ParamType::FilePath { extensions, .. } => extensions.clone(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
     fn take_dropped_files(&mut self, ctx: &egui::Context) {
         let paths: Vec<PathBuf> = ctx.input(|input| {
             let files = input.raw.dropped_files.iter();
@@ -754,13 +773,18 @@ impl ShellApp {
         self.take_files(paths);
     }
 
-    /// Opens the project among `paths` and imports the STL files among them.
+    /// Opens the project among `paths` and imports the model files among them.
     fn take_files(&mut self, paths: Vec<PathBuf>) {
         let has = |path: &Path, wanted: &str| {
             path.extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case(wanted))
         };
-        let models: Vec<PathBuf> = paths.iter().filter(|p| has(p, "stl")).cloned().collect();
+        let extensions = self.model_extensions();
+        let models: Vec<PathBuf> = paths
+            .iter()
+            .filter(|path| extensions.iter().any(|extension| has(path, extension)))
+            .cloned()
+            .collect();
         if !models.is_empty() {
             self.import(models);
         }

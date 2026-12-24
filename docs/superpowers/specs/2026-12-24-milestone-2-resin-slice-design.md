@@ -1,8 +1,8 @@
 # Milestone 2, "First resin slice": design
 
-**Status: approved on 2026-12-24 by the running session under the owner's authority of 2026-12-23. What is marked [E] is settled when the measurement is in.** Parent: `2026-12-22-vulcan-slicer-design.md` ("the approved design"). Roadmap: `docs/PLAN.md`, milestone 2. It builds on the code of milestone 1 as it is in `src/`.
+**Status: approved on 2026-12-24 by the running session under the owner's authority of 2026-12-23.** The output-error measurement is in; section 14 holds what it settled. Parent: `2026-12-22-vulcan-slicer-design.md` ("the approved design"). Roadmap: `docs/PLAN.md`, milestone 2. It builds on the code of milestone 1 as it is in `src/`.
 
-Labels: *measured*, *read* (in code or a document), *inferred*. **[E]** marks what waits for the output-error measurement that is running now; section 14 says what each result decides. Encrust paths are relative to its `crates/` at commit `47b062e`, PrusaSlicer is at `e45e1e9`, OrcaSlicer at `1a61ffd3`.
+Labels: *measured*, *read* (in code or a document), *inferred*. **[E]** marks what the output-error measurement decided; section 14 says how. Encrust paths are relative to its `crates/` at commit `47b062e`, PrusaSlicer is at `e45e1e9`, OrcaSlicer at `1a61ffd3`.
 
 ## 1. What this milestone delivers
 
@@ -187,7 +187,7 @@ Repair is the first step that makes a second mesh, so these items of `docs/TODO.
 
 | Group | Values |
 |---|---|
-| Exposure | layer height, exposure, bottom exposure, bottom layers, transition layers, light power, where the values come from |
+| Exposure | layer height, exposure, bottom exposure, bottom layers, transition layers, where the values come from |
 | Movement | for bottom and normal layers: two-stage lift and return (height and speed of each stage), rests before exposure, before lift and after lift |
 | Anti-aliasing | section 8 |
 | Resin | density, vat temperature, type, film |
@@ -283,7 +283,7 @@ Encrust draws with 5 cuts per layer and a formula that needs a curing depth nobo
 |---|---|---|---|
 | 1 | Screen size | the machine's 285.5 x 214 | Same as the current slicer; the difference came from the trial's own profile |
 | 2 | Pixel size | worked out: 24.783 and 24.769 | Follows from 1, so the two can never disagree |
-| 3 | Scene file version | 3 **[E]** | As in the file that prints, if our content has that layout; else 1, as UVtools writes |
+| 3 | Scene file version | 1 **[E]** | As UVtools writes. The file that prints says 3, but that layout is not known |
 | 4 | Active resin | the resin's own name | A fixed name can be confused with a resin stored in the printer |
 | 5 | Resin type | the resin's "type"; "standard resin normal" at first **[E]** | As in the file that prints |
 | 6 | Target temperature | the resin's vat temperature; 20 at first **[E]** | The trial wrote a fixed 25 |
@@ -399,16 +399,20 @@ These are taken as numbers with no pass or fail, before work is built on them.
 | 8 | `ufbx` and `parry3d` built on the three systems, and the size of the program | Whether the size limit holds |
 | 9 | How the greys on shallow slopes change between layers in the current slicer's file | Whether "Smooth between layers" must be on for a fair comparison |
 
-## 14. What waits for [E]
+## 14. What the measurement settled [E]
 
-| Result | If it says | Then |
+The true shape is the STL cut once per layer at mid-height, worked out apart from both slicers. All numbers are *measured*.
+
+| Result | Finding | Decision |
 |---|---|---|
-| 1 One region | our code leaves solid out | fix before copying; a small made-up shape with the same fault becomes a test |
-| 2, 3 Thin parts, corners, patches | a cause in the outlines or the drawing | the same |
-| | a different choice by the current slicer | keep ours, name the cause in the comparison report |
-| 4 Fixes | patches to Encrust | they come in with the copied files |
-| 5 The 11 settings | a value differs from section 9 | the table follows the evidence |
-| 6 Which slicer | see the rule in 7.3 | one of the two is copied; the interface stays |
+| 1 One region | The surface there crosses the cut within 0.002 mm; the STL says it is not solid | Our side is right. The comparison report names it a height tie |
+| 2 Thin parts and corners | 83,000 of the 84,174 points come from the trial's 2-pixel blur. Before the blur its pixels match the STL | Blur starts at 0, as section 8 says. No code to correct |
+| 3 Patches | The current slicer is right; the same blur hid them | The same |
+| 4 Fixes | None needed | The trial's snap of a share under 2% to black and over 98% to white is dropped, since section 8 asks for the exact share |
+| 5 The 11 settings | No row of section 9 is proved wrong. The scene file stays version 1, because the layout of version 3 is not known. What the second bottom exposure does is still not known | Section 9 stands |
+| 6 Which slicer | On the small job PrusaSlicer without gap closing has 4,048 wrong pixels, Encrust without blur 7,550; both stay under 1 pixel everywhere. PrusaSlicer's own gap closing of 0.049 mm makes thin gaps worse | PrusaSlicer's `TriangleMeshSlicer`, without the closing radius. As whole programs PrusaSlicer took 753 s and 18 GB for the large job, Encrust 213 s and 2 GB, six threads each. Those times include joining outlines and drawing full pictures, which we do not copy. So the outlines are timed on the large job as soon as they exist; if they cannot meet 82 s, Encrust's are taken |
+
+The current slicer cuts once per layer (*measured* on its greys on shallow slopes), so the comparison runs with "Smooth between layers" off.
 
 ## 15. Tests
 

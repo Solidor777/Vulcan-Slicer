@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use egui::{Color32, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, WidgetInfo};
 use glam::DVec2;
+use vulcan_cmd::steps::GraphMod;
 use vulcan_graph::scene;
 use vulcan_graph::{GestureId, Message, ObjectId, ParamName, Value};
 
@@ -450,13 +451,7 @@ impl Link {
     fn check(&self, cx: &PanelContext<'_>) -> Result<(), Message> {
         let editor = cx.session().editor();
         match &self.input {
-            Some(input) => scene::check_connect(
-                editor.document(),
-                editor.catalog(),
-                self.from,
-                self.to,
-                input,
-            ),
+            Some(input) => GraphMod::check_connect(editor.document(), self.from, self.to, input),
             None => scene::check_parent(editor.document(), self.to, Some(self.from)),
         }
     }

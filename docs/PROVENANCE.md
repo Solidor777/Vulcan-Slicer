@@ -225,3 +225,47 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `tools/profile-viewer/parse.test.mjs` | Seamwright, `tools/profile-viewer/parse.test.mjs`, commit `503432f`, changed | GPL-3.0-only |
 | `tools/profile-viewer/viewer.css` | Seamwright, `tools/profile-viewer/viewer.css`, commit `503432f` | GPL-3.0-only |
 | `tools/profile-viewer/viewer.js` | Seamwright, `tools/profile-viewer/viewer.js`, commit `503432f`, changed | GPL-3.0-only |
+| `src/vulcan-resin/src/raster.rs` | Encrust, `crates/core-raster/src/rasterizer.rs`, `crates/core-raster/src/settings.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/raster/area.rs` | Encrust, `crates/core-raster/src/area.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/raster/blur.rs` | Encrust, `crates/core-raster/src/blur.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/raster/fill.rs` | Encrust, `crates/core-raster/src/rasterizer.rs`, `crates/core-raster/src/pixels.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/raster/picture.rs` | Encrust, `crates/core-raster/src/preview.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/raster/runs.rs` | Encrust, `crates/core-raster/src/runs.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/raster/scanline.rs` | Encrust, `crates/core-raster/src/scanline.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/raster/runs/tests.rs` | Encrust, `crates/core-raster/src/runs/tests.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/raster/tests/analytic_areas.rs` | Encrust, `crates/core-raster/tests/analytic_areas.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/repair.rs` | Encrust, `crates/core-geometry/src/mend.rs`, `crates/core-geometry/src/validate.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/repair/topology.rs` | Encrust, `crates/core-geometry/src/topology.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/repair/duplicates.rs` | Encrust, `crates/core-geometry/src/repair/duplicates.rs`, `crates/core-geometry/src/validate.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/repair/flat.rs` | Encrust, `crates/core-geometry/src/repair/flat.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/repair/holes.rs` | Encrust, `crates/core-geometry/src/repair/holes.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/repair/join.rs` | Encrust, `crates/core-geometry/src/weld.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/repair/orient.rs` | Encrust, `crates/core-geometry/src/orient.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/repair/orient/nesting.rs` | Encrust, `crates/core-geometry/src/orient/nesting.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/repair/seams.rs` | Encrust, `crates/core-geometry/src/repair/seams.rs`, `crates/core-geometry/src/buckets.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/repair/shells.rs` | Encrust, `crates/core-geometry/src/repair/shells.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/repair/triangulate.rs` | Encrust, `crates/core-geometry/src/triangulate.rs`, `crates/core-geometry/src/ring.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/repair/triangulation.rs` | Encrust, `crates/core-geometry/src/repair/triangulation.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/outlines.rs` | PrusaSlicer, `src/libslic3r/src/libslic3r/TriangleMeshSlicer.cpp`, commit `e45e1e9`, translated | AGPL-3.0 |
+| `src/vulcan-geom/src/outlines/lines.rs` | PrusaSlicer, `src/libslic3r/src/libslic3r/TriangleMeshSlicer.cpp`, commit `e45e1e9`, translated | AGPL-3.0 |
+| `src/vulcan-geom/src/outlines/rings.rs` | PrusaSlicer, `src/libslic3r/src/libslic3r/TriangleMeshSlicer.cpp`, commit `e45e1e9`, translated | AGPL-3.0 |
+| `src/vulcan-resin/src/print/code.rs` | Encrust, `crates/format-anycubic/src/rle.rs` and `crates/core-format/src/png.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/print/layers.rs` | Encrust, `crates/format-anycubic/src/pwsz.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/print/settings.rs` | Encrust, `crates/format-anycubic/src/pwsz/settings.rs` and `src/peel.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/print/scene.rs` | Encrust, `crates/format-anycubic/src/pwsz/scene.rs` and `crates/core-format/src/ser.rs` (Fields), commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/print/reader.rs` | Encrust, `crates/format-anycubic/src/pwsz/reader.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/estimate.rs` | Encrust, `crates/core-format/src/job.rs` (print_time_s, time_through_s) and `crates/printer-profiles/src/material.rs` (transition exposure), commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/hull.rs` | PrusaSlicer, `src/slic3r-shared/src/Slic3r/App/Plater/PlaceOnFaceGizmoPlanes.cpp`, commit `e45e1e9`, translated | AGPL-3.0 |
+| `src/vulcan-geom/src/arrange.rs` | Encrust, `crates/core-plate/src/arrange.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/arrange/aside.rs` | Encrust, `crates/core-plate/src/aside.rs` and place.rs, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/arrange/mask.rs` | Encrust, `crates/core-plate/src/mask.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/arrange/occupied.rs` | Encrust, `crates/core-plate/src/occupied.rs` and place.rs, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/arrange/tests.rs` | Encrust, `crates/core-plate/src/arrange/tests.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-io/src/three_mf.rs` | Encrust, `crates/core-mesh-io/src/three_mf.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-io/src/three_mf/model.rs` | Encrust, `crates/core-mesh-io/src/three_mf/model.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-io/src/three_mf/package.rs` | Encrust, `crates/core-mesh-io/src/three_mf/package.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-io/src/three_mf/parse.rs` | Encrust, `crates/core-mesh-io/src/three_mf/parse.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-io/src/three_mf/write.rs` | Encrust, `crates/core-mesh-io/src/export/three_mf.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-io/src/amf.rs` | OrcaSlicer, `src/libslic3r/Format/AMF.cpp`, commit `1a61ffd3`, translated | AGPL-3.0 |
+| `src/vulcan-io/src/obj/lines.rs` | Encrust, `crates/core-mesh-io/src/obj/face_indices.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-io/src/obj.rs` | Encrust, `crates/core-mesh-io/src/obj.rs`, commit `47b062e`, changed | AGPL-3.0-only |

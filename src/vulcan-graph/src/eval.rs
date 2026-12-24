@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use glam::DAffine3;
+use glam::{DAffine3, DVec3, Vec3};
 use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
@@ -55,6 +55,9 @@ fn message(key: &str) -> Message {
     Message::parse(key).expect("a built-in message key is valid")
 }
 
+/// What tells one shape of a model from another.
+pub type ShapeKey = blake3::Hash;
+
 /// The last good result of a model, for the view.
 #[derive(Debug, Clone)]
 pub struct Drawn {
@@ -77,6 +80,9 @@ pub struct StepInfo {
     pub time: Option<Duration>,
     /// Whether the step is frozen and what comes before it has changed since.
     pub kept_is_old: bool,
+    /// Lines that show where the step failed, in world millimetres; empty unless it failed with
+    /// such lines.
+    pub marks: Arc<[[DVec3; 2]]>,
 }
 
 /// Where the result of a step stands.
@@ -156,6 +162,13 @@ struct Chain {
     visible: bool,
 }
 
+/// Why a key has no result.
+struct Failure {
+    why: Message,
+    /// Lines in the coordinates the step works in, millimetres.
+    marks: Vec<[Vec3; 2]>,
+}
+
 struct Running {
     task: Task<Result<Stored, StepError>>,
     live: bool,
@@ -173,7 +186,7 @@ pub struct Evaluator {
     jobs: HashMap<Key, Job>,
     store: Store,
     /// Why a key has no result, so that it is not tried again.
-    errors: HashMap<Key, Message>,
+    errors: HashMap<Key, Failure>,
     running: HashMap<Key, Running>,
     drawn: BTreeMap<ObjectId, (Key, Drawn)>,
     /// The writes of dropped meshes.
@@ -292,6 +305,7 @@ impl Evaluator {
             warnings: Vec::new(),
             time: None,
             kept_is_old: false,
+            marks: Arc::default(),
         };
         let Some(node) = self.nodes.get(&(model, step)) else {
             return info;
@@ -305,6 +319,14 @@ impl Evaluator {
             info.time = stored.time;
         }
         info.state = self.node_state(node);
+        if matches!(info.state, StepState::Failed(_))
+            && node.owns
+            && let Some((key, to_plate)) = node.slot
+            && let Some(failure) = self.errors.get(&key)
+        {
+            let world = |point: Vec3| to_plate.transform_point3(point.as_dvec3());
+            info.marks = failure.marks.iter().map(|line| line.map(world)).collect();
+        }
         info
     }
 
@@ -324,6 +346,13 @@ impl Evaluator {
             None => Arc::new(read_back(stored, &self.meshes).map_err(|_| none())?),
         };
         Ok(Arc::new(moved(matrix, &held)))
+    }
+
+    /// The key of the model's final bodies without their placement: it is the same for as long as
+    /// their shape is. `None` when the model can have no result.
+    pub fn shape_key(&self, model: ObjectId) -> Option<ShapeKey> {
+        let &last = self.chains.get(&model)?.steps.last()?;
+        self.nodes.get(&(model, last))?.key
     }
 
     /// Where every model and group stands.
@@ -460,6 +489,8 @@ impl Evaluator {
                         node.slot = first.map(|input| (input.slot.0, matrix * input.slot.1));
                     }
                 }
+                // The evaluator does not run such a step.
+                Work::OnCommand => {}
                 Work::Shape(shape) => {
                     node.owns = true;
                     if !blocked {
@@ -571,9 +602,9 @@ impl Evaluator {
             return problem.clone();
         }
         if let Some((key, _)) = node.slot {
-            if let Some(why) = self.errors.get(&key) {
+            if let Some(failure) = self.errors.get(&key) {
                 if node.owns {
-                    return StepState::Failed(why.clone());
+                    return StepState::Failed(failure.why.clone());
                 }
             } else if self.store.get(&key).is_some() {
                 return StepState::Ready;
@@ -620,7 +651,11 @@ impl Evaluator {
             match end {
                 TaskEnd::Done(Ok(stored)) => self.store.insert(key, stored),
                 TaskEnd::Done(Err(StepError::Failed(why))) => {
-                    self.errors.insert(key, why);
+                    let marks = Vec::new();
+                    self.errors.insert(key, Failure { why, marks });
+                }
+                TaskEnd::Done(Err(StepError::FailedAt { why, marks })) => {
+                    self.errors.insert(key, Failure { why, marks });
                 }
                 // A dropped result that could not be read back ends like this: forgetting it has
                 // it made again.
@@ -628,7 +663,11 @@ impl Evaluator {
                 TaskEnd::Cancelled => {}
                 TaskEnd::Panicked(text) => {
                     tracing::error!("a step stopped unexpectedly: {text}");
-                    self.errors.insert(key, message(CRASHED));
+                    let failure = Failure {
+                        why: message(CRASHED),
+                        marks: Vec::new(),
+                    };
+                    self.errors.insert(key, failure);
                 }
             }
         }

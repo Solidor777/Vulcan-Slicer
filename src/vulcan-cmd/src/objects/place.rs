@@ -2,10 +2,11 @@
 //! Moving, turning and scaling: which Place step of a model is changed, and the settings that turn
 //! several objects about one centre.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DAffine3, DMat3, DVec3};
 use vulcan_geom::Box3;
+use vulcan_graph::copies;
 use vulcan_graph::eval::visible;
 use vulcan_graph::frames::{turn_angles, turn_matrix, turn_of};
 use vulcan_graph::scene::{self, GROUP, MODEL, PLACE};
@@ -27,20 +28,64 @@ pub enum PlaceTarget {
     NewAfter(Option<ObjectId>),
 }
 
+/// Whether `step` is a Place that is neither off nor frozen.
+fn is_live_place(document: &Document, step: ObjectId) -> bool {
+    document.object(step).is_some_and(|object| {
+        is_kind(object, PLACE)
+            && object.value(&name("on")) != Some(&Value::Bool(false))
+            && object.value(&name("frozen")) != Some(&Value::Bool(true))
+    })
+}
+
 /// The Place step of `model` to change: the shown step, else the selected step, if it is a Place;
 /// otherwise a new one after the shown step; with none shown, the last step if it is a Place, else
 /// a new one at the end. A Place that is off or frozen does not count, since changing it moves
 /// nothing.
+///
+/// For a model with copies it is the Place that the copies share, which takes the height, the tilt
+/// and the scales; the position and the turn about the vertical go to the model's own Place.
 pub fn place_target(session: &Session, model: ObjectId) -> PlaceTarget {
+    split_target(session, model).map_or_else(|| chain_target(session, model), |(_, shared)| shared)
+}
+
+/// The own Place of a model with copies and the Place its copies share, when a move, turn or
+/// scale is split between the two. It is not split when a step other than these two is shown, or
+/// another Place is selected: then that choice is followed.
+fn split_target(session: &Session, model: ObjectId) -> Option<(ObjectId, PlaceTarget)> {
+    let document = session.editor().document();
+    let own = copies::own_place(document, model).filter(|&own| is_live_place(document, own))?;
+    let steps = scene::steps_of(document, model);
+    let shared = copies::shared_place(document, model);
+    let other = |step: &ObjectId| *step != own && Some(*step) != shared && steps.contains(step);
+    let shown = session.shown().get(&model).copied();
+    let selected = session.selected_step();
+    if shown.filter(other).is_some()
+        || selected
+            .filter(other)
+            .is_some_and(|step| is_live_place(document, step))
+    {
+        return None;
+    }
+    // A frozen step after the shared Place keeps what follows where it was.
+    let shared = shared.filter(|&shared| {
+        is_live_place(document, shared)
+            && !steps
+                .iter()
+                .skip_while(|&&step| step != shared)
+                .any(|&step| holds_frame(document, step))
+    });
+    let target = shared.map_or_else(
+        || PlaceTarget::NewAfter(steps.iter().rev().nth(1).copied()),
+        PlaceTarget::Edit,
+    );
+    Some((own, target))
+}
+
+/// [`place_target`] of a model on its own.
+fn chain_target(session: &Session, model: ObjectId) -> PlaceTarget {
     let document = session.editor().document();
     let steps = scene::steps_of(document, model);
-    let is_place = |step: ObjectId| {
-        document.object(step).is_some_and(|object| {
-            is_kind(object, PLACE)
-                && object.value(&name("on")) != Some(&Value::Bool(false))
-                && object.value(&name("frozen")) != Some(&Value::Bool(true))
-        })
-    };
+    let is_place = |step: ObjectId| is_live_place(document, step);
     let shown = session
         .shown()
         .get(&model)
@@ -62,6 +107,17 @@ pub(super) enum Transform {
     Move(DVec3),
     Turn(DMat3, Option<DVec3>),
     Scale(DVec3, Option<DVec3>),
+    /// Each node its own motion, as it is drawn.
+    Each(BTreeMap<ObjectId, Motion>),
+}
+
+/// A turn about a point, then a shift, both in plate coordinates.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Motion {
+    pub(super) turn: DMat3,
+    /// The point that the turn keeps still; `None` for the drawn pivot of the node.
+    pub(super) centre: Option<DVec3>,
+    pub(super) shift: DVec3,
 }
 
 impl Transform {
@@ -164,6 +220,19 @@ pub fn common_centre(
     nodes: &[ObjectId],
     mut world_box: impl FnMut(ObjectId) -> Option<Box3>,
 ) -> Option<DVec3> {
+    let mut models = models_under(document, nodes);
+    if models.iter().any(|&model| visible(document, model)) {
+        models.retain(|&model| visible(document, model));
+    }
+    models
+        .into_iter()
+        .filter_map(&mut world_box)
+        .reduce(Box3::union)
+        .map(Box3::centre)
+}
+
+/// The models among `nodes` and everything that moves with them.
+pub(super) fn models_under(document: &Document, nodes: &[ObjectId]) -> Vec<ObjectId> {
     let mut waiting = nodes.to_vec();
     let mut models = Vec::new();
     while let Some(node) = waiting.pop() {
@@ -175,14 +244,7 @@ pub fn common_centre(
             models.push(node);
         }
     }
-    if models.iter().any(|&model| visible(document, model)) {
-        models.retain(|&model| visible(document, model));
-    }
     models
-        .into_iter()
-        .filter_map(&mut world_box)
-        .reduce(Box3::union)
-        .map(Box3::centre)
 }
 
 /// [`common_centre`] of the models as `shapes` holds them.
@@ -211,8 +273,11 @@ pub enum Record {
 /// The placement of one node as it is before a move, turn or scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {
-    /// Where the settings are written.
+    /// Where the settings are written. For a model with copies, the Place its copies share.
     pub record: Record,
+    /// The own Place of a model with copies, which takes the position and the turn about the
+    /// vertical; the settings here are those of both steps taken together.
+    pub own: Option<ObjectId>,
     /// The pivot in its own coordinates.
     pub pivot: DVec3,
     /// The pivot in the plate, before the move.
@@ -306,10 +371,16 @@ pub fn placed(
     let is_group = document
         .object(node)
         .is_some_and(|object| is_kind(object, GROUP));
+    let split = if is_group {
+        None
+    } else {
+        split_target(session, node)
+    };
+    let own = split.map(|(own, _)| own);
     let (record, frame) = if is_group {
         (Record::Existing(node), PlaceFrame::Start(node))
     } else {
-        match place_target(session, node) {
+        match split.map_or_else(|| chain_target(session, node), |(_, shared)| shared) {
             PlaceTarget::Edit(step) => (Record::Existing(step), PlaceFrame::Before(node, step)),
             PlaceTarget::NewAfter(after) => {
                 let steps = scene::steps_of(document, node);
@@ -352,15 +423,29 @@ pub fn placed(
         }
     };
     let at = frame_of(frame).transform_point3(pivot);
+    // The own Place turns about the vertical through where the shared one puts the pivot, so the
+    // two read as one Place: the turns add, and the pivot ends where the last step leaves it.
+    let (moved, turn) = match own.and_then(|own| document.object(own)) {
+        Some(object) => {
+            let further = vector(object.values(), "turn");
+            (
+                frame_of(PlaceFrame::End(node)).transform_point3(pivot) - at,
+                turn_angles(turn_matrix(further) * turn_matrix(turn), turn + further),
+            )
+        }
+        None => (moved, turn),
+    };
     // Nothing runs after the settings of a group.
     let (carried, seen, axes) = if is_group {
         let axes = turn_of(frame_of(PlaceFrame::Passed(node)).matrix3);
         (DAffine3::IDENTITY, DMat3::IDENTITY, axes)
     } else {
-        seen_through(session, node, record, frame_of)
+        let last = own.map_or(record, Record::Existing);
+        seen_through(session, node, last, frame_of)
     };
     Placed {
         record,
+        own,
         pivot,
         at,
         moved,
@@ -370,6 +455,85 @@ pub fn placed(
         seen,
         axes,
     }
+}
+
+/// What `node` starts from, as the shapes of a command have it.
+pub(super) fn placed_now(context: &CommandContext<'_>, node: ObjectId) -> Placed {
+    let shapes = context.shapes();
+    placed(context.session(), node, |frame| match frame {
+        PlaceFrame::Start(node) => shapes.start_frame(node),
+        PlaceFrame::Before(model, step) => shapes.frame_before(model, step),
+        PlaceFrame::End(model) => shapes.end_frame(model),
+        PlaceFrame::Passed(node) => shapes.passed_frame(node),
+    })
+}
+
+/// Changes of a setting up to this, in millimetres, radians or as a factor, are rounding.
+const SAME: f64 = 1e-9;
+
+/// The settings of the two Places of a model with copies before a change.
+struct Pair {
+    own: ObjectId,
+    own_move: DVec3,
+    shared_move: DVec3,
+    shared_turn: DVec3,
+}
+
+impl Pair {
+    fn of(document: &Document, now: &Placed) -> Option<Pair> {
+        let own = now.own?;
+        let values = |id| document.object(id).map(|object| object.values());
+        let shared = match now.record {
+            Record::Existing(id) => values(id),
+            Record::New { .. } => None,
+        };
+        let read = |setting| shared.map_or(DVec3::ZERO, |values| vector(values, setting));
+        Some(Pair {
+            own,
+            own_move: values(own).map_or(DVec3::ZERO, |values| vector(values, "move")),
+            shared_move: read("move"),
+            shared_turn: read("turn"),
+        })
+    }
+
+    /// The settings to write to the own and to the shared Place so that together they go from
+    /// `was` to `now`. Only those that change are given.
+    fn settings(&self, was: &Placed, now: &Placed) -> (ParamValues, ParamValues) {
+        let (mut own, mut shared) = (ParamValues::new(), ParamValues::new());
+        let by = now.moved - was.moved;
+        if by.truncate().abs().max_element() > SAME {
+            let to = self.own_move + by.truncate().extend(0.0);
+            own.insert(name("move"), Value::Point3(to));
+        }
+        if by.z.abs() > SAME {
+            let to = self.shared_move + DVec3::new(0.0, 0.0, by.z);
+            shared.insert(name("move"), Value::Point3(to));
+        }
+        if !now.turn.abs_diff_eq(was.turn, SAME) {
+            let about_vertical = DVec3::new(0.0, 0.0, now.turn.z - self.shared_turn.z);
+            own.insert(name("turn"), Value::Rotation(about_vertical));
+            let tilt = DVec3::new(now.turn.x, now.turn.y, self.shared_turn.z);
+            if !tilt.abs_diff_eq(self.shared_turn, SAME) {
+                shared.insert(name("turn"), Value::Rotation(tilt));
+            }
+        }
+        if !now.scale.abs_diff_eq(was.scale, SAME) {
+            for (factor, value) in FACTORS.iter().zip(now.scale.to_array()) {
+                shared.insert(name(factor), Value::number(value));
+            }
+        }
+        (own, shared)
+    }
+}
+
+/// Turns the settings of `now` by `by` about `centre`, or about the drawn pivot. The turn and its
+/// centre are those of the model as it is drawn, which later steps have turned and moved.
+fn turn_placed(now: &mut Placed, by: DMat3, centre: Option<DVec3>) {
+    let drawn = now.carried.transform_point3(now.at + now.moved);
+    let centre = centre.unwrap_or(drawn);
+    let own = now.seen.transpose() * by * now.seen;
+    now.turn = turn_angles(own * turn_matrix(now.turn), now.turn);
+    now.moved += centre + by * (drawn - centre) - drawn;
 }
 
 /// Moves, turns or scales `nodes`, none of which moves with another of them.
@@ -394,17 +558,11 @@ pub(super) fn transform(
     {
         return Err(refusal(UNEVEN_GROUP));
     }
-    let placed: Vec<(bool, Placed)> = nodes
+    let placed: Vec<(ObjectId, Placed, Option<Pair>)> = nodes
         .iter()
         .map(|&node| {
-            let shapes = context.shapes();
-            let now = placed(context.session(), node, |frame| match frame {
-                PlaceFrame::Start(node) => shapes.start_frame(node),
-                PlaceFrame::Before(model, step) => shapes.frame_before(model, step),
-                PlaceFrame::End(model) => shapes.end_frame(model),
-                PlaceFrame::Passed(node) => shapes.passed_frame(node),
-            });
-            (groups.contains(&node), now)
+            let now = placed_now(context, node);
+            (node, now, Pair::of(document, &now))
         })
         .collect();
     // A turn or scale that names no centre takes one object about its own pivot and several about
@@ -420,38 +578,54 @@ pub(super) fn transform(
         .map(|node| context.session().shown().contains_key(node))
         .collect();
     let mut done = BTreeSet::new();
+    // Copies share a new Place too: one is put in, after the step they all have.
+    let mut added = BTreeSet::new();
     let made = context.edit(|edit| {
         let mut made = Vec::new();
-        for ((is_group, mut now), shown) in placed.into_iter().zip(shown) {
+        for ((node, was, pair), shown) in placed.into_iter().zip(shown) {
+            let is_group = groups.contains(&node);
+            let mut now = was;
             let pivot_now = now.at + now.moved;
             match *how {
                 Transform::Move(by) => now.moved += by,
-                // The turn and its centre are those of the model as it is drawn, which later
-                // steps have turned and moved.
-                Transform::Turn(by, centre) => {
-                    let drawn = now.carried.transform_point3(pivot_now);
-                    let centre = centre.or(common).unwrap_or(drawn);
-                    let own = now.seen.transpose() * by * now.seen;
-                    now.turn = turn_angles(own * turn_matrix(now.turn), now.turn);
-                    now.moved += centre + by * (drawn - centre) - drawn;
-                }
+                Transform::Turn(by, centre) => turn_placed(&mut now, by, centre.or(common)),
                 Transform::Scale(factors, centre) => {
                     let centre = centre.or(common).unwrap_or(pivot_now);
                     now.scale *= factors;
                     now.moved = centre + factors * (pivot_now - centre) - now.at;
                 }
-            }
-            let mut values = ParamValues::from([
-                (name("move"), Value::Point3(now.moved)),
-                (name("turn"), Value::Rotation(now.turn)),
-            ]);
-            if is_group {
-                values.insert(name("scale"), Value::number(now.scale.x));
-            } else {
-                for (factor, value) in FACTORS.iter().zip(now.scale.to_array()) {
-                    values.insert(name(factor), Value::number(value));
+                Transform::Each(ref motions) => {
+                    if let Some(motion) = motions.get(&node) {
+                        if motion.turn != DMat3::IDENTITY {
+                            turn_placed(&mut now, motion.turn, motion.centre);
+                        }
+                        now.moved += now.seen.transpose() * motion.shift;
+                    }
                 }
             }
+            let values = match &pair {
+                Some(pair) => {
+                    let (own, shared) = pair.settings(&was, &now);
+                    for (setting, value) in own {
+                        edit.set(pair.own, &setting, value)?;
+                    }
+                    shared
+                }
+                None => {
+                    let mut values = ParamValues::from([
+                        (name("move"), Value::Point3(now.moved)),
+                        (name("turn"), Value::Rotation(now.turn)),
+                    ]);
+                    if is_group {
+                        values.insert(name("scale"), Value::number(now.scale.x));
+                    } else {
+                        for (factor, value) in FACTORS.iter().zip(now.scale.to_array()) {
+                            values.insert(name(factor), Value::number(value));
+                        }
+                    }
+                    values
+                }
+            };
             match now.record {
                 Record::Existing(id) => {
                     // A step two models share changes once.
@@ -462,13 +636,17 @@ pub(super) fn transform(
                     }
                 }
                 Record::New { model, after } => {
+                    if pair.is_some() && (values.is_empty() || !added.insert(after)) {
+                        continue;
+                    }
+                    let mut values = values;
                     values.insert(name("pivot"), Value::Point3(now.pivot));
                     let kind = KindId::parse(PLACE).expect("a built-in kind id is valid");
                     let step = edit.insert(&kind, values)?;
                     scene::insert_step(edit, model, step, after)?;
                     // A model that shows a step goes on to show the new one, so the result of
                     // the command is seen and the next run changes the same step.
-                    if shown {
+                    if shown && pair.is_none() {
                         made.push((model, step));
                     }
                 }

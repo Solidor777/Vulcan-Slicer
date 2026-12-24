@@ -271,8 +271,8 @@ pub enum ProfileError { Newer, Field { label: String, reason: String }, NotAProf
 ```
 
 - [ ] Machine fields: `maker`, `size` (mm), `pixels_x`, `pixels_y`, `mirrored`, `layer_min`, `layer_max` (mm), `greys`, `format` (choice, `pp1m`).
-- [ ] Resin fields, in display order. *Exposure:* `layer_height` (mm, up to 0.3), `exposure`, `bottom_exposure` (s, up to 600), `bottom_layers`, `transition_layers` (whole, up to 200), `light_power` (share, starts at 1), `values_from` (text). *Movement*, once with `bottom_` and once with `normal_` before the name: `lift_1`, `lift_2`, `return_1`, `return_2` (mm, up to 50), each with `..._speed` (mm/s, up to 30), and `rest_before_exposure`, `rest_before_lift`, `rest_after_lift` (s, up to 60). *Anti-aliasing:* `edges` (choice `smooth`, `off`), `faintest_grey` (0 to 255), `blur` (mm, up to 0.5), `smooth_between_layers` (no). *Resin:* `density` (g/ml, up to 5), `vat_temperature` (°C, starts at 20, up to 80), `resin_type` (text, starts as "standard resin normal"), `film`, `maker` (text). Plus `machine` (text, the machine's name).
-- [ ] `zero_is_empty`: layer height, both exposures, light power, the first lift and return with their speeds, density. `needed`: the same without density, plus second-stage speeds when their height is not 0. `of_machine`: the groups Exposure and Anti-aliasing, and Movement, without `layer_height` and `values_from`.
+- [ ] Resin fields, in display order. *Exposure:* `layer_height` (mm, up to 0.3), `exposure`, `bottom_exposure` (s, up to 600), `bottom_layers`, `transition_layers` (whole, up to 200), `values_from` (text). *Movement*, once with `bottom_` and once with `normal_` before the name: `lift_1`, `lift_2`, `return_1`, `return_2` (mm, up to 50), each with `..._speed` (mm/s, up to 30), and `rest_before_exposure`, `rest_before_lift`, `rest_after_lift` (s, up to 60). *Anti-aliasing:* `edges` (choice `smooth`, `off`), `faintest_grey` (0 to 255), `blur` (mm, up to 0.5), `smooth_between_layers` (no). *Resin:* `density` (g/ml, up to 5), `vat_temperature` (°C, starts at 20, up to 80), `resin_type` (text, starts as "standard resin normal"), `film`, `maker` (text). Plus `machine` (text, the machine's name).
+- [ ] `zero_is_empty`: layer height, both exposures, the first lift and return with their speeds, density. `needed`: the same without density, plus second-stage speeds when their height is not 0. `of_machine`: the groups Exposure and Anti-aliasing, and Movement, without `layer_height` and `values_from`.
 - [ ] File: `{"vulcan": "resin", "version": 1, "name": ..., "values": {...}}`, values as plain numbers in the field's unit, empty ones left out, keys sorted. A newer version is refused; a value outside its limits is refused with the field's label. The file name is the profile's name with the characters no system allows replaced by "-", numbered when taken.
 - [ ] Built in: "Photon P1 Max" with the values and sources of section 6. It is never written or deleted.
 - [ ] Tests: `change_revert_export_import_gives_the_same_file` (bytes equal); `a_copy_for_another_machine_marks_what_depends_on_it` (exposure marked, density not; setting it clears the mark); `a_value_outside_its_limits_names_the_field` ("Exposure" in the text); `the_built_in_machine_cannot_be_overwritten`.
@@ -327,7 +327,7 @@ pub fn open_edges(mesh: &Mesh, task: &TaskContext) -> Result<Vec<[Vec3; 2]>, Can
 
 ### Task 8: Outlines
 
-**Source (the session fills in this one line from the measurement, result 6):** ______ PrusaSlicer `TriangleMeshSlicer.cpp`, or Encrust `core-slicer`. Until then the rule of section 7.3 stands: PrusaSlicer's. The interface, steps and tests below hold for both. **Also filled in:** readings 1 and 4, and corrections from results 1 to 4.
+**Source (measurement, result 6):** PrusaSlicer `TriangleMeshSlicer.cpp`, without its closing radius. The interface, steps and tests below hold for both. **Also filled in:** readings 1 and 4, and corrections from results 1 to 4.
 
 **Files:** create `vulcan-geom/src/outlines.rs`, `outlines/{lines,rings}.rs` and tests. **Read:** sections 7.2, 7.3.
 **Translate (PrusaSlicer, `src/libslic3r/src/libslic3r/TriangleMeshSlicer.cpp`), only these ranges:** the intersection types 103-206, `slice_facet` 236-420, `slice_facet_at_zs` and `slice_make_lines` 436-530, `remove_tangent_edges` 949-1009, the chaining of lines into rings 1010-1617, `slice_mesh` 1947-2053. **Or copy (Encrust `core-slicer/src/`):** `bins, contour, engine, layer, plan, plane, solid, stitch`, without supports.
@@ -363,7 +363,7 @@ impl CutPlan {
 pub struct Travel { pub height_mm: f64, pub speed_mm_s: f64 }
 pub struct Moves { pub lift: [Travel; 2], pub back: [Travel; 2], pub rest_before_exposure_s: f64, pub rest_before_lift_s: f64, pub rest_after_lift_s: f64 }
 pub struct PrintSettings { pub machine: String, pub screen: Screen, pub build_height_mm: f64, pub layer_mm: f64, pub exposure_s: f64, pub bottom_exposure_s: f64,
-    pub bottom_layers: u32, pub transition_layers: u32, pub light_power: f64, pub bottom: Moves, pub normal: Moves, pub edges: Edges, pub smooth_between_layers: bool,
+    pub bottom_layers: u32, pub transition_layers: u32, pub bottom: Moves, pub normal: Moves, pub edges: Edges, pub smooth_between_layers: bool,
     pub resin: String, pub resin_maker: String, pub resin_type: String, pub film: String, pub density_g_ml: f64, pub vat_celsius: f64 }
 pub struct LayerFacts { pub lit_px: u64, pub area_mm2: f64 }
 pub struct PackedLayer;  pub fn pack(index: u32, runs: &LayerRuns, screen: &Screen) -> PackedLayer;  // coded and deflated; runs on the worker that drew it

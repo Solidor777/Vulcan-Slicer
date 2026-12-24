@@ -4,12 +4,12 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use glam::DAffine3;
-use vulcan_geom::{Box3, MeshHash, placed_bounds};
-use vulcan_graph::eval::{Evaluator, StepState, default_memory_limit};
+use vulcan_geom::{Box3, Mesh, MeshHash, placed_bounds};
+use vulcan_graph::eval::{Evaluator, ShapeKey, StepState, default_memory_limit, visible};
 use vulcan_graph::project::{self, LoadWarning, ViewState};
 use vulcan_graph::scene::{self, GROUP, MODEL, PLATE};
 use vulcan_graph::step::{StepType, StepTypes};
@@ -19,13 +19,19 @@ use vulcan_graph::{
     ParamValues, Value,
 };
 use vulcan_io::MeshStore;
+use vulcan_profile::Library;
 use vulcan_task::{Pool, PoolConfig, Queue, Task, TaskEnd};
 
-use crate::answers::Waiting;
+use crate::answers::{LayerCall, Waiting};
 use crate::camera::CameraMod;
 use crate::command::plain;
 use crate::files::{self, FileMod, Runs, SharedRuns, StepFilesMod};
+use crate::mesh_facts::{FactStore, MeshFacts};
 use crate::objects::{EditMod, HistoryMod, ObjectMod, SelectMod};
+use crate::plate::PlateMod;
+use crate::problems::{self, ProblemMod};
+use crate::profiles::{self, ProfileMod, SharedLibrary};
+use crate::slice::{self, PlatePictures, SharedSlices, SliceMod, Slices};
 use crate::steps::{GraphMod, register_kind, register_messages};
 use crate::{
     CommandError, CommandId, JobId, JobKind, JobState, Jobs, Keymap, Mod, Problem, Registrar,
@@ -40,6 +46,9 @@ const AUTOSAVE_EVERY: Duration = Duration::from_secs(1);
 
 /// The longest that closing waits for an autosave whose result is thrown away.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// The folder of the saved profiles inside the data folder.
+const PROFILES_FOLDER: &str = "profiles";
 
 /// The folder of the working folders inside the data folder.
 const RUNS_FOLDER: &str = "recovery";
@@ -57,6 +66,8 @@ pub struct EngineConfig {
     pub mods: Vec<Box<dyn Mod>>,
     /// The step types besides the built-in ones. Their kinds are registered by their mods.
     pub steps: Vec<Arc<dyn StepType>>,
+    /// What draws the preview pictures of print files; `None` for plain ones.
+    pub pictures: Option<Arc<dyn PlatePictures>>,
 }
 
 /// What running a command did.
@@ -107,9 +118,14 @@ pub struct Engine {
     pub(crate) session: Session,
     evaluator: Evaluator,
     jobs: Jobs,
-    pool: Pool,
+    pub(crate) pool: Pool,
     meshes: Arc<MeshStore>,
     folder: WorkingFolder,
+    pub(crate) slices: SharedSlices,
+    pub(crate) library: SharedLibrary,
+    facts: FactStore,
+    /// The calls that wait for the picture of a layer.
+    pub(crate) layer_calls: Vec<LayerCall>,
     crashed: Vec<CrashedRun>,
     runs: SharedRuns,
     /// What went wrong in the jobs of the open project, by the command that started each.
@@ -156,7 +172,20 @@ impl Engine {
         let files = FileMod {
             runs: Arc::clone(&runs),
         };
-        let built_in: [&dyn Mod; 10] = [
+        let slices = Slices::new(folder.path().join("slices"), config.pictures);
+        let slice = SliceMod {
+            slices: Arc::clone(&slices),
+        };
+        let library = Arc::new(Mutex::new(Library::open(
+            &config.data.join(PROFILES_FOLDER),
+        )));
+        let profile = ProfileMod {
+            library: Arc::clone(&library),
+        };
+        let plate = PlateMod {
+            library: Arc::clone(&library),
+        };
+        let built_in: [&dyn Mod; 14] = [
             &SceneMod,
             &OpsMod,
             &ObjectMod,
@@ -167,6 +196,10 @@ impl Engine {
             &GraphMod,
             &CameraMod,
             &files,
+            &slice,
+            &profile,
+            &plate,
+            &ProblemMod,
         ];
         let given = config.mods.iter().map(|given| &**given);
         let registry = Arc::new(Registry::from_mods(built_in.into_iter().chain(given))?);
@@ -198,6 +231,10 @@ impl Engine {
             pool,
             meshes,
             folder,
+            slices,
+            library,
+            facts: FactStore::default(),
+            layer_calls: Vec::new(),
             crashed,
             runs,
             job_problems: Vec::new(),
@@ -229,6 +266,8 @@ impl Engine {
             evaluator: &self.evaluator,
             meshes: &self.meshes,
             models: &self.models,
+            facts: &self.facts,
+            pool: &self.pool,
         };
         let mut settings = settings.clone();
         // A save that names no file goes to the file the save still under way is writing, which
@@ -261,6 +300,10 @@ impl Engine {
                         _ => self.session.path().map(ToOwned::to_owned),
                     };
                     self.save_target = path.map(|path| (job, self.session.project(), path));
+                }
+                let replaced = slice::lock(&self.slices).started(job);
+                if let Some(replaced) = replaced {
+                    self.jobs.cancel(replaced);
                 }
                 Ran::Job(job)
             }
@@ -303,6 +346,8 @@ impl Engine {
                         evaluator: &self.evaluator,
                         meshes: &self.meshes,
                         models: &self.models,
+                        facts: &self.facts,
+                        pool: &self.pool,
                     };
                     self.session.finish(&command, finish, &shapes)
                 }
@@ -349,8 +394,18 @@ impl Engine {
                 );
             }
         }
-        changed |= self.evaluator.pump();
+        if self.evaluator.pump() {
+            changed = true;
+            self.want_facts();
+            self.refresh_slices();
+        }
+        if self.facts.take_ended() {
+            changed = true;
+            self.refresh_slices();
+        }
+        changed |= slice::lock(&self.slices).poll(&self.jobs, &self.pool);
         changed |= self.autosave();
+        self.answer_layer_calls();
         self.answer_waits();
         changed
     }
@@ -368,6 +423,37 @@ impl Engine {
     /// The results of the steps.
     pub fn evaluator(&self) -> &Evaluator {
         &self.evaluator
+    }
+
+    /// The hull and the open edges of `mesh`, or none while they are being worked out. A mesh
+    /// that no model has is taken in by the first call.
+    pub fn mesh_facts(&self, mesh: &Arc<Mesh>) -> Option<Arc<MeshFacts>> {
+        self.facts.of(&self.pool, mesh)
+    }
+
+    /// The box around the model as it is shown, in world millimetres, or none when it has no
+    /// shape.
+    pub fn world_box(&self, model: ObjectId) -> Option<Box3> {
+        EngineShapes {
+            evaluator: &self.evaluator,
+            meshes: &self.meshes,
+            models: &self.models,
+            facts: &self.facts,
+            pool: &self.pool,
+        }
+        .world_box(model)
+    }
+
+    /// The saved and built-in profiles of machines and resins. Drop the guard before running a
+    /// command.
+    pub fn library(&self) -> MutexGuard<'_, Library> {
+        profiles::lock(&self.library)
+    }
+
+    /// Whether every step has its result or has failed, and the meshes of the models have been
+    /// read.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.evaluator.is_settled() && self.facts.is_settled()
     }
 
     /// The running jobs and the last ended ones.
@@ -390,8 +476,9 @@ impl Engine {
         &self.pool
     }
 
-    /// What is wrong with the project: what could not be read, the failed steps, and what went
-    /// wrong in jobs and autosaves.
+    /// What is wrong with the project and the saved profiles: what could not be read, the failed
+    /// steps, the models that are not closed or cannot be printed where they stand, the gaps that
+    /// slicing closed, and what went wrong in jobs and autosaves.
     pub fn problems(&self) -> Vec<Problem> {
         let mut problems: Vec<Problem> = self
             .session
@@ -406,18 +493,63 @@ impl Engine {
                     StepState::Unknown => unknown_step(),
                     _ => continue,
                 };
-                problems.push(problem(text, Some(model), Some(step)));
+                let mut failed = problem(text, Some(model), Some(step));
+                let repair = self
+                    .session
+                    .editor()
+                    .document()
+                    .object(step)
+                    .is_some_and(|step| step.kind().to_string() == REPAIR_STEP);
+                if repair {
+                    failed.fixes.push(problems::show_open_edges(model, step));
+                }
+                problems.push(failed);
             }
         }
+        problems.extend(self.open_meshes());
+        problems.extend(slice::lock(&self.slices).problems());
+        problems.extend(problems::unread_profiles(&self.library()));
         problems.extend(self.job_problems.iter().map(|(_, problem)| problem.clone()));
         let autosave = self.autosave_problem.clone();
         problems.extend(autosave.map(|text| problem(text, None, None)));
         problems
     }
 
+    /// The visible models whose meshes are not closed.
+    fn open_meshes(&self) -> impl Iterator<Item = Problem> {
+        let document = self.session.editor().document();
+        self.models.keys().filter_map(move |&model| {
+            let object = document.object(model)?;
+            if !visible(document, model) {
+                return None;
+            }
+            let bodies = self.evaluator.bodies(model, None).ok()?;
+            let edges = bodies
+                .bodies
+                .iter()
+                .map(|body| Some(self.facts.of(&self.pool, &body.mesh)?.open_edges))
+                .sum::<Option<usize>>()?;
+            (edges > 0).then(|| problems::not_closed(model, &problems::title(object), edges))
+        })
+    }
+
+    /// Has the facts of every mesh of the models worked out, of what is shown and of what
+    /// comes out at the end.
+    fn want_facts(&self) {
+        for &model in self.models.keys() {
+            let shown = self.evaluator.drawn(model).map(|drawn| drawn.bodies);
+            let last = self.evaluator.bodies(model, None).ok();
+            for body in shown.iter().chain(&last).flat_map(|made| &made.bodies) {
+                self.facts.of(&self.pool, &body.mesh);
+            }
+        }
+    }
+
     /// Cancels the running job `id`. `false` when no such job is running.
     pub fn cancel_job(&mut self, id: JobId) -> bool {
-        self.jobs.cancel(id)
+        let cancelled = self.jobs.cancel(id);
+        slice::lock(&self.slices).poll(&self.jobs, &self.pool);
+        cancelled
     }
 
     /// Takes back the newest history entry if it was recorded under `gesture`.
@@ -626,10 +758,26 @@ impl Engine {
         if project != self.seen.0 {
             self.job_problems.clear();
             self.evaluator.reset();
+            for job in slice::lock(&self.slices).clear() {
+                self.jobs.cancel(job);
+            }
         }
         self.evaluator.update(document, &seen.2);
         self.models = model_steps(document);
         self.seen = seen;
+        self.want_facts();
+        self.refresh_slices();
+    }
+
+    /// Has the slices read what their plates hold now, and cancels the runs of those that have
+    /// changed.
+    fn refresh_slices(&mut self) {
+        let document = self.session.editor().document();
+        let facts = |mesh: &Arc<Mesh>| self.facts.of(&self.pool, mesh);
+        let cancelled = slice::lock(&self.slices).refresh(document, &self.evaluator, &facts);
+        for job in cancelled {
+            self.jobs.cancel(job);
+        }
     }
 
     /// Takes in an ended autosave and starts the next one when the project has moved on. True
@@ -782,8 +930,16 @@ fn model_steps(document: &Document) -> BTreeMap<ObjectId, (Vec<ObjectId>, Option
         .collect()
 }
 
+/// The kind of the step that repairs a mesh.
+const REPAIR_STEP: &str = "step.repair";
+
 fn problem(text: Message, model: Option<ObjectId>, step: Option<ObjectId>) -> Problem {
-    Problem { text, model, step }
+    Problem {
+        text,
+        model,
+        step,
+        fixes: Vec::new(),
+    }
 }
 
 /// What a person is told about a step whose type no loaded mod has.
@@ -814,6 +970,19 @@ pub(crate) struct EngineShapes<'a> {
     evaluator: &'a Evaluator,
     meshes: &'a MeshStore,
     models: &'a BTreeMap<ObjectId, (Vec<ObjectId>, Option<MeshHash>)>,
+    facts: &'a FactStore,
+    pool: &'a Pool,
+}
+
+impl EngineShapes<'_> {
+    /// The box of `mesh` after `placement`, from its hull once that is known and from all its
+    /// corners until then.
+    fn bounds(&self, mesh: &Arc<Mesh>, placement: &DAffine3) -> Option<Box3> {
+        match self.facts.of(self.pool, mesh) {
+            Some(facts) => facts.hull.bounds(placement),
+            None => placed_bounds(mesh, placement),
+        }
+    }
 }
 
 impl Shapes for EngineShapes<'_> {
@@ -823,13 +992,13 @@ impl Shapes for EngineShapes<'_> {
                 .bodies
                 .bodies
                 .iter()
-                .filter_map(|body| placed_bounds(&body.mesh, &body.placement))
+                .filter_map(|body| self.bounds(&body.mesh, &body.placement))
                 .reduce(Box3::union);
         }
         // Until the result is there, the imported mesh stands where the model ends up.
         let (_, mesh) = self.models.get(&model)?;
         let mesh = self.meshes.get((*mesh)?).ok()?;
-        placed_bounds(&mesh, &self.evaluator.frames().end(model))
+        self.bounds(&mesh, &self.evaluator.frames().end(model))
     }
 
     fn start_frame(&self, node: ObjectId) -> DAffine3 {
@@ -850,6 +1019,10 @@ impl Shapes for EngineShapes<'_> {
 
     fn kept(&self, model: ObjectId, step: ObjectId) -> Result<ParamValues, Message> {
         self.evaluator.kept(model, step)
+    }
+
+    fn shape_key(&self, model: ObjectId) -> Option<ShapeKey> {
+        self.evaluator.shape_key(model)
     }
 
     /// A step that cannot do its work, at or before `step`, gives its own reason.

@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use glam::DAffine3;
+use vulcan_graph::copies;
 use vulcan_graph::scene::{self, FOLD, GROUP, MODEL, PLATE};
 use vulcan_graph::{
     Document, KindId, Message, ObjectId, ParamDef, ParamType, ParamValues, QualifiedName,
@@ -11,6 +12,7 @@ use vulcan_graph::{
 };
 
 use super::place::{self, Transform};
+use super::{arrange, copy, lay};
 use super::{command_id, given_objects, given_ref, is_kind, is_node, link, name, schema, setting};
 use crate::steps;
 use crate::{
@@ -18,7 +20,7 @@ use crate::{
     RegistryError, Selection,
 };
 
-const NOTHING: &str = "object.nothing_chosen";
+pub(super) const NOTHING: &str = "object.nothing_chosen";
 const NO_NAME: &str = "object.name_empty";
 const BAD_COLOUR: &str = "object.colour_form";
 pub(super) const UNEVEN_GROUP: &str = "object.group_uneven";
@@ -27,7 +29,7 @@ const BAD_PARENT: &str = "object.parent_form";
 const NOT_SETTABLE: &str = "object.not_settable";
 const PLATE_SIZE: &str = "object.plate_size";
 
-const TEXTS: [(&str, &str); 8] = [
+const TEXTS: [(&str, &str); 10] = [
     (NOTHING, "Select a model or group first."),
     (NO_NAME, "A name needs at least one character."),
     (BAD_COLOUR, "A colour is written as #rrggbb."),
@@ -35,9 +37,11 @@ const TEXTS: [(&str, &str); 8] = [
     (BAD_CENTRE, "A centre is three numbers."),
     (BAD_PARENT, "Only a model or a group can be a parent."),
     (NOT_SETTABLE, "This setting cannot be set this way."),
+    (PLATE_SIZE, "The plate takes its size from the machine."),
+    (lay::NO_DIRECTION, "A direction needs a length above zero."),
     (
-        PLATE_SIZE,
-        "A plate needs a width, depth and height above zero.",
+        arrange::CHANGED,
+        "A model changed while arranging, so nothing was moved.",
     ),
 ];
 
@@ -48,7 +52,7 @@ pub(super) fn refusal(key: &str) -> CommandError {
 }
 
 /// The models and groups a run acts on, each once: those it gave, or else the selected ones.
-fn chosen(
+pub(super) fn chosen(
     context: &CommandContext<'_>,
     params: &ParamValues,
 ) -> Result<Vec<ObjectId>, CommandError> {
@@ -67,7 +71,7 @@ fn chosen(
 }
 
 /// `nodes` without those that already move with another of them.
-fn topmost(document: &Document, nodes: &[ObjectId]) -> Vec<ObjectId> {
+pub(super) fn topmost(document: &Document, nodes: &[ObjectId]) -> Vec<ObjectId> {
     let chosen: BTreeSet<ObjectId> = nodes.iter().copied().collect();
     let mut top = nodes.to_vec();
     top.retain(|&node| {
@@ -161,14 +165,6 @@ pub(crate) fn check_colour(value: &Value) -> Result<(), CommandError> {
     }
 }
 
-/// Refuses a plate size with a side that is not above zero millimetres.
-fn check_plate_size(value: &Value) -> Result<(), CommandError> {
-    match value {
-        Value::Point3(size) if size.min_element() <= 0.0 => Err(refusal(PLATE_SIZE)),
-        _ => Ok(()),
-    }
-}
-
 /// Stores one setting of the given records, or else of the selected ones. References and the
 /// offset to a parent follow from other commands and are refused.
 fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
@@ -211,7 +207,7 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
         "name" => check_name(value)?,
         "colour" => check_colour(value)?,
         // Only a plate has a size.
-        "size" => check_plate_size(value)?,
+        "size" => return Err(refusal(PLATE_SIZE)),
         _ => {}
     }
     let ids: Vec<ObjectId> = records.iter().map(|object| object.id()).collect();
@@ -258,6 +254,10 @@ fn delete(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
     context.edit(|edit| {
         apply_links(edit, &freed)?;
         for &node in &gone {
+            // The first model of a set of copies leaves its place to the next one.
+            if copies::set_of(edit.document(), node)[0] == node {
+                copies::hand_over(edit, node)?;
+            }
             edit.remove(node)?;
         }
         for &step in &unused {
@@ -393,7 +393,7 @@ fn transform(
 }
 
 /// The `objects` setting of the object commands.
-fn objects_setting() -> ParamDef {
+pub(super) fn objects_setting() -> ParamDef {
     setting(
         "objects",
         "Objects",
@@ -404,7 +404,7 @@ fn objects_setting() -> ParamDef {
 }
 
 /// An optional reference setting.
-fn reference(id: &str, label: &str, help: &str) -> ParamDef {
+pub(super) fn reference(id: &str, label: &str, help: &str) -> ParamDef {
     let ty = ParamType::Ref {
         kinds: Vec::new(),
         optional: true,
@@ -453,6 +453,34 @@ impl Mod for ObjectMod {
                 modifiers: Modifiers::default(),
             }),
         )?;
+        registrar.command(
+            command(
+                "object.lay_flat",
+                "Lay on face",
+                lay::lay_flat,
+                lay::lay_flat_settings(),
+            )
+            .internal(),
+        )?;
+        registrar.command(
+            command(
+                "object.drop",
+                "Drop to plate",
+                lay::drop_to_plate,
+                vec![objects_setting()],
+            )
+            .with_shortcut(chord("End")),
+        )?;
+        registrar.command(
+            command("object.copy", "Copy", copy::copy, copy::copy_settings())
+                .with_shortcut(chord("Mod+D")),
+        )?;
+        registrar.command(command(
+            "object.separate",
+            "Make separate",
+            copy::separate,
+            vec![objects_setting()],
+        ))?;
         registrar.command(
             command("object.delete", "Delete", delete, vec![objects_setting()])
                 .with_shortcut(chord("Delete")),

@@ -86,6 +86,9 @@ fn examples() -> Vec<(&'static str, Json)> {
         ("cancel_job", json!({ "job": 1 })),
         ("read_history", json!({})),
         ("read_result", json!({ "model": 1 })),
+        ("read_profiles", json!({})),
+        ("read_slice", json!({})),
+        ("read_layer", json!({ "layer": 0 })),
     ]
 }
 
@@ -882,6 +885,7 @@ fn every_answer_writes_the_json_a_caller_reads() {
                     text: msg("geo.wrong").with_arg(pn("size"), Value::mm(2.0)),
                     model: Some(oid(5)),
                     step: None,
+                    fixes: Vec::new(),
                 }],
                 texts: Texts::default(),
             }),
@@ -896,6 +900,7 @@ fn every_answer_writes_the_json_a_caller_reads() {
                     "text": { "key": "geo.wrong", "args": { "size": { "mm": 2.0 } } },
                     "model": 5,
                     "step": null,
+                    "fixes": [],
                 }],
             }),
         ),

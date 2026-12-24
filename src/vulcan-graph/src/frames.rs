@@ -10,7 +10,7 @@ use crate::scene::{self, GROUP, MODEL, param, target};
 use crate::step::{StepTypes, Work};
 use crate::{Document, Object, ObjectId, ParamValues, Value};
 
-fn vector(values: &ParamValues, name: &str) -> DVec3 {
+pub(crate) fn vector(values: &ParamValues, name: &str) -> DVec3 {
     match values.get(&param(name)) {
         Some(Value::Point3(vector) | Value::Rotation(vector)) => *vector,
         _ => DVec3::ZERO,
@@ -212,6 +212,6 @@ fn after_step(
     }
     match step_type.work() {
         Work::Placement(placing) => placing.matrix(object.values(), frame) * frame,
-        Work::Shape(_) => frame,
+        Work::Shape(_) | Work::OnCommand => frame,
     }
 }

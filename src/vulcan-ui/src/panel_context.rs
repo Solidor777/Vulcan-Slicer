@@ -6,12 +6,17 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, MutexGuard};
 
 use eframe::egui_wgpu::RenderState;
 use vulcan_cmd::engine::Engine;
-use vulcan_cmd::{CommandId, JobId, Jobs, PanelId, Platform, Problem, Session};
+use vulcan_cmd::slice::{SeenLayer, SliceInfo};
+use vulcan_cmd::{CommandId, JobId, Jobs, MeshFacts, PanelId, Platform, Problem, Session};
+use vulcan_geom::{Box3, Mesh};
 use vulcan_graph::eval::Evaluator;
-use vulcan_graph::{GestureId, Message, ObjectId, ParamValues};
+use vulcan_graph::scene::PLATE;
+use vulcan_graph::{GestureId, KindId, Message, ObjectId, ParamValues};
+use vulcan_profile::Library;
 use vulcan_task::Pool;
 
 use crate::{GraphUiMod, NavigationMap, Strings, labels, menu};
@@ -180,6 +185,40 @@ impl<'a> PanelContext<'a> {
     /// What is wrong with the project now.
     pub fn problems(&self) -> Vec<Problem> {
         self.env.engine.problems()
+    }
+
+    /// The hull and the open edges of `mesh`, or none while they are being worked out.
+    pub fn mesh_facts(&self, mesh: &Arc<Mesh>) -> Option<Arc<MeshFacts>> {
+        self.env.engine.mesh_facts(mesh)
+    }
+
+    /// The box around the model as it is shown, in world millimetres, or none when it has no
+    /// shape.
+    pub fn world_box(&self, model: ObjectId) -> Option<Box3> {
+        self.env.engine.world_box(model)
+    }
+
+    /// The saved and built-in profiles of machines and resins.
+    pub fn library(&self) -> MutexGuard<'a, Library> {
+        self.env.engine.library()
+    }
+
+    /// What is known about the slice of the project's plate.
+    pub fn slice(&self) -> SliceInfo {
+        self.env.engine.slice(self.plate())
+    }
+
+    /// The last picture of a layer of the project's plate that was asked for and is drawn.
+    pub fn seen_layer(&self) -> Option<Arc<SeenLayer>> {
+        self.env.engine.seen_layer(self.plate())
+    }
+
+    /// The first plate of the project.
+    fn plate(&self) -> ObjectId {
+        let kind = KindId::parse(PLATE).expect("a built-in kind id is valid");
+        let document = self.session().editor().document();
+        let plate = document.objects_of_kind(&kind).next();
+        plate.expect("a project has a plate").id()
     }
 
     /// The workers.

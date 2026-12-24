@@ -35,7 +35,7 @@ define_texts! {
         Left => "view3d.left" = "Left",
         Right => "view3d.right" = "Right",
         ShowFinal => "view3d.show_final" = "Show final",
-        DropFiles => "view3d.drop_files" = "Drop STL files here",
+        DropFiles => "view3d.drop_files" = "Drop model files here",
         Import => "view3d.import" = "Import",
         OpenProject => "view3d.open_project" = "Open project",
         RecentProjects => "view3d.recent_projects" = "Recent projects",
@@ -334,7 +334,7 @@ pub(super) fn empty_view(ui: &mut Ui, cx: &mut PanelContext<'_>, rect: Rect) {
 fn start_buttons(ui: &mut Ui, cx: &mut PanelContext<'_>) {
     ui.columns(2, |columns| {
         let buttons = [
-            (View3dText::Import, "file.import_stl"),
+            (View3dText::Import, "file.import"),
             (View3dText::OpenProject, "file.open"),
         ];
         for (ui, (text, command)) in columns.iter_mut().zip(buttons) {

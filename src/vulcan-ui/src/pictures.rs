@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The preview pictures of print files, drawn as the 3D view draws the plate.
+
+use std::future::Future;
+use std::pin::pin;
+use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll, Waker};
+
+use eframe::egui_wgpu::wgpu;
+use glam::{DAffine3, DVec3};
+use vulcan_cmd::slice::PlatePictures;
+use vulcan_geom::{Box3, Mesh};
+use vulcan_render::{Camera, GizmoDrawing, Scene, SceneItem, navigate, picture};
+
+/// Draws the preview pictures of print files on a graphics device of its own, opened when the
+/// first picture is asked for. It needs no window.
+#[derive(Debug, Default)]
+pub struct ViewPictures {
+    /// The device, once asked for; `None` when there is none to be had.
+    device: OnceLock<Option<(wgpu::Device, wgpu::Queue)>>,
+}
+
+impl PlatePictures for ViewPictures {
+    /// The plate and the bodies from the direction of a new 3D view, framed to fill the picture.
+    fn draw(
+        &self,
+        bodies: &[(Arc<Mesh>, DAffine3, [f32; 3])],
+        plate_mm: DVec3,
+        size: [u32; 2],
+    ) -> Option<Vec<u8>> {
+        let (device, queue) = self.device.get_or_init(open).as_ref()?;
+        let items: Vec<SceneItem> = bodies
+            .iter()
+            .zip(0..)
+            .map(|((mesh, placement, colour), object)| SceneItem {
+                object,
+                mesh: Arc::downgrade(mesh),
+                placement: *placement,
+                colour: *colour,
+                selected: false,
+            })
+            .collect();
+        let mut around = Box3 {
+            min: DVec3::ZERO,
+            max: plate_mm.with_z(0.0),
+        };
+        for (mesh, placement, _) in bodies {
+            if let Some(bounds) = mesh.bounds() {
+                let corners = bounds.corners();
+                let placed = corners.map(|corner| placement.transform_point3(corner));
+                around = Box3::of(placed).map_or(around, |placed| around.union(placed));
+            }
+        }
+        let camera = navigate::frame(
+            &Camera::fixed(),
+            around.centre(),
+            around.size().length() / 2.0,
+            f64::from(size[0]) / f64::from(size[1]),
+        );
+        let scene = Scene {
+            items: &items,
+            plate: plate_mm,
+            handles: &GizmoDrawing::default(),
+            cut: None,
+            mark_outside: false,
+        };
+        Some(picture(device, queue, &camera, size, &scene))
+    }
+}
+
+/// A device on the first adapter wgpu offers, then on the fallback adapter.
+fn open() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance = wgpu::Instance::default();
+    for force_fallback_adapter in [false, true] {
+        let options = wgpu::RequestAdapterOptions {
+            force_fallback_adapter,
+            ..wgpu::RequestAdapterOptions::default()
+        };
+        let Ok(adapter) = block_on(instance.request_adapter(&options)) else {
+            continue;
+        };
+        let descriptor = wgpu::DeviceDescriptor::default();
+        if let Ok(pair) = block_on(adapter.request_device(&descriptor)) {
+            return Some(pair);
+        }
+    }
+    tracing::warn!("no graphics device for the pictures of a print file");
+    None
+}
+
+/// Runs `future` to completion by polling it with a waker that does nothing.
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        std::thread::yield_now();
+    }
+}

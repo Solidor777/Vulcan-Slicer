@@ -23,6 +23,7 @@ mod menu_skeleton;
 mod navigation;
 mod palette;
 mod panel_context;
+mod pictures;
 mod prefs;
 mod prefs_window;
 mod prof;
@@ -54,6 +55,7 @@ pub use invoke::{FileDialogs, PendingPick, PickReply};
 pub use lists::ListsUiMod;
 pub use navigation::{DragGesture, NavAction, NavigationMap, PointerButton, WheelAction};
 pub use panel_context::PanelContext;
+pub use pictures::ViewPictures;
 pub use prefs::{KeymapOverrides, Preferences, RemotePreferences, ThemeChoice};
 #[cfg(feature = "profile")]
 pub use profiler::ProfilerUiMod;

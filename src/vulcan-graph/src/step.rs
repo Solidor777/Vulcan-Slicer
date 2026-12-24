@@ -3,14 +3,14 @@
 
 use std::sync::Arc;
 
-use glam::DAffine3;
+use glam::{DAffine3, Vec3};
 use vulcan_io::MeshStore;
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::scene::{FOLD, colour_def, def, link_def, node_def, numbers_def, text_def};
 use crate::{
-    Bodies, Catalog, CatalogError, KindId, KindSchema, Message, ParamName, ParamSchema, ParamType,
-    ParamValues, Value,
+    Bodies, Catalog, CatalogError, KindId, KindSchema, Message, OPTIONS_GROUP, ParamGroup,
+    ParamName, ParamSchema, ParamType, ParamValues, QualifiedName, Value,
 };
 
 /// One kind of step.
@@ -21,16 +21,20 @@ pub trait StepType: Send + Sync {
     fn version(&self) -> u32;
     /// The inputs, the first of which is named `input`.
     fn inputs(&self) -> &[InputDef];
+    /// What the step's result is.
+    fn makes(&self) -> Carries;
     /// What the step does.
     fn work(&self) -> Work<'_>;
 }
 
-/// The two sorts of work a step can do.
+/// The sorts of work a step can do.
 pub enum Work<'a> {
     /// Turns settings and a frame into a matrix; runs at once and is never stored.
     Placement(&'a dyn PlacementStep),
     /// Makes bodies; runs on the workers and its result is stored.
     Shape(&'a dyn ShapeStep),
+    /// Runs when a person asks for it; the evaluator leaves it alone.
+    OnCommand,
 }
 
 /// A step that makes bodies.
@@ -48,7 +52,18 @@ pub trait PlacementStep: Send + Sync {
     fn matrix(&self, settings: &ParamValues, frame: DAffine3) -> DAffine3;
 }
 
-/// One input of a step. Every input carries [`Bodies`].
+/// What a link from one step to another carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carries {
+    /// Meshes placed on the plate, as [`Bodies`].
+    Bodies,
+    /// A plate with what stands on it.
+    Plate,
+    /// The layers of a slice.
+    Layers,
+}
+
+/// One input of a step.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputDef {
     /// The name of the setting that holds the link.
@@ -57,6 +72,8 @@ pub struct InputDef {
     pub label: String,
     /// Whether the step cannot run without it.
     pub needed: bool,
+    /// What the link into it carries.
+    pub carries: Carries,
 }
 
 /// The part of the placement a shape step depends on.
@@ -100,6 +117,13 @@ pub enum StepError {
     Cancelled,
     /// The step cannot do its work.
     Failed(Message),
+    /// The step cannot do its work, and can show where.
+    FailedAt {
+        /// Why.
+        why: Message,
+        /// Lines in the input's own coordinates, millimetres.
+        marks: Vec<[Vec3; 2]>,
+    },
 }
 
 impl From<Cancelled> for StepError {
@@ -136,23 +160,39 @@ impl StepTypes {
     }
 
     /// Adds the record kind of every step type: its own settings, the settings all steps share,
-    /// and one link per input.
+    /// and one link per input. A type that groups its settings keeps its groups, followed by the
+    /// options group with the rest.
     pub fn add_kinds(&self, catalog: &mut Catalog) -> Result<(), CatalogError> {
         for step in &self.steps {
             let own = step.schema();
-            let mut defs = own.params.defs().to_vec();
-            defs.extend(common_defs(step.version()));
+            let mut shared = common_defs(step.version());
             // Any kind: a link may lead to a step of a kind this program does not know.
-            defs.extend(step.inputs().iter().map(|input| {
+            shared.extend(step.inputs().iter().map(|input| {
                 link_def(
                     input.name.as_str(),
                     &input.label,
                     &[],
-                    "The step this one takes its bodies from.",
+                    "The step this one takes its input from.",
                 )
             }));
-            let params = ParamSchema::new(defs)
+            let mut groups = own.params.groups().to_vec();
+            if !groups.is_empty() {
+                groups.push(ParamGroup {
+                    id: QualifiedName::parse(OPTIONS_GROUP)
+                        .expect("the options group id is a qualified name"),
+                    label: "Options".to_owned(),
+                    params: shared.iter().map(|def| def.name.clone()).collect(),
+                });
+            }
+            let mut defs = own.params.defs().to_vec();
+            defs.extend(shared);
+            let mut params = ParamSchema::new(defs)
                 .expect("a step's settings do not clash with the shared ones");
+            if !groups.is_empty() {
+                params = params
+                    .with_groups(groups)
+                    .expect("the groups hold every setting once");
+            }
             catalog.add_kind(KindSchema {
                 id: own.id.clone(),
                 label: own.label.clone(),

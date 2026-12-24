@@ -66,7 +66,7 @@ pub(super) struct GpuBlock {
     /// How many indices `triangles` holds.
     pub indices: u32,
     /// The box around the corners, in the mesh's coordinates.
-    bounds: Box3,
+    pub bounds: Box3,
 }
 
 impl GpuBlock {
@@ -90,22 +90,23 @@ impl GpuBlock {
             bounds: block.bounds,
         }
     }
+}
 
-    /// Whether any of the block can be in view, with `to_clip` taking the mesh's coordinates to
-    /// clip space: false when all corners of its box are outside one clip plane. Source: the
-    /// clip-space box test of Gribb and Hartmann, "Fast Extraction of Viewing Frustum Planes".
-    pub(super) fn in_view(&self, to_clip: &DMat4) -> bool {
-        let corners = self.bounds.corners().map(|c| *to_clip * c.extend(1.0));
-        let planes: [fn(DVec4) -> f64; 6] = [
-            |c| c.w + c.x,
-            |c| c.w - c.x,
-            |c| c.w + c.y,
-            |c| c.w - c.y,
-            |c| c.z,
-            |c| c.w - c.z,
-        ];
-        planes
-            .iter()
-            .all(|inside| corners.iter().any(|&c| inside(c) >= 0.0))
-    }
+/// Whether any of what `bounds` surrounds can be in view, with `to_clip` taking the box's
+/// coordinates to clip space: false when all corners of the box are outside one clip plane.
+/// Source: the clip-space box test of Gribb and Hartmann, "Fast Extraction of Viewing Frustum
+/// Planes".
+pub(super) fn in_view(bounds: &Box3, to_clip: &DMat4) -> bool {
+    let corners = bounds.corners().map(|c| *to_clip * c.extend(1.0));
+    let planes: [fn(DVec4) -> f64; 6] = [
+        |c| c.w + c.x,
+        |c| c.w - c.x,
+        |c| c.w + c.y,
+        |c| c.w - c.y,
+        |c| c.z,
+        |c| c.w - c.z,
+    ];
+    planes
+        .iter()
+        .all(|inside| corners.iter().any(|&c| inside(c) >= 0.0))
 }

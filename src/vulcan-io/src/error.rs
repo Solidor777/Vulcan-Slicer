@@ -28,6 +28,28 @@ pub enum MeshIoError {
         /// The file's name.
         file: String,
     },
+    /// The file's ending names no format that can be read or written here.
+    #[error("{file} is in a format that cannot be used.")]
+    UnknownFormat {
+        /// The file's name.
+        file: String,
+    },
+    /// The file is encrypted.
+    #[error("This 3MF file is protected and cannot be read.")]
+    Protected {
+        /// The file's name.
+        file: String,
+    },
+    /// The file's content does not follow its format.
+    #[error("{file} could not be read as {format}: {reason}.")]
+    Malformed {
+        /// The file's name.
+        file: String,
+        /// The format the file was read as.
+        format: &'static str,
+        /// What is wrong.
+        reason: String,
+    },
     /// The mesh store has no mesh of this hash.
     #[error("A mesh of this project is missing.")]
     Missing {

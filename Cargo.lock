@@ -4433,6 +4433,7 @@ dependencies = [
  "glam 0.34.4",
  "ply-rs-bw",
  "quick-xml 0.43.0",
+ "serde_json",
  "sysinfo",
  "thiserror 2.0.23",
  "tobj",
@@ -4485,6 +4486,7 @@ version = "0.0.0"
 name = "vulcan-profile"
 version = "0.0.0"
 dependencies = [
+ "glam 0.34.4",
  "serde_json",
  "thiserror 2.0.23",
  "tracing",

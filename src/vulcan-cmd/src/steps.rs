@@ -60,15 +60,19 @@ fn schema(defs: Vec<ParamDef>) -> ParamSchema {
         .grouped_as_options()
 }
 
-/// Registers the record kind `kind`, its settings in one group.
+/// Registers the record kind `kind`. Settings without groups of their own go into one group.
 pub(crate) fn register_kind(
     registrar: &mut Registrar<'_>,
     kind: &KindSchema,
 ) -> Result<(), RegistryError> {
+    let mut params = kind.params.clone();
+    if params.groups().is_empty() {
+        params = params.grouped_as_options();
+    }
     registrar.kind(KindSchema {
         id: kind.id.clone(),
         label: kind.label.clone(),
-        params: kind.params.clone().grouped_as_options(),
+        params,
     })
 }
 

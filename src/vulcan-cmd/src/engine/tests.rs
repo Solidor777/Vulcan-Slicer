@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use glam::{DAffine3, Vec3};
+use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Mesh;
 use vulcan_graph::eval::StepState;
 use vulcan_graph::project::{LoadWarning, Snapshot, save};
-use vulcan_graph::scene::MODEL;
+use vulcan_graph::scene::{GROUP, IMPORT, MODEL, PLACE};
 use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
-use vulcan_io::{MeshStore, write_stl};
+use vulcan_io::{MeshStore, WriteModel, write_models, write_stl};
 use vulcan_task::{PoolConfig, Queue};
 
 use super::{Engine, EngineConfig, Ran};
@@ -38,6 +38,7 @@ impl Folder {
             memory_limit_bytes: None,
             mods: Vec::new(),
             steps: Vec::new(),
+            pictures: None,
         })
         .unwrap()
     }
@@ -82,7 +83,7 @@ fn start(engine: &mut Engine, command: &str, setting: &str, value: Value) -> Job
 
 fn import(engine: &mut Engine, paths: &[PathBuf]) -> JobId {
     let paths = paths.iter().cloned().map(Value::Path).collect();
-    start(engine, "file.import_stl", "paths", Value::List(paths))
+    start(engine, "file.import", "paths", Value::List(paths))
 }
 
 /// Pumps until the job has ended.
@@ -113,7 +114,7 @@ fn models(engine: &Engine) -> usize {
 }
 
 #[test]
-fn one_broken_file_of_three_is_named_and_two_come_in_as_one_entry() {
+fn a_broken_file_beside_a_good_one_is_named() {
     let folder = Folder::new("import");
     let paths = ["a.stl", "broken.stl", "c.stl"].map(|name| folder.0.join(name));
     solid(&paths[0]);
@@ -208,6 +209,90 @@ fn an_import_that_ends_after_new_changes_nothing() {
     assert_eq!(models(&engine), 0);
     assert!(!engine.session().editor().is_modified());
     assert_eq!(state(&engine, id), JobState::Cancelled);
+    engine.close().unwrap();
+}
+
+/// Writes a 3MF file with two tetrahedra, the second 20 mm along x from the first.
+fn two_solids(path: &Path) {
+    let part = |name: &str, x_mm: f64| {
+        let mesh = Mesh::new(
+            vec![Vec3::ZERO, Vec3::X * 10.0, Vec3::Y * 10.0, Vec3::Z * 10.0],
+            vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        );
+        WriteModel {
+            name: name.to_owned(),
+            colour: None,
+            parts: vec![(mesh.into(), DAffine3::from_translation(DVec3::X * x_mm))],
+        }
+    };
+    let models = [part("left", 0.0), part("right", 20.0)];
+    write_models(path, &models, &mut |_| true).unwrap();
+}
+
+/// The values of the setting `setting` on the objects of the kind `kind`.
+fn settings_of(engine: &Engine, kind: &str, setting: &str) -> Vec<Value> {
+    let kind = KindId::parse(kind).unwrap();
+    let setting = ParamName::new(setting).unwrap();
+    engine
+        .session()
+        .editor()
+        .document()
+        .objects_of_kind(&kind)
+        .filter_map(|object| object.value(&setting).cloned())
+        .collect()
+}
+
+#[test]
+fn a_file_with_two_objects_becomes_a_group_in_one_entry() {
+    let folder = Folder::new("two-objects");
+    let path = folder.0.join("pair.3mf");
+    two_solids(&path);
+    let mut engine = folder.engine();
+
+    let id = import(&mut engine, &[path]);
+    finish(&mut engine, id);
+
+    assert_eq!(engine.session().editor().history().undo_len(), 1);
+    assert_eq!(models(&engine), 2);
+    assert_eq!(
+        settings_of(&engine, GROUP, "name"),
+        [Value::Text("pair".to_owned())]
+    );
+    // The box of the file is 30 by 10 by 10 mm, on the middle of the plate.
+    assert_eq!(
+        settings_of(&engine, GROUP, "pivot"),
+        [Value::Point3(DVec3::new(142.75, 107.0, 5.0))]
+    );
+    let moves = settings_of(&engine, PLACE, "move");
+    assert_eq!(moves.len(), 2);
+    assert_eq!(moves[0], moves[1]);
+    engine.close().unwrap();
+}
+
+#[test]
+fn a_cancelled_import_leaves_no_mesh() {
+    let folder = Folder::new("cancelled-import");
+    let path = folder.0.join("a.stl");
+    solid(&path);
+    // The mesh that the file gives, as another run reads it.
+    let other = Folder::new("cancelled-import-other");
+    let mut engine = other.engine();
+    let id = import(&mut engine, std::slice::from_ref(&path));
+    finish(&mut engine, id);
+    let Some(Value::Mesh(hash)) = settings_of(&engine, IMPORT, "mesh").pop() else {
+        panic!("the import names its mesh");
+    };
+    engine.close().unwrap();
+
+    let mut engine = folder.engine();
+    let id = import(&mut engine, &[path]);
+    engine
+        .run(&cmd("file.new"), &ParamValues::new(), None)
+        .unwrap();
+    finish(&mut engine, id);
+
+    assert_eq!(state(&engine, id), JobState::Cancelled);
+    assert!(!engine.meshes.has(hash));
     engine.close().unwrap();
 }
 
@@ -575,24 +660,24 @@ fn a_missing_mesh_shows_nothing_of_the_project_before_and_its_file_repairs_it() 
 }
 
 #[test]
-fn a_plate_size_of_zero_is_refused() {
+fn an_empty_plate_name_is_refused() {
     let folder = Folder::new("plate");
     let mut engine = folder.engine();
     let kind = KindId::parse(vulcan_graph::scene::PLATE).unwrap();
-    let size = ParamName::new("size").unwrap();
+    let name = ParamName::new("name").unwrap();
     let plate = |engine: &Engine| {
         let document = engine.session().editor().document();
         let plate = document.objects_of_kind(&kind).next().unwrap();
-        (plate.id(), plate.value(&size).cloned())
+        (plate.id(), plate.value(&name).cloned())
     };
     let (id, before) = plate(&engine);
     let settings = [
         ("objects", Value::RefList(vec![id])),
-        ("name", Value::Text("size".to_owned())),
-        ("value", Value::Point3(glam::DVec3::new(0.0, 200.0, 300.0))),
+        ("name", Value::Text("name".to_owned())),
+        ("value", Value::Text(String::new())),
     ];
     let refused = run(&mut engine, "object.set", &settings).unwrap_err();
-    assert!(refused.contains("plate_size"), "{refused}");
+    assert!(refused.contains("name_empty"), "{refused}");
     assert_eq!(plate(&engine).1, before);
 }
 
@@ -635,7 +720,7 @@ fn refusals_say_what_is_wrong() {
     let target = Value::Path(folder.0.join("out.stl"));
     let plate = [("path", target.clone()), ("models", Value::RefList(plates))];
     assert_eq!(
-        refused(&mut engine, "file.export_stl", &plate),
+        refused(&mut engine, "file.export", &plate),
         "Only models and groups can be exported."
     );
     let both = [
@@ -644,7 +729,7 @@ fn refusals_say_what_is_wrong() {
         ("step", Value::Ref(Some(other))),
     ];
     assert_eq!(
-        refused(&mut engine, "file.export_stl", &both),
+        refused(&mut engine, "file.export", &both),
         "A step can be exported only with the one model it belongs to."
     );
     let colour = [

@@ -155,6 +155,7 @@ impl Window {
             memory_limit_bytes: None,
             mods: Vec::new(),
             steps: Vec::new(),
+            pictures: None,
         })
         .unwrap();
         let name = ParamName::new("paths").unwrap();

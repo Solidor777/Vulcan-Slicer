@@ -2,19 +2,23 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use glam::{DAffine3, DVec3};
-use vulcan_geom::{Box3, MeshHash};
+use glam::{DAffine3, DVec3, Vec3};
+use vulcan_geom::{Box3, Mesh, MeshHash};
+use vulcan_graph::eval::ShapeKey;
 use vulcan_graph::frames::Frames;
 use vulcan_graph::scene::{self, MODEL, PLACE};
 use vulcan_graph::step::StepTypes;
 use vulcan_graph::{
     Bodies, Catalog, Editor, History, KindId, Message, ObjectId, ParamValues, QualifiedName, Value,
 };
-use vulcan_io::MeshStore;
+use vulcan_io::{MeshStore, write_stl};
+use vulcan_task::PoolConfig;
 
 use super::{EditMod, ObjectMod, SelectMod, name};
-use crate::{CommandId, Mod, Registry, Selection, Session, Shapes};
+use crate::engine::{Engine, EngineConfig};
+use crate::{CommandId, JobState, Mod, Registry, Selection, Session, Shapes};
 
 /// Frames worked out from the records, and a 10 mm cube for every model. It counts how often a
 /// model's box is read, which takes its mesh.
@@ -43,6 +47,9 @@ impl Shapes for Stand<'_> {
     }
     fn kept(&self, _model: ObjectId, _step: ObjectId) -> Result<ParamValues, Message> {
         unimplemented!("no command here keeps a result")
+    }
+    fn shape_key(&self, _model: ObjectId) -> Option<ShapeKey> {
+        None
     }
     fn bodies(&self, _model: ObjectId, _step: Option<ObjectId>) -> Result<Arc<Bodies>, Message> {
         unimplemented!("no command here reads bodies")
@@ -278,4 +285,248 @@ fn typing_a_group_position_moves_its_models() {
         assert!(after.abs_diff_eq(before + by, 1e-9));
     }
     assert_eq!(project.entries(), count + 1);
+}
+
+/// A folder that goes to the recycle bin when it is dropped.
+struct Folder(PathBuf);
+
+/// An engine that holds imported wedges. The fields drop in this order, so the engine has let go
+/// of the folder when it is recycled.
+struct Scene {
+    engine: Engine,
+    _folder: Folder,
+}
+
+/// The unit normal of the sloped face of the wedge, not scaled to length.
+const SLOPE: DVec3 = DVec3::new(1.0, 0.0, 2.0);
+
+impl Scene {
+    fn new(test: &str, models: usize) -> Scene {
+        let name = format!("vulcan-objects-{test}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        // A prism over a right triangle, 20 mm along X, 10 mm along Y and Z.
+        let corners = [0.0, 10.0]
+            .into_iter()
+            .flat_map(|y| [(0.0, 0.0), (20.0, 0.0), (0.0, 10.0)].map(|(x, z)| Vec3::new(x, y, z)))
+            .collect();
+        let faces = vec![
+            [0, 1, 2],
+            [3, 5, 4],
+            [0, 3, 4],
+            [0, 4, 1],
+            [0, 2, 5],
+            [0, 5, 3],
+            [1, 4, 5],
+            [1, 5, 2],
+        ];
+        let paths: Vec<Value> = (0..models)
+            .map(|index| {
+                let path = folder.join(format!("wedge{index}.stl"));
+                let mesh = Mesh::new(Vec::clone(&corners), faces.clone());
+                write_stl(&path, &[(mesh.into(), DAffine3::IDENTITY)], &mut |_| true).unwrap();
+                Value::Path(path)
+            })
+            .collect();
+        let engine = Engine::new(EngineConfig {
+            data: folder.join("data"),
+            pool: PoolConfig {
+                workers: 2,
+                screen_workers: 0,
+            },
+            memory_limit_bytes: None,
+            mods: Vec::new(),
+            steps: Vec::new(),
+            pictures: None,
+        })
+        .unwrap();
+        let mut scene = Scene {
+            engine,
+            _folder: Folder(folder),
+        };
+        scene.run("file.import", &[("paths", Value::List(paths))]);
+        scene
+    }
+
+    /// Closes the engine, which waits for what it still writes into the folder.
+    fn close(self) {
+        self.engine.close().unwrap();
+    }
+
+    /// Runs a command and pumps until its job and all steps have ended.
+    fn run(&mut self, command: &str, params: &[(&str, Value)]) {
+        self.start(command, params);
+        self.settle();
+    }
+
+    fn start(&mut self, command: &str, params: &[(&str, Value)]) {
+        let params = params
+            .iter()
+            .map(|(id, value)| (name(id), value.clone()))
+            .collect();
+        let command = CommandId::parse(command).unwrap();
+        self.engine.run(&command, &params, None).unwrap();
+    }
+
+    fn settle(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            self.engine.pump();
+            let running = self
+                .engine
+                .jobs()
+                .iter()
+                .any(|job| job.state == JobState::Running);
+            if !running && self.engine.evaluator().is_settled() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the work did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn models(&self) -> Vec<ObjectId> {
+        let kind = KindId::parse(MODEL).unwrap();
+        let document = self.engine.session().editor().document();
+        document
+            .objects_of_kind(&kind)
+            .map(|model| model.id())
+            .collect()
+    }
+
+    fn end(&self, model: ObjectId) -> DAffine3 {
+        self.engine.evaluator().frames().end(model)
+    }
+
+    fn entries(&self) -> usize {
+        self.engine.session().editor().history().undo_len()
+    }
+
+    fn move_by(&mut self, node: ObjectId, by: DVec3) {
+        let objects = ("objects", Value::RefList(vec![node]));
+        self.run("object.move", &[objects, ("by", Value::Point3(by))]);
+    }
+
+    fn turn_by(&mut self, node: ObjectId, by: DVec3) {
+        let objects = ("objects", Value::RefList(vec![node]));
+        self.run("object.turn", &[objects, ("by", Value::Rotation(by))]);
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // A panic here would hide the failure of a test that is already unwinding.
+        if let Err(error) = vulcan_io::recycle(&self.0) {
+            eprintln!("{} stays: {error}", self.0.display());
+        }
+    }
+}
+
+#[test]
+fn a_tilted_wedge_laid_flat_rests_at_0() {
+    let mut scene = Scene::new("lay", 1);
+    let model = scene.models()[0];
+    scene.turn_by(model, DVec3::new(0.3, 0.5, 0.2));
+
+    let object = ("object", Value::Ref(Some(model)));
+    scene.run(
+        "object.lay_flat",
+        &[object, ("direction", Value::Point3(SLOPE))],
+    );
+
+    let bodies = scene.engine.evaluator().bodies(model, None).unwrap();
+    let lowest = bodies
+        .bodies
+        .iter()
+        .filter_map(|body| vulcan_geom::placed_bounds(&body.mesh, &body.placement))
+        .map(|bounds| bounds.min.z)
+        .fold(f64::MAX, f64::min);
+    assert!(lowest.abs() < 1e-4, "{lowest}");
+    let linear = scene.end(model).matrix3;
+    let normal = (linear.inverse().transpose() * SLOPE).normalize();
+    assert!(normal.abs_diff_eq(DVec3::NEG_Z, 1e-6), "{normal}");
+    scene.close();
+}
+
+#[test]
+fn a_tilt_after_copying_reaches_every_copy() {
+    let mut scene = Scene::new("copies", 1);
+    let first = scene.models()[0];
+    let objects = ("objects", Value::RefList(vec![first]));
+    scene.run("object.copy", &[objects, ("count", Value::Int(2))]);
+    let models = scene.models();
+    assert_eq!(models.len(), 3);
+    let before: Vec<DAffine3> = models.iter().map(|&model| scene.end(model)).collect();
+
+    scene.move_by(models[1], DVec3::new(0.0, 7.0, 0.0));
+    scene.turn_by(models[1], DVec3::new(0.0, 0.0, 0.4));
+    for index in [0, 2] {
+        assert!(scene.end(models[index]).abs_diff_eq(before[index], 1e-9));
+    }
+    assert!(!scene.end(models[1]).abs_diff_eq(before[1], 1e-3));
+
+    scene.turn_by(models[1], DVec3::new(0.3, 0.0, 0.0));
+
+    // The height of the up axis shows the tilt, whatever each copy's turn about the vertical.
+    let tilt = |model| scene.end(model).matrix3.z_axis.z;
+    for &model in &models {
+        assert!(
+            (tilt(model) - 0.3_f64.cos()).abs() < 1e-9,
+            "{}",
+            tilt(model)
+        );
+    }
+    scene.close();
+}
+
+#[test]
+fn arranging_keeps_the_layout_of_a_group() {
+    let mut scene = Scene::new("group", 3);
+    let [a, b, _] = scene.models()[..] else {
+        panic!("three models")
+    };
+    scene.run("object.group", &[("objects", Value::RefList(vec![a, b]))]);
+    let group = scene.engine.session().selection().ids()[0];
+    scene.move_by(group, DVec3::new(-80.0, -60.0, 0.0));
+    let layout = |scene: &Scene| scene.end(a).inverse() * scene.end(b);
+    let (before, at) = (layout(&scene), scene.end(a));
+
+    scene.run("plate.arrange", &[]);
+
+    assert!(!scene.end(a).abs_diff_eq(at, 1.0), "nothing was arranged");
+    assert!(layout(&scene).abs_diff_eq(before, 1e-9));
+    scene.close();
+}
+
+#[test]
+fn a_change_while_arranging_moves_nothing() {
+    let mut scene = Scene::new("changed", 2);
+    let [a, b] = scene.models()[..] else {
+        panic!("two models")
+    };
+    scene.move_by(a, DVec3::new(-80.0, -60.0, 0.0));
+
+    // The arrangement is applied only by the next pump.
+    scene.start("plate.arrange", &[]);
+    let objects = ("objects", Value::RefList(vec![b]));
+    scene.start(
+        "object.move",
+        &[objects, ("by", Value::Point3(DVec3::new(0.0, 5.0, 0.0)))],
+    );
+    let (frames, entries) = ([scene.end(a), scene.end(b)], scene.entries());
+    scene.settle();
+
+    assert_eq!([scene.end(a), scene.end(b)], frames);
+    assert_eq!(scene.entries(), entries);
+    let problems = scene.engine.problems();
+    let registry = scene.engine.session().registry();
+    let texts: Vec<String> = problems
+        .iter()
+        .map(|problem| registry.text(&problem.text))
+        .collect();
+    assert_eq!(
+        texts,
+        ["A model changed while arranging, so nothing was moved."]
+    );
+    scene.close();
 }

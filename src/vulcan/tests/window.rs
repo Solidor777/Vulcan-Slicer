@@ -345,7 +345,9 @@ fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
     window.picks.queue(&[&first, &second]);
     let [x, y] = window.places("Open project")[0];
     window.click_at([x, y + 80.0], MouseButton::Secondary);
-    window.click("Import STL");
+    // The menu's entry comes after the empty view's button of the same name.
+    let entry = *window.places("Import").last().unwrap();
+    window.click_at(entry, MouseButton::Primary);
 
     // Group: both rows of the object list, then the shortcut and the rename key.
     window.click_first("first");
@@ -392,7 +394,7 @@ fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
         window.mouse(click, command);
     }
     window.drag(vec![import, [import[0] - 90.0, import[1]]]);
-    for (step, x, y) in [(2, -90.0, 0.0), (3, -90.0, 116.0)] {
+    for (step, x, y) in [(3, -90.0, 0.0), (4, -90.0, 116.0)] {
         let at = [x, y].map(vulcan_cmd::Value::number);
         assert_eq!(window.node(step), vulcan_cmd::Value::List(at.to_vec()));
     }
@@ -438,5 +440,9 @@ fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
     assert_eq!(window.held(), changed);
     window.press("Mod+N");
     window.click("Don't save");
-    assert_eq!(window.held().objects.len(), 1, "only the plate is left");
+    assert_eq!(
+        window.held().objects.len(),
+        2,
+        "only the plate and its Slice step are left"
+    );
 }

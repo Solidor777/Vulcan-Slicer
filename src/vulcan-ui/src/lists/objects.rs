@@ -70,7 +70,7 @@ impl ObjectsPanel {
     fn reading(&self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) -> bool {
         let mut any = false;
         for job in cx.jobs().iter() {
-            if job.state != JobState::Running || job.command.to_string() != "file.import_stl" {
+            if job.state != JobState::Running || job.command.to_string() != "file.import" {
                 continue;
             }
             for (index, part) in job.parts.iter().enumerate() {

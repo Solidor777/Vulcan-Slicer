@@ -45,16 +45,43 @@ pub struct ViewState {
     pub shown: BTreeMap<ObjectId, ObjectId>,
     /// The folds drawn open.
     pub open_folds: BTreeSet<ObjectId>,
+    /// The layer on screen, counted from 0, the lowest.
+    pub layer: u32,
+    /// The cut through the view, when there is one.
+    pub section: Option<Section>,
+}
+
+/// A cut through what the 3D view draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Section {
+    /// Which way it cuts.
+    pub axis: SectionAxis,
+    /// Where it cuts, in millimetres.
+    pub at_mm: f64,
+}
+
+/// The direction of a [`Section`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionAxis {
+    /// Level with the layers.
+    Layers,
+    /// Across the X axis.
+    X,
+    /// Across the Y axis.
+    Y,
 }
 
 impl Default for ViewState {
-    /// The free camera, with no pose stored, every model showing as usual and every fold closed.
+    /// The free camera, with no pose stored, every model showing as usual, every fold closed, the
+    /// lowest layer and no section.
     fn default() -> ViewState {
         ViewState {
             active: ViewCamera::Free,
             cameras: BTreeMap::new(),
             shown: BTreeMap::new(),
             open_folds: BTreeSet::new(),
+            layer: 0,
+            section: None,
         }
     }
 }
@@ -98,6 +125,9 @@ pub enum ProjectError {
     /// The file's oldest reader is newer than this program.
     #[error("This project needs a newer Vulcan.")]
     Newer,
+    /// The file has a layout this program no longer reads.
+    #[error("This project was saved by an early test version of Vulcan and cannot be opened.")]
+    Older,
     /// The file is not a project.
     #[error("{file} is not a Vulcan project.")]
     NotProject {

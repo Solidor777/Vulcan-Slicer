@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Encrust contributors
+//! What a print takes: its time and its resin.
+
+use crate::print::{LayerFacts, Moves, PrintSettings, Travel};
+
+#[cfg(test)]
+mod tests;
+
+impl PrintSettings {
+    /// How long layer `index` is lit, seconds: the bottom exposure for the bottom layers, then
+    /// even steps over the transition layers, then the normal exposure.
+    pub(crate) fn exposure_of_layer_s(&self, index: u32) -> f64 {
+        if index < self.bottom_layers {
+            return self.bottom_exposure_s;
+        }
+        let step = index - self.bottom_layers;
+        if step >= self.transition_layers {
+            return self.exposure_s;
+        }
+        let fraction = f64::from(step + 1) / (f64::from(self.transition_layers) + 1.0);
+        self.bottom_exposure_s + (self.exposure_s - self.bottom_exposure_s) * fraction
+    }
+
+    /// The movement of layer `index`.
+    pub(crate) fn moves_of_layer(&self, index: u32) -> &Moves {
+        if index < self.bottom_layers {
+            &self.bottom
+        } else {
+            &self.normal
+        }
+    }
+}
+
+/// Seconds until the first `layers` layers are printed: for each its exposure, the three rests
+/// and the travel of every stage.
+///
+/// The formula is Encrust's. Acceleration and the printer's own overheads are not in it, so the
+/// result is approximate.
+pub fn print_time_s(settings: &PrintSettings, layers: u32) -> f64 {
+    // A stage with no speed is one that is not used.
+    let travel_s = |travel: &Travel| {
+        if travel.speed_mm_s > 0.0 {
+            travel.height_mm / travel.speed_mm_s
+        } else {
+            0.0
+        }
+    };
+    (0..layers)
+        .map(|index| {
+            let moves = settings.moves_of_layer(index);
+            let rests_s =
+                moves.rest_before_exposure_s + moves.rest_before_lift_s + moves.rest_after_lift_s;
+            let moving_s: f64 = moves.lift.iter().chain(&moves.back).map(travel_s).sum();
+            settings.exposure_of_layer_s(index) + rests_s + moving_s
+        })
+        .sum()
+}
+
+/// Resin the layers cure, millilitres: the lit area of each times the layer height.
+pub fn resin_ml(layers: &[LayerFacts], layer_mm: f64) -> f64 {
+    let area_mm2: f64 = layers.iter().map(|layer| layer.area_mm2).sum();
+    area_mm2 * layer_mm / 1000.0
+}

@@ -238,7 +238,7 @@ fn assert_records(project: &Value) {
             assert_eq!(&object["values"][name], value, "{name} of {object}");
         }
     }
-    assert_eq!(project["shown"], json!([{ "model": 4, "step": 9 }]));
+    assert_eq!(project["shown"], json!([{ "model": 5, "step": 10 }]));
 }
 
 #[tokio::test]
@@ -250,7 +250,7 @@ async fn the_whole_session_runs_over_mcp() {
     write_stl(&second, common::SECOND);
     write_stl(&replacement, REPLACEMENT);
     let (saved, export) = (folder.file("kit.vulcan"), folder.file("kit.stl"));
-    let export_group = json!({ "path": { "path": export }, "models": { "refs": [8] } });
+    let export_group = json!({ "path": { "path": export }, "models": { "refs": [9] } });
 
     let served = Served::start(&folder, None).await;
     for (command, params) in common::session(&first, &second) {
@@ -273,20 +273,20 @@ async fn the_whole_session_runs_over_mcp() {
     assert_eq!(reopened["project"]["modified"], false);
     assert_eq!(served.history().await, history);
 
-    served.run("file.export_stl", export_group.clone()).await;
+    served.run("file.export", export_group.clone()).await;
     assert_corners(&export, common::exported(common::FIRST));
 
     served
-        .run("select.set", json!({ "step": { "ref": 2 } }))
+        .run("select.set", json!({ "step": { "ref": 3 } }))
         .await;
     let replace = json!({ "path": { "path": replacement } });
     served.run("step.replace_file", replace).await;
-    served.run("file.export_stl", export_group).await;
+    served.run("file.export", export_group).await;
     assert_corners(&export, common::exported(REPLACEMENT));
 
     // A wire past a step says so, and the save that follows says nothing of its own.
     let wire = json!({ "command": "graph.connect", "params": {
-        "from": { "ref": 2 }, "to": { "ref": 3 }, "input": { "text": "input" } } });
+        "from": { "ref": 3 }, "to": { "ref": 4 }, "input": { "text": "input" } } });
     assert_ne!(served.call("run_command", wire).await["status"], "");
     let copy = json!({ "path": { "path": folder.file("cut.vulcan") } });
     let save = json!({ "command": "file.save_as", "params": copy });
@@ -312,10 +312,8 @@ async fn a_killed_program_is_recovered_at_the_next_start() {
 
     let served = Served::start(&folder, None).await;
     let paths = json!({ "list": [{ "path": first }] });
-    served
-        .run("file.import_stl", json!({ "paths": paths }))
-        .await;
-    let rename = json!({ "object": { "ref": 4 }, "name": { "text": "Kept" } });
+    served.run("file.import", json!({ "paths": paths })).await;
+    let rename = json!({ "object": { "ref": 5 }, "name": { "text": "Kept" } });
     served.run("object.rename", rename).await;
     let before = served.project().await;
     let history = served.history().await;

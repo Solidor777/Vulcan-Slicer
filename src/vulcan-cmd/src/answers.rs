@@ -9,7 +9,7 @@ use vulcan_graph::history_list::{HistoryRow, history_rows};
 use vulcan_graph::scene::{self, MODEL, PLATE};
 use vulcan_graph::{Message, ObjectId, ParamValues};
 use vulcan_profile::Kind;
-use vulcan_task::{Cancelled, Task, TaskEnd};
+use vulcan_task::{Task, TaskEnd};
 
 use crate::control::{
     CommandInfo, CommandRan, ControlAnswer, ControlError, ControlReply, ControlRequest,
@@ -24,7 +24,7 @@ use crate::{CommandBody, CommandId, JobId, JobState, Selection};
 
 /// A call that waits for the picture of a layer.
 pub(crate) struct LayerCall {
-    task: Task<Result<Picture, Cancelled>>,
+    task: Task<Option<Picture>>,
     /// Receives the reply.
     on_reply: Box<dyn FnOnce(ControlReply) + Send>,
 }
@@ -246,7 +246,7 @@ impl Engine {
         plate: Option<ObjectId>,
         layer: u32,
         longest_side: u32,
-    ) -> Result<Task<Result<Picture, Cancelled>>, ControlError> {
+    ) -> Result<Task<Option<Picture>>, ControlError> {
         let plate = self.plate_named(plate)?;
         slice::lock(&self.slices)
             .draw_picture(self.pool(), plate, layer, longest_side)
@@ -261,8 +261,8 @@ impl Engine {
                 continue;
             };
             let reply = match end {
-                TaskEnd::Done(Ok(picture)) => Ok(ControlAnswer::Picture(picture)),
-                TaskEnd::Done(Err(Cancelled)) | TaskEnd::Cancelled | TaskEnd::Panicked(_) => {
+                TaskEnd::Done(Some(picture)) => Ok(ControlAnswer::Picture(picture)),
+                TaskEnd::Done(None) | TaskEnd::Cancelled | TaskEnd::Panicked(_) => {
                     Err(refused("The layer could not be drawn.".to_owned()))
                 }
             };
@@ -294,7 +294,10 @@ impl Engine {
                 _ => None,
             };
             let parts = job.parts.iter().filter_map(|part| part.error.as_ref());
-            std::iter::once(&job.label).chain(failed).chain(parts)
+            std::iter::once(&job.label)
+                .chain(failed)
+                .chain(parts)
+                .chain(&job.said)
         }));
         ControlAnswer::Jobs(jobs, texts)
     }

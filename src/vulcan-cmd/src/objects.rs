@@ -28,11 +28,10 @@ use glam::DAffine3;
 use vulcan_geom::Mesh;
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::{GROUP, MODEL};
-use vulcan_graph::{
-    Document, Object, ObjectId, ParamDef, ParamSchema, ParamType, ParamValues, Value,
-};
+use vulcan_graph::{Document, Object, ObjectId, ParamValues, Value};
 
-use crate::{CommandError, CommandId, Shapes};
+use crate::command::{command_id, schema, setting};
+use crate::{CommandError, Shapes};
 
 /// Every body of `models`, each at the step `at` names for its model or else at its last step, with
 /// its placement on the plate.
@@ -54,29 +53,6 @@ fn parts_of(
         );
     }
     Ok(parts)
-}
-
-/// The command id `text`.
-fn command_id(text: &str) -> CommandId {
-    CommandId::parse(text).expect("a built-in command id is valid")
-}
-
-/// One command setting. Without a default the run has to give it.
-fn setting(id: &str, label: &str, ty: ParamType, default: Option<Value>, help: &str) -> ParamDef {
-    ParamDef {
-        name: name(id),
-        label: label.to_owned(),
-        help: help.to_owned(),
-        ty,
-        default,
-    }
-}
-
-/// The schema of a command's settings.
-fn schema(defs: Vec<ParamDef>) -> ParamSchema {
-    ParamSchema::new(defs)
-        .expect("a built-in command schema is valid")
-        .grouped_as_options()
 }
 
 /// Whether `object` is of the kind `kind`.

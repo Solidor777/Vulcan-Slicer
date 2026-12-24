@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glam::{DAffine3, DVec3, Vec3};
+use vulcan_geom::{Mesh, MeshHash};
 use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
@@ -57,6 +58,15 @@ fn message(key: &str) -> Message {
 
 /// What tells one shape of a model from another.
 pub type ShapeKey = blake3::Hash;
+
+/// Where the mesh of a body is.
+#[derive(Debug, Clone)]
+pub enum MeshSource {
+    /// In memory.
+    Held(Arc<Mesh>),
+    /// In the mesh store only, from which reading it is slow.
+    Stored(MeshHash),
+}
 
 /// The last good result of a model, for the view.
 #[derive(Debug, Clone)]
@@ -332,6 +342,46 @@ impl Evaluator {
 
     /// The bodies on the plate after `step` of `model`, or after its last step.
     pub fn bodies(&self, model: ObjectId, step: Option<ObjectId>) -> Result<Arc<Bodies>, Message> {
+        let (stored, matrix) = self.result(model, step)?;
+        let held = match &stored.held {
+            Some(held) => Arc::clone(held),
+            None => Arc::new(read_back(stored, &self.meshes).map_err(|_| message(NO_RESULT))?),
+        };
+        Ok(Arc::new(moved(matrix, &held)))
+    }
+
+    /// The mesh and placement of each of the [`bodies`](Evaluator::bodies), without reading a
+    /// mesh.
+    pub fn parts(
+        &self,
+        model: ObjectId,
+        step: Option<ObjectId>,
+    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
+        let (stored, matrix) = self.result(model, step)?;
+        Ok(match &stored.held {
+            Some(held) => held
+                .bodies
+                .iter()
+                .map(|body| {
+                    let mesh = MeshSource::Held(Arc::clone(&body.mesh));
+                    (mesh, matrix * body.placement)
+                })
+                .collect(),
+            None => stored
+                .parts
+                .iter()
+                .map(|&(hash, placement, _)| (MeshSource::Stored(hash), matrix * placement))
+                .collect(),
+        })
+    }
+
+    /// The stored result after `step` of `model`, or after its last step, and the matrix that
+    /// takes it to the plate.
+    fn result(
+        &self,
+        model: ObjectId,
+        step: Option<ObjectId>,
+    ) -> Result<(&Stored, DAffine3), Message> {
         let none = || message(NO_RESULT);
         let chain = self.chains.get(&model).ok_or_else(none)?;
         let step = step.or(chain.steps.last().copied()).ok_or_else(none)?;
@@ -340,12 +390,7 @@ impl Evaluator {
             return Err(why);
         }
         let (key, matrix) = node.slot.ok_or_else(none)?;
-        let stored = self.store.get(&key).ok_or_else(none)?;
-        let held = match &stored.held {
-            Some(held) => Arc::clone(held),
-            None => Arc::new(read_back(stored, &self.meshes).map_err(|_| none())?),
-        };
-        Ok(Arc::new(moved(matrix, &held)))
+        Ok((self.store.get(&key).ok_or_else(none)?, matrix))
     }
 
     /// The key of the model's final bodies without their placement: it is the same for as long as

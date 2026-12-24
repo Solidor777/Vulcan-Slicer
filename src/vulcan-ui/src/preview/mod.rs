@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The panels of the Preview workspace: the layer picture, the Slice settings and the summary.
+
+mod layer;
+mod summary;
+
+use std::sync::Arc;
+
+use vulcan_cmd::engine::Engine;
+use vulcan_cmd::slice::SliceState;
+use vulcan_cmd::{DockSide, Mod, PanelDef, PanelId, Registrar, RegistryError};
+use vulcan_graph::ObjectId;
+
+use crate::panel_context::scrolled_rows;
+use crate::properties::{object_fields, slice_step};
+use crate::theme;
+use crate::{PanelContext, PanelView, UiMod, UiRegistrar, UiRegistryError};
+
+/// The settings of the plate's Slice step.
+struct SettingsPanel;
+
+impl PanelView for SettingsPanel {
+    fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+        let document = cx.session().editor().document();
+        let slice: Vec<ObjectId> = slice_step(document)
+            .map(|(_, step)| step)
+            .into_iter()
+            .collect();
+        theme::panel(ui, |ui| {
+            scrolled_rows(ui, |ui| object_fields(ui, cx, &slice));
+        });
+    }
+}
+
+/// What the picture asked for last depends on.
+#[derive(Debug, PartialEq)]
+struct Asked {
+    layer: u32,
+    revision: u64,
+    state: SliceState,
+    layers: u32,
+}
+
+/// Asks the engine for the picture of the layer on screen whenever it may have changed.
+#[derive(Debug, Default)]
+pub(crate) struct Follow(Option<Asked>);
+
+impl Follow {
+    /// Asks for the picture when the layer or what it is cut from differs from what was asked
+    /// for last, or there is no picture yet. True when a picture came that was not there.
+    pub(crate) fn look(&mut self, engine: &mut Engine) -> bool {
+        let session = engine.session();
+        let document = session.editor().document();
+        let Some((plate, _)) = slice_step(document) else {
+            return false;
+        };
+        let info = engine.slice(plate);
+        let asked = Asked {
+            layer: session.view_state().layer,
+            revision: document.revision(),
+            state: info.state,
+            layers: info.layers,
+        };
+        let had = engine.seen_layer(plate);
+        if had.is_some() && self.0.as_ref() == Some(&asked) {
+            return false;
+        }
+        engine.look_at(plate, asked.layer);
+        self.0 = Some(asked);
+        // A picture that was kept is there at once, without a task to wake the window.
+        let has = engine.seen_layer(plate);
+        has.is_some_and(|has| !had.is_some_and(|had| Arc::ptr_eq(&had, &has)))
+    }
+}
+
+/// A panel of this module: id, English name, the side it docks to and its view.
+type Panel = (
+    &'static str,
+    &'static str,
+    DockSide,
+    fn() -> Box<dyn PanelView>,
+);
+
+const PANELS: [Panel; 3] = [
+    ("preview.layer", "Layer", DockSide::Left, || {
+        Box::<layer::LayerPanel>::default()
+    }),
+    (
+        "preview.settings",
+        "Slice settings",
+        DockSide::Right,
+        || Box::new(SettingsPanel),
+    ),
+    ("preview.summary", "Summary", DockSide::Right, || {
+        Box::new(summary::SummaryPanel)
+    }),
+];
+
+fn panel_id(id: &str) -> PanelId {
+    PanelId::parse(id).expect("a built-in panel id is valid")
+}
+
+/// The panels of the Preview workspace. It is both the engine mod that registers them and the
+/// interface mod that draws them.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PreviewUiMod;
+
+impl Mod for PreviewUiMod {
+    fn namespace(&self) -> &str {
+        "preview"
+    }
+
+    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+        for (id, label, default_dock, _) in PANELS {
+            registrar.panel(PanelDef {
+                id: panel_id(id),
+                label: label.to_owned(),
+                default_dock,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl UiMod for PreviewUiMod {
+    fn namespace(&self) -> &str {
+        "preview"
+    }
+
+    fn register_ui(&self, registrar: &mut UiRegistrar<'_>) -> Result<(), UiRegistryError> {
+        for (id, _, _, view) in PANELS {
+            registrar.panel_view(&panel_id(id), Arc::new(view))?;
+        }
+        Ok(())
+    }
+}

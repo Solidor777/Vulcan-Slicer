@@ -9,20 +9,21 @@ mod truth;
 
 use std::cmp::Reverse;
 
-use glam::{DVec2, I64Vec2};
+use glam::{DVec2, I64Vec2, UVec2};
 use vulcan_geom::Mesh;
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::print::{PrintError, PrintFile};
 use crate::raster::{LayerRuns, Screen};
-use edges::{Gray, HALF, REACH_PX, Segments, Thin, fit_shift, lit_bounds, outline};
+use edges::{Gray, HALF, REACH_PX, Segments, Thin, fit_shift, outline};
 use truth::{Model, Winding, corners};
 
 /// The smallest one-sided region that is listed, pixels. Smaller ones are the rounding of edges;
 /// they count in the totals.
 const LISTED_PX: u64 = 10;
 
-/// A one-sided region over this many pixels is a fault of one of the files.
+/// A one-sided region with a part over this many pixels, more than one pixel wide in both
+/// directions, is a fault of one of the files.
 const LARGE_PX: u64 = 100;
 
 /// An edge point this near a corner of the model belongs to the corner, pixels.
@@ -56,6 +57,9 @@ pub struct Region {
     pub lit_by: Side,
     /// How many pixels.
     pub pixels: u64,
+    /// The pixels of the largest part of them that is more than one pixel wide in both
+    /// directions.
+    pub wide_px: u64,
     /// The column and row of the first corner of the box round them, in the second file's
     /// pixels.
     pub at_px: [i64; 2],
@@ -138,9 +142,11 @@ pub struct Totals {
     pub only_ours_px: u64,
     /// Pixels the second file alone lights.
     pub only_theirs_px: u64,
-    /// One-sided regions over 100 pixels where the model agrees with the second file.
+    /// One-sided regions with a wide part over 100 pixels where the model agrees with the second
+    /// file.
     pub large_regions_ours_wrong: u64,
-    /// One-sided regions over 100 pixels where the model agrees with the first file.
+    /// One-sided regions with a wide part over 100 pixels where the model agrees with the first
+    /// file.
     pub large_regions_theirs_wrong: u64,
     /// The distances between the edges.
     pub edges: Kinds<EdgeTotals>,
@@ -287,13 +293,19 @@ struct FitEdges {
 
 fn edges_alone(file: &mut PrintFile, layer: u32) -> Result<FitEdges, PrintError> {
     let runs = read(file, layer)?;
-    let window = window(lit_bounds(&runs).into_iter());
+    let window = window(lit_box(&runs).into_iter());
     let outline = outline(&Gray::new(&runs, window));
     let every = outline.points.len().div_ceil(FITTED_POINTS).max(1);
     Ok(FitEdges {
         points: outline.points.iter().step_by(every).map(|p| p[0]).collect(),
         lines: outline.lines,
     })
+}
+
+/// The box round the lit pixels of a layer, as [`LayerRuns::lit_bounds`] has it.
+fn lit_box(runs: &LayerRuns) -> Option<[I64Vec2; 2]> {
+    runs.lit_bounds()
+        .map(|corners| corners.map(|corner| UVec2::from(corner).as_i64vec2()))
 }
 
 /// The box round all of `bounds` with a dark margin, wide enough for the shapes that find thin
@@ -328,7 +340,7 @@ impl Judge<'_> {
                 high + self.shift.ceil().as_i64vec2(),
             ]
         };
-        let (a, b) = (lit_bounds(ours), lit_bounds(theirs));
+        let (a, b) = (lit_box(ours), lit_box(theirs));
         let window = window(a.into_iter().chain(a.map(moved)).chain(b));
         let (ours, theirs) = (Gray::new(ours, window), Gray::new(theirs, window));
         let cut = self
@@ -444,6 +456,7 @@ impl Judge<'_> {
                 if pixels < LISTED_PX {
                     continue;
                 }
+                let wide_px = widest_part(&group);
                 let mut low = I64Vec2::MAX;
                 let mut high = I64Vec2::MIN;
                 let mut solid = 0;
@@ -461,6 +474,7 @@ impl Judge<'_> {
                 report.regions.push(Region {
                     lit_by: side,
                     pixels,
+                    wide_px,
                     at_px: low.to_array(),
                     size_px: (high - low).to_array(),
                     right: if solid * 2 > pixels { side } else { other },
@@ -516,12 +530,44 @@ fn joined(spans: &[Span]) -> Vec<Vec<Span>> {
     groups
 }
 
+/// The pixels of the largest joined part of `group` that squares of two by two of its pixels
+/// cover. What is one pixel wide, as the rounding of an edge between pixels is, drops out. The
+/// spans of `group` come row by row from left to right.
+///
+/// Source: the morphological opening of Serra, "Image Analysis and Mathematical Morphology",
+/// 1982, with a square of two pixels, done on runs so that its cost does not follow the pixels.
+fn widest_part(group: &[Span]) -> u64 {
+    let mut squares = Vec::new();
+    for upper in group {
+        let below = group.partition_point(|span| span.y <= upper.y);
+        for lower in group[below..].iter().take_while(|s| s.y == upper.y + 1) {
+            let (from, to) = (upper.from.max(lower.from), upper.to.min(lower.to));
+            if to - from >= 2 {
+                squares.extend([upper.y, lower.y].map(|y| Span { y, from, to }));
+            }
+        }
+    }
+    squares.sort_unstable_by_key(|span| (span.y, span.from));
+    squares.dedup_by(|next, kept| {
+        let joins = next.y == kept.y && next.from <= kept.to;
+        if joins {
+            kept.to = kept.to.max(next.to);
+        }
+        joins
+    });
+    joined(&squares)
+        .iter()
+        .map(|part| part.iter().map(|s| (s.to - s.from) as u64).sum())
+        .max()
+        .unwrap_or(0)
+}
+
 fn totals(layers: &[LayerReport], bins: &Kinds<Vec<u64>>) -> Totals {
     let mut totals = Totals::default();
     for layer in layers {
         totals.only_ours_px += layer.only_ours_px;
         totals.only_theirs_px += layer.only_theirs_px;
-        for region in layer.regions.iter().filter(|r| r.pixels > LARGE_PX) {
+        for region in layer.regions.iter().filter(|r| r.wide_px > LARGE_PX) {
             match region.right {
                 Side::Ours => totals.large_regions_theirs_wrong += 1,
                 Side::Theirs => totals.large_regions_ours_wrong += 1,

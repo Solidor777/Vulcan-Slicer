@@ -70,6 +70,32 @@ impl LayerRuns {
             .sum()
     }
 
+    /// The box round the lit pixels: the first column and row, then one past the last of each.
+    pub(crate) fn lit_bounds(&self) -> Option<[[u32; 2]; 2]> {
+        let width = self.width;
+        let mut bounds: Option<[[u32; 2]; 2]> = None;
+        let mut at = 0;
+        for run in self.runs() {
+            let end = at + run.length;
+            if run.grey > 0 {
+                let (first, last) = (at / width, (end - 1) / width);
+                // A run that goes on into another row reaches both sides of the screen.
+                let (left, right) = if first == last {
+                    (at % width, (end - 1) % width + 1)
+                } else {
+                    (0, width)
+                };
+                let [[x0, y0], [x1, y1]] = bounds.unwrap_or([[left, first], [right, last + 1]]);
+                bounds = Some([
+                    [x0.min(left), y0.min(first)],
+                    [x1.max(right), y1.max(last + 1)],
+                ]);
+            }
+            at = end;
+        }
+        bounds
+    }
+
     /// The lit area in pixels: a fully lit pixel counts as one, a grey one as its share.
     pub fn area_px(&self) -> f64 {
         let total: u64 = self

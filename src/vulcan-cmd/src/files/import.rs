@@ -12,12 +12,13 @@ use glam::{DAffine3, DVec3};
 use vulcan_geom::{Box3, Mesh, MeshHash, placed_bounds, weld};
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::copies::{self, CopySpot};
-use vulcan_graph::scene::{GROUP, IMPORT, MODEL, PLACE, PLATE};
+use vulcan_graph::scene::{self, GROUP, IMPORT, MODEL, PLACE, PLATE};
 use vulcan_graph::{ParamValues, Value};
 use vulcan_io::{MeshIoError, MeshStore, NotRead, ReadCopy, ReadFile, read_models};
 use vulcan_task::{Queue, TaskContext};
 
 use super::{failure, file_name, kind, path, refusal, watch};
+use crate::command::plain;
 use crate::{CommandContext, CommandError, JobFinish, JobKind, JobStart, JobWork, Selection};
 
 /// The space between the contents of two files of an import, in millimetres.
@@ -72,6 +73,8 @@ struct HeldFile {
     file_name: String,
     /// What the file holds and the models do not, as a sentence; empty for nothing.
     not_read: String,
+    /// What the status says of the parts that cut holes.
+    holes: Option<String>,
     /// The box around all models and copies where the file puts them.
     layout: Box3,
     models: Vec<HeldModel>,
@@ -82,14 +85,45 @@ fn placement(copy: &ReadCopy) -> DAffine3 {
     DAffine3::from_translation(copy.shift) * DAffine3::from_rotation_z(copy.turn)
 }
 
-/// The kinds of content left behind, as one sentence; empty for none.
+/// What the status says after reading a file that has parts that cut holes.
+fn holes_said(not_read: &[NotRead], file_name: &str) -> Option<String> {
+    not_read.iter().find_map(|&kind| match kind {
+        NotRead::CuttingParts(1) => Some(format!(
+            "1 part that cuts a hole in {file_name} was not used."
+        )),
+        NotRead::CuttingParts(count) => Some(format!(
+            "{count} {} in {file_name} were not used.",
+            kind.text()
+        )),
+        _ => None,
+    })
+}
+
+/// What was left behind, the parts that cut holes first; empty for nothing.
 fn sentence(not_read: &[NotRead]) -> String {
-    let words: Vec<&str> = not_read.iter().map(|kind| kind.text()).collect();
-    match words.split_last() {
-        None => String::new(),
-        Some((only, [])) => format!("{only} were not read"),
-        Some((last, before)) => format!("{} and {last} were not read", before.join(", ")),
+    let mut holes = None;
+    let mut words = Vec::new();
+    for &kind in not_read {
+        match kind {
+            NotRead::CuttingParts(1) => {
+                holes = Some("1 part that cuts a hole was not used".to_owned());
+            }
+            NotRead::CuttingParts(count) => {
+                holes = Some(format!("{count} {} were not used", kind.text()));
+            }
+            _ => words.push(kind.text()),
+        }
     }
+    let others = match words.split_last() {
+        None => None,
+        Some((only, [])) => Some(format!("{only} were not read")),
+        Some((last, before)) => Some(format!("{} and {last} were not read", before.join(", "))),
+    };
+    holes
+        .into_iter()
+        .chain(others)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn read(path: &Path, step: &mut dyn FnMut(f32) -> bool) -> Result<ReadFile, CommandError> {
@@ -132,6 +166,7 @@ impl HeldFile {
         }
         Ok(HeldFile {
             file_name: file_name(path),
+            holes: holes_said(&file.not_read, &file_name(path)),
             not_read: sentence(&file.not_read),
             layout: layout.ok_or_else(|| no_triangles(path))?,
             models,
@@ -286,35 +321,65 @@ fn add_files(
         Ok(added)
     })?;
     context.set_selection(Selection::from_ids(added));
+    let holes: Vec<&str> = files
+        .iter()
+        .filter_map(|file| file.holes.as_deref())
+        .collect();
+    if !holes.is_empty() {
+        context.say(plain(holes.join(" ")));
+    }
     Ok(())
 }
 
-/// All models and copies of the file as one mesh.
+/// The mesh that takes the place of the mesh of the model named `model`: the one object of the
+/// file with that name, else all models and copies of the file as one mesh. With it, what of the
+/// file was left behind, and what the status says, empty for nothing.
 fn one_mesh(
     path: &Path,
+    model: &str,
     task: &TaskContext,
     step: &mut dyn FnMut(f32) -> bool,
-) -> Result<(HeldMesh, String), CommandError> {
+) -> Result<(HeldMesh, String, String), CommandError> {
     let file = read(path, step)?;
+    let mut named = file
+        .models
+        .iter()
+        .filter(|object| object.name.chars().take(NAME_CHARS).eq(model.chars()));
+    // A name that several objects share picks none of them.
+    let named = named.next().filter(|_| named.next().is_none());
+    let objects = named.map_or(&file.models[..], std::slice::from_ref);
     let mut soup = Mesh::default();
-    for model in &file.models {
-        let places = model.copies.iter().map(placement);
+    let mut joined = 0;
+    for object in objects {
+        // The copies of a named object are models of the project, which keep their places.
+        let copies = object.copies.iter().filter(|_| named.is_none());
+        let places = copies.map(placement);
         for place in std::iter::once(DAffine3::IDENTITY).chain(places) {
+            joined += 1;
             let base = soup.vertices.len() as u32;
             soup.vertices.extend(
-                model
+                object
                     .mesh
                     .vertices
                     .iter()
                     .map(|corner| place.transform_point3(corner.as_dvec3()).as_vec3()),
             );
-            let faces = model.mesh.faces.iter();
+            let faces = object.mesh.faces.iter();
             soup.faces
                 .extend(faces.map(|face| face.map(|corner| base + corner)));
         }
     }
     let held = HeldMesh::join(&soup, task)?.ok_or_else(|| no_triangles(path))?;
-    Ok((held, sentence(&file.not_read)))
+    let file_name = file_name(path);
+    let all = (joined > 1).then(|| format!("All objects of {file_name} were joined into one."));
+    let said = all
+        .into_iter()
+        .chain(holes_said(&file.not_read, &file_name));
+    Ok((
+        held,
+        sentence(&file.not_read),
+        said.collect::<Vec<_>>().join(" "),
+    ))
 }
 
 pub(super) fn replace_file(
@@ -334,6 +399,14 @@ pub(super) fn replace_file(
     .ok_or_else(|| refusal("Only an Import step has a file to replace."))?;
     let path = path(params);
     let meshes = Arc::clone(start.meshes);
+    let model = document
+        .objects_of_kind(&kind(MODEL))
+        .find(|model| scene::steps_of(document, model.id()).contains(&step))
+        .and_then(|model| match model.value(&name("name")) {
+            Some(Value::Text(text)) => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
     let old = match document
         .object(step)
         .and_then(|object| object.value(&name("mesh")))
@@ -346,7 +419,7 @@ pub(super) fn replace_file(
         queue: Queue::LivePreview,
         parts: Vec::new(),
         work: Box::new(move |_, task| {
-            let (held, not_read) = one_mesh(&path, task, &mut watch(task))?;
+            let (held, not_read, said) = one_mesh(&path, &model, task, &mut watch(task))?;
             let finish: JobFinish = Box::new(move |context| {
                 // Asked before the mesh is added, which may be this very one.
                 let was_missing = old.is_some_and(|hash| !meshes.has(hash));
@@ -360,6 +433,9 @@ pub(super) fn replace_file(
                 // The project file lacks the mesh, also when no setting has changed.
                 if was_missing {
                     context.editor_mut().mark_unsaved();
+                }
+                if !said.is_empty() {
+                    context.say(plain(said));
                 }
                 Ok(())
             });

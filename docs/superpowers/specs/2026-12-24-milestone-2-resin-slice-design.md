@@ -181,14 +181,14 @@ Repair is the first step that makes a second mesh, so these items of `docs/TODO.
 
 ## 6. Profiles
 
-**Machine:** name, maker, build size, pixels across and deep, image mirrored or not, layer height range, grey levels, file format. Pixel size is worked out from size and pixels, never typed.
+**Machine:** name, maker, build size, pixels across and deep, image mirrored or not, layer height range, file format. Pixel size is worked out from size and pixels, never typed.
 
 **Resin:** name, maker, the machine it is for, and:
 
 | Group | Values |
 |---|---|
 | Exposure | layer height, exposure, bottom exposure, bottom layers, transition layers, where the values come from |
-| Movement | for bottom and normal layers: two-stage lift and return (height and speed of each stage), rests before exposure, before lift and after lift |
+| Movement | for bottom and normal layers: two-stage lift (distance and speed of each stage) and the two speeds of the way down, which crosses the lift's distances; with a second lift of 0 there is one stage up and down, at the first speeds; rests before exposure, before lift and after lift |
 | Anti-aliasing | section 8 |
 | Resin | density, vat temperature, type, film |
 
@@ -269,7 +269,7 @@ The result is the same with any number of workers. Whether two computers also ag
 | Blur | 0 mm | Softens the edge. In mm, so it means the same on every machine |
 | Smooth between layers | off | Averages 4 cuts inside each layer, so shallow slopes get grey steps. Slower; reading 1 says how much |
 
-The machine says how many greys it can show: 16 for this one.
+A `.pp1m` layer carries 16 greys, so each grey is written as the step at or above it. No profile sets this.
 
 Encrust draws with 5 cuts per layer and a formula that needs a curing depth nobody has measured for these resins. One cut, and a plain average when the setting is on, replaces that. It also gives the speed target its room: Encrust's notes give 3.9 ms per layer with 5 cuts against 0.27 ms with one, on a test disc (*read*). Whether the current slicer cuts once or several times is not known; reading 9 finds out.
 

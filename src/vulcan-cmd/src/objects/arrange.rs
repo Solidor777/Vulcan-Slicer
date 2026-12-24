@@ -6,7 +6,7 @@ use std::f64::consts::FRAC_PI_2;
 
 use glam::{DAffine3, DMat3, DVec2, DVec3};
 use vulcan_geom::arrange::{ArrangeSettings, Footprint, arrange};
-use vulcan_graph::eval::ShapeKey;
+use vulcan_graph::eval::{ShapeKey, visible};
 use vulcan_graph::scene::{self, MODEL, PLATE};
 use vulcan_graph::{Document, KindId, ObjectId, ParamType, ParamValues, Unit, Value};
 use vulcan_task::Queue;
@@ -49,7 +49,9 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
             continue;
         }
         // A group, and a model with what is attached to it, is one piece.
-        let models = models_under(document, &[node]);
+        let mut models = models_under(document, &[node]);
+        // A slice leaves hidden models out, so they take no room.
+        models.retain(|&model| visible(document, model));
         let parts = parts_of(start.shapes, &models, |_| None)?;
         if !parts.is_empty() {
             nodes.push(node);

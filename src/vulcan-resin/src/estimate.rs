@@ -2,7 +2,7 @@
 // Copyright (c) Encrust contributors
 //! What a print takes: its time and its resin.
 
-use crate::print::{LayerFacts, Moves, PrintSettings, Travel};
+use crate::print::{LayerFacts, Moves, PrintSettings};
 
 #[cfg(test)]
 mod tests;
@@ -38,10 +38,10 @@ impl PrintSettings {
 /// The formula is Encrust's. Acceleration and the printer's own overheads are not in it, so the
 /// result is approximate.
 pub fn print_time_s(settings: &PrintSettings, layers: u32) -> f64 {
-    // A stage with no speed is one that is not used.
-    let travel_s = |travel: &Travel| {
-        if travel.speed_mm_s > 0.0 {
-            travel.height_mm / travel.speed_mm_s
+    // A speed that is not filled in adds no time.
+    let travel_s = |height_mm: f64, speed_mm_s: f64| {
+        if speed_mm_s > 0.0 {
+            height_mm / speed_mm_s
         } else {
             0.0
         }
@@ -51,7 +51,14 @@ pub fn print_time_s(settings: &PrintSettings, layers: u32) -> f64 {
             let moves = settings.moves_of_layer(index);
             let rests_s =
                 moves.rest_before_exposure_s + moves.rest_before_lift_s + moves.rest_after_lift_s;
-            let moving_s: f64 = moves.lift.iter().chain(&moves.back).map(travel_s).sum();
+            let moving_s: f64 = moves
+                .stages()
+                .iter()
+                .map(|stage| {
+                    travel_s(stage.height_mm, stage.up_mm_s)
+                        + travel_s(stage.height_mm, stage.down_mm_s)
+                })
+                .sum();
             settings.exposure_of_layer_s(index) + rests_s + moving_s
         })
         .sum()

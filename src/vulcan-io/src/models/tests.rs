@@ -213,8 +213,10 @@ fn a_protected_3mf_says_so() {
     let relationships = r#"<Relationships><Relationship Target="/Secure/keystore.xml" Id="k" Type="http://schemas.microsoft.com/3dmanufacturing/2019/04/keystore"/></Relationships>"#;
     zip(&path.0, &[("_rels/.rels", relationships)]);
 
-    let refused = read_models(&path.0, &mut |_| true);
-    assert!(matches!(refused, Err(MeshIoError::Protected { .. })));
+    let refused = read_models(&path.0, &mut |_| true).expect_err("refused");
+    assert!(matches!(refused, MeshIoError::Protected { .. }));
+    // The same sentence serves a zipped AMF.
+    assert!(!refused.to_string().contains("3MF file"), "{refused}");
 }
 
 /// The corners of each triangle in turn.
@@ -423,7 +425,7 @@ fn a_modifier_part_is_left_out_and_the_name_comes_from_the_settings() {
         ],
     );
     let read_json = read(&path.0);
-    assert_eq!(read_json.not_read, [NotRead::OtherSettings]);
+    assert_eq!(read_json.not_read, [NotRead::CuttingParts(1)]);
     assert_eq!(read_json.models[0].mesh.faces.len(), 12);
 
     // An AMF volume, marked by its own metadata, over corners of its own.

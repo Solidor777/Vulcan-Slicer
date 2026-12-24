@@ -3,25 +3,28 @@
 //! whether a slice still fits them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::{DAffine3, DMat3, DVec3};
-use vulcan_geom::outlines::{PlateSpot, SolidToCut};
-use vulcan_geom::{Box3, Mesh};
-use vulcan_graph::eval::{Evaluator, ShapeKey, StepState, visible};
+use vulcan_geom::outlines::{CutPlan, PlateSpot, SolidToCut};
+use vulcan_geom::{Box3, Mesh, MeshHash};
+use vulcan_graph::eval::{Evaluator, MeshSource, ShapeKey, StepState, visible};
 use vulcan_graph::scene::{self, MODEL};
 use vulcan_graph::{Document, KindId, Message, ObjectId, ParamName, Value, built_in_name as name};
+use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_profile::MachineValues;
 use vulcan_resin::print::PrintSettings;
 use vulcan_resin::raster::{Edges, Screen};
+use vulcan_task::{Cancelled, TaskContext};
 
 use super::{
-    ADDED, ANTI_ALIASING, ARRANGE, BROKEN, BUSY, CHANGED, FILL_IN, HIDDEN, LAYER_HEIGHT, MACHINE,
-    MISSING, MOVED, NO_LAYER_HEIGHT, NO_RESIN, NOTHING, OUTSIDE, REMOVED, RESIN, Refusal, SHOW,
-    fix, message, named, run_on,
+    ADDED, ANTI_ALIASING, BROKEN, BUSY, CHANGED, FILL_IN, HIDDEN, LAYER_HEIGHT, LAYER_RANGE,
+    MACHINE, MISSING, MOVED, NO_LAYER_HEIGHT, NO_RESIN, NOTHING, OUTSIDE, REMOVED, RESIN, Refusal,
+    SHOW, UNREADABLE,
 };
-use crate::mesh_facts::MeshFacts;
-use crate::problems::{Side, Stray, title};
+use crate::mesh_facts::Lookup;
+use crate::problems::{ARRANGE, Side, Stray, button, message, named, run_on, title};
+use crate::shapes::model_colour;
 use crate::{FixAct, plate};
 
 /// How far a body may reach over a side of the build volume and still count as inside it,
@@ -35,11 +38,23 @@ const SAME: f64 = 1e-9;
 /// The cuts of one layer when smoothing between layers.
 const SMOOTH_CUTS: u32 = 4;
 
-/// The colour of a model that has none, as red, green and blue.
-const PLAIN_COLOUR: [f32; 3] = [0.62, 0.66, 0.72];
-
 /// A body with its placement and colour.
-pub(super) type Coloured = (Arc<Mesh>, DAffine3, [f32; 3]);
+#[derive(Debug, Clone)]
+pub(super) struct Body {
+    pub(super) mesh: MeshSource,
+    /// Tells the mesh from every other.
+    hash: MeshHash,
+    pub(super) placement: DAffine3,
+    pub(super) colour: [f32; 3],
+}
+
+/// The mesh of `source`, read from `meshes` when it is not in memory: slow, so on a worker.
+pub(super) fn mesh_of(source: &MeshSource, meshes: &MeshStore) -> Result<Arc<Mesh>, MeshIoError> {
+    match source {
+        MeshSource::Held(mesh) => Ok(Arc::clone(mesh)),
+        &MeshSource::Stored(hash) => meshes.get(hash),
+    }
+}
 
 /// Everything the pixels of a slice depend on.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,19 +78,19 @@ struct Cut {
 #[derive(Debug, Clone, PartialEq)]
 struct ModelKey {
     model: ObjectId,
-    name: String,
     shape: Option<ShapeKey>,
     frame: DAffine3,
 }
 
 /// A plate that can be sliced.
-#[derive(Debug)]
 pub(super) struct Prepared {
     pub(super) key: SliceKey,
-    pub(super) solids: Vec<SolidToCut>,
+    solids: Vec<Solid>,
+    meshes: Arc<MeshStore>,
+    /// Made by the first who cuts the plate.
+    plan: Mutex<Option<Arc<CutPlan>>>,
     /// For each solid, the model of each of its places.
     pub(super) owners: Vec<Vec<ObjectId>>,
-    pub(super) names: BTreeMap<ObjectId, String>,
     pub(super) screen: Screen,
     pub(super) edges: Edges,
     /// How many cuts make one layer.
@@ -84,9 +99,54 @@ pub(super) struct Prepared {
     pub(super) layers: u32,
 }
 
+/// One mesh to cut, with its shape and where it stands.
+#[derive(Debug)]
+struct Solid {
+    mesh: MeshSource,
+    hash: MeshHash,
+    shape: DAffine3,
+    places: Vec<PlateSpot>,
+}
+
+/// Why there is no cutting plan.
+#[derive(Debug)]
+pub(super) enum Unplanned {
+    Stopped,
+    Unreadable(MeshIoError),
+}
+
+impl From<Cancelled> for Unplanned {
+    fn from(_: Cancelled) -> Unplanned {
+        Unplanned::Stopped
+    }
+}
+
 impl Prepared {
+    /// The cutting plan. It is made once, on the worker that asks first; others wait for it.
+    pub(super) fn plan(&self, task: &TaskContext) -> Result<Arc<CutPlan>, Unplanned> {
+        let mut plan = self.plan.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(plan) = &*plan {
+            return Ok(Arc::clone(plan));
+        }
+        let solids = self
+            .solids
+            .iter()
+            .map(|solid| {
+                Ok(SolidToCut {
+                    mesh: mesh_of(&solid.mesh, &self.meshes)?,
+                    shape: solid.shape,
+                    places: solid.places.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, MeshIoError>>()
+            .map_err(Unplanned::Unreadable)?;
+        let made = Arc::new(CutPlan::new(solids, &self.heights(), task)?);
+        *plan = Some(Arc::clone(&made));
+        Ok(made)
+    }
+
     /// The heights of all cuts, millimetres, rising: those of each layer spread evenly over it.
-    pub(super) fn heights(&self) -> Vec<f32> {
+    fn heights(&self) -> Vec<f32> {
         (0..self.layers * self.cuts)
             .map(|cut| {
                 let at = (f64::from(cut) + 0.5) / f64::from(self.cuts);
@@ -111,8 +171,12 @@ pub(super) struct Input {
     /// The visible models that stand where they cannot be printed, with their names.
     pub(super) strays: Vec<(ObjectId, String, Stray)>,
     hidden: BTreeSet<ObjectId>,
+    /// The visible models whose box is not known yet, or whose step failed.
+    unplaced: BTreeSet<ObjectId>,
+    /// The name of each model that was found on the plate.
+    pub(super) names: BTreeMap<ObjectId, String>,
     /// The bodies to be sliced.
-    pub(super) bodies: Vec<Coloured>,
+    pub(super) bodies: Vec<Body>,
     pub(super) plate_mm: DVec3,
 }
 
@@ -121,10 +185,12 @@ pub(super) struct Input {
 struct Found {
     keys: Vec<ModelKey>,
     names: BTreeMap<ObjectId, String>,
-    bodies: Vec<Coloured>,
+    bodies: Vec<Body>,
     owners: Vec<ObjectId>,
+    unplaced: BTreeSet<ObjectId>,
     top_mm: f64,
     broken: Option<Refusal>,
+    unreadable: Option<Refusal>,
     busy: Option<Refusal>,
     outside: Option<Refusal>,
     beside: BTreeSet<ObjectId>,
@@ -132,8 +198,8 @@ struct Found {
     hidden: BTreeSet<ObjectId>,
 }
 
-/// The facts of a mesh, none while they are being worked out.
-pub(super) type Facts<'a> = &'a dyn Fn(&Arc<Mesh>) -> Option<Arc<MeshFacts>>;
+/// Where the facts of a mesh stand.
+pub(super) type Facts<'a> = &'a dyn Fn(&MeshSource) -> Lookup;
 
 /// Reads what `plate` holds.
 pub(super) fn read(
@@ -141,10 +207,12 @@ pub(super) fn read(
     evaluator: &Evaluator,
     plate: ObjectId,
     facts: Facts<'_>,
+    meshes: &Arc<MeshStore>,
 ) -> Input {
     vulcan_prof::scope!(crate::CMD, "slice.read");
     let print = plate::print_settings(document, plate);
-    let volume = plate::machine(document, plate).map(|machine| MachineValues::of(&machine).size_mm);
+    let machine = plate::machine(document, plate).map(|machine| MachineValues::of(&machine));
+    let volume = machine.as_ref().map(|machine| machine.size_mm);
     let found = find(document, evaluator, plate, volume, facts);
     let key = SliceKey {
         cut: print.as_ref().map(|print| Cut {
@@ -157,7 +225,8 @@ pub(super) fn read(
         models: found.keys.clone(),
     };
     let incomplete = incomplete(document, plate);
-    let ready = prepare(&key, print.as_ref(), &found, plate);
+    let layer_range_mm = machine.map(|machine| machine.layer_mm);
+    let ready = prepare(&key, print.as_ref(), layer_range_mm, &found, plate, meshes);
     Input {
         key,
         print,
@@ -167,6 +236,8 @@ pub(super) fn read(
         beside: found.beside,
         strays: found.strays,
         hidden: found.hidden,
+        unplaced: found.unplaced,
+        names: found.names,
         bodies: found.bodies,
         plate_mm: volume.unwrap_or(DVec3::ZERO),
     }
@@ -203,30 +274,47 @@ fn find(
                 StepState::Failed(_) | StepState::Unknown
             )
         });
-        let bodies = match failed {
+        let parts = match failed {
             Some(_) => None,
-            None => evaluator.bodies(id, None).ok(),
+            None => evaluator.parts(id, None).ok(),
         };
         let mut own = Vec::new();
         let mut bounds: Option<Box3> = None;
         let mut unread = false;
-        if let Some(bodies) = &bodies {
-            let colour = colour_of(&text("colour")).unwrap_or(PLAIN_COLOUR);
-            for body in &bodies.bodies {
-                let Some(facts) = facts(&body.mesh) else {
-                    unread = true;
-                    continue;
+        let mut unreadable = false;
+        if let Some(parts) = &parts {
+            let colour = model_colour(&text("colour"));
+            for (mesh, placement) in parts {
+                let (hash, facts) = match facts(mesh) {
+                    Lookup::Known(hash, facts) => (hash, facts),
+                    Lookup::Working => {
+                        unread = true;
+                        continue;
+                    }
+                    Lookup::Failed => {
+                        unreadable = true;
+                        continue;
+                    }
                 };
-                let Some(placed) = facts.hull.bounds(&body.placement) else {
+                let Some(placed) = facts.hull.bounds(placement) else {
                     continue;
                 };
                 bounds = Some(bounds.map_or(placed, |bounds| bounds.union(placed)));
-                own.push((Arc::clone(&body.mesh), body.placement, colour));
+                own.push(Body {
+                    mesh: mesh.clone(),
+                    hash,
+                    placement: *placement,
+                    colour,
+                });
             }
         }
         // A box around only some of the bodies says nothing about the model.
-        if unread {
+        if unread || unreadable {
             bounds = None;
+        }
+        // A model that cannot be read stays a difference: nothing will place it later.
+        if bounds.is_none() && !unreadable {
+            found.unplaced.insert(id);
         }
         if let (Some(bounds), Some(volume)) = (bounds, volume) {
             let beside = bounds.max.x <= 0.0
@@ -250,10 +338,11 @@ fn find(
                 });
             }
         }
+        found.names.insert(id, title.clone());
         if let Some(step) = failed {
             found.broken.get_or_insert_with(|| Refusal {
                 why: named(BROKEN, &title),
-                fix: Some(fix(
+                fix: Some(button(
                     SHOW,
                     FixAct::Select {
                         model: id,
@@ -261,7 +350,12 @@ fn find(
                     },
                 )),
             });
-        } else if bodies.is_none() || unread {
+        } else if unreadable {
+            found.unreadable.get_or_insert_with(|| Refusal {
+                why: named(UNREADABLE, &title),
+                fix: None,
+            });
+        } else if parts.is_none() || unread {
             found.busy.get_or_insert_with(|| Refusal {
                 why: named(BUSY, &title),
                 fix: None,
@@ -274,11 +368,9 @@ fn find(
         found.bodies.extend(own);
         found.keys.push(ModelKey {
             model: id,
-            name: title.clone(),
             shape: evaluator.shape_key(id),
             frame: evaluator.frames().end(id),
         });
-        found.names.insert(id, title);
     }
     found
 }
@@ -305,8 +397,10 @@ fn strays(bounds: Box3, volume: DVec3) -> [Option<Stray>; 2] {
 fn prepare(
     key: &SliceKey,
     print: Option<&PrintSettings>,
+    layer_range_mm: Option<[f64; 2]>,
     found: &Found,
     plate: ObjectId,
+    meshes: &Arc<MeshStore>,
 ) -> Result<Arc<Prepared>, Box<Refusal>> {
     let refused = |why| Box::new(Refusal { why, fix: None });
     if key.models.is_empty() {
@@ -315,16 +409,34 @@ fn prepare(
     let Some(print) = print else {
         return Err(refused(message(NO_RESIN)));
     };
-    let first = [&found.broken, &found.busy, &found.outside]
-        .into_iter()
-        .flatten()
-        .next();
+    let first = [
+        &found.broken,
+        &found.unreadable,
+        &found.busy,
+        &found.outside,
+    ]
+    .into_iter()
+    .flatten()
+    .next();
     if let Some(refusal) = first {
         return Err(Box::new(refusal.clone()));
     }
     if print.layer_mm <= 0.0 {
         return Err(Box::new(Refusal {
             why: message(NO_LAYER_HEIGHT).with_arg(name("resin"), Value::Text(print.resin.clone())),
+            fix: Some(fill_in("layer_height")),
+        }));
+    }
+    if let Some([thinnest, thickest]) = layer_range_mm
+        && !(thinnest - SLACK_MM..=thickest + SLACK_MM).contains(&print.layer_mm)
+    {
+        let number = |value: f64| Value::Text(value.to_string());
+        let why = message(LAYER_RANGE)
+            .with_arg(name("height"), number(print.layer_mm))
+            .with_arg(name("min"), number(thinnest))
+            .with_arg(name("max"), number(thickest));
+        return Err(Box::new(Refusal {
+            why,
             fix: Some(fill_in("layer_height")),
         }));
     }
@@ -347,8 +459,9 @@ fn prepare(
     Ok(Arc::new(Prepared {
         key: key.clone(),
         solids,
+        meshes: Arc::clone(meshes),
+        plan: Mutex::default(),
         owners,
-        names: found.names.clone(),
         screen: print.screen,
         edges: print.edges,
         cuts,
@@ -359,13 +472,13 @@ fn prepare(
 
 /// The bodies as solids to cut: those with one mesh whose placements differ only by a turn about
 /// the vertical and a shift are one solid with several places.
-fn solids(bodies: &[Coloured], models: &[ObjectId]) -> (Vec<SolidToCut>, Vec<Vec<ObjectId>>) {
-    let mut solids: Vec<SolidToCut> = Vec::new();
+fn solids(bodies: &[Body], models: &[ObjectId]) -> (Vec<Solid>, Vec<Vec<ObjectId>>) {
+    let mut solids: Vec<Solid> = Vec::new();
     let mut owners: Vec<Vec<ObjectId>> = Vec::new();
-    for ((mesh, placement, _), &model) in bodies.iter().zip(models) {
+    for (body, &model) in bodies.iter().zip(models) {
         let known = solids.iter().enumerate().find_map(|(at, solid)| {
-            Arc::ptr_eq(&solid.mesh, mesh)
-                .then(|| spot(*placement * solid.shape.inverse()))
+            (solid.hash == body.hash)
+                .then(|| spot(body.placement * solid.shape.inverse()))
                 .flatten()
                 .map(|spot| (at, spot))
         });
@@ -375,9 +488,10 @@ fn solids(bodies: &[Coloured], models: &[ObjectId]) -> (Vec<SolidToCut>, Vec<Vec
                 owners[at].push(model);
             }
             None => {
-                solids.push(SolidToCut {
-                    mesh: Arc::clone(mesh),
-                    shape: *placement,
+                solids.push(Solid {
+                    mesh: body.mesh.clone(),
+                    hash: body.hash,
+                    shape: body.placement,
                     places: vec![PlateSpot {
                         turn: 0.0,
                         shift: glam::DVec2::ZERO,
@@ -406,7 +520,7 @@ fn spot(apart: DAffine3) -> Option<PlateSpot> {
 /// The button that leads to the setting `setting`.
 fn fill_in(setting: &str) -> crate::Fix {
     let setting = ParamName::new(setting).expect("a resin setting name is valid");
-    fix(FILL_IN, FixAct::FillIn { setting })
+    button(FILL_IN, FixAct::FillIn { setting })
 }
 
 /// The first needed value of the resin in use that is not filled in.
@@ -429,10 +543,15 @@ fn incomplete(document: &Document, plate: ObjectId) -> Option<Refusal> {
 }
 
 /// The first thing by which the plate differs from `key`, or none when it does not.
-pub(super) fn difference(key: &SliceKey, now: &Input) -> Option<Message> {
-    if *key == now.key {
-        return None;
-    }
+///
+/// A model that came and has no box yet may turn out to stand beside the plate, so it is no
+/// difference before its box is known. `names` names the models of `key`.
+pub(super) fn difference(
+    key: &SliceKey,
+    now: &Input,
+    names: &BTreeMap<ObjectId, String>,
+) -> Option<Message> {
+    let called = |id| names.get(&id).map_or("", String::as_str);
     match (key.cut, now.key.cut) {
         (Some(old), Some(new)) => {
             if old.screen != new.screen || old.height_mm != new.height_mm {
@@ -458,30 +577,17 @@ pub(super) fn difference(key: &SliceKey, now: &Input) -> Option<Message> {
             } else {
                 REMOVED
             };
-            return Some(named(why, &old.name));
+            return Some(named(why, called(id)));
         };
         if old.shape != new.shape {
-            return Some(named(CHANGED, &new.name));
+            return Some(named(CHANGED, called(id)));
         }
         if old.frame != new.frame {
-            return Some(named(MOVED, &new.name));
+            return Some(named(MOVED, called(id)));
         }
     }
-    // Every model of the key is as it was, so one has come, or has another name.
-    let new = now
-        .key
-        .models
-        .iter()
-        .find(|new| !key.models.iter().any(|old| old.model == new.model))?;
-    Some(named(ADDED, &new.name))
-}
-
-/// The colour written as `#rrggbb`.
-fn colour_of(text: &str) -> Option<[f32; 3]> {
-    let digits = text.strip_prefix('#')?;
-    let channel = |at: usize| {
-        let pair = digits.get(at..at + 2)?;
-        Some(f32::from(u8::from_str_radix(pair, 16).ok()?) / 255.0)
-    };
-    Some([channel(0)?, channel(2)?, channel(4)?])
+    let new = now.key.models.iter().find(|new| {
+        !now.unplaced.contains(&new.model) && !key.models.iter().any(|old| old.model == new.model)
+    })?;
+    Some(named(ADDED, called(new.model)))
 }

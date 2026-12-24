@@ -2,12 +2,13 @@
 
 use std::time::{Duration, Instant};
 
-use vulcan_graph::Value;
+use vulcan_graph::{ParamName, Value};
 use vulcan_profile::Library;
 
 use super::{changes, machine, picked_resin, print_settings};
 use crate::JobState;
 use crate::engine::Ran;
+use crate::fixtures::cmd;
 use crate::profiles::lock;
 use crate::profiles::tests::Bench;
 
@@ -92,4 +93,26 @@ fn a_project_keeps_its_values_without_the_profiles() {
     assert_eq!(settings.resin, "My grey");
     assert_eq!(machine(document, plate).unwrap(), held);
     assert_eq!(changes(document, plate).len(), 1);
+}
+
+#[test]
+fn a_resin_put_where_the_machine_goes_is_refused() {
+    let mut bench = Bench::new("wrong-kind");
+    bench.resin("My grey", 2.4, 30.0);
+    bench.pick_resin("My grey");
+    let plate = bench.plate();
+    let document = bench.engine.session().editor().document();
+    let resin = picked_resin(document, plate).unwrap().to_text();
+
+    let settings = [
+        ("objects", Value::RefList(vec![plate])),
+        ("name", Value::Text("machine".to_owned())),
+        ("value", Value::Text(resin)),
+    ]
+    .into_iter()
+    .map(|(name, value)| (ParamName::new(name).unwrap(), value))
+    .collect();
+    let refused = bench.engine.run(&cmd("object.set"), &settings, None);
+
+    assert!(refused.is_err());
 }

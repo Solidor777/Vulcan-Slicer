@@ -40,19 +40,55 @@ pub struct Travel {
     pub speed_mm_s: f64,
 }
 
-/// How the plate moves and rests around one exposure.
+/// How the plate moves and rests around one exposure. The way down crosses the distances of the
+/// lift.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moves {
     /// The two stages up, in the order the plate makes them.
     pub lift: [Travel; 2],
-    /// The two stages back down, in the order the plate makes them.
-    pub back: [Travel; 2],
+    /// The speeds of the way down, millimetres per second, in the order the plate uses them.
+    /// Without a second lift distance only the first is used.
+    pub down_speed_mm_s: [f64; 2],
     /// Wait before the light goes on, seconds.
     pub rest_before_exposure_s: f64,
     /// Wait after the light goes off, seconds.
     pub rest_before_lift_s: f64,
     /// Wait at the top of the lift, seconds.
     pub rest_after_lift_s: f64,
+}
+
+/// One distance the plate crosses up and down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Stage {
+    pub(crate) height_mm: f64,
+    pub(crate) up_mm_s: f64,
+    pub(crate) down_mm_s: f64,
+}
+
+impl Moves {
+    /// The two stages the format states, the one next to the layer first. Without a second lift
+    /// distance the first is the whole movement, and the second climbs nothing at the same
+    /// speeds, which a firmware estimating time divides by.
+    pub(crate) fn stages(&self) -> [Stage; 2] {
+        let [lift, second] = self.lift;
+        let [first_down, last_down] = self.down_speed_mm_s;
+        let stage = |height_mm, up_mm_s, down_mm_s| Stage {
+            height_mm,
+            up_mm_s,
+            down_mm_s,
+        };
+        if second.height_mm > 0.0 {
+            [
+                stage(lift.height_mm, lift.speed_mm_s, last_down),
+                stage(second.height_mm, second.speed_mm_s, first_down),
+            ]
+        } else {
+            [
+                stage(lift.height_mm, lift.speed_mm_s, first_down),
+                stage(0.0, lift.speed_mm_s, first_down),
+            ]
+        }
+    }
 }
 
 /// Everything a print file states besides its layers and pictures.

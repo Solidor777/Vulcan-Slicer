@@ -48,3 +48,29 @@ fn a_value_outside_its_limits_names_the_field() {
     assert!(matches!(error, ProfileError::Field { .. }));
     assert!(error.to_string().contains("Exposure"), "{error}");
 }
+
+#[test]
+fn a_second_lift_needs_a_speed_for_the_way_down() {
+    let mut resin = Profile::new(Kind::Resin, "Grey");
+    let number = |value, unit| Value::Number { value, unit };
+    resin
+        .set(
+            &name("normal_lift_2"),
+            number(2.0, vulcan_graph::Unit::Millimetre),
+        )
+        .unwrap();
+    resin
+        .set(
+            &name("normal_lift_2_speed"),
+            number(1.0, vulcan_graph::Unit::MillimetrePerSecond),
+        )
+        .unwrap();
+
+    let missing: Vec<&str> = resin
+        .missing()
+        .iter()
+        .map(|field| field.def.name.as_str())
+        .collect();
+
+    assert!(missing.contains(&"normal_return_2_speed"), "{missing:?}");
+}

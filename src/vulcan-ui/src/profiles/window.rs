@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The Profiles window. Changes to a profile stay in it until the person saves them.
+
+use egui::{Button, Modifiers, TextEdit, Ui};
+use serde_json::{Map, Value as Json};
+use vulcan_cmd::CommandId;
+use vulcan_cmd::plate::machine;
+use vulcan_graph::{ParamType, ParamValues, Value, built_in_name};
+use vulcan_profile::{Kind, Profile, ProfileError, fields};
+
+use super::rows::{Edits, Filter, rows};
+use super::{OpenProfiles, ProfileText, invoke, kind_value, run};
+use crate::PanelContext;
+use crate::properties::slice_step;
+use crate::recovery_ui::{DialogAnswer, show_dialog};
+
+/// The width of the list of profiles, in logical pixels.
+const LIST_WIDTH: f32 = 190.0;
+
+/// The width and height the window starts with, in logical pixels.
+const SIZE: [f32; 2] = [760.0, 520.0];
+
+/// A profile by its kind and name.
+type Key = (Kind, String);
+
+/// What a name is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NameFor {
+    Machine,
+    Resin,
+    /// A copy of the profile shown, with its changes.
+    Copy,
+    /// The profile shown, under another name.
+    Rename,
+}
+
+/// The row that asks for the name of a profile to be made.
+#[derive(Debug)]
+struct Naming {
+    what: NameFor,
+    name: String,
+}
+
+/// What turns away from the profile shown, and so waits while it has unsaved changes.
+#[derive(Debug)]
+enum Leave {
+    Close,
+    Open(OpenProfiles),
+    Name(NameFor),
+    CopyTo(String),
+}
+
+/// The window over the saved profiles.
+#[derive(Debug, Default)]
+pub(crate) struct ProfilesWindow {
+    open: bool,
+    /// The profile shown; none for the first machine.
+    shown: Option<Key>,
+    /// The profile to show once a queued command has made it.
+    wanted: Option<Key>,
+    edits: Edits,
+    find: String,
+    changed_only: bool,
+    naming: Option<Naming>,
+    /// What waits for the person to say what happens to the unsaved changes.
+    leaving: Option<Leave>,
+    /// Whether a text field had the keys after the frame drawn last.
+    typing: bool,
+}
+
+impl ProfilesWindow {
+    /// Opens the window `at` a profile. With unsaved changes to another one it asks first.
+    pub(crate) fn open(&mut self, at: OpenProfiles) {
+        let same = matches!(
+            (&at, &self.shown),
+            (OpenProfiles::Show(kind, name), Some(shown)) if (*kind, name) == (shown.0, &shown.1)
+        );
+        if self.open && !same && !self.edits.changed().is_empty() {
+            self.leaving = Some(Leave::Open(at));
+            return;
+        }
+        if !(self.open && same) {
+            self.edits = Edits::default();
+        }
+        self.turn_to(at);
+    }
+
+    /// Opens the window at the profile it showed last.
+    pub(crate) fn reveal(&mut self) {
+        self.open = true;
+    }
+
+    /// Whether the window is on the screen.
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    fn turn_to(&mut self, at: OpenProfiles) {
+        self.open = true;
+        self.wanted = None;
+        self.naming = None;
+        match at {
+            OpenProfiles::Show(kind, name) => self.shown = Some((kind, name)),
+            OpenProfiles::NewResin => self.name(NameFor::Resin),
+        }
+    }
+
+    fn name(&mut self, what: NameFor) {
+        self.naming = Some(Naming {
+            what,
+            name: String::new(),
+        });
+    }
+
+    /// Draws the window while it is open, and queues what the person asks for. Escape closes it
+    /// when `escape_closes` is true and it belongs to no field, menu or drag of the window.
+    pub(crate) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        cx: &mut PanelContext<'_>,
+        escape_closes: bool,
+    ) {
+        if !self.open {
+            return;
+        }
+        let saved = self.saved(cx);
+        self.edits.settle(&saved);
+        // A field, a menu and a drag each keep their own Escape.
+        let escape = escape_closes
+            && self.leaving.is_none()
+            && !self.typing
+            && !egui::Popup::is_any_open(ctx)
+            && !ctx.input(|input| input.pointer.any_down())
+            && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, egui::Key::Escape));
+        let mut leave = None;
+        let mut open = true;
+        egui::Window::new(cx.strings().text(ProfileText::Title))
+            .id(egui::Id::unique("profiles_window"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_size(SIZE)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(LIST_WIDTH);
+                        self.list(ui, cx, &saved, &mut leave);
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| self.profile(ui, cx, &saved));
+                });
+            });
+        self.typing = ctx.text_edit_focused();
+        if !open || escape {
+            leave = Some(Leave::Close);
+        }
+        if let Some(leave) = leave {
+            if self.edits.changed().is_empty() {
+                self.leave(cx, &saved, leave);
+            } else {
+                self.leaving = Some(leave);
+            }
+        }
+        self.ask(ctx, cx, &saved);
+    }
+
+    /// The profile shown, as it is saved.
+    fn saved(&mut self, cx: &PanelContext<'_>) -> Profile {
+        let library = cx.library();
+        if let Some((kind, name)) = &self.wanted
+            && library.get(*kind, name).is_some()
+        {
+            self.shown = self.wanted.take();
+            self.edits = Edits::default();
+        }
+        let shown = self.shown.as_ref();
+        let found = shown.and_then(|(kind, name)| library.get(*kind, name));
+        let profile = found.unwrap_or(&library.all(Kind::Machine)[0]).clone();
+        self.shown = Some((profile.kind, profile.name.clone()));
+        profile
+    }
+
+    /// The machines and resins, and what can be done with them.
+    fn list(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut PanelContext<'_>,
+        saved: &Profile,
+        leave: &mut Option<Leave>,
+    ) {
+        let strings = cx.strings();
+        for (kind, heading) in [
+            (Kind::Machine, ProfileText::Machines),
+            (Kind::Resin, ProfileText::Resins),
+        ] {
+            ui.weak(strings.text(heading));
+            for profile in cx.library().all(kind) {
+                let selected = profile.kind == saved.kind && profile.name == saved.name;
+                let text = if profile.to_check.is_empty() {
+                    profile.name.clone()
+                } else {
+                    let count = profile.to_check.len().to_string();
+                    let args = [("name", profile.name.as_str()), ("count", count.as_str())];
+                    strings.format(ProfileText::ListToCheck, &args)
+                };
+                if ui.selectable_label(selected, text).clicked() && !selected {
+                    let at = OpenProfiles::Show(kind, profile.name.clone());
+                    *leave = Some(Leave::Open(at));
+                }
+            }
+        }
+        ui.separator();
+        let built_in = cx.library().is_built_in(saved.kind, &saved.name);
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button(strings.text(ProfileText::New), |ui| {
+                for (text, what) in [
+                    (ProfileText::NewMachine, NameFor::Machine),
+                    (ProfileText::NewResin, NameFor::Resin),
+                ] {
+                    if ui.button(strings.text(text)).clicked() {
+                        *leave = Some(Leave::Name(what));
+                    }
+                }
+            });
+            if ui.button(strings.text(ProfileText::Import)).clicked() {
+                invoke(cx, "profile.import");
+            }
+            if ui.button(strings.text(ProfileText::Export)).clicked() {
+                export(cx, saved);
+            }
+            let rename = Button::new(strings.text(ProfileText::Rename));
+            if ui.add_enabled(!built_in, rename).clicked() {
+                *leave = Some(Leave::Name(NameFor::Rename));
+            }
+            let resin = saved.kind == Kind::Resin;
+            ui.add_enabled_ui(resin, |ui| {
+                ui.menu_button(strings.text(ProfileText::CopyToMachine), |ui| {
+                    let own = saved.values.get(&vulcan_graph::built_in_name("machine"));
+                    for machine in cx.library().all(Kind::Machine) {
+                        let other = own != Some(&Value::Text(machine.name.clone()));
+                        if other && ui.button(&machine.name).clicked() {
+                            *leave = Some(Leave::CopyTo(machine.name.clone()));
+                        }
+                    }
+                });
+            });
+            let delete = Button::new(strings.text(ProfileText::Delete));
+            if ui.add_enabled(!built_in, delete).clicked() {
+                let settings = vec![
+                    ("kind", kind_value(saved.kind)),
+                    ("name", Value::Text(saved.name.clone())),
+                ];
+                run(cx, "profile.delete", settings);
+                self.edits = Edits::default();
+                self.shown = None;
+            }
+        });
+    }
+
+    /// The profile shown: its heading, its settings and the buttons that keep the changes.
+    fn profile(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>, saved: &Profile) {
+        let strings = cx.strings();
+        self.naming_row(ui, cx, saved);
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(&saved.name);
+            let machine = saved.values.get(&vulcan_graph::built_in_name("machine"));
+            if let Some(Value::Text(machine)) = machine
+                && !machine.is_empty()
+            {
+                ui.label(strings.format(ProfileText::ForMachine, &[("machine", machine)]));
+            }
+        });
+        let draft = self.edits.draft(saved);
+        ui.horizontal_wrapped(|ui| {
+            if let Some(source) = &saved.copied_from {
+                ui.label(strings.format(ProfileText::CopiedFrom, &[("name", source)]));
+            }
+            if !draft.to_check.is_empty() {
+                let count = draft.to_check.len().to_string();
+                ui.label(strings.format(ProfileText::ToCheck, &[("count", &count)]));
+            }
+        });
+        ui.horizontal(|ui| {
+            let find = strings.text(ProfileText::Find);
+            let field = TextEdit::singleline(&mut self.find)
+                .hint_text(find)
+                .desired_width(180.0);
+            ui.add(field).accessible_name(find);
+            let count = self.edits.values.len().to_string();
+            let text = strings.format(ProfileText::ChangedOnly, &[("count", &count)]);
+            ui.checkbox(&mut self.changed_only, text);
+        });
+        ui.separator();
+        let height = ui.available_height() - ui.spacing().interact_size.y * 2.0;
+        egui::ScrollArea::vertical()
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.push_id((saved.kind == Kind::Machine, &saved.name), |ui| {
+                    let filter = Filter {
+                        find: &self.find,
+                        changed_only: self.changed_only,
+                    };
+                    rows(ui, strings, saved, &mut self.edits, &filter);
+                });
+            });
+        ui.separator();
+        let changed = !self.edits.changed().is_empty();
+        ui.horizontal(|ui| {
+            if ui.button(strings.text(ProfileText::SaveAsNew)).clicked() {
+                self.name(NameFor::Copy);
+            }
+            let undo = Button::new(strings.text(ProfileText::Undo));
+            if ui.add_enabled(changed, undo).clicked() {
+                self.edits = Edits::default();
+            }
+            let save = Button::new(strings.text(ProfileText::SaveProfile));
+            if ui.add_enabled(changed, save).clicked() {
+                self.save(cx, saved);
+            }
+        });
+    }
+
+    /// Asks for the name of the profile to be made, while one is.
+    fn naming_row(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>, saved: &Profile) {
+        let Some(naming) = &mut self.naming else {
+            return;
+        };
+        let strings = cx.strings();
+        let kind = match naming.what {
+            NameFor::Machine => Kind::Machine,
+            NameFor::Resin => Kind::Resin,
+            NameFor::Copy | NameFor::Rename => saved.kind,
+        };
+        let own = naming.what == NameFor::Rename && naming.name == saved.name;
+        let taken = !own && cx.library().get(kind, &naming.name).is_some();
+        let (mut create, mut cancel) = (false, false);
+        ui.horizontal(|ui| {
+            let label = ui.label(strings.text(ProfileText::Name));
+            ui.add(TextEdit::singleline(&mut naming.name).char_limit(255))
+                .labelled_by(label.id)
+                .accessible_name(strings.text(ProfileText::Name));
+            let text = match naming.what {
+                NameFor::Rename => ProfileText::Rename,
+                _ => ProfileText::Create,
+            };
+            let button = Button::new(strings.text(text));
+            let free = !naming.name.is_empty() && !taken && !own;
+            create = ui.add_enabled(free, button).clicked();
+            cancel = ui.button(strings.text(ProfileText::Cancel)).clicked();
+        });
+        if taken {
+            let name = naming.name.clone();
+            let message = ProfileError::NameTaken { name }.to_string();
+            ui.colored_label(ui.visuals().error_fg_color, message);
+        }
+        if create {
+            let (what, name) = (naming.what, naming.name.clone());
+            self.make(cx, saved, what, kind, name);
+        }
+        if create || cancel {
+            self.naming = None;
+        }
+    }
+
+    /// Queues making the profile of `kind` called `name`.
+    fn make(
+        &mut self,
+        cx: &mut PanelContext<'_>,
+        saved: &Profile,
+        what: NameFor,
+        kind: Kind,
+        name: String,
+    ) {
+        if what == NameFor::Rename {
+            let settings = vec![
+                ("kind", kind_value(kind)),
+                ("name", Value::Text(saved.name.clone())),
+                ("to", Value::Text(name.clone())),
+            ];
+            run(cx, "profile.rename", settings);
+            self.wanted = Some((kind, name));
+            return;
+        }
+        let text = Value::Text(name.clone());
+        let settings = vec![("kind", kind_value(kind)), ("name", text)];
+        run(cx, "profile.new", settings);
+        let values = match what {
+            NameFor::Machine | NameFor::Rename => None,
+            NameFor::Resin => {
+                // A new resin is for the machine of the plate.
+                let document = cx.session().editor().document();
+                let machine = slice_step(document).and_then(|(plate, _)| machine(document, plate));
+                machine.map(|machine| {
+                    Map::from_iter([("machine".to_owned(), Json::String(machine.name))])
+                })
+            }
+            NameFor::Copy => Some(file_values(&self.edits.draft(saved))),
+        };
+        if let Some(values) = values {
+            set(cx, kind, &name, values);
+        }
+        self.wanted = Some((kind, name));
+    }
+
+    /// The name that saving the changes to `saved` writes to: its own, or that of a copy for
+    /// the built-in machine, which stays as it is.
+    fn target(cx: &PanelContext<'_>, saved: &Profile) -> String {
+        let library = cx.library();
+        if library.is_built_in(saved.kind, &saved.name) {
+            library.free_name(saved.kind, &format!("My {}", saved.name))
+        } else {
+            saved.name.clone()
+        }
+    }
+
+    /// Queues saving the changes and the confirmed values.
+    fn save(&mut self, cx: &mut PanelContext<'_>, saved: &Profile) {
+        let target = ProfilesWindow::target(cx, saved);
+        let mut all = file_values(&self.edits.draft(saved));
+        let values = fields(saved.kind)
+            .iter()
+            .filter(|field| self.edits.changed().contains(&field.def.name))
+            .map(|field| {
+                let name = field.def.name.as_str();
+                // A profile's text leaves out what is not filled in: an empty text or a 0.
+                let value = all.remove(name).unwrap_or_else(|| match field.def.ty {
+                    ParamType::Text { .. } => Json::String(String::new()),
+                    _ => Json::from(0),
+                });
+                (name.to_owned(), value)
+            })
+            .collect();
+        set(cx, saved.kind, &saved.name, values);
+        if target != saved.name {
+            self.wanted = Some((saved.kind, target));
+        }
+    }
+
+    /// Asks what happens to the unsaved changes, while something waits for that.
+    fn ask(&mut self, ctx: &egui::Context, cx: &mut PanelContext<'_>, saved: &Profile) {
+        if self.leaving.is_none() {
+            return;
+        }
+        let strings = cx.strings();
+        let target = ProfilesWindow::target(cx, saved);
+        let title = strings.format(ProfileText::Unsaved, &[("name", &saved.name)]);
+        let save = strings.format(ProfileText::SaveTo, &[("name", &target)]);
+        let buttons = [
+            save.as_str(),
+            strings.text(ProfileText::Throw),
+            strings.text(ProfileText::Keep),
+        ];
+        match show_dialog(ctx, "profiles.unsaved", &title, &[], &buttons, Some(2)) {
+            DialogAnswer::Open => return,
+            DialogAnswer::Button(0) => self.save(cx, saved),
+            DialogAnswer::Button(1) => {}
+            DialogAnswer::Button(_) => {
+                self.leaving = None;
+                return;
+            }
+        }
+        if let Some(leave) = self.leaving.take() {
+            self.leave(cx, saved, leave);
+        }
+    }
+
+    /// Turns away from the profile shown, dropping what is held of it.
+    fn leave(&mut self, cx: &mut PanelContext<'_>, saved: &Profile, leave: Leave) {
+        self.edits = Edits::default();
+        self.naming = None;
+        match leave {
+            Leave::Close => self.open = false,
+            Leave::Open(at) => self.turn_to(at),
+            Leave::Name(what) => {
+                self.name(what);
+                if let Some(naming) = &mut self.naming
+                    && what == NameFor::Rename
+                {
+                    naming.name.clone_from(&saved.name);
+                }
+            }
+            Leave::CopyTo(machine) => {
+                let wanted = format!("{} on {machine}", saved.name);
+                let name = cx.library().free_name(Kind::Resin, &wanted);
+                let settings = vec![
+                    ("kind", kind_value(Kind::Resin)),
+                    ("name", Value::Text(saved.name.clone())),
+                    ("to", Value::Text(name.clone())),
+                    ("machine", Value::Text(machine)),
+                ];
+                run(cx, "profile.copy_to", settings);
+                self.wanted = Some((Kind::Resin, name));
+            }
+        }
+    }
+}
+
+/// Queues writing `profile` to a file the person picks.
+fn export(cx: &mut PanelContext<'_>, profile: &Profile) {
+    let id = CommandId::parse("profile.export").expect("a built-in command id is valid");
+    let given = ParamValues::from([
+        (built_in_name("kind"), kind_value(profile.kind)),
+        (built_in_name("name"), Value::Text(profile.name.clone())),
+    ]);
+    cx.invoke_with(id, given);
+}
+
+/// The `values` of the file of `profile`.
+fn file_values(profile: &Profile) -> Map<String, Json> {
+    let file: Json = serde_json::from_str(&profile.to_text()).expect("a profile's text is JSON");
+    file["values"]
+        .as_object()
+        .expect("a profile file has values")
+        .clone()
+}
+
+/// Queues giving the profile called `name` the settings `values`.
+fn set(cx: &mut PanelContext<'_>, kind: Kind, name: &str, values: Map<String, Json>) {
+    let settings = vec![
+        ("kind", kind_value(kind)),
+        ("name", Value::Text(name.to_owned())),
+        ("values", Value::Text(Json::Object(values).to_string())),
+    ];
+    run(cx, "profile.set", settings);
+}

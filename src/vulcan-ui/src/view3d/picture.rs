@@ -12,8 +12,8 @@ use vulcan_geom::Mesh;
 use vulcan_graph::ObjectId;
 use vulcan_render::screen::ScreenRect;
 use vulcan_render::{
-    Camera, GizmoDrawing, MESH_MEMORY_BYTES, MeshBlock, PickHit, Scene, SceneItem, ViewRenderer,
-    build_block,
+    Camera, CutPlane, GizmoDrawing, MESH_MEMORY_BYTES, MeshBlock, PickHit, Scene, SceneItem,
+    ViewRenderer, build_block,
 };
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
@@ -32,6 +32,8 @@ pub(super) struct Surroundings<'a> {
     /// The plate's width, depth and height, in millimetres.
     pub(super) plate: DVec3,
     pub(super) handles: &'a GizmoDrawing,
+    /// Where the models are cut open, if they are.
+    pub(super) cut: Option<CutPlane>,
 }
 
 /// The renderer of one view and what it draws.
@@ -159,7 +161,7 @@ impl Picture {
                 items: &drawn,
                 plate: scene.plate,
                 handles: scene.handles,
-                cut: None,
+                cut: scene.cut,
                 mark_outside: true,
             },
         );

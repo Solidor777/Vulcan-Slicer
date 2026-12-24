@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use vulcan_graph::built_in_name as name;
-use vulcan_graph::project::{self, LoadWarning, Snapshot, ViewState};
+use vulcan_graph::project::{self, LoadWarning, ProjectError, Snapshot, ViewState};
 use vulcan_graph::{
     Catalog, Editor, History, KindId, ParamDef, ParamSchema, ParamType, ParamValues, Value,
 };
@@ -23,6 +23,8 @@ use crate::{
 
 mod export;
 mod import;
+#[cfg(test)]
+mod tests;
 
 /// The id of the command that saves to the project's own file.
 pub(crate) const SAVE: &str = "file.save";
@@ -325,6 +327,11 @@ fn failure(error: impl std::fmt::Display) -> CommandError {
     CommandError::Failed(plain(error.to_string()))
 }
 
+/// The error for a disk that fills while a project is read into the working folder.
+fn full_on_open() -> CommandError {
+    refusal("Could not open: the disk is full.")
+}
+
 fn no_run(run: &str) -> CommandError {
     CommandError::Failed(plain(format!("There is no recovery copy named {run}.")))
 }
@@ -371,7 +378,12 @@ fn open(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandEr
         parts: Vec::new(),
         work: Box::new(move |_, task| {
             let loaded =
-                project::open(&path, &catalog, &meshes, &mut watch(task)).map_err(failure)?;
+                project::open(&path, &catalog, &meshes, &mut watch(task)).map_err(|error| {
+                    match error {
+                        ProjectError::DiskFull => full_on_open(),
+                        error => failure(error),
+                    }
+                })?;
             let finish: JobFinish = Box::new(move |context| {
                 may_replace(context.session(), given_up)?;
                 let Snapshot {
@@ -410,6 +422,13 @@ fn save(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandEr
         parts: Vec::new(),
         work: Box::new(move |_, task| {
             project::save(&path, &project, &meshes, &mut watch(task)).map_err(|error| {
+                // A full disk's sentence already says what could not be done.
+                if matches!(
+                    error,
+                    ProjectError::DiskFull | ProjectError::Mesh(MeshIoError::DiskFull)
+                ) {
+                    return failure(error);
+                }
                 let reason = error.to_string();
                 CommandError::Failed(plain(format!(
                     "Could not save: {}.",
@@ -478,7 +497,10 @@ fn recover(
                     Err(_) => warnings.push(LoadWarning::MeshMissing(hash)),
                 }
             }
-            meshes.write_waiting().map_err(failure)?;
+            meshes.write_waiting().map_err(|error| match error {
+                MeshIoError::DiskFull => full_on_open(),
+                error => failure(error),
+            })?;
             let finish: JobFinish = Box::new(move |context| {
                 may_replace(context.session(), given_up)?;
                 let mut editor = Editor::from_parts(document, history, catalog);

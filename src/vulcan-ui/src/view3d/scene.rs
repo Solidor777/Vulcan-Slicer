@@ -8,16 +8,13 @@ use std::sync::{Arc, Weak};
 use glam::{DAffine3, DMat3, DVec3};
 use vulcan_cmd::Session;
 use vulcan_cmd::objects::{PlaceFrame, Record, common_centre, placed};
-use vulcan_geom::{Box3, Mesh, placed_bounds};
+use vulcan_geom::{Box3, Mesh};
 use vulcan_graph::eval::{Evaluator, visible};
 use vulcan_graph::frames::{turn_angles, turn_matrix};
 use vulcan_graph::{Document, Object, ObjectId, Value, scene};
 
 use super::name;
 use crate::lists::kind_is as is_kind;
-
-/// The colour of a model that has none.
-const DEFAULT_COLOUR: [f32; 3] = [0.62, 0.66, 0.72];
 
 /// The bodies of one model: each mesh and where it stands.
 pub(super) type Parts = Vec<(Arc<Mesh>, DAffine3)>;
@@ -34,16 +31,10 @@ pub(super) struct Model {
     pub(super) selected: bool,
 }
 
-/// A mesh, where it stood, and the exact box of it there.
-type PlacedBox = (Weak<Mesh>, DAffine3, Option<Box3>);
-
-/// The boxes of meshes, so that a mesh is read only when a box of it is new.
+/// The boxes of meshes in their own coordinates, so that a mesh is read only once.
 #[derive(Default)]
 pub(super) struct Bounds {
-    /// In the mesh's own coordinates.
     local: HashMap<usize, (Weak<Mesh>, Option<Box3>)>,
-    /// The exact box of a mesh of a model, where it stood last.
-    placed: HashMap<(ObjectId, usize), PlacedBox>,
 }
 
 impl Bounds {
@@ -54,28 +45,6 @@ impl Bounds {
             .entry(key)
             .or_insert_with(|| (Arc::downgrade(mesh), mesh.bounds()))
             .1
-    }
-
-    /// The exact box around the corners of `parts` of `model` as they stand.
-    fn exact(&mut self, model: ObjectId, parts: &Parts) -> Option<Box3> {
-        self.placed.retain(|_, (held, ..)| held.strong_count() > 0);
-        parts
-            .iter()
-            .filter_map(|(mesh, placement)| {
-                let new = || {
-                    let held = Arc::downgrade(mesh);
-                    (held, *placement, placed_bounds(mesh, placement))
-                };
-                let key = (model, Arc::as_ptr(mesh).addr());
-                let known = self.placed.entry(key).or_insert_with(new);
-                if known.1.matrix3 != placement.matrix3 {
-                    *known = new();
-                }
-                // A move alone shifts the box, so dragging a large model does not read it anew.
-                let shift = DAffine3::from_translation(placement.translation - known.1.translation);
-                known.2.map(|around| around.transformed(&shift))
-            })
-            .reduce(Box3::union)
     }
 
     /// A box around `parts` as they stand, which may be larger than them when they are turned.
@@ -106,14 +75,6 @@ fn vector(object: &Object, setting: &str) -> DVec3 {
         Some(Value::Point3(value) | Value::Rotation(value)) => *value,
         _ => DVec3::ZERO,
     }
-}
-
-/// The colour written as `#rrggbb`.
-fn colour_of(text: &str) -> Option<[f32; 3]> {
-    let digits = text.strip_prefix('#').filter(|digits| digits.len() == 6)?;
-    let value = u32::from_str_radix(digits, 16).ok()?;
-    let [_, r, g, b] = value.to_be_bytes();
-    Some([r, g, b].map(|byte| f32::from(byte) / 255.0))
 }
 
 /// The object and the groups and models it moves with, itself first.
@@ -148,7 +109,7 @@ pub(super) fn models(session: &Session, evaluator: &Evaluator) -> Vec<Model> {
                         .map(|body| (Arc::clone(&body.mesh), body.placement))
                         .collect()
                 }),
-                colour: colour_of(text(object, "colour")).unwrap_or(DEFAULT_COLOUR),
+                colour: vulcan_cmd::model_colour(text(object, "colour")),
                 selected: line(document, object.id()).any(|node| selection.contains(node.id())),
             }
         })
@@ -202,8 +163,7 @@ pub(super) struct Target {
 pub(super) fn target(
     session: &Session,
     evaluator: &Evaluator,
-    models: &[Model],
-    bounds: &mut Bounds,
+    world_box: impl Fn(ObjectId) -> Option<Box3>,
 ) -> Option<Target> {
     let nodes = selected_nodes(session);
     let document = session.editor().document();
@@ -213,10 +173,7 @@ pub(super) fn target(
             .then(|| single(session, evaluator, only))
             .flatten(),
         _ => {
-            let centre = common_centre(document, &nodes, |id| {
-                let model = models.iter().find(|model| model.id == id)?;
-                bounds.exact(id, &model.parts)
-            })?;
+            let centre = common_centre(document, &nodes, world_box)?;
             Some(Target {
                 centre,
                 axes: DMat3::IDENTITY,

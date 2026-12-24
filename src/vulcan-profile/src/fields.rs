@@ -48,8 +48,8 @@ pub struct Field {
     pub of_machine: bool,
     /// Whether a value of 0 means that the setting is not filled in.
     pub zero_is_empty: bool,
-    /// Whether the setting has to be filled in. A second-stage speed also has to be when its
-    /// height is not 0, which [`Profile::missing`](crate::Profile::missing) tells.
+    /// Whether the setting has to be filled in. The speeds of the second stage also have to be
+    /// when the second lift is not 0, which [`Profile::missing`](crate::Profile::missing) tells.
     pub needed: bool,
 }
 
@@ -189,14 +189,6 @@ fn machine_fields() -> Vec<Field> {
             0.15,
             "The largest layer height.",
         ),
-        whole(
-            "greys",
-            "Grey levels",
-            2,
-            256,
-            16,
-            "How many greys the screen shows.",
-        ),
         choice(
             "format",
             "File format",
@@ -254,35 +246,47 @@ fn resin_fields() -> Vec<Field> {
 
     let mut movement = Vec::new();
     for (prefix, kind) in [("bottom", "Bottom "), ("normal", "")] {
-        for (motion, motion_label) in [("lift", "lift"), ("return", "return")] {
-            for (stage, stage_label) in [(1, ""), (2, "second ")] {
-                let name = format!("{prefix}_{motion}_{stage}");
-                let mut label = format!("{kind}{stage_label}{motion_label}");
-                label[..1].make_ascii_uppercase();
-                let height = number(
-                    &name,
-                    &label,
-                    Unit::Millimetre,
-                    50.0,
-                    0.0,
-                    "How far the plate moves in this stage.",
-                );
-                let speed = number(
-                    &format!("{name}_speed"),
-                    &format!("{label} speed"),
-                    Unit::MillimetrePerSecond,
-                    30.0,
-                    0.0,
-                    "How fast the plate moves in this stage.",
-                );
-                let stage_fields = [height, speed];
-                if stage == 1 {
-                    movement.extend(stage_fields.map(needed));
-                } else {
-                    movement.extend(stage_fields);
-                }
+        let title = |words: &str| {
+            let mut label = format!("{kind}{words}");
+            label[..1].make_ascii_uppercase();
+            label
+        };
+        let speed = |name: String, label: &str, help: &str| {
+            number(&name, label, Unit::MillimetrePerSecond, 30.0, 0.0, help)
+        };
+        for (stage, stage_label) in [(1, ""), (2, "second ")] {
+            let name = format!("{prefix}_lift_{stage}");
+            let label = title(&format!("{stage_label}lift"));
+            let distance = number(
+                &name,
+                &label,
+                Unit::Millimetre,
+                50.0,
+                0.0,
+                "How far the plate moves in this stage.",
+            );
+            let speed = speed(
+                format!("{name}_speed"),
+                &format!("{label} speed"),
+                "How fast the plate moves in this stage.",
+            );
+            if stage == 1 {
+                movement.extend([distance, speed].map(needed));
+            } else {
+                movement.extend([distance, speed]);
             }
         }
+        let first_down = speed(
+            format!("{prefix}_return_1_speed"),
+            &title("return speed"),
+            "How fast the plate comes down. With a second lift, over the first part of the way.",
+        );
+        movement.push(needed(first_down));
+        movement.push(speed(
+            format!("{prefix}_return_2_speed"),
+            &title("second return speed"),
+            "How fast the plate comes down over the last part of the way, after a second lift.",
+        ));
         for (rest, label, help) in [
             (
                 "rest_before_exposure",

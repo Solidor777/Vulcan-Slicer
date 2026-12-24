@@ -121,6 +121,8 @@ pub enum NotRead {
     OtherSettings,
     /// Supports.
     Supports,
+    /// Parts that cut holes into a model, this many of them.
+    CuttingParts(usize),
     /// Curved triangles, which are read as flat ones.
     Curves,
     /// Several materials in one model.
@@ -143,6 +145,7 @@ impl NotRead {
             NotRead::VertexColours => "vertex colours",
             NotRead::OtherSettings => "settings of other slicers",
             NotRead::Supports => "supports",
+            NotRead::CuttingParts(_) => "parts that cut holes",
             NotRead::Curves => "curved triangles",
             NotRead::MixedMaterials => "mixed materials",
             NotRead::Animation => "animations",
@@ -302,7 +305,14 @@ pub fn read_models(
         model.name = stem.clone().into_owned();
     }
     read.not_read.sort_unstable();
-    read.not_read.dedup();
+    // The counts of parts that cut holes add up to one.
+    read.not_read.dedup_by(|next, kept| match (next, kept) {
+        (NotRead::CuttingParts(more), NotRead::CuttingParts(count)) => {
+            *count += *more;
+            true
+        }
+        (next, kept) => next == kept,
+    });
     Ok(read)
 }
 

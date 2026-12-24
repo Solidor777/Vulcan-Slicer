@@ -49,7 +49,7 @@ pub struct Rings<'a> {
 }
 
 /// Draws one layer from the outlines of its cuts. With several cuts a pixel takes the plain
-/// mean of its covered shares; the faintest grey and then the blur apply to the result.
+/// mean of its covered shares; the blur and then the faintest grey apply to the result.
 ///
 /// Rows run from the far edge of the plate (largest y) to the near edge, the order of the layer
 /// images in a print file.
@@ -63,8 +63,8 @@ pub fn draw(cuts: &[Rings<'_>], screen: &Screen, edges: &Edges) -> LayerRuns {
         (edges.blur_mm / pitch_mm).round() as u32
     });
     LayerRuns::mean(&drawn)
-        .at_least(edges.faintest_grey)
         .blurred(radius_x, radius_y)
+        .at_least(edges.faintest_grey)
 }
 
 #[cfg(test)]

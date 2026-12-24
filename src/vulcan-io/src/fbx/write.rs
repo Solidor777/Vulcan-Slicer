@@ -36,9 +36,12 @@ pub(crate) fn write(
     step: &mut dyn FnMut(f32) -> bool,
 ) -> std::result::Result<(), MeshIoError> {
     let failed = |error| MeshIoError::io(path, &error);
-    let broken = |error: fbxcel::writer::v7400::binary::Error| MeshIoError::Io {
-        file: crate::error::file_name(path),
-        reason: error.to_string(),
+    let broken = |error: fbxcel::writer::v7400::binary::Error| match error {
+        fbxcel::writer::v7400::binary::Error::Io(error) => failed(error),
+        error => MeshIoError::Io {
+            file: crate::error::file_name(path),
+            reason: error.to_string(),
+        },
     };
     write_beside(path, failed, |out| {
         let mut writer = Writer::new(out, FbxVersion::V7_4).map_err(broken)?;

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Basic shapes: the triangle mesh, the axis-aligned box and the camera types.
+//! Shapes and the work on them: the triangle mesh, its welding, repair and convex hull, the
+//! axis-aligned box, the outlines of horizontal cuts, the arranging of models on the plate and the
+//! camera types.
 
 pub mod arrange;
 mod box3;

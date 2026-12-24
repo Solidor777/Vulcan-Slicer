@@ -79,6 +79,33 @@ fn the_faintest_grey_lifts_a_faint_pixel() {
 }
 
 #[test]
+fn a_mirrored_screen_flips_a_layer_left_to_right() {
+    let (points, ring_ends) = rectangles(&[[1.0, 1.0, 2.5, 2.0]]);
+    let rings = Rings {
+        points: &points,
+        ring_ends: &ring_ends,
+    };
+    let screen = Screen {
+        mirrored: true,
+        ..SCREEN
+    };
+
+    let layer = draw(&[rings], &screen, &SMOOTH);
+    assert_eq!(row(&layer), [0, 0, 0, 0, 0, 128, 255, 0]);
+}
+
+#[test]
+fn a_blur_leaves_no_pixel_under_the_faintest_grey() {
+    let edges = Edges {
+        faintest_grey: 100,
+        blur_mm: 1.0,
+        ..SMOOTH
+    };
+    let layer = drawn(&[&[[0.0, 0.0, 4.0, 4.0]]], edges);
+    assert_eq!(row(&layer)[2..6], [255, 170, 100, 0]);
+}
+
+#[test]
 fn a_blur_of_one_pixel_spreads_an_edge() {
     let blurred = Edges {
         blur_mm: 1.0,

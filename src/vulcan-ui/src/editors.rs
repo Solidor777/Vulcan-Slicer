@@ -169,6 +169,27 @@ pub(crate) fn show_field(
     show_field_with(ui, def, value, env, Suffix::Shown)
 }
 
+/// Draws the editor of the number parameter `def` as [`show_field`] does, for a number whose 0
+/// means that it is not filled in: the field is empty at 0, and emptying it gives 0.
+///
+/// # Panics
+///
+/// When `def` is not a number parameter.
+pub(crate) fn show_number_blank_at_zero(
+    ui: &mut Ui,
+    def: &ParamDef,
+    value: &FieldValue,
+    env: &EditorEnv<'_>,
+) -> (Option<ParamChange>, Response) {
+    let ParamType::Number { unit, min, max } = def.ty else {
+        panic!("{} is a number", def.name);
+    };
+    let inner = ui.add_enabled_ui(env.enabled, |ui| {
+        number_editor(ui, &def.label, unit, min..=max, value, true, env)
+    });
+    inner.inner
+}
+
 /// Draws the editor as [`show_field`] does, with the unit of a 3D point or rotation shown
 /// or hidden by `suffix`. A parameter of any other type ignores `suffix`.
 pub(crate) fn show_field_with(
@@ -181,7 +202,7 @@ pub(crate) fn show_field_with(
     let name = def.label.as_str();
     let inner = ui.add_enabled_ui(env.enabled, |ui| match &def.ty {
         ParamType::Number { unit, min, max } => {
-            number_editor(ui, name, *unit, *min..=*max, value, env)
+            number_editor(ui, name, *unit, *min..=*max, value, false, env)
         }
         ParamType::Int { min, max } => int_editor(ui, name, *min..=*max, value, env),
         ParamType::Point3 => point3_editor(ui, name, value, env, suffix),
@@ -556,6 +577,8 @@ struct Look {
     speed: f64,
     /// Whether the text shows the unit.
     suffix: Suffix,
+    /// Whether 0 shows as an empty field, and an empty field reads as 0.
+    blank_at_zero: bool,
 }
 
 /// A drag field over a number of the stored unit `unit`.
@@ -588,6 +611,9 @@ fn drag_number(
     // A number that must be positive refuses zero and less, which clamping would turn into the
     // smallest value.
     let parse = |text: &str| {
+        if look.blank_at_zero && text.trim().is_empty() {
+            return Some(0.0);
+        }
         parse_display(text, typed_suffix).filter(|&typed| *bounds.start() <= 0.0 || typed > 0.0)
     };
     let id = ui.next_auto_id();
@@ -612,6 +638,9 @@ fn drag_number(
         .custom_formatter(|number, _| {
             // Adding zero takes the sign off a value that rounds to nothing.
             let number = round_to_decimals(number, DECIMALS) + 0.0;
+            if look.blank_at_zero && number == 0.0 {
+                return String::new();
+            }
             match (mixed, look.suffix) {
                 (false, Suffix::Hidden) => format!("{number:.*}", DECIMALS),
                 _ => {
@@ -655,6 +684,7 @@ fn number_editor(
     unit: Unit,
     bounds: RangeInclusive<f64>,
     value: &FieldValue,
+    blank_at_zero: bool,
     env: &EditorEnv<'_>,
 ) -> (Option<ParamChange>, Response) {
     let (shown, mixed) = match value {
@@ -665,6 +695,7 @@ fn number_editor(
     let look = Look {
         speed: number_speed(unit),
         suffix: Suffix::Shown,
+        blank_at_zero,
     };
     let (change, response) = drag_number(ui, unit, shown, mixed, bounds, look, env);
     let change = change.map(|change| ParamChange {
@@ -802,6 +833,7 @@ fn triple_editor(
     let look = Look {
         speed: number_speed(unit),
         suffix,
+        blank_at_zero: false,
     };
     axis_row(ui, suffix, |ui| {
         let mut change = None;

@@ -11,14 +11,15 @@ use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::path::Path;
 
 use glam::{DAffine3, DMat3, DVec3};
+use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::{Reader, XmlVersion};
 
 use crate::error::file_name;
 use crate::models::Body;
+use crate::package::{Fault, Package};
 use crate::stl::Watched;
-use crate::three_mf::package::{Fault, Package};
 use crate::three_mf::settings::left_out;
+use crate::xml::attribute;
 use crate::{MeshIoError, NotRead, ReadFile, WriteModel, write_beside};
 
 /// Vertices or triangles written between two calls of `step`.
@@ -463,20 +464,6 @@ impl Parser {
             .filter(|number: &f64| number.is_finite())
             .ok_or_else(|| format!("the number {text}"))
     }
-}
-
-/// The value of the attribute `name` of `element`.
-fn attribute(element: &BytesStart<'_>, name: &str) -> Result<Option<String>, String> {
-    element
-        .try_get_attribute(name)
-        .map_err(|error| error.to_string())?
-        .map(|attribute| {
-            attribute
-                .normalized_value(XmlVersion::Implicit1_0)
-                .map(std::borrow::Cow::into_owned)
-                .map_err(|error| error.to_string())
-        })
-        .transpose()
 }
 
 fn mm_per_unit(unit: Option<String>) -> Result<f64, String> {

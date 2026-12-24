@@ -140,6 +140,9 @@ pub enum ProjectError {
         /// The name of the part.
         part: &'static str,
     },
+    /// The disk has no room for what was to be written.
+    #[error("Could not save: the disk is full.")]
+    DiskFull,
     /// Reading or writing failed.
     #[error("{file} could not be used: {reason}.")]
     Io {
@@ -157,8 +160,11 @@ pub enum ProjectError {
 }
 
 impl ProjectError {
-    /// The `Io` error for a failure on `path`.
-    fn io(path: &Path, error: impl std::fmt::Display) -> ProjectError {
+    /// The error for a failure on `path`: `DiskFull` when there is no room, else `Io`.
+    fn io(path: &Path, error: &io::Error) -> ProjectError {
+        if error.kind() == io::ErrorKind::StorageFull {
+            return ProjectError::DiskFull;
+        }
         ProjectError::Io {
             file: file_name(path),
             reason: error.to_string(),
@@ -201,7 +207,7 @@ pub fn save(
     entries.extend(small_files(project));
     write_beside(
         path,
-        |error| ProjectError::io(path, error),
+        |error| ProjectError::io(path, &error),
         |out| container::write(out, path, &entries, &files, step),
     )
 }
@@ -217,7 +223,7 @@ pub fn open(
     step: &mut dyn FnMut(f32) -> bool,
 ) -> Result<Loaded, ProjectError> {
     vulcan_prof::scope!(IO, "io.open");
-    let file = File::open(path).map_err(|error| ProjectError::io(path, error))?;
+    let file = File::open(path).map_err(|error| ProjectError::io(path, &error))?;
     open_from(file, path, catalog, meshes, step)
 }
 
@@ -238,7 +244,7 @@ fn open_from(
     };
     let loaded = read_archive(source, path, catalog, meshes, step);
     match fault.into_inner() {
-        Some(error) => Err(ProjectError::io(path, error)),
+        Some(error) => Err(ProjectError::io(path, &error)),
         None => loaded,
     }
 }
@@ -284,7 +290,7 @@ pub fn write_small_files(folder: &Path, project: &Snapshot) -> Result<(), Projec
     vulcan_prof::scope!(IO, "io.write_small_files");
     for (name, content) in small_files(project) {
         let path = folder.join(name);
-        let failed = |error: io::Error| ProjectError::io(&path, error);
+        let failed = |error: io::Error| ProjectError::io(&path, &error);
         write_beside(&path, failed, |out| out.write_all(&content).map_err(failed))?;
     }
     Ok(())
@@ -299,7 +305,7 @@ pub fn read_small_files(folder: &Path, catalog: &Catalog) -> Result<Loaded, Proj
         match fs::read(&path) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(ProjectError::io(&path, error)),
+            Err(error) => Err(ProjectError::io(&path, &error)),
         }
     };
     read_parts(

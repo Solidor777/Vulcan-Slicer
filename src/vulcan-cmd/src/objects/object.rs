@@ -10,6 +10,7 @@ use vulcan_graph::{
     Document, KindId, Message, ObjectId, ParamDef, ParamType, ParamValues, QualifiedName,
     Transaction, Value,
 };
+use vulcan_profile::{Kind, Profile};
 
 use super::place::{self, Transform};
 use super::{arrange, copy, lay};
@@ -153,6 +154,16 @@ fn check_name(value: &Value) -> Result<(), CommandError> {
     }
 }
 
+/// Refuses a value that is not the text of a profile of `kind`.
+fn check_profile(value: &Value, kind: Kind) -> Result<(), CommandError> {
+    match value {
+        Value::Text(text) if Profile::from_text(text).is_ok_and(|profile| profile.kind == kind) => {
+            Ok(())
+        }
+        _ => Err(refusal(NOT_SETTABLE)),
+    }
+}
+
 pub(crate) fn check_colour(value: &Value) -> Result<(), CommandError> {
     let written_right = matches!(value, Value::Text(text) if text.is_empty()
     || text.strip_prefix('#').is_some_and(|digits| {
@@ -208,6 +219,8 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
         "colour" => check_colour(value)?,
         // Only a plate has a size.
         "size" => return Err(refusal(PLATE_SIZE)),
+        "machine" => check_profile(value, Kind::Machine)?,
+        "resin" => check_profile(value, Kind::Resin)?,
         _ => {}
     }
     let ids: Vec<ObjectId> = records.iter().map(|object| object.id()).collect();

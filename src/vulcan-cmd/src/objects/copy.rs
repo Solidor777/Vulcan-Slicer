@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Copying models and groups, and taking a copy out of its set.
 
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use vulcan_geom::{Box3, placed_bounds};
 use vulcan_graph::copies::{self, CopySpot};
-use vulcan_graph::scene::{self, GROUP};
+use vulcan_graph::scene::{self, GROUP, MODEL, PLATE};
 use vulcan_graph::{
     Document, KindId, ObjectId, ParamDef, ParamType, ParamValues, Transaction, Value,
 };
 
 use super::object::{chosen, objects_setting, topmost};
 use super::place::models_under;
-use super::{is_kind, name, parts_of, setting};
+use super::{is_kind, link, name, parts_of, setting};
 use crate::{CommandContext, CommandError};
 
-/// The room between a model and the copy to its right, millimetres.
+/// The room between a copy and the models round it, millimetres.
 const GAP_MM: f64 = 3.0;
 
 /// The settings of a model that a copy takes from the model it was made of.
@@ -124,7 +124,96 @@ fn copy_members(
     Ok(())
 }
 
-/// Puts `count` copies of each chosen node in a row to its right.
+/// How far two places may miss a distance by and still keep it, millimetres.
+const SLACK_MM: f64 = 1e-6;
+
+/// Whether a box of `size` with its near left corner at `at` keeps the gap to every box of
+/// `taken`.
+fn clear(at: DVec2, size: DVec2, taken: &[Box3]) -> bool {
+    let room = GAP_MM - SLACK_MM;
+    taken.iter().all(|other| {
+        at.x >= other.max.x + room
+            || at.y >= other.max.y + room
+            || at.x + size.x + room <= other.min.x
+            || at.y + size.y + room <= other.min.y
+    })
+}
+
+/// The near left corner of a free place for a box of `size` on a plate `plate` wide and deep,
+/// or none. Of the places that touch the gap round a box of `taken`, it is the one nearest
+/// `wanted`, those in the row to the right of `wanted` first.
+fn free_place(taken: &[Box3], size: DVec2, wanted: DVec2, plate: DVec2) -> Option<DVec2> {
+    let beside = taken.iter().flat_map(|other| {
+        let (low, high) = (other.min.truncate(), other.max.truncate() + GAP_MM);
+        let before = low - size - GAP_MM;
+        [
+            DVec2::new(high.x, wanted.y),
+            DVec2::new(wanted.x, high.y),
+            DVec2::new(high.x, low.y),
+            DVec2::new(low.x, high.y),
+            DVec2::new(before.x, low.y),
+            DVec2::new(low.x, before.y),
+        ]
+    });
+    let rank = |at: &DVec2| {
+        let off_row = (at.y - wanted.y).abs() > SLACK_MM || at.x < wanted.x - SLACK_MM;
+        (off_row, at.distance_squared(wanted))
+    };
+    let room = plate - size + SLACK_MM;
+    [wanted, DVec2::ZERO]
+        .into_iter()
+        .chain(beside)
+        .filter(|at| at.cmpge(DVec2::splat(-SLACK_MM)).all() && at.cmple(room).all())
+        .filter(|&at| clear(at, size, taken))
+        .min_by(|a, b| {
+            let (a, b) = (rank(a), rank(b));
+            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+        })
+}
+
+/// The width and depth of the plate of `node`, or of the first plate.
+fn plate_size(document: &Document, node: ObjectId) -> Option<DVec2> {
+    let kind = KindId::parse(PLATE).expect("a built-in kind id is valid");
+    let plate = link(document, node, "plate")
+        .and_then(|plate| document.object(plate))
+        .or_else(|| document.objects_of_kind(&kind).next())?;
+    match plate.value(&name("size"))? {
+        Value::Point3(size) => Some(size.truncate()),
+        _ => None,
+    }
+}
+
+/// How far each of `count` copies of a piece that fills `bounds` moves: to a free place on the
+/// plate, and where none is left, past its right edge. Each place joins `taken`.
+fn places(bounds: Box3, count: i64, plate: DVec2, taken: &mut Vec<Box3>) -> Vec<DVec3> {
+    let (corner, size) = (bounds.min.truncate(), bounds.size().truncate());
+    let wanted = corner + DVec2::new(size.x + GAP_MM, 0.0);
+    let mut room = true;
+    (0..count)
+        .map(|_| {
+            let found = room
+                .then(|| free_place(taken, size, wanted, plate))
+                .flatten();
+            // Places only fill up, so a plate with none has none for the copies after.
+            room = found.is_some();
+            let at = found.unwrap_or_else(|| {
+                let right = taken
+                    .iter()
+                    .map(|other| other.max.x)
+                    .fold(plate.x, f64::max);
+                DVec2::new(right + GAP_MM, 0.0)
+            });
+            let shift = (at - corner).extend(0.0);
+            taken.push(Box3 {
+                min: bounds.min + shift,
+                max: bounds.max + shift,
+            });
+            shift
+        })
+        .collect()
+}
+
+/// Puts `count` copies of each chosen node, with all that moves with it, where no model stands.
 pub(super) fn copy(
     context: &mut CommandContext<'_>,
     params: &ParamValues,
@@ -135,30 +224,30 @@ pub(super) fn copy(
         _ => 1,
     };
     let document = context.session().editor().document();
-    let mut rows = Vec::new();
+    let model_kind = KindId::parse(MODEL).expect("a built-in kind id is valid");
+    let mut taken: Vec<Box3> = document
+        .objects_of_kind(&model_kind)
+        .filter_map(|model| context.shapes().world_box(model.id()))
+        .collect();
+    let mut copies = Vec::new();
     for node in topmost(document, &nodes) {
-        // A model is copied alone, a group with all it holds.
-        let models = if is_group(document, node) {
-            models_under(document, &[node])
-        } else {
-            vec![node]
-        };
+        let models = models_under(document, &[node]);
         let bounds = parts_of(context.shapes(), &models, |_| None)?
             .iter()
             .filter_map(|(mesh, placement)| placed_bounds(mesh, placement))
             .reduce(Box3::union);
-        if let Some(bounds) = bounds {
-            rows.push((node, bounds.size().x + GAP_MM));
+        if let (Some(bounds), Some(plate)) = (bounds, plate_size(document, node)) {
+            copies.push((node, places(bounds, count, plate, &mut taken)));
         }
     }
     context.edit(|edit| {
-        for (node, step) in rows {
-            for index in 1..=count {
-                let shift = DVec3::new(index as f64 * step, 0.0, 0.0);
+        for (node, shifts) in copies {
+            for shift in shifts {
                 if is_group(edit.document(), node) {
                     copy_group(edit, node, shift)?;
                 } else {
-                    copy_model(edit, node, shift)?;
+                    let made = copy_model(edit, node, shift)?;
+                    copy_members(edit, node, made)?;
                 }
             }
         }

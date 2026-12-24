@@ -11,21 +11,33 @@ use crate::{MenuSection, UiRegistrar, UiRegistryError};
 /// Each section and its commands.
 const TREE: &[(MenuSection, &[&str])] = &[
     (FILE_DOCUMENT, &["file.new", "file.open"]),
-    (FILE_SAVE, &["file.save", "file.save_as"]),
+    (FILE_SAVE, &["file.save", "file.save_as", "slice.save"]),
     (FILE_EXCHANGE, &["file.import", "file.export"]),
     (FILE_QUIT, &["app.quit"]),
     (EDIT_HISTORY, &["edit.undo", "edit.redo"]),
     (EDIT_DELETE, &["object.delete"]),
     (EDIT_SELECT, &["select.all", "select.none"]),
     (EDIT_MORE, &["history.clear"]),
-    (EDIT_PREFERENCES, &["app.settings"]),
+    (EDIT_PREFERENCES, &["app.profiles", "app.settings"]),
     (
         OBJECT_GROUP,
-        &["object.rename", "object.group", "object.ungroup"],
+        &[
+            "object.rename",
+            "object.copy",
+            "object.separate",
+            "object.group",
+            "object.ungroup",
+        ],
     ),
     (
         OBJECT_TRANSFORM,
-        &["object.move", "object.turn", "object.scale"],
+        &[
+            "object.move",
+            "object.turn",
+            "object.scale",
+            "object.drop",
+            "plate.arrange",
+        ],
     ),
     (
         OBJECT_MORE,
@@ -46,6 +58,7 @@ const TREE: &[(MenuSection, &[&str])] = &[
             "step.unfreeze",
             "step.toggle_shown",
             "step.replace_file",
+            "slice.run",
             "graph.fold",
             "graph.unfold",
         ],

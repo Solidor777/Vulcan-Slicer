@@ -605,12 +605,16 @@ pub fn check_connect(
         let object = document.object(id)?;
         Some((object, types.get(object.kind())?))
     };
-    let taking = step_type(to).and_then(|(object, ty)| {
-        let taken = ty.inputs().iter().find(|taken| taken.name == *input)?;
-        Some((object, ty, taken.carries))
-    });
-    let Some((taker, taker_type, needed)) = taking else {
-        return Err(refusal(IMPORT_FIRST));
+    // What a step of an unknown type takes is not known, so its link is allowed.
+    let taking = match step_type(to) {
+        Some((object, ty)) => {
+            let taken = ty.inputs().iter().find(|taken| taken.name == *input);
+            let Some(taken) = taken else {
+                return Err(refusal(IMPORT_FIRST));
+            };
+            Some((object, ty, taken.carries))
+        }
+        None => None,
     };
     // A loop forms when `to` already feeds `from`, directly or through other steps.
     let mut waiting = vec![from];
@@ -630,7 +634,8 @@ pub fn check_connect(
         }
     }
     // What a step of an unknown kind makes is not known, so its link is allowed.
-    if let Some((source, source_type)) = step_type(from)
+    if let Some((taker, taker_type, needed)) = taking
+        && let Some((source, source_type)) = step_type(from)
         && source_type.makes() != needed
     {
         let title = |object: &Object, ty: &Arc<dyn StepType>| match object.value(&param("label")) {

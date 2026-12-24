@@ -16,28 +16,27 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use glam::{DAffine3, DVec3};
 use vulcan_geom::Mesh;
-use vulcan_geom::outlines::CutPlan;
 use vulcan_graph::eval::Evaluator;
 use vulcan_graph::scene::PLATE;
 use vulcan_graph::{
-    Document, KindId, Message, ObjectId, ParamDef, ParamType, ParamValues, QualifiedName, Value,
+    Document, KindId, Message, ObjectId, ParamDef, ParamType, ParamValues, Value,
     built_in_name as name,
 };
+use vulcan_io::MeshStore;
 use vulcan_resin::estimate::{print_time_s, resin_ml};
 use vulcan_resin::print::{Layers, layer_png};
 use vulcan_resin::raster::LayerRuns;
-use vulcan_task::{Cancelled, Pool, Queue, Task, TaskEnd};
+use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
-use self::input::{Facts, Input, Prepared};
+use self::input::{Facts, Input, Prepared, Unplanned};
 use self::run::Looked;
 use crate::control::Picture;
 use crate::engine::Engine;
-use crate::problems::strayed;
+use crate::problems::{gaps_closed, message, run_on, strayed};
 use crate::profiles::{command_id, schema};
 use crate::steps::register_messages;
 use crate::{
-    CommandDef, Fix, FixAct, JobId, JobState, Jobs, KeyChord, Mod, Problem, Registrar,
-    RegistryError,
+    CommandDef, Fix, JobId, JobState, Jobs, KeyChord, Mod, Problem, Registrar, RegistryError,
 };
 
 /// The layer pictures kept for looking back and forth.
@@ -52,6 +51,8 @@ const NO_LAYER_HEIGHT: &str = "slice.no_layer_height";
 const BROKEN: &str = "slice.broken";
 const BUSY: &str = "slice.busy";
 const OUTSIDE: &str = "slice.outside";
+const UNREADABLE: &str = "slice.unreadable";
+const LAYER_RANGE: &str = "slice.layer_range";
 const MISSING: &str = "slice.missing";
 const NO_SLICE: &str = "slice.no_slice";
 const OUT_OF_DATE: &str = "slice.out_of_date";
@@ -65,23 +66,23 @@ const LAYER_HEIGHT: &str = "slice.layer_height";
 const ANTI_ALIASING: &str = "slice.anti_aliasing";
 const MACHINE: &str = "slice.machine";
 const RESIN: &str = "slice.resin";
-const GAP: &str = "slice.gap";
-const GAPS: &str = "slice.gaps";
-const GO_TO: &str = "slice.go_to";
-const REPAIR: &str = "slice.repair";
 const FILL_IN: &str = "slice.fill_in";
 const AGAIN: &str = "slice.again";
 const START: &str = "slice.start";
-const ARRANGE: &str = "slice.arrange";
 const SHOW: &str = "slice.show";
 
-const TEXTS: [(&str, &str); 28] = [
+const TEXTS: [(&str, &str); 25] = [
     (NOTHING, "Nothing to slice. Add a model in Prepare."),
     (NO_RESIN, "Choose a resin first."),
     (NO_LAYER_HEIGHT, "{resin} has no layer height."),
     (BROKEN, "{name} has a step that failed."),
     (BUSY, "{name} is still being worked out."),
     (OUTSIDE, "{name} is partly outside the build volume."),
+    (UNREADABLE, "The mesh of {name} cannot be read."),
+    (
+        LAYER_RANGE,
+        "The machine cannot print a layer height of {height} mm, only {min} to {max} mm.",
+    ),
     (MISSING, "{resin} has no {setting}."),
     (NO_SLICE, "There is no slice yet."),
     (OUT_OF_DATE, "The slice is out of date."),
@@ -95,14 +96,9 @@ const TEXTS: [(&str, &str); 28] = [
     (ANTI_ALIASING, "the anti-aliasing was changed"),
     (MACHINE, "the machine was changed"),
     (RESIN, "the resin was changed"),
-    (GAP, "{name}: 1 gap closed, layers {first}-{last}."),
-    (GAPS, "{name}: {count} gaps closed, layers {first}-{last}."),
-    (GO_TO, "Go to"),
-    (REPAIR, "Repair"),
     (FILL_IN, "Fill in"),
     (AGAIN, "Slice again"),
     (START, "Slice now"),
-    (ARRANGE, "Arrange"),
     (SHOW, "Show"),
 ];
 
@@ -216,12 +212,16 @@ struct LayerPath(PathBuf);
 
 impl Drop for LayerPath {
     fn drop(&mut self) {
-        // The folder of the run may be gone already, and the file with it.
-        if self.0.exists()
-            && let Err(error) = vulcan_io::recycle(&self.0)
-        {
-            tracing::warn!(%error, "a file of layers stays until the run ends");
-        }
+        let path = std::mem::take(&mut self.0);
+        // The move waits for the system, and the last user may be the window's thread.
+        std::thread::spawn(move || {
+            // The folder of the run may be gone already, and the file with it.
+            if path.exists()
+                && let Err(error) = vulcan_io::recycle(&path)
+            {
+                tracing::warn!(%error, "a file of layers stays until the run ends");
+            }
+        });
     }
 }
 
@@ -249,8 +249,6 @@ struct Look {
     /// The layer asked for that is not shown yet.
     wanted: Option<(Arc<Prepared>, u32)>,
     task: Option<Task<Looked>>,
-    /// What the last picture drawn was cut with.
-    plan: Option<(Arc<Prepared>, Arc<CutPlan>)>,
     /// The pictures drawn last, newest at the back.
     pictures: VecDeque<(Arc<Prepared>, Arc<SeenLayer>)>,
     /// The picture to show, with what it was drawn from.
@@ -268,12 +266,15 @@ struct PlateSlice {
     /// Set when the last run ended early, with what stopped it.
     stopped: Option<Option<Message>>,
     look: Look,
+    /// The last name of each model seen on the plate, for what is said of one that has left.
+    names: BTreeMap<ObjectId, String>,
 }
 
 /// The slices of the open project.
 pub(crate) struct Slices {
     /// The folder of the files of layers.
     folder: PathBuf,
+    meshes: Arc<MeshStore>,
     pictures: Option<Arc<dyn PlatePictures>>,
     /// The number of the file of layers started last.
     files: u64,
@@ -288,39 +289,10 @@ pub(crate) fn lock(slices: &SharedSlices) -> MutexGuard<'_, Slices> {
     slices.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The message with the key `key`.
-fn message(key: &str) -> Message {
-    Message::new(QualifiedName::parse(key).expect("a built-in message key is valid"))
-}
-
-/// The message `key` that names `name_of`.
-fn named(key: &str, name_of: &str) -> Message {
-    message(key).with_arg(name("name"), Value::Text(name_of.to_owned()))
-}
-
-/// The button `label` that does `act`.
-fn fix(label: &str, act: FixAct) -> Fix {
-    Fix {
-        label: message(label),
-        act,
-    }
-}
-
-/// The button `label` that runs `command` on the plate.
-fn run_on(label: &str, command: &str, plate: ObjectId) -> Fix {
-    let params = ParamValues::from([(name("plate"), Value::Ref(Some(plate)))]);
-    fix(
-        label,
-        FixAct::Run {
-            command: command_id(command),
-            params,
-        },
-    )
-}
-
 impl PlateSlice {
     fn new(now: Input) -> PlateSlice {
         PlateSlice {
+            names: now.names.clone(),
             now,
             made: None,
             starting: None,
@@ -337,7 +309,7 @@ impl PlateSlice {
         let differs = self
             .made
             .as_ref()
-            .map(|made| input::difference(&made.prepared.key, &self.now));
+            .map(|made| self.difference(&made.prepared));
         match (differs, &self.stopped) {
             (Some(None), _) => SliceState::Ready,
             (_, Some(why)) => SliceState::Stopped { why: why.clone() },
@@ -346,11 +318,33 @@ impl PlateSlice {
         }
     }
 
+    /// The first thing by which the plate differs from what `of` was made from.
+    fn difference(&self, of: &Prepared) -> Option<Message> {
+        input::difference(&of.key, &self.now, &self.names)
+    }
+
     /// The finished slice, when it fits the plate.
     fn current(&self) -> Option<&Arc<Made>> {
         self.made
             .as_ref()
-            .filter(|made| made.prepared.key == self.now.key)
+            .filter(|made| self.difference(&made.prepared).is_none())
+    }
+
+    /// Takes in what the plate holds now. What was made ready from the same is kept, with its
+    /// cutting plan.
+    fn take_in(&mut self, mut now: Input) {
+        if let Ok(ready) = &mut now.ready {
+            let held = [
+                self.run.as_ref().map(|run| &run.prepared),
+                self.made.as_ref().map(|made| &made.prepared),
+                self.now.ready.as_ref().ok(),
+            ];
+            if let Some(same) = held.into_iter().flatten().find(|of| of.key == ready.key) {
+                *ready = Arc::clone(same);
+            }
+        }
+        self.names.extend(now.names.clone());
+        self.now = now;
     }
 
     fn cannot_save(&self, plate: ObjectId) -> Option<Refusal> {
@@ -402,11 +396,14 @@ impl PlateSlice {
 
     /// Marks the picture shown as old once the plate differs from what it was drawn from.
     fn mark_seen(&mut self) {
-        if let Some((prepared, seen)) = &mut self.look.seen {
-            let old = prepared.key != self.now.key;
-            if seen.old != old {
-                Arc::make_mut(seen).old = old;
-            }
+        let Some((prepared, _)) = &self.look.seen else {
+            return;
+        };
+        let old = self.difference(prepared).is_some();
+        if let Some((_, seen)) = &mut self.look.seen
+            && seen.old != old
+        {
+            Arc::make_mut(seen).old = old;
         }
     }
 
@@ -430,14 +427,8 @@ impl PlateSlice {
             return;
         }
         let (prepared, layer) = (Arc::clone(prepared), *layer);
-        let plan = self
-            .look
-            .plan
-            .as_ref()
-            .filter(|(of, _)| of.key == prepared.key)
-            .map(|(_, plan)| Arc::clone(plan));
         self.look.task = Some(pool.submit(Queue::LivePreview, "slice.look", move |task| {
-            run::look(prepared, plan, layer, task)
+            run::look(prepared, layer, task)
         }));
     }
 
@@ -448,14 +439,24 @@ impl PlateSlice {
         };
         self.look.task = None;
         match end {
-            TaskEnd::Done(Ok((prepared, plan, seen))) => {
-                self.look.plan = Some((Arc::clone(&prepared), plan));
-                self.look.pictures.push_back((prepared, Arc::new(seen)));
+            TaskEnd::Done(Ok((prepared, seen))) => {
+                let seen = Arc::new(seen);
+                // Shown though another layer may be wanted by now: the picture goes on changing
+                // while the layers are dragged through.
+                if self.look.wanted.is_some() {
+                    self.look.seen = Some((Arc::clone(&prepared), Arc::clone(&seen)));
+                    self.mark_seen();
+                }
+                self.look.pictures.push_back((prepared, seen));
                 if self.look.pictures.len() > PICTURES_KEPT {
                     self.look.pictures.pop_front();
                 }
             }
-            TaskEnd::Done(Err(_)) | TaskEnd::Cancelled => self.look.wanted = None,
+            TaskEnd::Done(Err(Unplanned::Unreadable(error))) => {
+                tracing::warn!(%error, "a layer could not be drawn");
+                self.look.wanted = None;
+            }
+            TaskEnd::Done(Err(Unplanned::Stopped)) | TaskEnd::Cancelled => self.look.wanted = None,
             TaskEnd::Panicked(text) => {
                 tracing::error!(%text, "drawing a layer panicked");
                 self.look.wanted = None;
@@ -468,9 +469,14 @@ impl PlateSlice {
 
 impl Slices {
     /// No slices yet, with their files to go into `folder`.
-    pub(crate) fn new(folder: PathBuf, pictures: Option<Arc<dyn PlatePictures>>) -> SharedSlices {
+    pub(crate) fn new(
+        folder: PathBuf,
+        meshes: Arc<MeshStore>,
+        pictures: Option<Arc<dyn PlatePictures>>,
+    ) -> SharedSlices {
         Arc::new(Mutex::new(Slices {
             folder,
+            meshes,
             pictures,
             files: 0,
             plates: BTreeMap::new(),
@@ -498,10 +504,10 @@ impl Slices {
         let mut before = std::mem::take(&mut self.plates);
         for plate in document.objects_of_kind(&kind) {
             let id = plate.id();
-            let now = input::read(document, evaluator, id, facts);
+            let now = input::read(document, evaluator, id, facts, &self.meshes);
             let mut held = match before.remove(&id) {
                 Some(mut held) => {
-                    held.now = now;
+                    held.take_in(now);
                     held
                 }
                 None => PlateSlice::new(now),
@@ -509,7 +515,7 @@ impl Slices {
             let why = held
                 .run
                 .as_ref()
-                .and_then(|run| input::difference(&run.prepared.key, &held.now));
+                .and_then(|run| held.difference(&run.prepared));
             if let Some(why) = why {
                 cancelled.extend(held.run.take().and_then(|run| run.job));
                 held.stopped = Some(Some(why));
@@ -567,28 +573,22 @@ impl Slices {
         plate: ObjectId,
         layer: u32,
         longest_side: u32,
-    ) -> Result<Task<Result<Picture, Cancelled>>, Message> {
+    ) -> Result<Task<Option<Picture>>, Message> {
         let held = self.plates.get(&plate).ok_or_else(|| message(NOTHING))?;
         let prepared = held.looked_at().filter(|of| of.layers > 0).ok_or_else(|| {
             let refusal = held.now.ready.as_ref().err();
             refusal.map_or_else(|| message(NOTHING), |refusal| refusal.why.clone())
         })?;
         let layer = layer.min(prepared.layers - 1);
-        let plan = held
-            .look
-            .plan
-            .as_ref()
-            .filter(|(of, _)| of.key == prepared.key)
-            .map(|(_, plan)| Arc::clone(plan));
         Ok(
             pool.submit(Queue::LivePreview, "slice.picture", move |task| {
-                let (_, _, seen) = run::look(prepared, plan, layer, task)?;
+                let (_, seen) = run::look(prepared, layer, task).ok()?;
                 let png = layer_png(&seen.runs, longest_side);
                 // The PNG format puts the width and the height at these places.
                 let side = |at: usize| {
                     u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]])
                 };
-                Ok(Picture {
+                Some(Picture {
                     width: side(16),
                     height: side(20),
                     png,
@@ -609,36 +609,9 @@ impl Slices {
                 continue;
             };
             for gaps in &made.gaps {
-                let key = if gaps.count == 1 { GAP } else { GAPS };
-                let name_of = made
-                    .prepared
-                    .names
-                    .get(&gaps.model)
-                    .map_or("", String::as_str);
-                // Layers are counted from 1 for a person.
-                let text = named(key, name_of)
-                    .with_arg(name("count"), Value::Int(gaps.count as i64))
-                    .with_arg(name("first"), Value::Int(i64::from(gaps.layers.start) + 1))
-                    .with_arg(name("last"), Value::Int(i64::from(gaps.layers.end)));
-                let repair = ParamValues::from([
-                    (name("model"), Value::Ref(Some(gaps.model))),
-                    (name("kind"), Value::Text("step.repair".to_owned())),
-                ]);
-                problems.push(Problem {
-                    text,
-                    model: Some(gaps.model),
-                    step: None,
-                    fixes: vec![
-                        fix(GO_TO, FixAct::ShowLayer(gaps.layers.start)),
-                        fix(
-                            REPAIR,
-                            FixAct::Run {
-                                command: command_id("step.add"),
-                                params: repair,
-                            },
-                        ),
-                    ],
-                });
+                let name_of = held.names.get(&gaps.model).map_or("", String::as_str);
+                let layers = gaps.layers.clone();
+                problems.push(gaps_closed(gaps.model, name_of, gaps.count, layers));
             }
         }
         problems

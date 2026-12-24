@@ -36,7 +36,8 @@ pub(super) fn software_info() -> Vec<u8> {
     }))
 }
 
-/// Every layer's exposure, height and lift, which the firmware prints by.
+/// Every layer's exposure, height and lift. The resin's settings state that per-layer values are
+/// not used (`use_indivi_layerpara` 0); what the firmware does with this list then is not known.
 pub(super) fn layers_controller(settings: &PrintSettings, layers: u32) -> Vec<u8> {
     let rows: Vec<Value> = (0..layers)
         .map(|index| {
@@ -176,32 +177,18 @@ fn resin(settings: &PrintSettings) -> Value {
     })
 }
 
-/// The two stages the format always states, mm and mm/s: the first lift with the last way down,
-/// which cross the same heights, then the second lift with the first way down. Without a second
-/// stage it climbs nothing at the first's speeds, which a firmware estimating time divides by.
+/// The two stages the format always states, mm and mm/s.
 fn stages(moves: &Moves) -> [Value; 2] {
-    let stage = |height: f64, up: f64, down: f64| json!({ "height": height, "up_speed": up, "down_speed": down });
-    let [lift, second_lift] = moves.lift;
-    let [back, second_back] = moves.back;
-    if second_lift.height_mm > 0.0 || second_back.height_mm > 0.0 {
-        [
-            stage(lift.height_mm, lift.speed_mm_s, second_back.speed_mm_s),
-            stage(
-                second_lift.height_mm,
-                second_lift.speed_mm_s,
-                back.speed_mm_s,
-            ),
-        ]
-    } else {
-        [
-            stage(lift.height_mm, lift.speed_mm_s, back.speed_mm_s),
-            stage(0.0, lift.speed_mm_s, back.speed_mm_s),
-        ]
-    }
+    moves.stages().map(|stage| {
+        json!({
+            "height": stage.height_mm,
+            "up_speed": stage.up_mm_s,
+            "down_speed": stage.down_mm_s,
+        })
+    })
 }
 
-/// The resin's single-stage settings, which the firmware prints by where a layer does
-/// not state its own.
+/// The resin's single-stage settings.
 fn slice_parameters(settings: &PrintSettings, zdown_speed: &Value) -> Value {
     let pixel_mm = settings.screen.size_mm[0] / f64::from(settings.screen.pixels[0]);
     let blur_px = match (settings.edges.blur_mm / pixel_mm).round() as u32 {

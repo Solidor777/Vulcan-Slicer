@@ -4,9 +4,11 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use vulcan_cmd::{Fix, Problem};
 use vulcan_graph::eval::{StepInfo, StepState};
 use vulcan_graph::{Document, ObjectId, Value, scene};
 
+use super::problems::fix_button;
 use super::{
     ListText, MODEL, glyph, icon_text, is_kind, mark, message, model_of, refusal_at_pointer,
     row_menu, run, select, switch, text_of, value,
@@ -285,7 +287,27 @@ impl StepsPanel {
                 },
             }
         });
-        head.response.rect.union(line.response.rect)
+        let mut rect = head.response.rect.union(line.response.rect);
+        if matches!(info.state, StepState::Failed(_)) {
+            let of_this =
+                |problem: &Problem| problem.model == Some(model) && problem.step == Some(step);
+            let fixes: Vec<Fix> = cx
+                .problems()
+                .into_iter()
+                .filter(of_this)
+                .flat_map(|problem| problem.fixes)
+                .collect();
+            if !fixes.is_empty() {
+                let buttons = ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    for fix in &fixes {
+                        fix_button(ui, cx, fix);
+                    }
+                });
+                rect = rect.union(buttons.response.rect);
+            }
+        }
+        rect
     }
 
     /// The glyph for where the step's result stands, and one for its warnings.

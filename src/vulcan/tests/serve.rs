@@ -292,6 +292,58 @@ async fn the_whole_session_runs_over_mcp() {
     let save = json!({ "command": "file.save_as", "params": copy });
     assert_eq!(served.call("run_command", save).await["status"], "");
 
+    // Slice on a machine with few pixels, so it takes little time, and save the print file.
+    let machine = folder.file("small.json");
+    let small = json!({
+        "vulcan": "machine",
+        "version": 1,
+        "name": "Small",
+        "values": { "size": [60, 40, 40], "pixels_x": 600, "pixels_y": 400 },
+    });
+    std::fs::write(&machine, small.to_string()).unwrap();
+    let values = json!({
+        "layer_height": 0.1, "exposure": 2.5, "bottom_exposure": 30,
+        "bottom_lift_1": 6, "bottom_lift_1_speed": 1, "bottom_return_1_speed": 1,
+        "normal_lift_1": 6, "normal_lift_1_speed": 1, "normal_return_1_speed": 1,
+    });
+    let text = |text: &str| json!({ "text": text });
+    let resin = json!({ "choice": "resin" });
+    let print = folder.file("kit.pp1m");
+    let steps = [
+        ("profile.import", json!({ "path": { "path": machine } })),
+        (
+            "plate.set_machine",
+            json!({ "plate": { "ref": 2 }, "name": text("Small") }),
+        ),
+        (
+            "profile.new",
+            json!({ "kind": resin, "name": text("Grey") }),
+        ),
+        (
+            "profile.set",
+            json!({ "kind": resin, "name": text("Grey"), "values": text(&values.to_string()) }),
+        ),
+        (
+            "plate.set_resin",
+            json!({ "plate": { "ref": 2 }, "name": text("Grey") }),
+        ),
+        ("plate.arrange", json!({})),
+        ("slice.run", json!({})),
+    ];
+    for (command, params) in steps {
+        served.run(command, params).await;
+    }
+    let slice = served.call("read_slice", json!({})).await;
+    assert!(slice["layers"].as_u64().unwrap() > 0, "{slice}");
+    assert!(
+        slice["numbers"]["resin_ml"].as_f64().unwrap() > 0.0,
+        "{slice}"
+    );
+    served
+        .run("slice.save", json!({ "path": { "path": print } }))
+        .await;
+    assert!(print.is_file());
+
     // With nothing unsaved, closing keeps nothing and says nothing.
     served
         .run("file.new", json!({ "discard": { "bool": true } }))

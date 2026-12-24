@@ -1058,6 +1058,11 @@ fn job_json(job: &JobInfo, texts: &Texts) -> Json {
             })
         })
         .collect();
+    let said: Vec<Json> = job
+        .said
+        .iter()
+        .map(|text| message_json(text, texts))
+        .collect();
     json!({
         "job": job.id.raw(),
         "command": job.command.to_string(),
@@ -1065,6 +1070,7 @@ fn job_json(job: &JobInfo, texts: &Texts) -> Json {
         "progress": job.progress,
         "parts": parts,
         "state": state,
+        "said": said,
     })
 }
 

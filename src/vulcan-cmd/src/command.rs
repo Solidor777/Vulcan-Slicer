@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use vulcan_graph::project::{LoadWarning, ViewState};
 use vulcan_graph::{
-    EditError, Editor, GestureId, Message, ObjectId, ParamName, ParamSchema, ParamValues,
-    QualifiedName, SchemaError, Transaction, Value,
+    EditError, Editor, GestureId, Message, ObjectId, ParamDef, ParamName, ParamSchema, ParamType,
+    ParamValues, QualifiedName, SchemaError, Transaction, Value,
 };
 
 use crate::{CommandId, JobStart, JobWork, KeyChord, PanelId, Selection, Session, Shapes};
@@ -199,6 +199,35 @@ pub struct CommandStatus {
 
 /// The key of the message that carries a ready English sentence in its `text` value.
 pub(crate) const ERROR_MESSAGE: &str = "command.error";
+
+/// The command id `text`.
+pub(crate) fn command_id(text: &str) -> CommandId {
+    CommandId::parse(text).expect("a built-in command id is valid")
+}
+
+/// One command setting. Without a default the run has to give it.
+pub(crate) fn setting(
+    id: &str,
+    label: &str,
+    ty: ParamType,
+    default: Option<Value>,
+    help: &str,
+) -> ParamDef {
+    ParamDef {
+        name: vulcan_graph::built_in_name(id),
+        label: label.to_owned(),
+        ty,
+        default,
+        help: help.to_owned(),
+    }
+}
+
+/// The schema of a command's settings.
+pub(crate) fn schema(defs: Vec<ParamDef>) -> ParamSchema {
+    ParamSchema::new(defs)
+        .expect("a built-in command schema is valid")
+        .grouped_as_options()
+}
 
 /// The message that shows `text`, one plain English sentence, as it is.
 pub(crate) fn plain(text: String) -> Message {

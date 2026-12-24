@@ -300,6 +300,166 @@ impl Window {
     }
 }
 
+/// The corners of a 10 mm box without its face at x = 10.
+fn open_box() -> String {
+    let corner = |index: usize| [index & 1, index >> 1 & 1, index >> 2].map(|bit| bit * 10);
+    // Each face as its corners, anticlockwise seen from outside.
+    let faces = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+    ];
+    let mut text = String::from("solid box\n");
+    for [a, b, c, d] in faces {
+        for triangle in [[a, b, c], [a, c, d]] {
+            text.push_str("facet normal 0 0 0\nouter loop\n");
+            for [x, y, z] in triangle.map(corner) {
+                text.push_str(&format!("vertex {x} {y} {z}\n"));
+            }
+            text.push_str("endloop\nendfacet\n");
+        }
+    }
+    text.push_str("endsolid box\n");
+    text
+}
+
+impl Window {
+    /// Clicks the lowest control named `name`.
+    fn click_last(&mut self, name: &str) {
+        let at = *self.places(name).last().expect(name);
+        self.click_at(at, MouseButton::Primary);
+    }
+
+    /// Clicks the leftmost control named `name`.
+    fn click_leftmost(&mut self, name: &str) {
+        let places = self.places(name);
+        let at = places.into_iter().min_by(|a, b| a[0].total_cmp(&b[0]));
+        self.click_at(at.expect(name), MouseButton::Primary);
+    }
+
+    /// Types `text` in place of what the field named `name` holds.
+    fn enter(&mut self, name: &str, text: &str) {
+        let controls = self.controls();
+        let field = controls
+            .iter()
+            .find(|control| control.name == name && control.kind != "label");
+        let [left, top, width, height] = field.expect(name).rect;
+        self.click_at(
+            [left + width / 2.0, top + height / 2.0],
+            MouseButton::Primary,
+        );
+        self.press("Mod+A");
+        self.type_text(text);
+        self.press("Enter");
+    }
+}
+
+#[test]
+fn from_a_file_to_a_saved_print_file() {
+    let folder = Folder::new("print");
+    // A machine with few pixels, so a slice takes little time.
+    let machine = folder.file("small.json");
+    let text = json!({
+        "vulcan": "machine",
+        "version": 1,
+        "name": "Small",
+        "values": { "size": [60, 40, 20], "pixels_x": 600, "pixels_y": 400 },
+    });
+    std::fs::write(&machine, text.to_string()).unwrap();
+    let part = folder.file("box.stl");
+    std::fs::write(&part, open_box()).unwrap();
+    let saved = folder.file("box.pp1m");
+
+    let mut window = Window::open(&folder.file("data"));
+    window.click("Edit");
+    window.click("Profiles...");
+    window.picks.queue(&[&machine]);
+    window.click_leftmost("Import");
+    window.press("Escape");
+    window.click("Machine");
+    window.click_last("Small");
+
+    // A new resin with every value a print needs.
+    window.click("Resin");
+    window.click("New resin");
+    window.enter("Name", "Grey");
+    window.click("Create");
+    window.enter("Layer height", "0.05");
+    window.enter("Exposure", "2.5");
+    window.enter("Bottom exposure", "30");
+    window.enter("Find a setting", "lift");
+    for name in ["Bottom lift", "Lift"] {
+        window.enter(name, "6");
+        window.enter(&format!("{name} speed"), "1");
+    }
+    window.enter("Find a setting", "return speed");
+    window.enter("Bottom return speed", "1");
+    window.enter("Return speed", "1");
+    window.click_last("Save");
+    window.press("Escape");
+    window.click("Resin");
+    window.click_last("Grey");
+
+    window.picks.queue(&[&part]);
+    window.click_last("Import");
+
+    // Slicing the open box closes gaps, and their fix leads to the layer.
+    window.press("Mod+R");
+    window.click("Problems");
+    window.click_first("Go to");
+    assert!(!window.places("Slice settings").is_empty());
+    window.press("Mod+1");
+    window.click_first("Repair");
+
+    // Lay the box on a face, make two more of it and arrange the three.
+    window.press("F");
+    let ControlAnswer::Found(found) =
+        window.run_tool("find_point", json!({ "world": [30, 20, 10] }))
+    else {
+        panic!("the point is found");
+    };
+    window.click_at(found.at.expect("the box shows"), MouseButton::Primary);
+    window.press("Mod+D");
+    window.type_text("2");
+    window.press("Enter");
+    window.press("A");
+    window.press("Mod+R");
+
+    let ControlAnswer::Slice(slice, _) = window.run_tool("read_slice", json!({})) else {
+        panic!("the slice is read");
+    };
+    assert_eq!(slice.layers, 200);
+    let ml = slice.numbers.expect("the plate is sliced").resin_ml;
+    assert!((ml - 3.0).abs() < 0.03, "{ml}");
+
+    window.press("Mod+3");
+    window.press("PageUp");
+    window.enter("Exposure", "3.5");
+    window.picks.queue(&[&saved]);
+    window.press("Mod+Shift+E");
+
+    // The file holds the new exposure.
+    window.click("Edit");
+    window.click("Profiles...");
+    window.picks.queue(&[&saved]);
+    window.click_leftmost("Import");
+    let ControlAnswer::Profiles { resins, .. } = window.run_tool("read_profiles", json!({})) else {
+        panic!("the profiles are read");
+    };
+    let read = resins.iter().find(|resin| resin.name != "Grey");
+    let values = read.expect("the print file gives a resin").values.iter();
+    let exposure = values
+        .filter(|(name, _)| name.as_str() == "exposure")
+        .map(|(_, value)| value)
+        .next();
+    assert!(
+        matches!(exposure, Some(&vulcan_cmd::Value::Number { value, .. }) if value == 3.5),
+        "{exposure:?}"
+    );
+}
+
 #[test]
 fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
     let folder = Folder::new("window");

@@ -224,3 +224,22 @@ fn a_link_that_carries_layers_is_refused_by_a_bodies_input() {
 
     assert_eq!(refused.unwrap_err().key(), refusal(CARRIES).key());
 }
+
+#[test]
+fn a_wire_into_a_step_of_an_unknown_type_is_allowed() {
+    let types = StepTypes::new();
+    let mut catalog = Catalog::new();
+    add_scene_kinds(&mut catalog).unwrap();
+    let mut editor = Editor::new(Arc::new(catalog));
+    let (from, to) = editor
+        .edit(&refusal("test.edit"), None, |edit| {
+            let from = edit.insert(&kind(FOLD), ParamValues::new())?;
+            let to = edit.insert(&kind(FOLD), ParamValues::new())?;
+            Ok::<_, EditError>((from, to))
+        })
+        .unwrap();
+
+    let allowed = check_connect(editor.document(), &types, from, to, &param("input"));
+
+    assert_eq!(allowed, Ok(()));
+}

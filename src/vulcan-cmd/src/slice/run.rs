@@ -12,27 +12,20 @@ use vulcan_resin::print::{LayerFile, PackedLayer, PrintError, pack};
 use vulcan_resin::raster::{LayerRuns, Rings, draw};
 use vulcan_task::{Cancelled, Queue, TaskContext};
 
-use super::input::Prepared;
+use super::input::{Prepared, Unplanned};
 use super::{
-    LayerGaps, LayerPath, Made, NOTHING, Running, SeenLayer, SharedSlices, lock, message, plate_in,
+    LayerGaps, LayerPath, Made, NOTHING, Running, SeenLayer, SharedSlices, lock, plate_in,
 };
 use crate::command::plain;
+use crate::problems::message;
 use crate::{CommandError, JobFinish, JobKind, JobWork};
 
-/// What drawing a layer to look at gives: the plate it was drawn from, its plan and the picture.
-pub(super) type Looked = Result<(Arc<Prepared>, Arc<CutPlan>, SeenLayer), Cancelled>;
+/// What drawing a layer to look at gives: the plate it was drawn from and the picture.
+pub(super) type Looked = Result<(Arc<Prepared>, SeenLayer), Unplanned>;
 
-/// Draws layer `layer` of `prepared`, with `plan` when it has been made already.
-pub(super) fn look(
-    prepared: Arc<Prepared>,
-    plan: Option<Arc<CutPlan>>,
-    layer: u32,
-    task: &TaskContext,
-) -> Looked {
-    let plan = match plan {
-        Some(plan) => plan,
-        None => Arc::new(planned(&prepared, task)?),
-    };
+/// Draws layer `layer` of `prepared`.
+pub(super) fn look(prepared: Arc<Prepared>, layer: u32, task: &TaskContext) -> Looked {
+    let plan = prepared.plan(task)?;
     task.check()?;
     let (runs, _) = drawn(&prepared, &plan, layer);
     let [width, depth] = prepared.screen.size_mm;
@@ -45,11 +38,7 @@ pub(super) fn look(
         runs,
         old: false,
     };
-    Ok((prepared, plan, seen))
-}
-
-fn planned(prepared: &Prepared, task: &TaskContext) -> Result<CutPlan, Cancelled> {
-    CutPlan::new(prepared.solids.clone(), &prepared.heights(), task)
+    Ok((prepared, seen))
 }
 
 /// The pixels of layer `layer`, with the gaps closed in the outlines of each model.
@@ -169,7 +158,12 @@ fn slice(
 ) -> Result<Made, CommandError> {
     let stopped = |_: Cancelled| CommandError::Failed(plain("Slicing was stopped.".to_owned()));
     let failed = |error: PrintError| CommandError::Failed(plain(error.to_string()));
-    let plan = planned(&prepared, task).map_err(stopped)?;
+    let plan = prepared.plan(task).map_err(|unplanned| match unplanned {
+        Unplanned::Stopped => stopped(Cancelled),
+        Unplanned::Unreadable(error) => {
+            CommandError::Failed(plain(format!("Could not slice: {error}.")))
+        }
+    })?;
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)
             .map_err(|error| CommandError::Failed(plain(format!("Could not slice: {error}."))))?;

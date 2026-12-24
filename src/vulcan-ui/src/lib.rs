@@ -26,9 +26,11 @@ mod panel_context;
 mod pictures;
 mod prefs;
 mod prefs_window;
+mod preview;
 mod prof;
 #[cfg(feature = "profile")]
 mod profiler;
+mod profiles;
 mod properties;
 mod property_heading;
 mod recovery_ui;

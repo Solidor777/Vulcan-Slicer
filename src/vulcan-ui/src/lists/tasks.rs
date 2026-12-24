@@ -49,6 +49,9 @@ fn rows(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, jobs: Vec<&JobInfo>) {
             }
             JobState::Done => {
                 ui.weak(strings.text(ListText::Done));
+                for said in &job.said {
+                    ui.label(strings.message(said));
+                }
             }
             JobState::Cancelled => {
                 ui.weak(strings.text(ListText::Stopped));

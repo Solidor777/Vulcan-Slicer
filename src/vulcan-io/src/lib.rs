@@ -8,11 +8,13 @@ mod mesh_file;
 mod mesh_store;
 mod models;
 mod obj;
+mod package;
 mod ply;
 mod recycle;
 mod safe_write;
 mod stl;
 mod three_mf;
+mod xml;
 
 pub use error::MeshIoError;
 pub use mesh_store::MeshStore;

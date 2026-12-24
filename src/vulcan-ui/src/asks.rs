@@ -2,6 +2,7 @@
 //! What the window asks for before it runs a command from a menu, the search or a key, so that a
 //! person can complete every command those offer.
 
+use vulcan_cmd::plate::picked_resin;
 use vulcan_cmd::{CommandDef, CommandId, Session};
 use vulcan_graph::scene::{self, GROUP, MODEL, SLICE};
 use vulcan_graph::{
@@ -12,9 +13,10 @@ use vulcan_graph::{
 use crate::graph::name_of;
 use crate::invoke::ParamPrompt;
 use crate::lists::is_kind;
+use crate::properties::slice_step;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
-use crate::{GraphUiMod, Strings};
+use crate::{GraphUiMod, Strings, View3dUiMod};
 
 define_texts! {
     pub(crate) enum AskText {
@@ -51,6 +53,7 @@ pub(crate) fn ask(
     session: &Session,
     strings: &Strings,
     graph: &GraphUiMod,
+    view: &View3dUiMod,
 ) -> Option<Asked> {
     let id = def.id.to_string();
     let document = session.editor().document();
@@ -185,6 +188,18 @@ pub(crate) fn ask(
         }
         "graph.unfold" => run("steps", Value::RefList(graph.marked_steps(step))),
         "graph.tidy" => run("model", Value::Ref(graph.tidied_level())),
+        // The view's bar asks how many.
+        "object.copy" if !nodes.is_empty() => {
+            Asked::Instead(command_id("view.copy"), ParamValues::new())
+        }
+        "plate.arrange" => Asked::Run(view.arrange_settings()),
+        "profile.save_from_project" => {
+            let (plate, _) = slice_step(document)?;
+            let resin = picked_resin(document, plate).map(|resin| Value::Text(resin.name));
+            let mut fixed = one("kind", Value::Choice("resin".to_owned()));
+            fixed.insert(built_in_name("plate"), Value::Ref(Some(plate)));
+            prompt(&id, vec![(field("name", resin), Vec::new())], fixed)
+        }
         _ => return None,
     })
 }

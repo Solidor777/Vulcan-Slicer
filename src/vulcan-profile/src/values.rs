@@ -21,8 +21,6 @@ pub struct MachineValues {
     pub mirrored: bool,
     /// The smallest and largest layer height, in millimetres.
     pub layer_mm: [f64; 2],
-    /// How many greys the screen shows.
-    pub greys: u32,
     /// The id of the print file format.
     pub format: String,
 }
@@ -61,7 +59,6 @@ impl MachineValues {
             pixels: [whole("pixels_x"), whole("pixels_y")],
             mirrored: matches!(value("mirrored"), Value::Bool(true)),
             layer_mm: [number("layer_min"), number("layer_max")],
-            greys: whole("greys"),
             format: text("format"),
         }
     }

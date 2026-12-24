@@ -10,9 +10,11 @@ use egui_kittest::kittest::Queryable;
 use vulcan_cmd::control::{ControlAnswer, ControlReply, ControlRequest, KeysAction};
 use vulcan_cmd::{JobState, KeyChord};
 use vulcan_graph::{ObjectId, Value, scene};
+use vulcan_profile::{Kind, Profile};
 
 use super::*;
 use crate::fixtures::{ScratchDir, scratch_dir};
+use crate::properties::slice_step;
 
 /// A remote server that only counts its starts.
 struct Counting(Arc<AtomicUsize>);
@@ -615,4 +617,132 @@ fn a_run_discarded_from_outside_is_offered_no_more() {
     window.run("file.discard_recovery", &[("run", Value::Text(run))]);
 
     assert!(window.harness.query_by_label("Recover").is_none());
+}
+
+impl Window {
+    /// Runs a command on the window's engine and draws the result.
+    fn edit(&mut self, command: &str, settings: &[(&str, Value)]) {
+        let id = CommandId::parse(command).unwrap();
+        let settings: ParamValues = settings
+            .iter()
+            .map(|(name, value)| (ParamName::new(name).unwrap(), value.clone()))
+            .collect();
+        let engine = &mut self.app().core.engine;
+        engine.run(&id, &settings, None).unwrap();
+        self.frames();
+    }
+
+    /// Imports a tetrahedron 10 mm high and gives the plate a screen of 200 x 200 pixels and a
+    /// resin with layers of 0.1 mm and every value a print file needs.
+    fn ready_to_slice(&mut self) {
+        self.change_project();
+        let (plate, step) = slice_step(self.app().session().editor().document()).unwrap();
+        let document = self.app().session().editor().document();
+        let held = document.object(plate).unwrap();
+        let Some(Value::Text(machine)) = held.value(&ParamName::new("machine").unwrap()) else {
+            panic!("the plate has no machine");
+        };
+        let mut machine = Profile::from_text(machine).unwrap();
+        for pixels in ["pixels_x", "pixels_y"] {
+            let pixels = ParamName::new(pixels).unwrap();
+            machine.set(&pixels, Value::Int(200)).unwrap();
+        }
+        let mut resin = Profile::new(Kind::Resin, "My grey");
+        let mut needed = vec![
+            ("layer_height".to_owned(), 0.1),
+            ("exposure".to_owned(), 2.0),
+            ("bottom_exposure".to_owned(), 30.0),
+        ];
+        for stage in ["bottom_lift_1", "normal_lift_1"] {
+            needed.push((stage.to_owned(), 5.0));
+            needed.push((format!("{stage}_speed"), 1.0));
+        }
+        for stage in ["bottom_return_1", "normal_return_1"] {
+            needed.push((format!("{stage}_speed"), 1.0));
+        }
+        for (setting, number) in needed {
+            let setting = ParamName::new(&setting).unwrap();
+            let Value::Number { unit, .. } = resin.values[&setting] else {
+                panic!("{} is not a number", setting.as_str());
+            };
+            let value = Value::Number {
+                value: number,
+                unit,
+            };
+            resin.set(&setting, value).unwrap();
+        }
+        for (setting, text) in [("machine", machine.to_text()), ("resin", resin.to_text())] {
+            self.edit(
+                "object.set",
+                &[
+                    ("objects", Value::RefList(vec![plate])),
+                    ("name", Value::Text(setting.to_owned())),
+                    ("value", Value::Text(text)),
+                ],
+            );
+        }
+        for (setting, value) in resin.values {
+            self.edit(
+                "step.set",
+                &[
+                    ("step", Value::Ref(Some(step))),
+                    ("name", Value::Text(setting.as_str().to_owned())),
+                    ("value", value),
+                ],
+            );
+        }
+    }
+
+    /// Slices as the Slice command of the menu does, and waits until the job has ended.
+    fn slice(&mut self) {
+        let run = CommandId::parse(CMD_SLICE).unwrap();
+        self.app().invoke(&run);
+        self.finish_jobs();
+    }
+
+    /// Draws frames until a control named `label` is there, which a worker may still make.
+    fn wait_for_label(&mut self, label: &str) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.harness.query_by_label(label).is_none() {
+            assert!(Instant::now() < deadline, "{label} did not show");
+            std::thread::sleep(Duration::from_millis(5));
+            self.harness.step();
+        }
+    }
+}
+
+#[test]
+fn a_slice_run_opens_preview_and_shows_the_numbers() {
+    let mut window = Window::new(None);
+    window.ready_to_slice();
+    assert_eq!(window.app().dock().workspace(), Workspace::Prepare);
+    window.slice();
+    assert_eq!(window.app().dock().workspace(), Workspace::Preview);
+    window.wait_for_label("Layer 1 of 100");
+    window.harness.get_by_label("100 layers");
+    window.harness.get_by_label_contains("about ");
+    window.harness.get_by_label_contains(" ml");
+    window.harness.get_by_label("Layer picture");
+    // The 3D view has its layer slider in Preview.
+    window
+        .harness
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, "Layer");
+}
+
+#[test]
+fn an_empty_plate_says_so_and_a_change_marks_the_slice_old() {
+    let mut window = Window::new(None);
+    let preview = Value::Choice("preview".to_owned());
+    window.edit("workspace.show", &[("workspace", preview)]);
+    window
+        .harness
+        .get_by_label("Nothing to slice. Add a model in Prepare.");
+    window.harness.get_by_label("Go to Prepare");
+    window.ready_to_slice();
+    window.slice();
+    window.wait_for_label("Layer 1 of 100");
+    let by = Value::Point3(glam::DVec3::X);
+    window.edit("object.move", &[("by", by)]);
+    window.harness.get_by_label("Out of date: solid was moved.");
+    window.harness.get_by_label("Slice again");
 }

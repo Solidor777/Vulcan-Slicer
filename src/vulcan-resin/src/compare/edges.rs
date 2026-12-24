@@ -18,29 +18,6 @@ pub(super) const REACH_PX: f64 = 50.0;
 /// The side of one cell of [`Segments`], pixels.
 const CELL_PX: f64 = 8.0;
 
-/// The box round the lit pixels: the first column and row, then one past the last of each.
-pub(super) fn lit_bounds(runs: &LayerRuns) -> Option<[I64Vec2; 2]> {
-    let width = i64::from(runs.width());
-    let mut bounds: Option<[I64Vec2; 2]> = None;
-    let mut at = 0i64;
-    for run in runs.runs() {
-        let end = at + i64::from(run.length);
-        if run.grey > 0 {
-            let (first, last) = (at / width, (end - 1) / width);
-            // A run that goes on into another row reaches both sides of the screen.
-            let (left, right) = if first == last {
-                (at % width, (end - 1) % width + 1)
-            } else {
-                (0, width)
-            };
-            let [low, high] = [I64Vec2::new(left, first), I64Vec2::new(right, last + 1)];
-            bounds = Some(bounds.map_or([low, high], |[a, b]| [a.min(low), b.max(high)]));
-        }
-        at = end;
-    }
-    bounds
-}
-
 /// A part of a layer as one grey a pixel.
 pub(super) struct Gray {
     /// The column and row of its first pixel.
@@ -55,34 +32,15 @@ impl Gray {
     pub(super) fn new(runs: &LayerRuns, window: [I64Vec2; 2]) -> Gray {
         let [origin, end] = window;
         let [width, height] = (end - origin).to_array().map(|side| side.max(0) as usize);
-        let mut greys = vec![0; width * height];
-        let across = i64::from(runs.width());
-        let mut at = 0i64;
-        for run in runs.runs() {
-            let stop = at + i64::from(run.length);
-            let mut pixel = at;
-            at = stop;
-            if run.grey == 0 {
-                continue;
-            }
-            while pixel < stop {
-                let row = pixel / across;
-                let next = stop.min((row + 1) * across);
-                let y = row - origin.y;
-                if y >= 0 && (y as usize) < height {
-                    let column = |p: i64| (p - row * across - origin.x).clamp(0, width as i64);
-                    let start = y as usize * width;
-                    greys[start + column(pixel) as usize..start + column(next) as usize]
-                        .fill(run.grey);
-                }
-                pixel = next;
-            }
-        }
         Gray {
             origin,
             width,
             height,
-            greys,
+            greys: runs.picture(
+                origin.as_dvec2().to_array(),
+                1.0,
+                [width as u32, height as u32],
+            ),
         }
     }
 

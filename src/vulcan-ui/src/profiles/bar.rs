@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The bar above the 3D view: the plate's machine and resin, and slicing and saving.
+
+use egui::{Button, ComboBox, Ui};
+use vulcan_cmd::plate::{changes, machine, picked_resin};
+use vulcan_cmd::slice::Refusal;
+use vulcan_graph::{ObjectId, Value, built_in_name};
+use vulcan_profile::Kind;
+
+use super::{OpenProfiles, ProfileText, invoke, run};
+use crate::PanelContext;
+use crate::properties::slice_step;
+
+/// Draws the bar and returns where the Profiles window is to open, when the person asks for it.
+pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<OpenProfiles> {
+    let document = cx.session().editor().document();
+    let (plate, _) = slice_step(document)?;
+    let machine = machine(document, plate).map(|profile| profile.name);
+    let resin = picked_resin(document, plate).map(|profile| profile.name);
+    let changed = changes(document, plate).len();
+    let info = cx.slice();
+    let strings = cx.strings();
+    let mut open = None;
+    ui.horizontal(|ui| {
+        let of = machine.as_deref();
+        if picker(ui, cx, plate, Kind::Machine, of, of) == Some(Entry::Open) {
+            let name = machine.clone().unwrap_or_else(|| first_machine(cx));
+            open = Some(OpenProfiles::Show(Kind::Machine, name));
+        }
+        match picker(ui, cx, plate, Kind::Resin, resin.as_deref(), of) {
+            Some(Entry::Import) => invoke(cx, "profile.import"),
+            Some(Entry::New) => open = Some(OpenProfiles::NewResin),
+            Some(Entry::Open) => {
+                open = Some(match &resin {
+                    Some(name) => OpenProfiles::Show(Kind::Resin, name.clone()),
+                    None => OpenProfiles::Show(Kind::Machine, first_machine(cx)),
+                });
+            }
+            None => {}
+        }
+        if changed > 0 {
+            let count = changed.to_string();
+            let args = [("count", count.as_str())];
+            ui.label(strings.format(ProfileText::Changes, &args))
+                .on_hover_text(strings.format(ProfileText::ChangesHint, &args));
+        }
+        ui.add_space(ui.spacing().item_spacing.x * 2.0);
+        for (text, command, refusal) in [
+            (ProfileText::Slice, "slice.run", &info.cannot_slice),
+            (ProfileText::Save, "slice.save", &info.cannot_save),
+        ] {
+            if action(ui, cx, strings.text(text), refusal.as_ref()) {
+                invoke(cx, command);
+            }
+        }
+    });
+    open
+}
+
+/// A button that is off, with the reason as its hint, while there is a refusal. True when it
+/// was clicked.
+fn action(ui: &mut Ui, cx: &PanelContext<'_>, text: &str, refusal: Option<&Refusal>) -> bool {
+    let response = ui.add_enabled(refusal.is_none(), Button::new(text));
+    let clicked = response.clicked();
+    if let Some(refusal) = refusal {
+        response.on_disabled_hover_text(cx.strings().message(&refusal.why));
+    }
+    clicked
+}
+
+/// The name of the machine that comes with the program, which the library lists first.
+fn first_machine(cx: &PanelContext<'_>) -> String {
+    cx.library().all(Kind::Machine)[0].name.clone()
+}
+
+/// An entry of a drop-down that is not a profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    Import,
+    New,
+    Open,
+}
+
+/// The drop-down of one kind. Choosing a profile gives it to the plate; choosing another entry
+/// returns it. Resins that name a machine other than `machine` are listed apart from the rest.
+fn picker(
+    ui: &mut Ui,
+    cx: &mut PanelContext<'_>,
+    plate: ObjectId,
+    kind: Kind,
+    picked: Option<&str>,
+    machine: Option<&str>,
+) -> Option<Entry> {
+    let strings = cx.strings();
+    let (label, command) = match kind {
+        Kind::Machine => (ProfileText::Machine, "plate.set_machine"),
+        Kind::Resin => (ProfileText::Resin, "plate.set_resin"),
+    };
+    let (mut names, mut others) = (Vec::new(), Vec::new());
+    for profile in cx.library().all(kind) {
+        let own = match profile.values.get(&built_in_name("machine")) {
+            Some(Value::Text(own)) if kind == Kind::Resin && !own.is_empty() => Some(own),
+            _ => None,
+        };
+        if own.is_some_and(|own| machine.is_some_and(|machine| own != machine)) {
+            others.push(profile.name.clone());
+        } else {
+            names.push(profile.name.clone());
+        }
+    }
+    let name = strings.text(label);
+    let label = ui.label(name);
+    let mut chosen = None;
+    let mut entry = None;
+    ComboBox::from_id_salt(command)
+        .selected_text(picked.unwrap_or_default())
+        .show_ui(ui, |ui| {
+            let mut choice = |ui: &mut Ui, profile: &String| {
+                let selected = picked == Some(profile.as_str());
+                if ui.selectable_label(selected, profile).clicked() && !selected {
+                    chosen = Some(profile.clone());
+                }
+            };
+            for profile in &names {
+                choice(ui, profile);
+            }
+            if !others.is_empty() {
+                ui.separator();
+                ui.weak(strings.text(ProfileText::ForOtherMachines));
+                for profile in &others {
+                    choice(ui, profile);
+                }
+            }
+            ui.separator();
+            let entries: &[(Entry, ProfileText)] = match kind {
+                Kind::Machine => &[(Entry::Open, ProfileText::Open)],
+                Kind::Resin => &[
+                    (Entry::Import, ProfileText::ImportResin),
+                    (Entry::New, ProfileText::NewResin),
+                    (Entry::Open, ProfileText::Open),
+                ],
+            };
+            for &(wanted, text) in entries {
+                if ui.button(strings.text(text)).clicked() {
+                    entry = Some(wanted);
+                }
+            }
+        })
+        .response
+        .labelled_by(label.id)
+        .accessible_name(name);
+    if let Some(profile) = chosen {
+        let settings = vec![
+            ("plate", Value::Ref(Some(plate))),
+            ("name", Value::Text(profile)),
+        ];
+        run(cx, command, settings);
+    }
+    entry
+}

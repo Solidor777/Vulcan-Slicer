@@ -20,8 +20,7 @@ use crate::raster::{Edges, LayerRuns, Screen};
 ///
 /// The form has no place for some of the [`PrintSettings`], so these are not read back and hold
 /// their start values: the screen is mirrored, the faintest grey is 0, the blur is 0 and there
-/// is no smoothing between layers. The way down retraces the lift, and a movement without a
-/// second stage holds no speed for one.
+/// is no smoothing between layers. A movement without a second stage holds no speeds for one.
 pub struct PrintFile {
     path: PathBuf,
     zip: ZipArchive<BufReader<File>>,
@@ -120,35 +119,28 @@ fn settings_of(machine: &Value) -> Option<PrintSettings> {
     })
 }
 
-/// The movement two stages and three rests describe. The stages state no heights for the way
-/// down, so it retraces the lift.
+/// The movement two stages and three rests describe.
 fn moves_of(stages: [&Value; 2], rests: [f64; 3]) -> Moves {
     let [first, second] = stages;
     let travel = |height_mm, speed_mm_s| Travel {
         height_mm,
         speed_mm_s,
     };
-    let [height, second_height] = stages.map(|stage| number(&stage["height"]));
-    let up = travel(height, number(&first["up_speed"]));
+    let up = travel(number(&first["height"]), number(&first["up_speed"]));
     let down = number(&first["down_speed"]);
+    let second_height = number(&second["height"]);
     // A second stage that climbs nothing is no stage, and its speeds are only filling.
-    let (lift, back) = if second_height > 0.0 {
+    let (lift, down_speed_mm_s) = if second_height > 0.0 {
         (
             [up, travel(second_height, number(&second["up_speed"]))],
-            [
-                travel(second_height, number(&second["down_speed"])),
-                travel(height, down),
-            ],
+            [number(&second["down_speed"]), down],
         )
     } else {
-        (
-            [up, travel(0.0, 0.0)],
-            [travel(height, down), travel(0.0, 0.0)],
-        )
+        ([up, travel(0.0, 0.0)], [down, 0.0])
     };
     Moves {
         lift,
-        back,
+        down_speed_mm_s,
         rest_before_exposure_s: rests[0],
         rest_before_lift_s: rests[1],
         rest_after_lift_s: rests[2],
@@ -156,7 +148,10 @@ fn moves_of(stages: [&Value; 2], rests: [f64; 3]) -> Moves {
 }
 
 fn number(value: &Value) -> f64 {
-    value.as_f64().unwrap_or_default()
+    let wide = value.as_f64().unwrap_or_default();
+    // The file holds 32-bit numbers: the shortest decimal that gives the same one is the value
+    // that was written, without the noise of widening it.
+    (wide as f32).to_string().parse().unwrap_or(wide)
 }
 
 fn whole(value: &Value) -> Option<u32> {

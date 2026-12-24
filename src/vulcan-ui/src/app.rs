@@ -20,7 +20,7 @@ use vulcan_cmd::engine::{Engine, EngineConfig, EngineError, Ran};
 use vulcan_cmd::{
     Action, CommandError, CommandId, JobId, JobState, Key, Keymap, Mod, PanelId, Platform,
 };
-use vulcan_graph::{ChoiceOption, ParamName, ParamType, ParamValues, Value};
+use vulcan_graph::{ChoiceOption, ParamDef, ParamName, ParamType, ParamValues, Value};
 use vulcan_task::PoolConfig;
 
 use crate::asks::{self, Asked};
@@ -38,10 +38,12 @@ use crate::invoke::{
 use crate::labels;
 use crate::menu::{MenuBar, choice_effect, open_recent_effect};
 use crate::palette::{Palette, PaletteAction, PaletteAnswer, entries};
-use crate::panel_context::{PanelEffect, PanelEnv};
+use crate::panel_context::{PaneFocus, PanelEffect, PanelEnv};
 use crate::pictures::ViewPictures;
 use crate::prefs::{self, KeymapOverrides, PREFERENCES_FILE, PREFERENCES_TAG, Preferences};
 use crate::prefs_window::{PrefsChange, PrefsWindow, RemoteView};
+use crate::preview::{Follow, PreviewUiMod};
+use crate::profiles::{ProfilesWindow, plate_bar};
 use crate::recovery_ui::{
     DialogAnswer, Offer, RECENT_FILE, RECENT_TAG, RecentFiles, RecoveryDialog, recent_from_json,
     recent_to_json, show_dialog,
@@ -54,7 +56,8 @@ use crate::status::{self, file_title};
 use crate::strings::define_texts;
 use crate::theme::apply_theme;
 use crate::{
-    GraphUiMod, ListsUiMod, Strings, Text, UiMod, UiRegistry, UiRegistryError, View3dUiMod,
+    GraphUiMod, ListsUiMod, PanelContext, Strings, Text, UiMod, UiRegistry, UiRegistryError,
+    View3dUiMod,
 };
 
 #[cfg(test)]
@@ -79,11 +82,13 @@ define_texts! {
         PickerOpen => "shell.picker_open" = "Close the open file window first.",
         SelectHint => "shell.select_hint" = "Click a model to select it.",
         HandleHint => "shell.handle_hint" = "Drag a handle. Ctrl: snap. Esc: cancel.",
+        FaceHint => "shell.face_hint" = "Click a flat area to put it on the plate.",
         ClearTitle => "shell.clear_title" = "Clear history",
         /// Placeholders: `size`.
         ClearAsk => "shell.clear_ask" = "This removes every earlier state for good and frees {size} of disk space. The project stays as it is now.",
         /// Placeholders: `address`.
         RemoteOn => "shell.remote_on" = "Remote control on at {address}",
+        PreviewHint => "shell.preview_hint" = "Page Up/Down: layer. X: cross-section.",
         /// Placeholders: `address`.
         RemoteCaller => "shell.remote_caller" = "A program is connected at {address}",
     }
@@ -106,7 +111,7 @@ const CMD_IMPORT: &str = "file.import";
 const CMD_EXPORT: &str = "file.export";
 const CMD_TOOL: &str = "view.tool";
 const CMD_CLEAR_HISTORY: &str = "history.clear";
-
+const CMD_SLICE: &str = "slice.run";
 /// The panel that draws the 3D view.
 const VIEW_PANEL: &str = "view.view3d";
 
@@ -261,6 +266,8 @@ pub struct ShellApp {
     seen_path: Option<PathBuf>,
     palette: Option<Palette>,
     settings: Option<PrefsWindow>,
+    /// The window over the saved machines and resins.
+    profiles: ProfilesWindow,
     prompt: Option<ParamPrompt>,
     picking: Option<Picking>,
     /// Whether Quit was chosen and the window has not been asked to close yet.
@@ -270,6 +277,8 @@ pub struct ShellApp {
     /// The job that reads the project to put in place of the open one, with the command and
     /// settings that started it.
     opening: Option<(JobId, CommandId, ParamValues)>,
+    /// Asks for the picture of the layer the Preview workspace looks at.
+    follow: Follow,
     /// The status bar's message.
     message: Option<String>,
     /// The message of the save that failed last.
@@ -306,6 +315,7 @@ impl ShellApp {
         let bus = Bus::default();
         let view = View3dUiMod::default();
         let mut mods: Vec<Box<dyn Mod>> = vec![Box::new(ListsUiMod), Box::new(view.clone())];
+        mods.push(Box::new(PreviewUiMod));
         mods.extend(shell_mod::window_mods(&bus));
         #[cfg(feature = "profile")]
         mods.push(Box::new(crate::ProfilerUiMod));
@@ -323,7 +333,8 @@ impl ShellApp {
         let strings = Strings::new(Arc::clone(engine.session().registry()));
 
         let graph = GraphUiMod::default();
-        let mut ui_mods: Vec<&dyn UiMod> = vec![&ShellUiMod, &ListsUiMod, &view, &graph];
+        let mut ui_mods: Vec<&dyn UiMod> =
+            vec![&ShellUiMod, &ListsUiMod, &view, &graph, &PreviewUiMod];
         #[cfg(feature = "profile")]
         ui_mods.push(&crate::ProfilerUiMod);
         ui_mods.extend(config.ui_mods.iter().map(|a_mod| a_mod.as_ref()));
@@ -379,6 +390,7 @@ impl ShellApp {
             seen_path: None,
             palette: None,
             settings: None,
+            profiles: ProfilesWindow::default(),
             prompt: None,
             picking: None,
             failed_save: None,
@@ -386,6 +398,7 @@ impl ShellApp {
             recovery,
             closing: None,
             opening: None,
+            follow: Follow::default(),
             message: (!messages.is_empty()).then(|| messages.join(" ")),
             told: BTreeSet::new(),
             view,
@@ -433,11 +446,16 @@ impl ShellApp {
             self.apply(effect);
         }
         self.take_requests();
+        let preview = self.dock.workspace() == Workspace::Preview;
+        self.view.set_in_preview(preview);
+        if preview && self.follow.look(&mut self.core.engine) {
+            ctx.request_repaint();
+        }
         if std::mem::take(&mut self.quitting) {
             // Closing this way asks what the window's close button asks.
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.tell_failed_jobs();
+        self.tell_ended_jobs();
         self.note_project_file();
     }
 
@@ -549,6 +567,7 @@ impl ShellApp {
                 WindowRequest::FocusNext => self.dock.focus_next(),
                 WindowRequest::Find => self.palette = Some(Palette::new()),
                 WindowRequest::Settings => self.settings = Some(PrefsWindow::new()),
+                WindowRequest::Profiles => self.profiles.reveal(),
                 WindowRequest::Quit => self.quitting = true,
             }
         }
@@ -566,7 +585,7 @@ impl ShellApp {
                 }
                 self.run(command, params, gesture);
             }
-            PanelEffect::Invoke(command) => self.invoke(&command),
+            PanelEffect::Invoke(command, given) => self.invoke_with(&command, given),
             PanelEffect::CancelGesture(gesture) => {
                 self.core.engine.cancel_gesture(gesture);
             }
@@ -616,6 +635,9 @@ impl ShellApp {
             }
             Ok(Ran::Job(job)) => {
                 self.message = None;
+                if command.to_string() == CMD_SLICE {
+                    self.dock.show_workspace(Workspace::Preview);
+                }
                 if [CMD_OPEN, CMD_RECOVER].contains(&command.to_string().as_str()) {
                     self.opening = Some((job, command, params));
                 }
@@ -634,6 +656,11 @@ impl ShellApp {
 
     /// Runs `command` as its menu entry does: what it lacks is asked for first.
     fn invoke(&mut self, command: &CommandId) {
+        self.invoke_with(command, ParamValues::new());
+    }
+
+    /// Runs `command` with the settings `given`, after asking for those it still lacks.
+    fn invoke_with(&mut self, command: &CommandId, given: ParamValues) {
         let session = self.core.engine.session();
         let Some(def) = session.registry().command(command).cloned() else {
             return;
@@ -643,12 +670,13 @@ impl ShellApp {
             return;
         }
         // While a file picker is open, nothing that would open a second one starts.
-        let picks = def.params.defs().iter().any(|param| {
+        let lacks = |param: &&ParamDef| param.default.is_none() && !given.contains_key(&param.name);
+        let picks = def.params.defs().iter().filter(lacks).any(|param| {
             let ty = match &param.ty {
                 ParamType::List { item, .. } => item,
                 ty => ty,
             };
-            param.default.is_none() && matches!(ty, ParamType::FilePath { .. })
+            matches!(ty, ParamType::FilePath { .. })
         });
         if picks && self.picking() {
             return;
@@ -658,7 +686,11 @@ impl ShellApp {
             self.clearing = Some(self.core.engine.clearable_bytes());
             return;
         }
-        match asks::ask(&def, session, &self.core.strings, &self.core.graph) {
+        let asked = given.is_empty().then(|| {
+            let strings = &self.core.strings;
+            asks::ask(&def, session, strings, &self.core.graph, &self.view)
+        });
+        match asked.flatten() {
             Some(Asked::Run(params)) => {
                 self.run(command.clone(), params, None);
                 return;
@@ -680,10 +712,10 @@ impl ShellApp {
             self.picking = Some(Picking::Many(pick));
             return;
         }
-        let mut missing = def.params.defs().iter().filter(|def| def.default.is_none());
+        let mut missing = def.params.defs().iter().filter(lacks);
         let (first, more) = (missing.next(), missing.next());
         let Some(first) = first else {
-            self.run(command.clone(), ParamValues::new(), None);
+            self.run(command.clone(), given, None);
             return;
         };
         if more.is_none()
@@ -700,10 +732,17 @@ impl ShellApp {
                 pick,
                 command: command.clone(),
                 param: first.name.clone(),
+                given,
             }));
             return;
         }
-        self.prompt = Some(ParamPrompt::new(&def, title));
+        self.prompt = Some(if given.is_empty() {
+            ParamPrompt::new(&def, title)
+        } else {
+            let fields = def.params.defs().iter().filter(lacks);
+            let fields = fields.map(|def| (def.clone(), Vec::new())).collect();
+            ParamPrompt::asking(command.clone(), title, fields, given)
+        });
     }
 
     /// Whether a file picker is open.
@@ -721,7 +760,8 @@ impl ShellApp {
                     self.picking = Some(Picking::One(one));
                 }
                 Poll::Ready(Some(path)) => {
-                    let mut params = ParamValues::from([(one.param, Value::Path(path))]);
+                    let mut params = one.given;
+                    params.insert(one.param, Value::Path(path));
                     let registry = self.core.engine.session().registry();
                     if let Some(def) = registry.command(&one.command) {
                         add_save_extensions(&def.params, &mut params);
@@ -804,8 +844,13 @@ impl ShellApp {
     }
 
     /// Whether a key press goes to something other than a shortcut: a text field, a dialog, the
-    /// command palette, or a settings window that waits for a new shortcut.
+    /// command palette, the Profiles window, or the settings window.
     fn keys_blocked(&self) -> bool {
+        self.profiles.is_open() || self.keys_blocked_above_profiles()
+    }
+
+    /// Whether something that lies over the Profiles window takes the keys.
+    fn keys_blocked_above_profiles(&self) -> bool {
         self.prompt.is_some()
             || self.palette.is_some()
             || self.closing.is_some()
@@ -887,12 +932,23 @@ impl ShellApp {
         };
         let top = egui::Panel::top("menu_bar");
         let chosen = top.show(ui, |ui| bar.show(ui, effects)).inner;
-        effects.extend(chosen.into_iter().map(PanelEffect::Invoke));
-        // The tools act in the 3D view, which the Prepare workspace shows.
-        let hint = match self.view.tool() {
-            _ if self.dock.workspace() != Workspace::Prepare => None,
-            "select" => Some(ShellText::SelectHint),
-            _ => Some(ShellText::HandleHint),
+        let invoke = |command| PanelEffect::Invoke(command, ParamValues::new());
+        effects.extend(chosen.into_iter().map(invoke));
+        if self.dock.workspace() != Workspace::Graph {
+            let view = shell_mod::panel_id(VIEW_PANEL);
+            let mut cx = PanelContext::new(env, &view, PaneFocus::default(), effects);
+            let top = egui::Panel::top("plate_bar");
+            if let Some(at) = top.show(ui, |ui| plate_bar(ui, &mut cx)).inner {
+                self.profiles.open(at);
+            }
+        }
+        // The tools act in the 3D view of the Prepare workspace.
+        let hint = match (self.dock.workspace(), self.view.tool()) {
+            (Workspace::Prepare, "select") => Some(ShellText::SelectHint),
+            (Workspace::Prepare, "lay_on_face") => Some(ShellText::FaceHint),
+            (Workspace::Prepare, _) => Some(ShellText::HandleHint),
+            (Workspace::Preview, _) => Some(ShellText::PreviewHint),
+            (Workspace::Graph, _) => None,
         };
         let told = status::Told {
             message: self.message.as_deref(),
@@ -913,7 +969,7 @@ impl ShellApp {
             .inner;
         effects.extend(clicked.map(|clicked| match clicked {
             status::Clicked::Stop(job) => PanelEffect::CancelJob(job),
-            status::Clicked::SaveAs => PanelEffect::Invoke(shell_mod::command_id(CMD_SAVE_AS)),
+            status::Clicked::SaveAs => invoke(shell_mod::command_id(CMD_SAVE_AS)),
         }));
         egui::CentralPanel::default().show(ui, |ui| {
             self.dock.ui(ui, env, &self.ui_registry, effects);
@@ -923,6 +979,11 @@ impl ShellApp {
 
     /// The palette, the settings window and the dialogs.
     fn draw_windows(&mut self, ctx: &egui::Context, effects: &mut Vec<PanelEffect>) {
+        let escape_closes = !self.keys_blocked_above_profiles();
+        let env = self.core.env(true);
+        let view = shell_mod::panel_id(VIEW_PANEL);
+        let mut cx = PanelContext::new(env, &view, PaneFocus::default(), effects);
+        self.profiles.show(ctx, &mut cx, escape_closes);
         if let Some(mut prompt) = self.prompt.take() {
             let session = self.core.engine.session();
             let env = PromptEnv {
@@ -947,7 +1008,9 @@ impl ShellApp {
                 PaletteAnswer::Open => self.palette = Some(palette),
                 PaletteAnswer::Close => {}
                 PaletteAnswer::Choose(entry) => effects.push(match entry.action {
-                    PaletteAction::Command(command) => PanelEffect::Invoke(command),
+                    PaletteAction::Command(command) => {
+                        PanelEffect::Invoke(command, ParamValues::new())
+                    }
                     PaletteAction::Recent(path) => open_recent_effect(&path),
                 }),
             }
@@ -1267,8 +1330,14 @@ impl ShellApp {
     }
 
     /// Says in the status bar why a job failed, once for each.
-    fn tell_failed_jobs(&mut self) {
+    fn tell_ended_jobs(&mut self) {
         for job in self.core.engine.jobs().iter() {
+            if job.state == JobState::Done
+                && let Some(said) = job.said.first()
+                && self.told.insert(job.id)
+            {
+                self.message = Some(self.core.strings.message(said));
+            }
             if let JobState::Failed(why) = &job.state
                 && self.told.insert(job.id)
             {
@@ -1420,7 +1489,7 @@ fn save_settings(file: &SettingsFile, body: serde_json::Map<String, serde_json::
 }
 
 /// The default layout of each workspace.
-fn default_slots() -> [Slots; 2] {
+fn default_slots() -> [Slots; 3] {
     let panel = |id: &str| PanelId::parse(id).expect("a built-in panel id is valid");
     let mut bottom = vec![panel("lists.problems"), panel("lists.tasks")];
     if cfg!(feature = "profile") {
@@ -1437,6 +1506,16 @@ fn default_slots() -> [Slots; 2] {
         ],
         shares: [0.0, 0.74, 0.26],
     };
+    let preview = Slots {
+        left: vec![vec![panel("preview.layer")]],
+        centre: vec![panel(VIEW_PANEL)],
+        bottom: bottom.clone(),
+        right: vec![
+            vec![panel("preview.settings")],
+            vec![panel("preview.summary")],
+        ],
+        shares: [0.26, 0.48, 0.26],
+    };
     let graph = Slots {
         left: vec![vec![panel(VIEW_PANEL)]],
         centre: vec![panel("graph.view")],
@@ -1444,7 +1523,7 @@ fn default_slots() -> [Slots; 2] {
         right: vec![vec![panel(shell_mod::PANEL_PROPERTIES)]],
         shares: [0.26, 0.48, 0.26],
     };
-    [prepare, graph]
+    [prepare, preview, graph]
 }
 
 /// The window eframe runs.

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use eframe::egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration};
 use egui_kittest::kittest::{NodeT, Queryable};
 use glam::{DQuat, DVec2, DVec3};
-use vulcan_cmd::Value;
-use vulcan_graph::{ObjectId, scene};
+use vulcan_cmd::{Mod, Value};
+use vulcan_graph::{KindId, ObjectId, scene};
 use vulcan_render::Camera;
 
 use super::view::{View3dView, plate_point};
@@ -48,6 +48,93 @@ fn view() -> (PanelBench, View3dUiMod) {
 fn placed(bench: &PanelBench, model: ObjectId, at: DVec3) -> DVec3 {
     let frames = bench.engine().evaluator().frames();
     frames.end(model).transform_point3(at)
+}
+
+/// The 3D view over an engine that also has the view's commands.
+fn view_with_commands() -> (PanelBench, View3dUiMod) {
+    let ui_mod = View3dUiMod::default();
+    let view = View3dView::new(Arc::clone(&ui_mod.shared));
+    let mods: Vec<Box<dyn Mod>> = vec![Box::new(ui_mod.clone())];
+    (PanelBench::with_mods(Box::new(view), mods), ui_mod)
+}
+
+#[test]
+fn a_click_on_a_flat_area_lays_the_model_on_it() {
+    let (mut bench, ui_mod) = view_with_commands();
+    let model = bench.import();
+    bench.run(
+        "view.tool",
+        &[("tool", Value::Choice("lay_on_face".to_owned()))],
+    );
+    // The front face of the tetrahedron, which looks along -Y.
+    let on_front = DVec3::new(3.0, 0.0, 3.0);
+    let normal_now = |bench: &PanelBench| {
+        let frame = bench.engine().evaluator().frames().end(model);
+        frame.matrix3.inverse().transpose() * DVec3::NEG_Y
+    };
+
+    // The areas need the hull, which a worker works out, so the click is repeated until it lands.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !normal_now(&bench)
+        .normalize()
+        .abs_diff_eq(DVec3::NEG_Z, 1e-6)
+    {
+        assert!(Instant::now() < deadline, "the click laid nothing");
+        let at = placed(&bench, model, on_front);
+        let at = ui_mod.screen_point(at).expect("the face is in the view");
+        bench.harness.drag_at(at);
+        bench.harness.step();
+        bench.harness.drop_at(at);
+        for _ in 0..5 {
+            bench.harness.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    bench.wait_for_steps();
+    let lowest = placed(&bench, model, on_front).z;
+    assert!(lowest.abs() < 1e-6, "{lowest}");
+}
+
+#[test]
+fn the_slider_and_the_cut_show_the_same_layer() {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.import();
+    let text = |text: &str| Value::Text(text.to_owned());
+    let resin = [
+        ("kind", Value::Choice("resin".to_owned())),
+        ("name", text("My grey")),
+    ];
+    bench.run("profile.new", &resin);
+    let first = |bench: &PanelBench, kind: &str| {
+        let kind = KindId::parse(kind).unwrap();
+        let document = bench.engine().session().editor().document();
+        document.objects_of_kind(&kind).next().unwrap().id()
+    };
+    let plate = Value::Ref(Some(first(&bench, scene::PLATE)));
+    bench.run(
+        "plate.set_resin",
+        &[("plate", plate), ("name", text("My grey"))],
+    );
+    let step = Value::Ref(Some(first(&bench, scene::SLICE)));
+    let height = [
+        ("step", step),
+        ("name", text("layer_height")),
+        ("value", Value::mm(0.05)),
+    ];
+    bench.run("step.set", &height);
+    ui_mod.set_in_preview(true);
+    bench.wait_for_steps();
+
+    bench.run("view.layer", &[("layer", Value::Int(5))]);
+    bench.harness.run();
+
+    let cut = lock(&ui_mod.shared).drawn.and_then(|(.., cut)| cut);
+    let cut = cut.expect("the view is cut in Preview");
+    assert_eq!(cut.normal, DVec3::Z);
+    assert!((cut.at.z - 0.275).abs() < 1e-9, "{}", cut.at.z);
+    // The box counts the layers from 1.
+    let shown = bench.harness.get_by_label("Layer");
+    assert_eq!(shown.accesskit_node().value().as_deref(), Some("6"));
 }
 
 #[test]
@@ -260,7 +347,7 @@ fn a_turn_ring_of_an_earlier_step_turns_the_model_about_its_own_axis() {
     };
     let pivot = DVec3::splat(5.0);
     let centre = placed(&bench, model, pivot);
-    let (camera, rect) = lock(&ui_mod.shared).drawn.expect("the view was drawn");
+    let (camera, rect, _) = lock(&ui_mod.shared).drawn.expect("the view was drawn");
     let size = DVec2::new(rect.width().into(), rect.height().into());
     let before = bench.engine().evaluator().frames().clone();
 

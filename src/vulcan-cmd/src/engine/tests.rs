@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Mesh;
-use vulcan_graph::eval::StepState;
+use vulcan_graph::eval::{MeshSource, StepState};
 use vulcan_graph::project::{LoadWarning, Snapshot, save};
 use vulcan_graph::scene::{GROUP, IMPORT, MODEL, PLACE};
 use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
@@ -29,13 +29,18 @@ impl Folder {
     }
 
     fn engine(&self) -> Engine {
+        self.engine_holding(None)
+    }
+
+    /// An engine that keeps results up to `memory_limit_bytes` of meshes in memory.
+    fn engine_holding(&self, memory_limit_bytes: Option<u64>) -> Engine {
         Engine::new(EngineConfig {
             data: self.0.join("data"),
             pool: PoolConfig {
                 workers: 2,
                 screen_workers: 0,
             },
-            memory_limit_bytes: None,
+            memory_limit_bytes,
             mods: Vec::new(),
             steps: Vec::new(),
             pictures: None,
@@ -741,4 +746,86 @@ fn refusals_say_what_is_wrong() {
         "A colour is written as #rrggbb."
     );
     engine.close().unwrap();
+}
+
+#[test]
+fn a_dropped_result_is_read_by_the_export_job() {
+    let folder = Folder::new("export-dropped");
+    let path = folder.0.join("a.stl");
+    solid(&path);
+    let mut engine = folder.engine_holding(Some(0));
+    let job = import(&mut engine, &[path]);
+    finish(&mut engine, job);
+    settle(&mut engine);
+    // A hidden model's result is not held for the view, so it is dropped and written.
+    let (model, _) = imported(&engine);
+    let hide = [
+        ("objects", Value::RefList(vec![model])),
+        ("name", Value::Text("visible".to_owned())),
+        ("value", Value::Bool(false)),
+    ];
+    run(&mut engine, "object.set", &hide).unwrap();
+    settle(&mut engine);
+    let Some(Value::Mesh(hash)) = settings_of(&engine, IMPORT, "mesh").pop() else {
+        panic!("the import names its mesh");
+    };
+    let file = engine.meshes.file(hash);
+    let aside = folder.0.join("aside.mesh");
+    fs::rename(&file, &aside).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while engine.meshes.get(hash).is_ok() {
+        assert!(Instant::now() < deadline, "the mesh stayed in memory");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (release, released) = mpsc::channel::<()>();
+    let released = Arc::new(Mutex::new(released));
+    let blocked: Vec<_> = (0..2)
+        .map(|_| {
+            let released = Arc::clone(&released);
+            engine
+                .pool()
+                .submit(Queue::Background, "test.block", move |_| {
+                    released.lock().unwrap().recv().ok();
+                })
+        })
+        .collect();
+
+    // The command goes through while the mesh cannot be read; the job reads it.
+    let target = folder.0.join("out.stl");
+    let settings = ParamValues::from([
+        (ParamName::new("path").unwrap(), Value::Path(target.clone())),
+        (
+            ParamName::new("models").unwrap(),
+            Value::RefList(vec![model]),
+        ),
+    ]);
+    let ran = engine.run(&cmd("file.export"), &settings, None);
+    fs::rename(&aside, &file).unwrap();
+    drop(release);
+    let Ran::Job(job) = ran.unwrap() else {
+        panic!("an export starts a job");
+    };
+    finish(&mut engine, job);
+    drop(blocked);
+
+    assert_eq!(state(&engine, job), JobState::Done);
+    assert!(target.exists());
+    engine.close().unwrap();
+}
+
+#[test]
+fn a_mesh_that_was_dropped_needs_no_new_facts() {
+    let folder = Folder::new("dropped-mesh");
+    let engine = folder.engine();
+    let mesh = Arc::new(Mesh::new(vec![Vec3::X, Vec3::Y, Vec3::Z], vec![[0, 1, 2]]));
+    let hash = mesh.hash();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while engine.mesh_facts(&mesh).is_none() {
+        assert!(Instant::now() < deadline, "the mesh was not read");
+        engine.facts.take_ended();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(mesh);
+    let found = engine.facts.of(&engine.pool, &MeshSource::Stored(hash));
+    assert!(found.facts().is_some());
 }

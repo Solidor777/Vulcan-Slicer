@@ -33,8 +33,9 @@ pub(crate) enum PanelEffect {
         /// The drag the run belongs to, so that one drag is one history entry.
         gesture: Option<GestureId>,
     },
-    /// Run a command as its menu entry does.
-    Invoke(CommandId),
+    /// Run a command as its menu entry does, with the settings already known: only the others are
+    /// asked for.
+    Invoke(CommandId, ParamValues),
     /// Revert what a drag has done.
     CancelGesture(GestureId),
     /// Stop a running job.
@@ -262,7 +263,13 @@ impl<'a> PanelContext<'a> {
 
     /// Queues a run of `command` as its menu entry runs it.
     pub fn invoke(&mut self, command: CommandId) {
-        self.effects.push(PanelEffect::Invoke(command));
+        self.invoke_with(command, ParamValues::new());
+    }
+
+    /// Queues a run of `command` with the settings `given`. The settings it still needs are asked
+    /// for, as its menu entry asks for them.
+    pub(crate) fn invoke_with(&mut self, command: CommandId, given: ParamValues) {
+        self.effects.push(PanelEffect::Invoke(command, given));
     }
 
     /// Queues reverting what the drag `gesture` has done.

@@ -5,10 +5,24 @@ use std::sync::Arc;
 
 use glam::DAffine3;
 use vulcan_geom::Box3;
-use vulcan_graph::eval::ShapeKey;
+use vulcan_graph::eval::{MeshSource, ShapeKey};
 use vulcan_graph::{Bodies, Message, ObjectId, ParamName, ParamValues};
 
 use crate::CommandId;
+
+/// The colour of a model whose `colour` setting reads `text`, as red, green and blue from 0 to 1:
+/// the one written as `#rrggbb`, or else the colour of a model that has none.
+pub fn model_colour(text: &str) -> [f32; 3] {
+    let written = || {
+        let digits = text.strip_prefix('#')?;
+        let channel = |at: usize| {
+            let pair = digits.get(at..at + 2)?;
+            Some(f32::from(u8::from_str_radix(pair, 16).ok()?) / 255.0)
+        };
+        Some([channel(0)?, channel(2)?, channel(4)?])
+    };
+    written().unwrap_or([0.62, 0.66, 0.72])
+}
 
 /// What commands read from the evaluated shapes.
 pub trait Shapes {
@@ -30,6 +44,21 @@ pub trait Shapes {
     fn shape_key(&self, model: ObjectId) -> Option<ShapeKey>;
     /// The bodies of the model at `step`, or at its last step with `None`, or why there are none.
     fn bodies(&self, model: ObjectId, step: Option<ObjectId>) -> Result<Arc<Bodies>, Message>;
+    /// The mesh and placement of each body that [`bodies`](Shapes::bodies) gives. A mesh that is
+    /// not in memory is named and not read, for a worker to read.
+    fn parts(
+        &self,
+        model: ObjectId,
+        step: Option<ObjectId>,
+    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
+        let bodies = self.bodies(model, step)?;
+        let held = |mesh| MeshSource::Held(Arc::clone(mesh));
+        Ok(bodies
+            .bodies
+            .iter()
+            .map(|body| (held(&body.mesh), body.placement))
+            .collect())
+    }
 }
 
 /// One thing wrong with the project, as a person is told about it.

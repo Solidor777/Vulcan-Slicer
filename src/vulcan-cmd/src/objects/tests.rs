@@ -530,3 +530,85 @@ fn a_change_while_arranging_moves_nothing() {
     );
     scene.close();
 }
+
+/// The boxes of the models on the plate, seen from above.
+fn footprints(scene: &Scene) -> Vec<Box3> {
+    scene
+        .models()
+        .into_iter()
+        .map(|model| {
+            let bodies = scene.engine.evaluator().bodies(model, None).unwrap();
+            bodies
+                .bodies
+                .iter()
+                .filter_map(|body| vulcan_geom::placed_bounds(&body.mesh, &body.placement))
+                .reduce(Box3::union)
+                .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn copying_twice_keeps_every_model_clear() {
+    let mut scene = Scene::new("copy-twice", 2);
+    let objects = ("objects", Value::RefList(vec![scene.models()[0]]));
+    scene.run("object.copy", std::slice::from_ref(&objects));
+    scene.run("object.copy", &[objects]);
+
+    let boxes = footprints(&scene);
+    assert_eq!(boxes.len(), 4);
+    for (index, a) in boxes.iter().enumerate() {
+        for b in &boxes[index + 1..] {
+            let apart =
+                a.max.x < b.min.x || b.max.x < a.min.x || a.max.y < b.min.y || b.max.y < a.min.y;
+            assert!(apart, "{a:?} meets {b:?}");
+        }
+    }
+    scene.close();
+}
+
+#[test]
+fn a_copy_takes_the_attached_parts_along() {
+    let mut scene = Scene::new("copy-attached", 2);
+    let [host, part] = scene.models()[..] else {
+        panic!("two models")
+    };
+    let objects = ("objects", Value::RefList(vec![part]));
+    scene.run(
+        "object.set_parent",
+        &[objects, ("parent", Value::Ref(Some(host)))],
+    );
+
+    scene.run("object.copy", &[("objects", Value::RefList(vec![host]))]);
+
+    let models = scene.models();
+    assert_eq!(models.len(), 4);
+    let relative = |a, b| scene.end(a).inverse() * scene.end(b);
+    let held = relative(host, part);
+    assert!(relative(models[2], models[3]).abs_diff_eq(held, 1e-9));
+    let document = scene.engine.session().editor().document();
+    let parent = document.object(models[3]).unwrap().value(&name("parent"));
+    assert_eq!(parent, Some(&Value::Ref(Some(models[2]))));
+    scene.close();
+}
+
+#[test]
+fn arranging_leaves_a_hidden_model_where_it_is() {
+    let mut scene = Scene::new("hidden", 2);
+    let [seen, hidden] = scene.models()[..] else {
+        panic!("two models")
+    };
+    scene.move_by(hidden, DVec3::new(-80.0, -60.0, 0.0));
+    let objects = ("objects", Value::RefList(vec![hidden]));
+    scene.run(
+        "object.set_visible",
+        &[objects, ("visible", Value::Bool(false))],
+    );
+    let before = scene.end(hidden);
+    scene.move_by(seen, DVec3::new(-80.0, -60.0, 0.0));
+
+    scene.run("plate.arrange", &[]);
+
+    assert_eq!(scene.end(hidden), before);
+    scene.close();
+}

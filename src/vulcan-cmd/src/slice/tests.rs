@@ -76,14 +76,10 @@ fn resin(without: &str) -> Profile {
         ("exposure".to_owned(), 2.0),
         ("bottom_exposure".to_owned(), 30.0),
     ];
-    for stage in [
-        "bottom_lift_1",
-        "bottom_return_1",
-        "normal_lift_1",
-        "normal_return_1",
-    ] {
-        needed.push((stage.to_owned(), 5.0));
-        needed.push((format!("{stage}_speed"), 1.0));
+    for prefix in ["bottom", "normal"] {
+        needed.push((format!("{prefix}_lift_1"), 5.0));
+        needed.push((format!("{prefix}_lift_1_speed"), 1.0));
+        needed.push((format!("{prefix}_return_1_speed"), 1.0));
     }
     for (setting, number) in needed {
         if setting == without {
@@ -378,4 +374,93 @@ fn a_save_into_a_missing_folder_keeps_the_slice() {
     assert!(matches!(ended, Some(JobState::Failed(_))), "{ended:?}");
     assert_eq!(plate.info().state, SliceState::Ready);
     assert_eq!(plate.info().cannot_save, None);
+}
+
+#[test]
+fn a_renamed_model_keeps_the_slice_and_saves() {
+    let folder = Folder::new("rename");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    plate.slice();
+    let model = plate.model;
+    plate.run(
+        "object.set",
+        &[
+            ("objects", Value::RefList(vec![model])),
+            ("name", Value::Text("name".to_owned())),
+            ("value", Value::Text("part".to_owned())),
+        ],
+    );
+    assert_eq!(plate.info().state, SliceState::Ready);
+    assert_eq!(plate.info().cannot_save, None);
+}
+
+#[test]
+fn work_on_a_model_beside_the_plate_does_not_stop_the_slicing() {
+    let folder = Folder::new("beside");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    let paths = Value::List(vec![Value::Path(folder.0.join("box.stl"))]);
+    let import = plate.run("file.import", &[("paths", paths)]);
+    plate.finish(import);
+    let printed = plate.model;
+    let kind = KindId::parse(MODEL).unwrap();
+    let document = plate.engine.session().editor().document();
+    let second = document
+        .objects_of_kind(&kind)
+        .map(|model| model.id())
+        .find(|&model| model != printed);
+    plate.model = second.unwrap();
+    plate.move_box(400.0);
+    let parked = plate.model;
+
+    let Ran::Job(job) = plate.start() else {
+        panic!("no job was started");
+    };
+    plate.run(
+        "step.add",
+        &[
+            ("model", Value::Ref(Some(parked))),
+            ("kind", Value::Text("step.repair".to_owned())),
+        ],
+    );
+    assert_eq!(plate.job(job), Some(JobState::Running));
+    plate.finish(Ran::Job(job));
+    assert_eq!(plate.info().state, SliceState::Ready);
+}
+
+#[test]
+fn a_picture_that_was_begun_is_shown_before_the_next_one() {
+    let folder = Folder::new("drag");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    let id = plate.plate;
+    plate.engine.look_at(id, 0);
+    plate.engine.look_at(id, 50);
+    let mut shown = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while shown.last() != Some(&50) {
+        assert!(Instant::now() < deadline, "the layers were not drawn");
+        plate.engine.pump();
+        let seen = plate.engine.seen_layer(id).map(|seen| seen.index);
+        shown.extend(seen.filter(|index| shown.last() != Some(index)));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(shown, [0, 50]);
+}
+
+#[test]
+fn a_layer_too_thick_for_the_machine_is_not_sliced() {
+    let folder = Folder::new("thick");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    let step = first(&plate.engine, SLICE);
+    let thick = Value::Number {
+        value: 0.2,
+        unit: vulcan_graph::Unit::Millimetre,
+    };
+    plate.set_step(step, "layer_height", thick);
+    let refusal = plate.info().cannot_slice.unwrap();
+    assert_eq!(
+        plate.text(&refusal.why),
+        "The machine cannot print a layer height of 0.2 mm, only 0.02 to 0.15 mm."
+    );
+    let setting = ParamName::new("layer_height").unwrap();
+    assert_eq!(refusal.fix.unwrap().act, FixAct::FillIn { setting });
 }

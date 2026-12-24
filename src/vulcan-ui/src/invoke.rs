@@ -47,6 +47,8 @@ pub(crate) struct PickInFlight {
     pub(crate) command: CommandId,
     /// The name of the path parameter the answer fills.
     pub(crate) param: ParamName,
+    /// The settings the command gets besides the path.
+    pub(crate) given: ParamValues,
 }
 
 /// The source of the interface id of the parameter prompt.
@@ -143,20 +145,27 @@ pub(crate) fn start_pick(
     })
 }
 
-/// The file name a save picker starts with: the project's file name, or the untitled text with
-/// the first of `extensions` when the project has no file.
+/// The file name a save picker starts with: the project's file name when `extensions` offer its
+/// ending, else its stem, or the untitled text with no file, with the first of `extensions`.
 pub(crate) fn suggested_name(
     strings: &Strings,
     session: &Session,
     extensions: &[String],
 ) -> String {
-    let untitled = file_title(strings, session.path());
-    if session.path().is_some() {
-        return untitled;
-    }
-    match extensions.first() {
-        Some(extension) => format!("{untitled}.{extension}"),
-        None => untitled,
+    let title = file_title(strings, session.path());
+    let Some(first) = extensions.first() else {
+        return title;
+    };
+    let Some(path) = session.path() else {
+        return format!("{title}.{first}");
+    };
+    let offered = path.extension().is_some_and(|ending| {
+        let mut offered = extensions.iter();
+        offered.any(|extension| ending.eq_ignore_ascii_case(extension))
+    });
+    match path.file_stem() {
+        Some(stem) if !offered => format!("{}.{first}", stem.to_string_lossy()),
+        _ => title,
     }
 }
 
@@ -233,7 +242,7 @@ fn takes_text(ty: &ParamType) -> bool {
 }
 
 /// Selects the whole of `text` in the text field `field`.
-fn select_all(ctx: &Context, field: egui::Id, text: &str) {
+pub(crate) fn select_all(ctx: &Context, field: egui::Id, text: &str) {
     if let Some(mut state) = egui::TextEdit::load_state(ctx, field) {
         let ends = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
         state.cursor.set_char_range(Some(ends));

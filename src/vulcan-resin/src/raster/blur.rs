@@ -16,11 +16,11 @@ impl LayerRuns {
     /// follows the edges. Past the sides of the screen counts as dark.
     pub(super) fn blurred(&self, radius_x: u32, radius_y: u32) -> Self {
         let blurs = radius_x > 0 || radius_y > 0;
-        let Some(lit) = lit_rows(self).filter(|_| blurs) else {
+        let Some([[_, top], [_, bottom]]) = self.lit_bounds().filter(|_| blurs) else {
             return self.clone();
         };
         let (width, height) = (self.width(), self.height());
-        let rows = lit.start.saturating_sub(radius_y)..(lit.end + radius_y).min(height);
+        let rows = top.saturating_sub(radius_y)..(bottom + radius_y).min(height);
         let split = rows_of(self, rows.clone());
         let mut across = Rows::with_capacity(rows.len(), split.steps.len() * 2);
         for row in 0..rows.len() {
@@ -71,21 +71,6 @@ impl Rows {
         }
         self.ends.push(self.steps.len());
     }
-}
-
-/// The first and one past the last row holding a lit pixel, or `None` for a blank layer.
-fn lit_rows(layer: &LayerRuns) -> Option<Range<u32>> {
-    let width = layer.width();
-    let mut at = 0u32;
-    let (mut first, mut last) = (None, 0);
-    for run in layer.runs() {
-        if run.grey != 0 {
-            first.get_or_insert(at / width);
-            last = (at + run.length - 1) / width + 1;
-        }
-        at += run.length;
-    }
-    first.map(|first| first..last)
 }
 
 /// The rows of `range` as steps, splitting runs where they wrap from one row to the next.

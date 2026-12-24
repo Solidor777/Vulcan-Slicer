@@ -49,7 +49,7 @@ fn settings() -> PrintSettings {
         transition_layers: 1,
         bottom: Moves {
             lift: [travel(3.0, 1.0), travel(4.0, 2.5)],
-            back: [travel(5.0, 4.0), travel(2.0, 0.75)],
+            down_speed_mm_s: [4.0, 0.75],
             rest_before_exposure_s: 5.0,
             rest_before_lift_s: 1.0,
             rest_after_lift_s: 2.0,
@@ -57,7 +57,7 @@ fn settings() -> PrintSettings {
         // One stage only, with speeds left in the unused second one.
         normal: Moves {
             lift: [travel(6.0, 3.0), travel(0.0, 7.0)],
-            back: [travel(6.0, 5.0), travel(0.0, 1.5)],
+            down_speed_mm_s: [5.0, 1.5],
             rest_before_exposure_s: 1.0,
             rest_before_lift_s: 0.25,
             rest_after_lift_s: 0.5,
@@ -131,10 +131,8 @@ fn a_print_file_reads_back_the_same() {
     held.edges.faintest_grey = 0;
     held.edges.blur_mm = 0.0;
     held.smooth_between_layers = false;
-    held.bottom.back[0].height_mm = 4.0;
-    held.bottom.back[1].height_mm = 3.0;
     held.normal.lift[1].speed_mm_s = 0.0;
-    held.normal.back[1].speed_mm_s = 0.0;
+    held.normal.down_speed_mm_s[1] = 0.0;
     assert_eq!(file.settings(), &held);
     assert_eq!(file.layers(), 3);
     assert_eq!(file.layer(0).unwrap(), drawn[0]);

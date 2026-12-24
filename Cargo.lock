@@ -4489,10 +4489,8 @@ dependencies = [
  "glam 0.34.4",
  "serde_json",
  "thiserror 2.0.23",
- "tracing",
  "vulcan-graph",
  "vulcan-io",
- "vulcan-prof",
 ]
 
 [[package]]
@@ -4516,10 +4514,8 @@ dependencies = [
  "png",
  "serde_json",
  "thiserror 2.0.23",
- "tracing",
  "vulcan-geom",
  "vulcan-io",
- "vulcan-prof",
  "vulcan-task",
  "zip",
 ]

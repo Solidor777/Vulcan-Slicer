@@ -139,13 +139,16 @@ impl Profile {
                 if field.needed {
                     return self.value(name).is_none_or(|value| field.is_empty(value));
                 }
-                // A second stage that moves needs a speed to move at.
-                name.strip_suffix("_2_speed").is_some_and(|stage| {
-                    let zero = |name: &str| {
-                        matches!(self.value(name), Some(Value::Number { value: 0.0, .. }))
-                    };
-                    zero(name) && !zero(&format!("{stage}_2"))
-                })
+                // A second lift that moves needs a speed to climb at and one to come down at.
+                ["_lift_2_speed", "_return_2_speed"]
+                    .iter()
+                    .find_map(|end| name.strip_suffix(end))
+                    .is_some_and(|prefix| {
+                        let zero = |name: &str| {
+                            matches!(self.value(name), Some(Value::Number { value: 0.0, .. }))
+                        };
+                        zero(name) && !zero(&format!("{prefix}_lift_2"))
+                    })
             })
             .collect()
     }

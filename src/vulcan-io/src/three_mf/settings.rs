@@ -9,12 +9,13 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 
+use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::{Reader, XmlVersion};
 use serde_json::Value;
 
-use super::package::Package;
 use crate::NotRead;
+use crate::package::Package;
+use crate::xml::attribute;
 
 /// PrusaSlicer's file: the parts of an object are ranges of the triangles of its mesh.
 const PRUSA: &str = "Metadata/Slic3r_PE_model.config";
@@ -85,9 +86,8 @@ pub(crate) fn left_out(kind: &str) -> Option<NotRead> {
         "SupportBlocker" | "SupportEnforcer" | "support_blocker" | "support_enforcer" => {
             Some(NotRead::Supports)
         }
-        "ParameterModifier" | "NegativeVolume" | "modifier_part" | "negative_part" => {
-            Some(NotRead::OtherSettings)
-        }
+        "NegativeVolume" | "negative_part" => Some(NotRead::CuttingParts(1)),
+        "ParameterModifier" | "modifier_part" => Some(NotRead::OtherSettings),
         _ => None,
     }
 }
@@ -162,19 +162,6 @@ fn close(objects: &mut HashMap<u32, ObjectSettings>, object: Option<u32>, volume
     } else if let Some(part) = volume.part {
         settings.parts.insert(part, kind);
     }
-}
-
-fn attribute(element: &BytesStart<'_>, name: &str) -> Result<Option<String>, String> {
-    element
-        .try_get_attribute(name)
-        .map_err(|error| error.to_string())?
-        .map(|attribute| {
-            attribute
-                .normalized_value(XmlVersion::Implicit1_0)
-                .map(std::borrow::Cow::into_owned)
-                .map_err(|error| error.to_string())
-        })
-        .transpose()
 }
 
 fn number(element: &BytesStart<'_>, name: &str) -> Result<Option<u32>, String> {

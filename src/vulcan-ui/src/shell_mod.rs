@@ -29,6 +29,9 @@ pub(crate) const CMD_FIND: &str = "app.find";
 /// The command that opens the settings window.
 pub(crate) const CMD_SETTINGS: &str = "app.settings";
 
+/// The command that opens the Profiles window.
+pub(crate) const CMD_PROFILES: &str = "app.profiles";
+
 /// The command that closes the window, after the questions that closing asks.
 pub(crate) const CMD_QUIT: &str = "app.quit";
 
@@ -49,6 +52,13 @@ const TOGGLES: &[(&str, &str, &str)] = &[
     ("lists.problems", "layout.toggle_problems", "Problems"),
     ("lists.tasks", "layout.toggle_tasks", "Tasks"),
     (PANEL_PROPERTIES, "layout.toggle_properties", "Settings"),
+    ("preview.layer", "layout.toggle_layer", "Layer"),
+    (
+        "preview.settings",
+        "layout.toggle_slice_settings",
+        "Slice settings",
+    ),
+    ("preview.summary", "layout.toggle_summary", "Summary"),
     #[cfg(feature = "profile")]
     ("profiler.main", "layout.toggle_profiler", "Profiler"),
 ];
@@ -68,6 +78,8 @@ pub(crate) enum WindowRequest {
     Find,
     /// Open the settings window.
     Settings,
+    /// Open the Profiles window.
+    Profiles,
     /// Close the window.
     Quit,
 }
@@ -116,13 +128,17 @@ impl Mod for WorkspaceMod {
     fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
         let bus = self.0.clone();
         let name = ParamName::new(PARAM_WORKSPACE).expect("a built-in name is valid");
-        let options = [("prepare", "Prepare"), ("graph", "Graph")]
-            .into_iter()
-            .map(|(id, label)| ChoiceOption {
-                id: id.to_owned(),
-                label: label.to_owned(),
-            })
-            .collect();
+        let options = [
+            ("prepare", "Prepare"),
+            ("preview", "Preview"),
+            ("graph", "Graph"),
+        ]
+        .into_iter()
+        .map(|(id, label)| ChoiceOption {
+            id: id.to_owned(),
+            label: label.to_owned(),
+        })
+        .collect();
         let params = ParamSchema::new(vec![ParamDef {
             name: name.clone(),
             label: "Workspace".to_owned(),
@@ -142,11 +158,10 @@ impl Mod for WorkspaceMod {
             command_id(CMD_WORKSPACE),
             "Workspace",
             move |_, params: &ParamValues| {
-                let graph = matches!(params.get(&name), Some(Value::Choice(id)) if id == "graph");
-                let workspace = if graph {
-                    Workspace::Graph
-                } else {
-                    Workspace::Prepare
+                let workspace = match params.get(&name) {
+                    Some(Value::Choice(id)) if id == "preview" => Workspace::Preview,
+                    Some(Value::Choice(id)) if id == "graph" => Workspace::Graph,
+                    _ => Workspace::Prepare,
                 };
                 bus.post(WindowRequest::Show(workspace));
                 Ok(())
@@ -154,7 +169,8 @@ impl Mod for WorkspaceMod {
         )
         .with_params(params)
         .with_choice_shortcut("prepare", chord("Mod+1"))
-        .with_choice_shortcut("graph", chord("Mod+2"));
+        .with_choice_shortcut("preview", chord("Mod+3"))
+        .with_choice_shortcut("graph", chord("Mod+4"));
         registrar.command(command)
     }
 }
@@ -207,6 +223,12 @@ impl Mod for AppMod {
             "Settings",
             WindowRequest::Settings,
         ))?;
+        registrar.command(request(
+            &self.0,
+            CMD_PROFILES,
+            "Profiles...",
+            WindowRequest::Profiles,
+        ))?;
         let quit = request(&self.0, CMD_QUIT, "Quit", WindowRequest::Quit);
         registrar.command(quit)?;
         registrar.panel(PanelDef {
@@ -230,7 +252,7 @@ pub(crate) fn command_id(id: &str) -> CommandId {
     CommandId::parse(id).expect("a built-in command id is valid")
 }
 
-fn panel_id(id: &str) -> PanelId {
+pub(crate) fn panel_id(id: &str) -> PanelId {
     PanelId::parse(id).expect("a built-in panel id is valid")
 }
 

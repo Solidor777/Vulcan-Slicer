@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use glam::DAffine3;
 use vulcan_geom::{Box3, Mesh, MeshHash, placed_bounds};
-use vulcan_graph::eval::{Evaluator, ShapeKey, StepState, default_memory_limit, visible};
+use vulcan_graph::eval::{
+    Evaluator, MeshSource, ShapeKey, StepState, default_memory_limit, visible,
+};
 use vulcan_graph::project::{self, LoadWarning, ViewState};
 use vulcan_graph::scene::{self, GROUP, MODEL, PLATE};
 use vulcan_graph::step::{StepType, StepTypes};
@@ -172,10 +174,6 @@ impl Engine {
         let files = FileMod {
             runs: Arc::clone(&runs),
         };
-        let slices = Slices::new(folder.path().join("slices"), config.pictures);
-        let slice = SliceMod {
-            slices: Arc::clone(&slices),
-        };
         let library = Arc::new(Mutex::new(Library::open(
             &config.data.join(PROFILES_FOLDER),
         )));
@@ -184,6 +182,15 @@ impl Engine {
         };
         let plate = PlateMod {
             library: Arc::clone(&library),
+        };
+        let meshes = Arc::new(MeshStore::new(folder.meshes()));
+        let slices = Slices::new(
+            folder.path().join("slices"),
+            Arc::clone(&meshes),
+            config.pictures,
+        );
+        let slice = SliceMod {
+            slices: Arc::clone(&slices),
         };
         let built_in: [&dyn Mod; 14] = [
             &SceneMod,
@@ -210,7 +217,6 @@ impl Engine {
             types.add(step);
         }
         let pool = Pool::new(config.pool);
-        let meshes = Arc::new(MeshStore::new(folder.meshes()));
         let evaluator = Evaluator::new(
             pool.clone(),
             Arc::new(types),
@@ -224,6 +230,7 @@ impl Engine {
         let editor = files::new_editor(registry.catalog());
         session.set_project(editor, None, Default::default(), Vec::new());
         let saved = save_key(&session);
+        let facts = FactStore::new(Arc::clone(&meshes));
         let mut engine = Engine {
             session,
             evaluator,
@@ -233,7 +240,7 @@ impl Engine {
             folder,
             slices,
             library,
-            facts: FactStore::default(),
+            facts,
             layer_calls: Vec::new(),
             crashed,
             runs,
@@ -364,6 +371,7 @@ impl Engine {
             // setting.
             if outcome.is_ok() && command.to_string() == files::REPLACE_FILE {
                 self.evaluator.retry();
+                self.facts.retry();
                 let meshes = self.session.editor().document().meshes();
                 if meshes.into_iter().all(|mesh| self.meshes.has(mesh)) {
                     self.session.forget_missing_meshes();
@@ -371,10 +379,15 @@ impl Engine {
             }
             let mut problems = parts;
             match outcome {
-                // A command that works again ends what it left to say.
-                Ok(()) => self.job_problems.retain(|(failed, _)| {
-                    *failed != command && !(is_save(failed) && is_save(&command))
-                }),
+                Ok(()) => {
+                    if current {
+                        self.jobs.say(id, self.session.said());
+                    }
+                    // A command that works again ends what it left to say.
+                    self.job_problems.retain(|(failed, _)| {
+                        *failed != command && !(is_save(failed) && is_save(&command))
+                    });
+                }
                 Err(error) => {
                     let mut why = error.message();
                     // A copy that failed may hold an older state, or none.
@@ -428,7 +441,8 @@ impl Engine {
     /// The hull and the open edges of `mesh`, or none while they are being worked out. A mesh
     /// that no model has is taken in by the first call.
     pub fn mesh_facts(&self, mesh: &Arc<Mesh>) -> Option<Arc<MeshFacts>> {
-        self.facts.of(&self.pool, mesh)
+        let source = MeshSource::Held(Arc::clone(mesh));
+        self.facts.of(&self.pool, &source).facts()
     }
 
     /// The box around the model as it is shown, in world millimetres, or none when it has no
@@ -523,11 +537,10 @@ impl Engine {
             if !visible(document, model) {
                 return None;
             }
-            let bodies = self.evaluator.bodies(model, None).ok()?;
-            let edges = bodies
-                .bodies
+            let parts = self.evaluator.parts(model, None).ok()?;
+            let edges = parts
                 .iter()
-                .map(|body| Some(self.facts.of(&self.pool, &body.mesh)?.open_edges))
+                .map(|(source, _)| Some(self.facts.of(&self.pool, source).facts()?.open_edges))
                 .sum::<Option<usize>>()?;
             (edges > 0).then(|| problems::not_closed(model, &problems::title(object), edges))
         })
@@ -538,9 +551,13 @@ impl Engine {
     fn want_facts(&self) {
         for &model in self.models.keys() {
             let shown = self.evaluator.drawn(model).map(|drawn| drawn.bodies);
-            let last = self.evaluator.bodies(model, None).ok();
-            for body in shown.iter().chain(&last).flat_map(|made| &made.bodies) {
-                self.facts.of(&self.pool, &body.mesh);
+            for body in shown.iter().flat_map(|made| &made.bodies) {
+                let source = MeshSource::Held(Arc::clone(&body.mesh));
+                self.facts.of(&self.pool, &source);
+            }
+            let last = self.evaluator.parts(model, None).unwrap_or_default();
+            for (source, _) in &last {
+                self.facts.of(&self.pool, source);
             }
         }
     }
@@ -722,8 +739,11 @@ impl Engine {
                 std::mem::take(&mut runs.recovered),
             )
         };
+        // Moving a folder to the recycle bin waits for the system, so not on this thread.
         for run in discarded {
-            self.discard(&run);
+            if let Some(run) = self.take_crashed(&run) {
+                std::thread::spawn(move || discard_run(run));
+            }
         }
         self.recovered.extend(recovered);
         // A copy that failed is tried again here, not on every pump, so that a lasting fault
@@ -758,6 +778,7 @@ impl Engine {
         if project != self.seen.0 {
             self.job_problems.clear();
             self.evaluator.reset();
+            self.facts.retry();
             for job in slice::lock(&self.slices).clear() {
                 self.jobs.cancel(job);
             }
@@ -773,7 +794,7 @@ impl Engine {
     /// changed.
     fn refresh_slices(&mut self) {
         let document = self.session.editor().document();
-        let facts = |mesh: &Arc<Mesh>| self.facts.of(&self.pool, mesh);
+        let facts = |source: &MeshSource| self.facts.of(&self.pool, source);
         let cancelled = slice::lock(&self.slices).refresh(document, &self.evaluator, &facts);
         for job in cancelled {
             self.jobs.cancel(job);
@@ -855,7 +876,10 @@ impl Engine {
                 tracing::warn!(%reason, "the recovery copy could not be saved");
                 self.autosave_problem = Some(plain(format!(
                     "Could not save the recovery copy: {}.",
-                    reason.trim_end_matches('.')
+                    // A full disk's sentence already says what could not be done.
+                    reason
+                        .trim_start_matches("Could not save: ")
+                        .trim_end_matches('.')
                 )));
                 // The copies this one was to replace wait for the next.
                 for run in take_runs(&saving.recovered) {
@@ -978,7 +1002,8 @@ impl EngineShapes<'_> {
     /// The box of `mesh` after `placement`, from its hull once that is known and from all its
     /// corners until then.
     fn bounds(&self, mesh: &Arc<Mesh>, placement: &DAffine3) -> Option<Box3> {
-        match self.facts.of(self.pool, mesh) {
+        let source = MeshSource::Held(Arc::clone(mesh));
+        match self.facts.of(self.pool, &source).facts() {
             Some(facts) => facts.hull.bounds(placement),
             None => placed_bounds(mesh, placement),
         }
@@ -1027,6 +1052,23 @@ impl Shapes for EngineShapes<'_> {
 
     /// A step that cannot do its work, at or before `step`, gives its own reason.
     fn bodies(&self, model: ObjectId, step: Option<ObjectId>) -> Result<Arc<Bodies>, Message> {
+        self.check_steps(model, step)?;
+        self.evaluator.bodies(model, step)
+    }
+
+    fn parts(
+        &self,
+        model: ObjectId,
+        step: Option<ObjectId>,
+    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
+        self.check_steps(model, step)?;
+        self.evaluator.parts(model, step)
+    }
+}
+
+impl EngineShapes<'_> {
+    /// Refuses with the reason of a step, at or before `step`, that cannot do its work.
+    fn check_steps(&self, model: ObjectId, step: Option<ObjectId>) -> Result<(), Message> {
         let steps = self.models.get(&model).map_or(&[][..], |(steps, _)| steps);
         for &at in steps {
             match self.evaluator.state(model, at).state {
@@ -1038,7 +1080,7 @@ impl Shapes for EngineShapes<'_> {
                 break;
             }
         }
-        self.evaluator.bodies(model, step)
+        Ok(())
     }
 }
 

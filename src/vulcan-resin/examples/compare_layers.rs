@@ -104,6 +104,7 @@ fn region(region: &Region) -> Value {
     json!({
         "lit_by": side(region.lit_by),
         "pixels": region.pixels,
+        "wide_px": region.wide_px,
         "at_px": region.at_px,
         "size_px": region.size_px,
         "right": side(region.right),

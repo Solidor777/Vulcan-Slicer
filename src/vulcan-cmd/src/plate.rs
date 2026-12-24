@@ -98,15 +98,13 @@ pub fn print_settings(document: &Document, plate: ObjectId) -> Option<PrintSetti
         })
     };
     let moves = |prefix: &str| {
-        let stages = |motion: &str| {
-            Some([
-                travel(format!("{prefix}_{motion}_1"))?,
-                travel(format!("{prefix}_{motion}_2"))?,
-            ])
-        };
+        let down = |stage: u32| number(&format!("{prefix}_return_{stage}_speed"));
         Some(Moves {
-            lift: stages("lift")?,
-            back: stages("return")?,
+            lift: [
+                travel(format!("{prefix}_lift_1"))?,
+                travel(format!("{prefix}_lift_2"))?,
+            ],
+            down_speed_mm_s: [down(1)?, down(2)?],
             rest_before_exposure_s: number(&format!("{prefix}_rest_before_exposure"))?,
             rest_before_lift_s: number(&format!("{prefix}_rest_before_lift"))?,
             rest_after_lift_s: number(&format!("{prefix}_rest_after_lift"))?,

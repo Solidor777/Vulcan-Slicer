@@ -917,6 +917,7 @@ fn every_answer_writes_the_json_a_caller_reads() {
                         error: None,
                     }],
                     state: JobState::Failed(msg("geo.wrong")),
+                    said: Vec::new(),
                 }],
                 Texts::default(),
             ),
@@ -924,6 +925,7 @@ fn every_answer_writes_the_json_a_caller_reads() {
                 "job": 2, "command": "geo.x", "label": { "key": "geo.work", "args": {} },
                 "progress": 0.5, "parts": [{ "name": "a", "progress": 0.5, "error": null }],
                 "state": { "failed": { "key": "geo.wrong", "args": {} } },
+                "said": [],
             }] }),
         ),
         (

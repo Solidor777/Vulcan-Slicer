@@ -34,7 +34,10 @@ pub(super) fn node(
     let id = egui::Id::unique(("graph.node", node.id));
     let body = ui.interact(rect, id, Sense::click_and_drag());
     body.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, &node.name));
-    if body.drag_started_by(PointerButton::Primary)
+    // A plate, and a model shown on it, stay where the layout puts them.
+    let movable = !matches!(node.shape, Shape::Plate | Shape::OnPlate);
+    if movable
+        && body.drag_started_by(PointerButton::Primary)
         && let Some(start) = ui.input(|input| input.pointer.press_origin())
     {
         let ids = if selected {
@@ -174,6 +177,7 @@ fn selected_nodes(view: &GraphView, cx: &PanelContext<'_>, level: &Level) -> Vec
     level
         .nodes
         .iter()
+        .filter(|node| !matches!(node.shape, Shape::Plate | Shape::OnPlate))
         .filter(|node| match view.model {
             Some(_) => node
                 .members
@@ -197,7 +201,12 @@ fn select(cx: &mut PanelContext<'_>, objects: Vec<ObjectId>, step: Option<Object
 /// A click selects the node; with Shift it is added, with Ctrl it is added or taken away.
 fn click(view: &mut GraphView, ui: &egui::Ui, cx: &mut PanelContext<'_>, node: &Node) {
     let (add, toggle) = ui.input(|input| (input.modifiers.shift, input.modifiers.command));
-    if let Some(model) = view.model {
+    // The plate in the scene is selected with its Slice step, whose settings are its own.
+    if node.shape == Shape::Plate {
+        select(cx, vec![node.id], node.members.first().copied());
+    } else if let Some(model) = view.model
+        && node.shape != Shape::OnPlate
+    {
         let marked = &mut view.canvas.marked;
         let current = cx.session().selected_step();
         let mut step = node.members.first().copied();
@@ -231,7 +240,11 @@ fn click(view: &mut GraphView, ui: &egui::Ui, cx: &mut PanelContext<'_>, node: &
 /// Makes a selected node the one its menu acts on: the selected step, with the marks kept, or
 /// the model or group selected last.
 fn aim(view: &GraphView, cx: &mut PanelContext<'_>, node: &Node) {
-    match view.model {
+    if node.shape == Shape::Plate {
+        select(cx, vec![node.id], node.members.first().copied());
+        return;
+    }
+    match view.model.filter(|_| node.shape != Shape::OnPlate) {
         Some(model) => select(cx, vec![model], node.members.first().copied()),
         None => {
             let ids = right_clicked(cx.session().selection().ids(), node.id);
@@ -243,7 +256,7 @@ fn aim(view: &GraphView, cx: &mut PanelContext<'_>, node: &Node) {
 /// A double click opens the steps of a model, folds or unfolds a group, or opens a fold.
 fn open(view: &mut GraphView, cx: &mut PanelContext<'_>, node: &Node) {
     match node.shape {
-        Shape::Model => view.open(Some(node.id)),
+        Shape::Model | Shape::OnPlate | Shape::Plate => view.open(Some(node.id)),
         Shape::Group => {
             if !view.closed_groups.remove(&node.id) {
                 view.closed_groups.insert(node.id);
@@ -254,7 +267,7 @@ fn open(view: &mut GraphView, cx: &mut PanelContext<'_>, node: &Node) {
                 set_fold_open(cx, fold, true);
             }
         }
-        Shape::Step => {}
+        Shape::Step | Shape::Slice => {}
     }
 }
 
@@ -269,15 +282,31 @@ fn menu(
     let strings = cx.strings();
     let item = |ui: &mut egui::Ui, text| ui.button(strings.text(text)).clicked();
     let commands: &[&str] = match node.shape {
-        Shape::Model | Shape::Step => &["object.rename", "object.delete", "step.add"],
-        Shape::Group => &["object.rename", "object.delete"],
-        Shape::Fold => &[],
+        Shape::Model | Shape::OnPlate => &[
+            "object.rename",
+            "object.copy",
+            "object.separate",
+            "object.drop",
+            "object.delete",
+            "step.add",
+        ],
+        Shape::Step => &["object.rename", "object.delete", "step.add"],
+        Shape::Group => &[
+            "object.rename",
+            "object.copy",
+            "object.separate",
+            "object.drop",
+            "object.delete",
+        ],
+        Shape::Slice => &["object.rename"],
+        Shape::Fold | Shape::Plate => &[],
     };
     for command in commands {
         cx.command_menu_item(ui, &command_id(command));
     }
     match node.shape {
-        Shape::Model => {
+        Shape::Slice => {}
+        Shape::Model | Shape::OnPlate | Shape::Plate => {
             if item(ui, GraphText::MenuOpen) {
                 open(view, cx, node);
             }
@@ -344,6 +373,10 @@ fn menu(
             }
         }
     }
+    // A plate has no colour.
+    if node.shape == Shape::Plate {
+        return;
+    }
     ui.menu_button(strings.text(GraphText::MenuColour), |ui| {
         for (text, colour) in std::iter::once((GraphText::NoColour, "")).chain(COLOURS) {
             let mut label = egui::text::LayoutJob::default();
@@ -377,7 +410,10 @@ fn set_colour(
     if !ids.contains(&node.id) {
         ids = vec![node.id];
     }
-    if view.model.is_none() {
+    if node.shape == Shape::OnPlate {
+        ids = vec![node.id];
+    }
+    if view.model.is_none() || node.shape == Shape::OnPlate {
         let settings = [("objects", Value::RefList(ids)), ("colour", value)];
         run(cx, "object.set_colour", settings, None);
         return;
@@ -486,7 +522,16 @@ fn link_to(frame: &Frame<'_>, from: &Node, target: &Node, at: Pos2) -> Option<Li
         let near = |index| draw::input_port(rect, index, count).distance(at);
         near(a).total_cmp(&near(b))
     });
-    let step = matches!(from.shape, Shape::Step | Shape::Fold);
+    // Nothing moves with a plate, and a model on it does not feed another.
+    if target.shape == Shape::Plate
+        || (from.shape == Shape::OnPlate && target.shape == Shape::OnPlate)
+    {
+        return None;
+    }
+    let step = matches!(
+        from.shape,
+        Shape::Step | Shape::Fold | Shape::Slice | Shape::OnPlate
+    );
     let input = || nearest.map_or_else(|| param("input"), |index| target.inputs[index].clone());
     Some(Link {
         // Folded steps hand on the result of their last and take it in at their first.
@@ -743,9 +788,11 @@ fn select_box(
         } else {
             view.canvas.marked.extend(cx.session().selected_step());
         }
-        view.canvas
-            .marked
-            .extend(touched.flat_map(|node| node.members.iter().copied()));
+        view.canvas.marked.extend(
+            touched
+                .filter(|node| node.shape != Shape::OnPlate)
+                .flat_map(|node| node.members.iter().copied()),
+        );
         let step = view.canvas.marked.first().copied();
         select(cx, vec![model], step);
     } else {
@@ -754,7 +801,7 @@ fn select_box(
         } else {
             Vec::new()
         };
-        for node in touched {
+        for node in touched.filter(|node| node.shape != Shape::Plate) {
             if !ids.contains(&node.id) {
                 ids.push(node.id);
             }

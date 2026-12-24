@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The problems found in the models and the saved profiles, each with what helps.
 
+use std::ops::Range;
+
 use vulcan_graph::{
     Message, Object, ObjectId, ParamValues, QualifiedName, Value, built_in_name as name,
 };
@@ -23,12 +25,15 @@ const BACK: &str = "problem.back";
 const TOP: &str = "problem.top";
 const BELOW: &str = "problem.below";
 const BESIDE: &str = "problem.beside";
+const GAP: &str = "problem.gap";
+const GAPS: &str = "problem.gaps";
+const GO_TO: &str = "problem.go_to";
 const REPAIR: &str = "problem.repair";
-const ARRANGE: &str = "problem.arrange";
+pub(crate) const ARRANGE: &str = "problem.arrange";
 const DROP: &str = "problem.drop";
 const SHOW: &str = "problem.show";
 
-const TEXTS: [(&str, &str); 13] = [
+const TEXTS: [(&str, &str); 16] = [
     (OPEN_EDGE, "{name} is not closed: 1 open edge."),
     (OPEN_EDGES, "{name} is not closed: {count} open edges."),
     (LEFT, "{name} sticks out {distance} mm on the left."),
@@ -38,6 +43,9 @@ const TEXTS: [(&str, &str); 13] = [
     (TOP, "{name} sticks out {distance} mm at the top."),
     (BELOW, "{name} sticks out {distance} mm below the plate."),
     (BESIDE, "{name} is beside the plate."),
+    (GAP, "{name}: 1 gap closed, layers {first}-{last}."),
+    (GAPS, "{name}: {count} gaps closed, layers {first}-{last}."),
+    (GO_TO, "Go to"),
     (REPAIR, "Repair"),
     (ARRANGE, "Arrange"),
     (DROP, "Drop to plate"),
@@ -73,31 +81,39 @@ pub(crate) fn title(model: &Object) -> String {
     }
 }
 
-fn message(key: &str) -> Message {
+/// The message with the key `key`.
+pub(crate) fn message(key: &str) -> Message {
     Message::new(QualifiedName::parse(key).expect("a built-in message key is valid"))
 }
 
-fn named(key: &str, name_of: &str) -> Message {
+/// The message `key` that names `name_of`.
+pub(crate) fn named(key: &str, name_of: &str) -> Message {
     message(key).with_arg(name("name"), Value::Text(name_of.to_owned()))
+}
+
+/// The button `label` that does `act`.
+pub(crate) fn button(label: &str, act: FixAct) -> Fix {
+    Fix {
+        label: message(label),
+        act,
+    }
 }
 
 /// The button `label` that runs `command` with `params`.
 fn run(label: &str, command: &str, params: ParamValues) -> Fix {
-    Fix {
-        label: message(label),
-        act: FixAct::Run {
-            command: command_id(command),
-            params,
-        },
-    }
+    let command = command_id(command);
+    button(label, FixAct::Run { command, params })
+}
+
+/// The button `label` that runs `command` on the plate.
+pub(crate) fn run_on(label: &str, command: &str, plate: ObjectId) -> Fix {
+    let params = ParamValues::from([(name("plate"), Value::Ref(Some(plate)))]);
+    run(label, command, params)
 }
 
 /// The problem of the model `model` of `plate` that stands as `stray` says.
 pub(crate) fn strayed(plate: ObjectId, model: ObjectId, name_of: &str, stray: Stray) -> Problem {
-    let arrange = || {
-        let params = ParamValues::from([(name("plate"), Value::Ref(Some(plate)))]);
-        run(ARRANGE, "plate.arrange", params)
-    };
+    let arrange = || run_on(ARRANGE, "plate.arrange", plate);
     let (key, distance, fix) = match stray {
         Stray::Beside => (BESIDE, None, arrange()),
         Stray::Below(distance) => {
@@ -130,30 +146,58 @@ pub(crate) fn strayed(plate: ObjectId, model: ObjectId, name_of: &str, stray: St
     }
 }
 
-/// The problem of a model whose mesh has `edges` open edges.
-pub(crate) fn not_closed(model: ObjectId, name_of: &str, edges: usize) -> Problem {
-    let key = if edges == 1 { OPEN_EDGE } else { OPEN_EDGES };
+/// The button that adds a repair step to `model`.
+fn repair(model: ObjectId) -> Fix {
     let params = ParamValues::from([
         (name("model"), Value::Ref(Some(model))),
         (name("kind"), Value::Text("step.repair".to_owned())),
     ]);
+    run(REPAIR, "step.add", params)
+}
+
+/// The problem of a model whose mesh has `edges` open edges.
+pub(crate) fn not_closed(model: ObjectId, name_of: &str, edges: usize) -> Problem {
+    let key = if edges == 1 { OPEN_EDGE } else { OPEN_EDGES };
     Problem {
         text: named(key, name_of).with_arg(name("count"), Value::Int(edges as i64)),
         model: Some(model),
         step: None,
-        fixes: vec![run(REPAIR, "step.add", params)],
+        fixes: vec![repair(model)],
+    }
+}
+
+/// The problem of the gaps that slicing closed in a model: at most `count` in one layer, in the
+/// layers `layers`, counted from 0.
+pub(crate) fn gaps_closed(
+    model: ObjectId,
+    name_of: &str,
+    count: usize,
+    layers: Range<u32>,
+) -> Problem {
+    let key = if count == 1 { GAP } else { GAPS };
+    // Layers are counted from 1 for a person.
+    let text = named(key, name_of)
+        .with_arg(name("count"), Value::Int(count as i64))
+        .with_arg(name("first"), Value::Int(i64::from(layers.start) + 1))
+        .with_arg(name("last"), Value::Int(i64::from(layers.end)));
+    Problem {
+        text,
+        model: Some(model),
+        step: None,
+        fixes: vec![
+            button(GO_TO, FixAct::ShowLayer(layers.start)),
+            repair(model),
+        ],
     }
 }
 
 /// The button that selects the failed repair `step`, which draws the edges it could not close.
 pub(crate) fn show_open_edges(model: ObjectId, step: ObjectId) -> Fix {
-    Fix {
-        label: message(SHOW),
-        act: FixAct::Select {
-            model,
-            step: Some(step),
-        },
-    }
+    let act = FixAct::Select {
+        model,
+        step: Some(step),
+    };
+    button(SHOW, act)
 }
 
 /// The profile files that could not be read.

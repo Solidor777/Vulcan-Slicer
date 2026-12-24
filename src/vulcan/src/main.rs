@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The Vulcan Slicer program. With no arguments it opens the window, and with the paths of
-//! project or STL files it opens the window with them. `vulcan serve [project]` runs it without
+//! project or model files it opens the window with them. `vulcan serve [project]` runs it without
 //! a window, controlled over MCP.
 // A release build on Windows opens no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -8,11 +8,14 @@
 mod dialogs;
 mod logging;
 mod serve;
+#[cfg(test)]
+mod tests;
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use vulcan_cmd::Format;
 use vulcan_ui::{AppDirs, ShellConfig};
 
 use crate::dialogs::NativeFileDialogs;
@@ -24,16 +27,30 @@ enum Start {
     Serve(Option<PathBuf>),
 }
 
+/// Whether the argument `path` names a file the window takes: a project or a model file.
+fn is_file(path: &Path) -> bool {
+    Format::of(path).is_some()
+        || path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("vulcan"))
+}
+
+/// How the program is run.
+fn usage() -> String {
+    let endings: Vec<&str> = Format::ALL
+        .iter()
+        .flat_map(|format| format.extensions())
+        .copied()
+        .collect();
+    let models = endings.join(", ");
+    format!("Usage: vulcan [project.vulcan or model files ({models}) ...] | vulcan serve [project]")
+}
+
 /// Process entry point. A build with the `profile` feature records scope times until the program
 /// ends and then writes the profile file.
 fn main() -> ExitCode {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let is_file = |path: &PathBuf| {
-        path.extension().is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("vulcan") || extension.eq_ignore_ascii_case("stl")
-        })
-    };
-    let start = if args.iter().all(is_file) {
+    let start = if args.iter().all(|path| is_file(path)) {
         Start::Window(args)
     } else {
         attach_console();
@@ -42,7 +59,7 @@ fn main() -> ExitCode {
                 Start::Serve(rest.first().cloned())
             }
             _ => {
-                tell("Usage: vulcan [file.vulcan | file.stl ...] | vulcan serve [project]");
+                tell(&usage());
                 return ExitCode::FAILURE;
             }
         }

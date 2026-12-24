@@ -36,7 +36,7 @@ fn settings() -> PrintSettings {
     };
     let moves = Moves {
         lift: [travel; 2],
-        back: [travel; 2],
+        down_speed_mm_s: [1.0; 2],
         rest_before_exposure_s: 1.0,
         rest_before_lift_s: 1.0,
         rest_after_lift_s: 1.0,
@@ -173,6 +173,7 @@ fn a_known_shift_and_a_missing_region_are_found() {
         [Region {
             lit_by: Side::Theirs,
             pixels: 150,
+            wide_px: 150,
             at_px: [140, 50],
             size_px: [15, 10],
             right: Side::Theirs,
@@ -181,4 +182,31 @@ fn a_known_shift_and_a_missing_region_are_found() {
     assert_eq!(report.totals.only_ours_px, 0);
     assert_eq!(report.totals.only_theirs_px, 150);
     assert_eq!(report.totals.large_regions_ours_wrong, 1);
+}
+
+#[test]
+fn a_one_pixel_line_is_no_large_fault() {
+    let folder =
+        Folder(std::env::temp_dir().join(format!("vulcan-resin-{}-line", std::process::id())));
+    fs::create_dir_all(&folder.0).unwrap();
+    let theirs: Vec<LayerRuns> = (0..5).map(|_| layer(&BOXES, 0)).collect();
+    let mut ours = theirs.clone();
+    ours[0] = layer(&[BOXES[0], BOXES[1], [10, 120, 170, 121]], 0);
+    let mut ours = print_file(&folder.0, "ours", &ours);
+    let mut theirs = print_file(&folder.0, "theirs", &theirs);
+    let model = model();
+
+    let pool = Pool::new(PoolConfig {
+        workers: 2,
+        screen_workers: 0,
+    });
+    let task = pool.submit(Queue::Background, "compare", move |task| {
+        compare(&mut ours, &mut theirs, &model, task).unwrap()
+    });
+    let TaskEnd::Done(report) = task.wait() else {
+        panic!("the comparison did not finish");
+    };
+
+    assert_eq!(report.totals.only_ours_px, 160);
+    assert_eq!(report.totals.large_regions_ours_wrong, 0);
 }

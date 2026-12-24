@@ -269,3 +269,4 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-io/src/amf.rs` | OrcaSlicer, `src/libslic3r/Format/AMF.cpp`, commit `1a61ffd3`, translated | AGPL-3.0 |
 | `src/vulcan-io/src/obj/lines.rs` | Encrust, `crates/core-mesh-io/src/obj/face_indices.rs`, commit `47b062e`, changed | AGPL-3.0-only |
 | `src/vulcan-io/src/obj.rs` | Encrust, `crates/core-mesh-io/src/obj.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-io/src/package.rs` | Encrust, `crates/core-mesh-io/src/three_mf/package.rs`, commit `47b062e`, changed | AGPL-3.0-only |

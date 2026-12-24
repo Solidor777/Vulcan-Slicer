@@ -191,7 +191,7 @@ fn a_resin_reads_out_of_a_print_file() {
     };
     let moves = Moves {
         lift: [travel(3.0, 1.0), travel(4.0, 2.5)],
-        back: [travel(4.0, 4.0), travel(3.0, 0.75)],
+        down_speed_mm_s: [4.0, 0.75],
         rest_before_exposure_s: 1.0,
         rest_before_lift_s: 0.25,
         rest_after_lift_s: 0.5,
@@ -242,6 +242,68 @@ fn a_resin_reads_out_of_a_print_file() {
     assert_eq!(value("bottom_layers"), Value::Int(4));
     assert_eq!(number(&value("exposure")), 2.5);
     assert_eq!(number(&value("normal_lift_2_speed")), 2.5);
-    assert_eq!(number(&value("bottom_return_1")), 4.0);
+    assert_eq!(number(&value("bottom_return_1_speed")), 4.0);
     assert!(resin.missing().is_empty());
+}
+
+#[test]
+fn saving_to_a_resin_writes_only_what_the_project_changed() {
+    let mut bench = Bench::new("save-changed");
+    bench.resin("My grey", 2.4, 30.0);
+    bench.pick_resin("My grey");
+    // The resin is tuned after the project took its values.
+    bench.resin("My grey", 2.6, 30.0);
+    bench.resin("Other", 3.0, 40.0);
+    bench.change("bottom_exposure", 31.0);
+    let plate = Value::Ref(Some(bench.plate()));
+    let settings = |name: &str| {
+        [
+            ("kind", Value::Choice("resin".to_owned())),
+            ("name", Value::Text(name.to_owned())),
+            ("plate", plate.clone()),
+        ]
+    };
+
+    bench.run("profile.save_from_project", &settings("My grey"));
+    let params: ParamValues = settings("Other")
+        .iter()
+        .map(|(name, value)| (ParamName::new(name).unwrap(), value.clone()))
+        .collect();
+    let refused = bench
+        .engine
+        .run(&cmd("profile.save_from_project"), &params, None);
+
+    assert!(refused.is_err());
+    let saved = |resin: &str, setting: &str| {
+        let resin = lock(&bench.library).get(Kind::Resin, resin).cloned();
+        number(&resin.unwrap().values[&ParamName::new(setting).unwrap()])
+    };
+    assert_eq!(saved("My grey", "exposure"), 2.6);
+    assert_eq!(saved("My grey", "bottom_exposure"), 31.0);
+    assert_eq!(saved("Other", "exposure"), 3.0);
+    assert_eq!(bench.used("exposure"), 2.6);
+}
+
+#[test]
+fn undo_after_a_rename_keeps_the_new_name() {
+    let mut bench = Bench::new("rename-undo");
+    bench.resin("My grey", 2.4, 30.0);
+    bench.pick_resin("My grey");
+    bench.change("exposure", 2.6);
+
+    bench.run(
+        "profile.rename",
+        &[
+            ("kind", Value::Choice("resin".to_owned())),
+            ("name", Value::Text("My grey".to_owned())),
+            ("to", Value::Text("Grey two".to_owned())),
+        ],
+    );
+    bench.run("edit.undo", &[]);
+
+    assert_eq!(bench.used("exposure"), 2.4);
+    let document = bench.engine.session().editor().document();
+    let picked = plate::picked_resin(document, bench.plate()).unwrap();
+    assert_eq!(picked.name, "Grey two");
+    assert!(lock(&bench.library).get(Kind::Resin, "Grey two").is_some());
 }

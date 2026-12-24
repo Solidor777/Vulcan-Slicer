@@ -11,13 +11,11 @@ doctest = false
 
 [features]
 # Records scope times. Off in every shipping build.
-profile = ["vulcan-prof/profile", "vulcan-graph/profile", "vulcan-io/profile"]
+profile = ["vulcan-graph/profile", "vulcan-io/profile"]
 
 [dependencies]
-vulcan-prof = { workspace = true }
 vulcan-graph = { workspace = true }
 vulcan-io = { workspace = true }
 glam = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }

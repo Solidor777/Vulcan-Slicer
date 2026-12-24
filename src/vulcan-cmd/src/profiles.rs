@@ -8,15 +8,16 @@ use serde_json::{Map, Value as Json};
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::PLATE;
 use vulcan_graph::{
-    KindId, Message, Object, ObjectId, ParamDef, ParamName, ParamSchema, ParamType, ParamValues,
-    Transaction, Value,
+    KindId, Message, ObjectId, ParamDef, ParamName, ParamType, ParamValues, QualifiedName, Value,
 };
 use vulcan_profile::{Kind, Library, Profile, ProfileError};
-use vulcan_resin::print::{Moves, PrintFile, Travel};
+use vulcan_resin::print::{Moves, PrintFile};
 
-use crate::command::plain;
+pub(crate) use crate::command::{command_id, schema};
+use crate::command::{plain, setting};
 use crate::plate::{self, slice_step};
-use crate::{CommandContext, CommandDef, CommandError, CommandId, Mod, Registrar, RegistryError};
+use crate::steps::register_messages;
+use crate::{CommandContext, CommandDef, CommandError, Mod, Registrar, RegistryError};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -28,6 +29,10 @@ pub(crate) type SharedLibrary = Arc<Mutex<Library>>;
 pub(crate) fn lock(library: &SharedLibrary) -> MutexGuard<'_, Library> {
     library.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+const RENAME_STAYS: &str = "profile.rename_stays";
+
+const TEXTS: [(&str, &str); 1] = [(RENAME_STAYS, "Renaming a profile cannot be undone.")];
 
 /// The most characters of the settings that one change of a profile gives.
 const VALUES_CHARS: usize = 1 << 20;
@@ -47,6 +52,7 @@ impl Mod for ProfileMod {
     }
 
     fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+        register_messages(registrar, &TEXTS)?;
         let to = || line("to", "New name", None, "The name the profile gets.");
         let commands: [(&str, &str, Run, Vec<ParamDef>); 8] = [
             (
@@ -128,28 +134,6 @@ impl Mod for ProfileMod {
             registrar.command(command.with_params(schema(settings)).internal())?;
         }
         Ok(())
-    }
-}
-
-/// The command id `text`.
-pub(crate) fn command_id(text: &str) -> CommandId {
-    CommandId::parse(text).expect("a built-in command id is valid")
-}
-
-/// The schema of a command's settings.
-pub(crate) fn schema(defs: Vec<ParamDef>) -> ParamSchema {
-    ParamSchema::new(defs)
-        .expect("a built-in command schema is valid")
-        .grouped_as_options()
-}
-
-fn setting(id: &str, label: &str, ty: ParamType, default: Option<Value>, help: &str) -> ParamDef {
-    ParamDef {
-        name: name(id),
-        label: label.to_owned(),
-        ty,
-        default,
-        help: help.to_owned(),
     }
 }
 
@@ -321,6 +305,8 @@ fn change(profile: &mut Profile, given: Map<String, Json>) -> Result<(), Command
     Ok(())
 }
 
+/// Renames the profile, here and in every state of the project's history, so that no undo brings
+/// back a name that the library no longer has.
 fn rename(
     context: &mut CommandContext<'_>,
     library: &SharedLibrary,
@@ -329,56 +315,37 @@ fn rename(
     let (kind, old) = (kind_of(params), text(params, "name"));
     let to = new_name(params, "to")?;
     lock(library).rename(kind, old, to).map_err(failure)?;
-    context.edit(|edit| rename_in_plates(edit, kind, old, to))
+    context
+        .editor_mut()
+        .rewrite(|setting, value| renamed(kind, old, to, setting, value));
+    let key = QualifiedName::parse(RENAME_STAYS).expect("a built-in message key is valid");
+    context.say(Message::new(key));
+    Ok(())
 }
 
-/// Gives the profile of `kind` called `old` the name `new` wherever a plate of the project names
-/// it. A resin names its machine as well. The values stay as they are.
-fn rename_in_plates(
-    edit: &mut Transaction<'_>,
-    kind: Kind,
-    old: &str,
-    new: &str,
-) -> Result<(), CommandError> {
-    let plates: Vec<ObjectId> = edit
-        .document()
-        .objects()
-        .filter(|object| object.kind().to_string() == PLATE)
-        .map(Object::id)
-        .collect();
-    let (before, after) = (Value::Text(old.to_owned()), Value::Text(new.to_owned()));
-    for plate in plates {
-        let document = edit.document();
-        let machine = plate::machine(document, plate);
-        let resin = plate::picked_resin(document, plate);
-        let step = slice_step(document, plate)
-            .filter(|step| step.value(&name("machine")) == Some(&before))
-            .map(Object::id);
-        match kind {
-            Kind::Machine => {
-                if let Some(mut machine) = machine.filter(|machine| machine.name == old) {
-                    new.clone_into(&mut machine.name);
-                    edit.set(plate, &name("machine"), Value::Text(machine.to_text()))?;
-                }
-                if let Some(mut resin) =
-                    resin.filter(|resin| resin.values.get(&name("machine")) == Some(&before))
-                {
-                    resin.values.insert(name("machine"), after.clone());
-                    edit.set(plate, &name("resin"), Value::Text(resin.to_text()))?;
-                }
-                if let Some(step) = step {
-                    edit.set(step, &name("machine"), after.clone())?;
-                }
-            }
-            Kind::Resin => {
-                if let Some(mut resin) = resin.filter(|resin| resin.name == old) {
-                    new.clone_into(&mut resin.name);
-                    edit.set(plate, &name("resin"), Value::Text(resin.to_text()))?;
-                }
-            }
-        }
+/// `value`, held as `setting`, with the profile of `kind` called `old` given the name `new`, or
+/// none when it does not name that profile. A plate holds the text of its machine and resin, a
+/// Slice step the name of its machine, and a resin names its machine as well.
+fn renamed(kind: Kind, old: &str, new: &str, setting: &ParamName, value: &Value) -> Option<Value> {
+    let Value::Text(held) = value else {
+        return None;
+    };
+    if !matches!(setting.as_str(), "machine" | "resin") {
+        return None;
     }
-    Ok(())
+    let Ok(mut profile) = Profile::from_text(held) else {
+        return (kind == Kind::Machine && held == old).then(|| Value::Text(new.to_owned()));
+    };
+    let of = ParamName::new("machine").expect("a built-in setting name is valid");
+    if profile.kind == kind && profile.name == old {
+        new.clone_into(&mut profile.name);
+    } else if kind == Kind::Machine && profile.values.get(&of) == Some(&Value::Text(old.to_owned()))
+    {
+        profile.values.insert(of, Value::Text(new.to_owned()));
+    } else {
+        return None;
+    }
+    Some(Value::Text(profile.to_text()))
 }
 
 fn copy_to(
@@ -414,7 +381,28 @@ fn import(
     }
     let mut saved = lock(library);
     resin.name = saved.free_name(Kind::Resin, &resin.name);
+    name_known_machine(&mut resin, &saved).map_err(failure)?;
     saved.save(resin).map_err(failure)
+}
+
+/// Gives `resin` the name of the machine of `library` that its machine setting writes as maker
+/// and name, when there is one.
+fn name_known_machine(resin: &mut Profile, library: &Library) -> Result<(), ProfileError> {
+    let of = name("machine");
+    let maker = name("maker");
+    let Some(Value::Text(written)) = resin.values.get(&of) else {
+        return Ok(());
+    };
+    let known = library.all(Kind::Machine).iter().find(|machine| {
+        matches!(
+            machine.values.get(&maker),
+            Some(Value::Text(maker)) if *written == format!("{maker} {}", machine.name)
+        )
+    });
+    match known {
+        Some(machine) => resin.set(&of, Value::Text(machine.name.clone())),
+        None => Ok(()),
+    }
 }
 
 fn export(
@@ -438,6 +426,7 @@ fn delete(
 }
 
 /// Saves what the plate holds as the profile of the name given, new or not, and picks it there.
+/// A resin replaces no saved resin other than the one the plate uses.
 fn save_from_project(
     context: &mut CommandContext<'_>,
     library: &SharedLibrary,
@@ -460,20 +449,37 @@ fn save_from_project(
         Kind::Resin => {
             let step = slice_step(document, at)
                 .ok_or_else(|| refusal("The plate has no Slice step.".to_owned()))?;
-            let mut resin = held.unwrap_or_else(|| Profile::new(kind, wanted));
-            resin.name = wanted.to_owned();
-            for (field, value) in step.values() {
-                if resin.values.get(field).is_some_and(|held| held != value) {
-                    resin.set(field, value.clone()).map_err(failure)?;
+            let saved = lock(library).get(kind, wanted).cloned();
+            match saved {
+                // The saved resin that the plate uses takes only what the project changed.
+                Some(mut resin) if held.as_ref().is_some_and(|held| held.name == wanted) => {
+                    for field in plate::changes(document, at) {
+                        if let Some(value) = step.value(&field) {
+                            resin.set(&field, value.clone()).map_err(failure)?;
+                        }
+                    }
+                    resin
+                }
+                Some(resin) => {
+                    return Err(failure(ProfileError::NameTaken { name: resin.name }));
+                }
+                None => {
+                    let mut resin = held.unwrap_or_else(|| Profile::new(kind, wanted));
+                    resin.name = wanted.to_owned();
+                    for (field, value) in step.values() {
+                        if resin.values.get(field).is_some_and(|held| held != value) {
+                            resin.set(field, value.clone()).map_err(failure)?;
+                        }
+                    }
+                    let of = ParamName::new("machine").expect("a built-in setting name is valid");
+                    if resin.values.get(&of) == Some(&Value::Text(String::new()))
+                        && let Some(machine) = plate::machine(document, at)
+                    {
+                        resin.set(&of, Value::Text(machine.name)).map_err(failure)?;
+                    }
+                    resin
                 }
             }
-            let of = ParamName::new("machine").expect("a built-in setting name is valid");
-            if resin.values.get(&of) == Some(&Value::Text(String::new()))
-                && let Some(machine) = plate::machine(document, at)
-            {
-                resin.set(&of, Value::Text(machine.name)).map_err(failure)?;
-            }
-            resin
         }
     };
     lock(library).save(profile.clone()).map_err(failure)?;
@@ -558,13 +564,14 @@ pub(crate) fn resin_from_print(file: &Path, name: &str) -> Result<Profile, Messa
 /// The movement settings, by name, that describe `moves`.
 fn movement(prefix: &str, moves: &Moves) -> Vec<(String, Value)> {
     let mut values = Vec::new();
-    let stages: [(&str, &[Travel; 2]); 2] = [("lift", &moves.lift), ("return", &moves.back)];
-    for (motion, travels) in stages {
-        for (stage, travel) in (1..).zip(travels) {
-            let setting = format!("{prefix}_{motion}_{stage}");
-            values.push((format!("{setting}_speed"), Value::number(travel.speed_mm_s)));
-            values.push((setting, Value::number(travel.height_mm)));
-        }
+    for (stage, travel) in (1..).zip(&moves.lift) {
+        let setting = format!("{prefix}_lift_{stage}");
+        values.push((format!("{setting}_speed"), Value::number(travel.speed_mm_s)));
+        values.push((setting, Value::number(travel.height_mm)));
+    }
+    for (stage, speed) in (1..).zip(moves.down_speed_mm_s) {
+        let setting = format!("{prefix}_return_{stage}_speed");
+        values.push((setting, Value::number(speed)));
     }
     for (rest, seconds) in [
         ("before_exposure", moves.rest_before_exposure_s),

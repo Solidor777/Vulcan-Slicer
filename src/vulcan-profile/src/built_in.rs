@@ -16,7 +16,7 @@ pub(crate) const NAME: &str = "Photon P1 Max";
 ///   printer definition that UVtools ships.
 /// - 285.5 x 214 x 300 mm: the size Anycubic states.
 /// - Layers of 0.02 to 0.15 mm: Anycubic's support wiki.
-/// - 16 grey levels and `.pp1m`: the files Anycubic's slicer writes for this machine.
+/// - `.pp1m`: the files Anycubic's slicer writes for this machine.
 pub fn photon_p1_max() -> Profile {
     let mut machine = Profile::new(Kind::Machine, NAME);
     for (name, value) in &mut machine.values {

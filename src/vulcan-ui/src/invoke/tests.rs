@@ -6,6 +6,8 @@ use std::sync::Arc;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use vulcan_cmd::Registry;
+use vulcan_graph::Editor;
+use vulcan_graph::project::ViewState;
 
 use super::*;
 use crate::fixtures::say_registry;
@@ -93,4 +95,17 @@ fn a_prompt_names_a_missing_value_and_runs_with_the_typed_one() {
     harness.run();
     let params = ParamValues::from([(name("name"), Value::Text("lid".to_owned()))]);
     assert_eq!(harness.state().1, PromptAnswer::Run(params));
+}
+
+#[test]
+fn a_saved_project_suggests_its_name_with_an_offered_ending() {
+    let registry = say_registry();
+    let mut session = Session::new(Arc::clone(&registry));
+    let editor = Editor::new(Arc::clone(registry.catalog()));
+    let path = Some(PathBuf::from("part.vulcan"));
+    session.set_project(editor, path, ViewState::default(), Vec::new());
+    let strings = Strings::new(registry);
+    let suggested = |ending: &str| suggested_name(&strings, &session, &[ending.to_owned()]);
+    assert_eq!(suggested("stl"), "part.stl");
+    assert_eq!(suggested("vulcan"), "part.vulcan");
 }

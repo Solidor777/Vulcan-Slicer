@@ -137,6 +137,8 @@ pub struct JobInfo {
     pub parts: Vec<JobPart>,
     /// Where the job stands.
     pub state: JobState,
+    /// What a job that is done has to say, such as what its file does not hold.
+    pub said: Vec<Message>,
 }
 
 /// Where a job stands.
@@ -266,6 +268,7 @@ impl Jobs {
             progress: 0.0,
             parts,
             state: JobState::Running,
+            said: Vec::new(),
         };
         let kind = work.kind;
         let work = match kind {
@@ -299,6 +302,13 @@ impl Jobs {
         }
         self.keep(job.info);
         true
+    }
+
+    /// Keeps `said` as the closing text of the ended job `id`.
+    pub(crate) fn say(&mut self, id: JobId, said: &[Message]) {
+        if let Some(job) = self.ended.iter_mut().find(|job| job.id == id) {
+            job.said = said.to_vec();
+        }
     }
 
     /// Marks the ended job `id` as cancelled: its result was not used.

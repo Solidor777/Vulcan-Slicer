@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use super::*;
+use crate::print::Travel;
 use crate::raster::{Edges, Screen};
 
 #[test]
@@ -25,7 +26,7 @@ fn the_time_adds_exposure_rests_and_moves() {
         // 3 + 2 s up, 1 + 3 s down and 8 s of rests: 17 s a layer besides its exposure.
         bottom: Moves {
             lift: [travel(3.0, 1.0), travel(4.0, 2.0)],
-            back: [travel(4.0, 4.0), travel(3.0, 1.0)],
+            down_speed_mm_s: [4.0, 1.0],
             rest_before_exposure_s: 5.0,
             rest_before_lift_s: 1.0,
             rest_after_lift_s: 2.0,
@@ -33,7 +34,7 @@ fn the_time_adds_exposure_rests_and_moves() {
         // 1 + 2 s up, 1 + 2 s down and 2 s of rests: 8 s a layer besides its exposure.
         normal: Moves {
             lift: [travel(2.0, 2.0), travel(6.0, 3.0)],
-            back: [travel(6.0, 6.0), travel(2.0, 1.0)],
+            down_speed_mm_s: [6.0, 1.0],
             rest_before_exposure_s: 1.0,
             rest_before_lift_s: 0.5,
             rest_after_lift_s: 0.5,

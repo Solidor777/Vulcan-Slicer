@@ -8,16 +8,19 @@ use vulcan_cmd::JobState;
 use vulcan_graph::{Document, ObjectId, Value, scene};
 
 use super::{
-    GROUP, ListText, command_id, glyph, icon_text, is_kind, refusal_at_pointer, row_menu, run,
-    select, switch, text_of, value,
+    GROUP, ListText, command_id, glyph, icon_text, is_kind, mark, refusal_at_pointer, row_menu,
+    run, select, shared_hint, switch, text_of, value,
 };
 use crate::panel_context::{follow_focus, right_clicked, scrolled_rows};
 use crate::theme;
 use crate::{Icon, PanelContext, PanelView, Text};
 
 /// What the right-click menu of a row offers.
-const ROW_MENU: [&str; 6] = [
+const ROW_MENU: [&str; 9] = [
     "object.rename",
+    "object.copy",
+    "object.separate",
+    "object.drop",
     "object.delete",
     "object.group",
     "object.ungroup",
@@ -125,6 +128,10 @@ impl ObjectsPanel {
             }
             swatch(ui, text_of(document, node, "colour"));
             ui.label(icon_text(if group { glyph::GROUP } else { Icon::CUBE }));
+            if let Some(hint) = shared_hint(cx.strings(), document, node) {
+                let colour = ui.visuals().weak_text_color();
+                mark(ui, glyph::LINK, &hint, colour);
+            }
             let selected = session.selection().contains(node);
             // The eyes of all rows stand in one column at the right.
             let room = (ui.available_width() - 18.0 - ui.spacing().item_spacing.x).max(0.0);

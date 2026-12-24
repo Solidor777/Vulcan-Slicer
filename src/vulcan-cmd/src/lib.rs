@@ -46,8 +46,10 @@ pub use panel::{DockSide, PanelDef};
 pub use registry::{MessageDef, Mod, Registrar, Registry, RegistryBuilder, RegistryError};
 pub use selection::Selection;
 pub use session::Session;
-pub use shapes::{Fix, FixAct, Problem, Shapes};
+pub use shapes::{Fix, FixAct, Problem, Shapes, model_colour};
 /// The names and values of a command's settings.
 pub use vulcan_graph::{ParamName, ParamValues, Value};
+/// The formats of model files, which the file's ending names.
+pub use vulcan_io::Format;
 /// Moves a file or a folder to the recycle bin.
 pub use vulcan_io::recycle;

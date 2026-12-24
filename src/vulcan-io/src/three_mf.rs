@@ -13,15 +13,15 @@ use std::path::Path;
 use glam::{DAffine3, DVec3};
 
 use self::model::{Colours, MeshPart, Model, Object, Placed, Shape};
-use self::package::{Fault, Package};
 use self::settings::ObjectSettings;
 use crate::error::file_name;
 use crate::models::Body;
+use crate::package::{Fault, Package};
 use crate::stl::Watched;
 use crate::{MeshIoError, NotRead, ReadFile};
 
 mod model;
-pub(crate) mod package;
+mod package;
 mod parse;
 pub(crate) mod settings;
 mod write;

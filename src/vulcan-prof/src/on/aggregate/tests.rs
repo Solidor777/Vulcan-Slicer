@@ -225,6 +225,18 @@ fn a_span_whose_top_level_scope_is_missing_is_an_orphan() {
     assert_eq!(split[1].range, 2..3);
 }
 
+/// The GPU can report the same time for the start and the end of a short draw.
+#[test]
+fn a_span_of_no_length_at_the_end_of_its_parent_belongs_to_it() {
+    let spans = [span(0, 0, 0, 5), span(1, 1, 0, 5), span(1, 1, 5, 5)];
+    let split = runs(&spans, &[0]);
+    assert_eq!(split.len(), 1, "{split:?}");
+    assert_eq!(split[0].owner, Owner::Frame(0));
+    let folded = fold(&[0], 6, &[("main", spans.to_vec())]);
+    let inner = node(&folded, FRAME_ROOT, &[Key::Scope(0), Key::Scope(1)]);
+    assert_eq!(folded.nodes[inner].stats.calls, 2);
+}
+
 #[test]
 fn spans_added_to_a_folded_frame_add_to_its_row() {
     let mut aggregator = Aggregator::new();

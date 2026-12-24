@@ -50,7 +50,10 @@ pub(crate) fn runs(spans: &[Span], frames: &[u64]) -> Vec<Run> {
                 0 => Owner::Unframed,
                 after => Owner::Frame(after - 1),
             }
-        } else if root_end.is_some_and(|end| span.start_ns < end) {
+        } else if root_end.is_some_and(|end| {
+            // A span of no length can start where its ancestor ends.
+            span.start_ns < end || (span.start_ns == end && span.len_ns == 0)
+        }) {
             runs.last().map_or(Owner::Orphan, |run| run.owner)
         } else {
             root_end = None;

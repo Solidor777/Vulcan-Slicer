@@ -8,6 +8,7 @@ Remove an entry when it is done.
 - **An opened step that is frozen shows no triangle count and no time** until it is worked out again.
 - **Three commands are offered when they cannot run:** "Ungroup", "Replace file" and "Fold" are not greyed when the selection does not allow them. The last two say why after the click; "Ungroup" does nothing.
 - **A tall model is cut off at the top of the first view.** The first view shows the whole plate and not the height above it. Home shows everything.
+- **Opening the graphics card can hang on Windows with an NVIDIA card.** The graphics tests stopped for good in 4 of about 440 runs that ran one at a time, and in none of 756 that ran six at a time. The stuck call is Direct3D 12 device creation inside the NVIDIA driver, in a debug build. The cause is not known. Whether Vulcan itself can hang this way when it starts has not been measured.
 - **Ctrl+C while `vulcan serve` is still opening a project** ends it the way a crash would.
 - **An import that ends while a handle is dragged splits the drag** into two history entries, so Esc takes back only the second part.
 - **A Place step with a pivot set by hand can shift the model** when an earlier step is turned. The axis and the angle are right.

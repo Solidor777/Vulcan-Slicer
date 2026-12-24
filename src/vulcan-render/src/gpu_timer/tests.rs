@@ -6,7 +6,7 @@
 use vulcan_prof::SessionConfig;
 
 use super::*;
-use crate::gpu::fixtures::request_device;
+use crate::gpu::fixtures;
 
 /// The format of the offscreen target.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -208,7 +208,7 @@ fn read_back(
 /// The timer of the shared test device, or `None` on an adapter that cannot write timestamps
 /// inside a pass. Asserts that a timer exists exactly when the device has the features.
 fn shared_timer() -> Option<(wgpu::Device, wgpu::Queue, GpuTimer)> {
-    let (device, queue) = request_device(Some(timer_features));
+    let (device, queue) = fixtures::timed_device();
     let timer = GpuTimer::new(&device, &queue);
     let wanted = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
     assert_eq!(timer.is_some(), device.features().contains(wanted));
@@ -331,7 +331,7 @@ fn a_group_that_is_not_recorded_writes_no_timestamps() {
 
 #[test]
 fn a_device_without_the_features_has_no_timer() {
-    let (device, queue) = request_device(None);
+    let (device, queue) = fixtures::device();
     assert!(GpuTimer::new(&device, &queue).is_none());
 }
 

@@ -3,7 +3,7 @@
 
 use glam::{DVec2, Vec3, dvec2, dvec3};
 
-use super::fixtures::request_device;
+use super::fixtures;
 use super::*;
 
 /// The side of the picture, pixels; with the camera below one pixel is one millimetre.
@@ -79,7 +79,7 @@ fn pick(renderer: &mut ViewRenderer, at: DVec2) -> Vec<PickHit> {
 
 #[test]
 fn a_cube_is_drawn_and_found_at_three_pixels() {
-    let (device, queue) = request_device(None);
+    let (device, queue) = fixtures::device();
     let mut renderer = ViewRenderer::new(&device, &queue);
     let mesh = Arc::new(cube());
     let items = [SceneItem {
@@ -164,7 +164,7 @@ fn a_cube_is_drawn_and_found_at_three_pixels() {
 #[cfg(feature = "profile")]
 #[test]
 fn both_passes_are_timed_on_the_gpu() {
-    let (device, queue) = request_device(Some(crate::gpu_timer::timer_features));
+    let (device, queue) = fixtures::timed_device();
     // A device that cannot time inside a pass has nothing to record.
     if crate::gpu_timer::timer_features(device.features()).is_empty() {
         return;

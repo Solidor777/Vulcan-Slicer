@@ -2,13 +2,14 @@
 use std::f64::consts::FRAC_PI_2;
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
+use eframe::egui::mutex::RwLock;
 use eframe::egui::{Event, Modifiers, PointerButton, Pos2, Shape};
-use eframe::egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration};
+use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions, WgpuConfiguration};
 use egui_kittest::kittest::{NodeT, Queryable};
 use glam::{DQuat, DVec2, DVec3};
 use vulcan_cmd::engine::Engine;
@@ -33,12 +34,22 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// A graphics device as the window makes one, without a surface.
+/// A graphics device as the window makes one, without a surface, and a renderer of its own. A
+/// graphics driver can fail while it opens a device, so the tests share one.
 fn graphics() -> RenderState {
-    let config = WgpuConfiguration::default();
-    let instance = block_on(config.wgpu_setup.new_instance());
+    static SHARED: LazyLock<RenderState> = LazyLock::new(|| {
+        let config = WgpuConfiguration::default();
+        let instance = block_on(config.wgpu_setup.new_instance());
+        let options = RendererOptions::default();
+        block_on(RenderState::create(&config, &instance, None, options)).unwrap()
+    });
+    let shared = SHARED.clone();
     let options = RendererOptions::default();
-    block_on(RenderState::create(&config, &instance, None, options)).unwrap()
+    let renderer = Renderer::new(&shared.device, shared.target_format, options);
+    RenderState {
+        renderer: Arc::new(RwLock::new(renderer)),
+        ..shared
+    }
 }
 
 /// The 3D view over an engine of its own.

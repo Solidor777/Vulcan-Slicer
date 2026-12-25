@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Tests of the 3D view, drawn offscreen on a GPU adapter.
 
+use std::time::{Duration, Instant};
+
 use glam::{DVec2, Vec3, dvec2, dvec3};
 
 use super::fixtures;
@@ -84,11 +86,19 @@ fn fill(renderer: &mut ViewRenderer, items: &[SceneItem]) {
 /// The answer to a pick of the one pixel at `at`.
 fn pick(renderer: &mut ViewRenderer, at: DVec2) -> Vec<PickHit> {
     renderer.request_pick(ScreenRect::spanning(at, at));
-    renderer
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .expect("polled");
-    renderer.take_pick().expect("answered")
+    // The tests share a device, and the answer arrives on the thread of any of them that polls it.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        renderer
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("polled");
+        if let Some(hits) = renderer.take_pick() {
+            return hits;
+        }
+        assert!(Instant::now() < deadline, "the pick is not answered");
+        std::thread::yield_now();
+    }
 }
 
 #[test]

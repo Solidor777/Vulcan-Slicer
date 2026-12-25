@@ -302,8 +302,8 @@ pub struct ShellApp {
     driver: Driver,
     service: Service,
     remote: Option<Remote>,
-    /// Whether the first frame has set up fonts, colours and wakers.
-    ready: bool,
+    /// The pass in which fonts, colours and wakers were set up, once they are.
+    set_up_at: Option<u64>,
     should_close: bool,
 }
 
@@ -416,33 +416,56 @@ impl ShellApp {
             driver: Driver::new(queue),
             service: Service::default(),
             remote,
-            ready: false,
+            set_up_at: None,
             should_close: false,
         };
         app.start_remote_at_launch();
         Ok(app)
     }
 
-    /// Draws one frame of the window into `ui` and carries out what was asked for.
-    pub fn frame(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
+    /// Does the work of a frame that needs no drawing: jobs, control calls, saving, opening and
+    /// closing. The toolkit calls it before every frame it draws, and on its own while the window
+    /// is minimized or covered.
+    pub fn logic(&mut self, ctx: &egui::Context) {
         // Fonts set in a frame are usable from the next one.
-        if !std::mem::replace(&mut self.ready, true) {
-            install_fonts(&ctx);
-            apply_theme(&ctx, self.core.preferences.theme);
+        if self.set_up_at.is_none() {
+            self.set_up_at = Some(ctx.cumulative_pass_nr());
+            install_fonts(ctx);
+            apply_theme(ctx, self.core.preferences.theme);
             let waker = ctx.clone();
-            self.core.engine.set_waker(move || wake(&waker));
+            self.core.engine.set_waker(move || waker.request_repaint());
+            self.driver.attach(ctx);
             ctx.request_repaint();
             return;
         }
         self.core.engine.pump();
-        self.serve_control(&ctx);
-        self.finish_pick(&ctx);
-        self.finish_save(&ctx);
+        self.serve_control(ctx);
+        self.finish_pick(ctx);
+        self.finish_save(ctx);
         self.finish_open();
-        self.ask_before_closing(&ctx);
+        self.ask_before_closing(ctx);
         let files = std::mem::take(&mut self.start_files);
         self.take_files(files);
+        if std::mem::take(&mut self.quitting) {
+            // Closing this way asks what the window's close button asks.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.tell_ended_jobs();
+        self.note_project_file();
+        self.keep_control_awake(ctx);
+    }
+
+    /// Draws one frame of the window into `ui` and carries out what was asked for there. It
+    /// follows `logic` in the same frame.
+    pub fn frame(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if self
+            .set_up_at
+            .is_none_or(|at| ctx.cumulative_pass_nr() <= at)
+        {
+            ctx.request_repaint();
+            return;
+        }
         self.take_dropped_files(&ctx);
         self.dispatch_shortcuts(&ctx);
 
@@ -458,12 +481,9 @@ impl ShellApp {
         if preview && self.follow.look(&mut self.core.engine) {
             ctx.request_repaint();
         }
-        if std::mem::take(&mut self.quitting) {
-            // Closing this way asks what the window's close button asks.
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        if self.quitting {
+            ctx.request_repaint();
         }
-        self.tell_ended_jobs();
-        self.note_project_file();
     }
 
     /// The open project, the selection and the registry.
@@ -492,12 +512,17 @@ impl ShellApp {
         self.control.clone()
     }
 
-    /// Keeps the window drawing while a control call waits, which a hidden window does only when
-    /// asked each time.
-    pub fn keep_control_awake(&mut self, ctx: &egui::Context) {
-        self.driver.attach(ctx);
-        if self.driver.busy() || self.service.busy() {
+    /// Keeps frames coming while a control call waits or something is held down. A call that
+    /// needs the window drawn brings a minimized window back, and a hidden window is drawn only
+    /// when asked each time.
+    fn keep_control_awake(&mut self, ctx: &egui::Context) {
+        if self.driver.needs_drawing() || self.service.needs_drawing() {
+            restore(ctx);
             wake(ctx);
+        } else if self.driver.holds() {
+            wake(ctx);
+        } else if self.driver.busy() || self.service.busy() {
+            ctx.request_repaint();
         }
     }
 
@@ -1180,13 +1205,13 @@ impl ShellApp {
             return;
         }
         if self.profiles.holds_close() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            hold_open(ctx);
             return;
         }
         if !self.session().editor().is_modified() && self.writing().is_empty() {
             return;
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        hold_open(ctx);
         match &self.closing {
             Some(Closing::Saving(..) | Closing::Picking(..)) => {}
             _ => self.closing = Some(Closing::Asking(Then::Close)),
@@ -1521,6 +1546,19 @@ impl ShellApp {
     }
 }
 
+/// Brings the window back when it is minimized, which is the one change made to its state.
+fn restore(ctx: &egui::Context) {
+    if ctx.input(|input| input.viewport().minimized) == Some(true) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    }
+}
+
+/// Refuses a close request and shows the window, which holds the question to answer.
+fn hold_open(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    restore(ctx);
+}
+
 /// A number of bytes in the largest decimal unit that keeps it at one or more.
 fn size_text(bytes: u64) -> String {
     let bytes = bytes as f64;
@@ -1603,7 +1641,10 @@ impl ShellWindow {
 impl eframe::App for ShellWindow {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(app) = &mut self.app {
-            app.keep_control_awake(ctx);
+            app.logic(ctx);
+            if app.should_close() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
     }
 
@@ -1620,9 +1661,6 @@ impl eframe::App for ShellWindow {
         }
         if let Some(app) = &mut self.app {
             app.frame(ui);
-            if app.should_close() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            }
         }
     }
 

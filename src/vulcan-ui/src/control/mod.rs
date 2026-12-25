@@ -52,9 +52,14 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    /// Whether a call waits for a later frame, so the window must keep drawing.
+    /// Whether a call waits for a later frame, so frames must keep coming.
     pub(crate) fn busy(&self) -> bool {
         !self.changed.is_empty() || !self.pictures.is_empty()
+    }
+
+    /// Whether a call waits for a picture of the window, which only a drawn frame gives.
+    pub(crate) fn needs_drawing(&self) -> bool {
+        !self.pictures.is_empty()
     }
 
     /// Answers the changes made in the last frame, carries out `calls` in order, and answers the
@@ -65,15 +70,14 @@ impl Service {
         app: &mut ShellApp,
         calls: Vec<(ControlRequest, Reply)>,
     ) {
-        let now = ctx.input(|input| input.time);
         for reply in std::mem::take(&mut self.changed) {
             reply(Ok(ControlAnswer::Done));
         }
         for (request, reply) in calls {
-            self.handle(ctx, app, now, request, reply);
+            self.handle(ctx, app, request, reply);
         }
         for (mut taking, reply) in std::mem::take(&mut self.pictures) {
-            match taking.poll(ctx, app, now) {
+            match taking.poll(ctx, app) {
                 Some(answer) => reply(answer),
                 None => self.pictures.push((taking, reply)),
             }
@@ -88,7 +92,6 @@ impl Service {
         &mut self,
         ctx: &egui::Context,
         app: &mut ShellApp,
-        now: f64,
         request: ControlRequest,
         reply: Reply,
     ) {
@@ -105,7 +108,7 @@ impl Service {
             ControlRequest::FindPoint(place) => {
                 reply(find::find(ctx, app, &place).map(ControlAnswer::Found));
             }
-            ControlRequest::Picture { panel } => match picture::Taking::start(app, panel, now) {
+            ControlRequest::Picture { panel } => match picture::Taking::start(app, panel) {
                 Ok(taking) => self.pictures.push((taking, reply)),
                 Err(error) => reply(Err(error)),
             },

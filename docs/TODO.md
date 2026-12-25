@@ -15,7 +15,7 @@ Remove an entry when it is done.
 ## Resin slicing
 
 - **Opening a saved print file in Photon Workshop** has not been tried. UVtools reads it.
-- **The time of the large job from STL to saved file** is still to be measured three times on a quiet computer. The parts, timed one by one, add up to 14.5 s; the target is 82 s.
+- **Slicing the large job takes 24 of its 33 to 41 s** (11.7 million triangles, 2,829 layers, from STL to saved file, three runs, 2026-12-24, on a computer two thirds busy; the target is 82 s). Earlier readings of the parts, one by one, added up to 14.5 s. Measure again on a quiet computer.
 - **Every-layer comparison covers two jobs.** Three more models wait for a file from the other slicer.
 - **Parts that cut holes in a 3MF or AMF file are not used.** The import says how many. They can be used once booleans exist.
 - **Copies are exported as separate meshes,** so a 3MF file does not keep that they are copies.

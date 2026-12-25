@@ -121,7 +121,7 @@ impl Window {
             .with_size([1280.0, 800.0])
             .build_ui_state(
                 |ui, app: &mut ShellApp| {
-                    app.keep_control_awake(ui.ctx());
+                    app.logic(ui.ctx());
                     app.frame(ui);
                 },
                 app,

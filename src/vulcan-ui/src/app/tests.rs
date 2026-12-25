@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use vulcan_cmd::control::{ControlAnswer, ControlReply, ControlRequest, KeysAction};
+use vulcan_cmd::control::{ControlAnswer, ControlReply, ControlRequest, KeysAction, WaitUntil};
 use vulcan_cmd::{JobState, KeyChord};
 use vulcan_graph::{ObjectId, Value, scene};
 use vulcan_profile::{Kind, Profile};
@@ -64,7 +64,7 @@ impl Window {
             .build_ui_state(
                 |ui, app: &mut Option<ShellApp>| {
                     let app = app.as_mut().expect("the window is open");
-                    app.keep_control_awake(ui.ctx());
+                    app.logic(ui.ctx());
                     app.frame(ui);
                 },
                 Some(app),
@@ -102,6 +102,41 @@ impl Window {
     fn frames(&mut self) {
         for _ in 0..4 {
             self.harness.step();
+        }
+    }
+
+    /// Runs what the toolkit runs while the window is minimized: the logic alone, with no pass.
+    /// `events` are what happened to the window. Returns what the window was asked to do.
+    fn run_minimized(&mut self, events: &[egui::ViewportEvent]) -> Vec<egui::ViewportCommand> {
+        let mut input = self.harness.input_mut().clone();
+        let viewport = input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .expect("the window has a viewport");
+        viewport.minimized = Some(true);
+        viewport.events = events.to_vec();
+        let ctx = self.harness.ctx.clone();
+        let output = ctx.run_logic(&input, |ctx| self.app().logic(ctx));
+        output.viewport_commands.into_values().flatten().collect()
+    }
+
+    /// Sends `request` to a minimized window and runs its logic until the answer comes, checking
+    /// that the window is left minimized.
+    fn call_minimized(&mut self, request: ControlRequest) -> ControlAnswer {
+        let answer = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&answer);
+        self.app()
+            .control()
+            .send(request, move |reply| *kept.lock().unwrap() = Some(reply));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let asked = self.run_minimized(&[]);
+            assert!(!asked.contains(&egui::ViewportCommand::Minimized(false)));
+            if let Some(reply) = answer.lock().unwrap().take() {
+                return reply.expect("the call is not refused");
+            }
+            assert!(Instant::now() < deadline, "the call was not answered");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -845,4 +880,38 @@ fn closing_with_unsaved_profile_changes_asks_the_profiles_question() {
         .flat_map(|viewport| &viewport.commands)
         .any(|command| *command == egui::ViewportCommand::Close);
     assert!(asked_again, "the program closes once the window knows");
+}
+
+#[test]
+fn a_minimized_window_answers_calls_that_need_no_picture() {
+    let mut window = Window::new(None);
+    let name = ParamName::new("paths").unwrap();
+    let paths = Value::List(vec![Value::Path(window.solid())]);
+    window.call_minimized(ControlRequest::RunCommand {
+        command: CommandId::parse(CMD_IMPORT).unwrap(),
+        params: ParamValues::from([(name, paths)]),
+    });
+    let ControlAnswer::Jobs(jobs, _) = window.call_minimized(ControlRequest::ListJobs) else {
+        panic!("the jobs are listed");
+    };
+    for until in [
+        WaitUntil::JobDone(jobs[0].id.raw()),
+        WaitUntil::Seconds(0.05),
+    ] {
+        let waited = window.call_minimized(ControlRequest::Wait {
+            until,
+            limit_s: 20.0,
+        });
+        assert!(matches!(waited, ControlAnswer::Waited { reached: true }));
+    }
+    assert_eq!(window.models(), 1);
+}
+
+#[test]
+fn closing_a_minimized_window_with_changes_brings_it_back() {
+    let mut window = Window::new(None);
+    window.change_project();
+    let asked = window.run_minimized(&[egui::ViewportEvent::Close]);
+    assert!(asked.contains(&egui::ViewportCommand::CancelClose));
+    assert!(asked.contains(&egui::ViewportCommand::Minimized(false)));
 }

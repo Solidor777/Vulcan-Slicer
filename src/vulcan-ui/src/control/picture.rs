@@ -2,6 +2,7 @@
 //! Pictures of the window and of one panel.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use egui::mutex::Mutex;
 use egui::{ColorImage, Rect};
@@ -12,8 +13,8 @@ use vulcan_cmd::control::{ControlAnswer, ControlError, ControlReply, Picture};
 use crate::app::ShellApp;
 use crate::control::ControlText;
 
-/// Input seconds a picture is waited for before the call is refused.
-const WAIT_S: f64 = 5.0;
+/// How long a picture is waited for before the call is refused.
+const WAIT: Duration = Duration::from_secs(5);
 
 /// The part of `image` that covers `rect`, given in points, for an image of `pixels_per_point`
 /// pixels per point. A part that lies outside the image is cut off.
@@ -29,24 +30,19 @@ pub(super) fn crop(image: &ColorImage, rect: Rect, pixels_per_point: f32) -> Col
 pub(super) struct Taking {
     /// The panel to cut out, or `None` for the whole window.
     panel: Option<PanelId>,
-    /// The input time after which the call is refused, in seconds.
-    deadline: f64,
+    /// When the call is refused.
+    deadline: Instant,
     /// The window's image, once the toolkit has delivered it.
     shot: Arc<Mutex<Option<Arc<ColorImage>>>>,
-    /// Whether an earlier frame looked at this picture.
-    looked: bool,
+    /// The pass in which this picture was first looked at.
+    looked: Option<u64>,
     /// Whether the toolkit has been asked for the image.
     asked: bool,
 }
 
 impl Taking {
-    /// Starts a picture at input time `now`, in seconds. The toolkit is asked for the image by
-    /// `poll`. Refused when `panel` is not shown.
-    pub(super) fn start(
-        app: &ShellApp,
-        panel: Option<PanelId>,
-        now: f64,
-    ) -> Result<Taking, ControlError> {
+    /// Starts a picture. The toolkit is asked for the image by `poll`. Refused when `panel` is not shown.
+    pub(super) fn start(app: &ShellApp, panel: Option<PanelId>) -> Result<Taking, ControlError> {
         if let Some(panel) = &panel
             && app.dock().panel_rect(panel).is_none()
         {
@@ -54,31 +50,28 @@ impl Taking {
         }
         Ok(Taking {
             panel,
-            deadline: now + WAIT_S,
+            deadline: Instant::now() + WAIT,
             shot: Arc::default(),
-            looked: false,
+            looked: None,
             asked: false,
         })
     }
 
     /// The reply once the picture arrived or the time ran out, or `None` while it is awaited.
-    /// It runs once a frame. The second call asks the toolkit for a picture of the frame drawn next.
+    /// It runs once a frame. A call in a later pass than the first asks the toolkit for a picture of
+    /// the frame drawn next.
     ///
     /// The picture has one pixel per point, so a position in a call is a position in the picture.
-    pub(super) fn poll(
-        &mut self,
-        ctx: &egui::Context,
-        app: &ShellApp,
-        now: f64,
-    ) -> Option<ControlReply> {
-        if self.looked && !self.asked {
+    pub(super) fn poll(&mut self, ctx: &egui::Context, app: &ShellApp) -> Option<ControlReply> {
+        let pass = ctx.cumulative_pass_nr();
+        let looked = *self.looked.get_or_insert(pass);
+        if pass > looked && !self.asked {
             let put = Arc::clone(&self.shot);
             ctx.request_screenshot(move |image| *put.lock() = Some(image));
             self.asked = true;
         }
-        self.looked = true;
         let Some(image) = self.shot.lock().take() else {
-            return (now >= self.deadline).then(|| Err(undrawn(app)));
+            return (Instant::now() >= self.deadline).then(|| Err(undrawn(app)));
         };
         let pixels_per_point = ctx.pixels_per_point();
         let cut;

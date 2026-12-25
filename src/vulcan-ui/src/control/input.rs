@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_inspection::{InspectionPlugin, Request, Response};
@@ -315,12 +315,12 @@ enum Other {
         reply: Reply,
         /// How many changes had been sent when the wait arrived.
         target: u64,
-        /// Whether an earlier frame found those changes answered.
-        answered: bool,
-        /// The input time after which the wait ends unreached, in seconds.
-        deadline: f64,
+        /// The pass in which those changes were first found answered.
+        answered: Option<u64>,
+        /// When the wait ends unreached.
+        deadline: Instant,
     },
-    /// A wait for a number of seconds of input time.
+    /// A wait for a number of seconds.
     Seconds {
         /// Receives the reply.
         reply: Reply,
@@ -331,8 +331,8 @@ enum Other {
         seconds: f64,
         /// The most seconds the caller waits.
         limit_s: f64,
-        /// The input time the wait ends at, in seconds, once it has started.
-        until: Option<f64>,
+        /// When the wait ends, once it has started.
+        until: Option<Instant>,
     },
 }
 
@@ -383,6 +383,8 @@ pub(crate) struct Driver {
     idle_since: Option<f64>,
     /// The input time of the last simulated button release, in seconds.
     last_release: Option<f64>,
+    /// The pass in which the last step was sent.
+    stepped_in: Option<u64>,
     /// The requests for the application, oldest first.
     app_calls: VecDeque<AppCall>,
 }
@@ -673,30 +675,45 @@ impl Driver {
             sent: 0,
             answered: Arc::default(),
             last_release: None,
+            stepped_in: None,
             idle_since: None,
             app_calls: VecDeque::new(),
         }
     }
 
-    /// Makes a send from any thread wake the window, also while it is hidden.
+    /// Makes a send from any thread run the window's logic, also while it is hidden.
     pub(crate) fn attach(&mut self, ctx: &egui::Context) {
         if self.attached {
             return;
         }
         self.attached = true;
         let ctx = ctx.clone();
-        self.queue.set_waker(move || {
-            wake(&ctx);
-        });
+        self.queue.set_waker(move || ctx.request_repaint());
     }
 
-    /// Whether a call or a held button or key needs the window to keep drawing.
+    /// Whether a call or a held button or key needs frames to keep coming.
     pub(crate) fn busy(&self) -> bool {
         self.current.is_some()
             || !self.waiting.is_empty()
             || !self.others.is_empty()
             || !self.app_calls.is_empty()
             || lock(&self.hold).any()
+    }
+
+    /// Whether a call can only go on in a drawn frame: mouse and keys, the list of controls and
+    /// a wait for drawn input.
+    pub(crate) fn needs_drawing(&self) -> bool {
+        self.current.is_some()
+            || !self.waiting.is_empty()
+            || self
+                .others
+                .iter()
+                .any(|other| !matches!(other, Other::Seconds { .. }))
+    }
+
+    /// Whether a simulated button or key is held down.
+    pub(crate) fn holds(&self) -> bool {
+        lock(&self.hold).any()
     }
 
     /// Registers the gate and the inspection plugin, once, the gate first.
@@ -713,8 +730,9 @@ impl Driver {
 
     /// Takes the pending calls, advances the calls that are running and releases what a caller
     /// left held. A release a caller asked for also refuses the presses that still wait for the
-    /// double-click gap. Runs once per frame, after the toolkit has read the frame's input: a step sent here
-    /// applies at the start of the next frame.
+    /// double-click gap. Runs once per frame, after the toolkit has read the frame's input: a step
+    /// sent here applies at the start of the next frame. It also runs without a frame while the
+    /// window is hidden.
     pub(crate) fn serve(&mut self, ctx: &egui::Context, strings: &Strings, service_busy: bool) {
         self.attach(ctx);
         let now = ctx.input(|input| input.time);
@@ -736,7 +754,7 @@ impl Driver {
             self.refuse_waiting_presses(ctx, strings, now);
         }
         for call in self.queue.take() {
-            self.enqueue(ctx, call, now);
+            self.enqueue(ctx, call);
         }
         if self.current.is_none() {
             self.start_next(ctx);
@@ -746,7 +764,7 @@ impl Driver {
             self.start_next(ctx);
             self.advance(ctx, strings);
         }
-        self.advance_others(ctx, now);
+        self.advance_others(ctx);
         self.keep_or_release_holds(ctx, now, service_busy);
         if self.current.is_some() {
             ctx.request_repaint();
@@ -779,7 +797,7 @@ impl Driver {
     }
 
     /// Sorts a new call into the changes, the requests beside them, or an immediate answer.
-    fn enqueue(&mut self, ctx: &egui::Context, call: PendingCall, now: f64) {
+    fn enqueue(&mut self, ctx: &egui::Context, call: PendingCall) {
         let PendingCall { request, on_reply } = call;
         self.plug_in(ctx);
         match request {
@@ -815,8 +833,8 @@ impl Driver {
             } => self.others.push(Other::Drawn {
                 reply: on_reply,
                 target: self.sent,
-                answered: false,
-                deadline: now + limit_s,
+                answered: None,
+                deadline: Instant::now() + Duration::from_secs_f64(limit_s),
             }),
             ControlRequest::Wait {
                 until: WaitUntil::Seconds(seconds),
@@ -964,9 +982,14 @@ impl Driver {
                     Err(error) => self.finish(active.reply, Err(error)),
                 }
             }
+            // One step goes into each drawn frame.
+            Stage::Steps { .. } if self.stepped_in == Some(ctx.cumulative_pass_nr()) => {
+                self.current = Some(active);
+            }
             Stage::Steps { steps, last } => {
                 let now = ctx.input(|input| input.time);
                 if let Some(step) = steps.pop_front() {
+                    self.stepped_in = Some(ctx.cumulative_pass_nr());
                     let done = Arc::new(AtomicBool::new(false));
                     *last = Some(Arc::clone(&done));
                     let trailing = is_keys && steps.is_empty();
@@ -1055,14 +1078,13 @@ impl Driver {
     /// right after it in that same frame, and the call presses nothing more.
     pub(crate) fn end_input_calls(&mut self, ctx: &egui::Context, strings: &Strings) {
         self.release_all(ctx);
-        let now = ctx.input(|input| input.time);
         let text = strings.text(ControlText::Ended).to_owned();
         let ended = || Err(ControlError::Refused(text.clone()));
         for call in self.queue.take() {
             if is_change(&call.request) {
                 (call.on_reply)(ended());
             } else {
-                self.enqueue(ctx, call, now);
+                self.enqueue(ctx, call);
             }
         }
         for waiting in std::mem::take(&mut self.waiting) {
@@ -1102,7 +1124,10 @@ impl Driver {
     }
 
     /// Answers the requests that run beside the changes once they can be.
-    fn advance_others(&mut self, ctx: &egui::Context, now: f64) {
+    fn advance_others(&mut self, ctx: &egui::Context) {
+        // Input time stands still while no frame is drawn, so the waits run on the clock.
+        let now = Instant::now();
+        let pass = ctx.cumulative_pass_nr();
         let others = std::mem::take(&mut self.others);
         let answered = self.answered.load(Ordering::SeqCst);
         for other in others {
@@ -1145,16 +1170,16 @@ impl Driver {
                     answered: earlier,
                     deadline,
                 } => {
-                    if earlier {
+                    if earlier.is_some_and(|seen| pass > seen) {
                         reply(Ok(ControlAnswer::Waited { reached: true }));
                     } else if now >= deadline {
                         reply(Ok(ControlAnswer::Waited { reached: false }));
                     } else {
-                        ctx.request_repaint_after(Duration::from_secs_f64(deadline - now));
+                        ctx.request_repaint_after(deadline - now);
                         self.others.push(Other::Drawn {
                             reply,
                             target,
-                            answered: answered >= target,
+                            answered: earlier.or((answered >= target).then_some(pass)),
                             deadline,
                         });
                     }
@@ -1168,7 +1193,9 @@ impl Driver {
                 } => {
                     let until = match until {
                         Some(until) => until,
-                        None if answered >= after => now + seconds.min(limit_s),
+                        None if answered >= after => {
+                            now + Duration::from_secs_f64(seconds.min(limit_s))
+                        }
                         None => {
                             self.others.push(Other::Seconds {
                                 reply,
@@ -1185,7 +1212,7 @@ impl Driver {
                             reached: seconds <= limit_s,
                         }));
                     } else {
-                        ctx.request_repaint_after(Duration::from_secs_f64(until - now));
+                        ctx.request_repaint_after(until - now);
                         self.others.push(Other::Seconds {
                             reply,
                             after,

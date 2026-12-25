@@ -35,6 +35,7 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 ## Rules that bite
 
 - Only `vulcan-ui` and `vulcan` use egui. Anything a person can do here, a script or MCP client can do too, so a change to a project is a command, never code in a view.
+- Per-frame work that needs no drawing goes in `ShellApp::logic`, not `frame`: only `logic` runs while the window is minimized or covered, so calls, jobs and close requests are served there.
 - A panel never changes anything itself. It reads through `PanelContext` and queues `run_command`, `invoke`, `cancel_gesture` or `cancel_job`. `invoke` asks for missing settings first, as a menu does.
 - A person can complete every command that the menus, the search and the keys offer: a command that needs a setting its schema cannot ask for gets it in `asks.rs`, and a command only a program or a panel runs is marked `internal` in its definition.
 - No shortcut acts behind an open question, the palette, the Profiles window or the Settings window (`keys_blocked`).

@@ -18,6 +18,7 @@ pub mod pick;
 pub mod placed;
 pub mod profile;
 mod raft;
+pub mod rules;
 mod set;
 mod tree;
 

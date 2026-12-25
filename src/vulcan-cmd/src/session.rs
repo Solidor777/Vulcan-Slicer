@@ -6,17 +6,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::command::{SessionChanges, plain};
+use crate::{
+    Action, CommandBody, CommandContext, CommandDef, CommandError, CommandId, CommandStatus,
+    JobFinish, JobStart, JobWork, KeyLimit, Keymap, KeymapConflict, Platform, Registry, Selection,
+    Shapes,
+};
 use vulcan_geom::view::{CameraPose, ViewCamera};
 use vulcan_graph::eval::SavedSupports;
 use vulcan_graph::project::{LoadWarning, ViewState};
 use vulcan_graph::{Editor, GestureId, Message, ObjectId, ParamValues};
 use vulcan_io::MeshStore;
-
-use crate::command::{SessionChanges, plain};
-use crate::{
-    Action, CommandBody, CommandContext, CommandDef, CommandError, CommandId, CommandStatus,
-    JobFinish, JobStart, JobWork, Keymap, KeymapConflict, Platform, Registry, Selection, Shapes,
-};
 
 /// What a command asks of the engine's evaluator, which it cannot reach itself.
 #[derive(Debug)]
@@ -353,7 +353,12 @@ impl Session {
                 .map(|chord| chord.normalized(self.keymap.platform()))
                 .filter(|chord| {
                     let limit = self.keymap.limit_of(&action);
-                    self.keymap.lookup(chord, limit) == Some(&action)
+                    let (panel, workspace) = match limit {
+                        Some(KeyLimit::Panel(panel)) => (Some(panel), None),
+                        Some(KeyLimit::Workspace(key)) => (None, Some(key.as_str())),
+                        None => (None, None),
+                    };
+                    self.keymap.lookup(chord, panel, workspace) == Some(&action)
                 });
             CommandStatus {
                 id: command.id.clone(),

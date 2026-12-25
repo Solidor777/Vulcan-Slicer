@@ -207,7 +207,7 @@ pub fn brace(
 }
 
 /// What each group of `set` is built to.
-fn sizes(set: &SupportSet) -> Vec<SupportProfile> {
+pub(crate) fn sizes(set: &SupportSet) -> Vec<SupportProfile> {
     set.groups
         .iter()
         .map(|group| SupportProfile::of(group, &set.base))
@@ -215,7 +215,7 @@ fn sizes(set: &SupportSet) -> Vec<SupportProfile> {
 }
 
 /// The number of `group` in `set`, which gets it where it has none like it.
-fn group_of(set: &mut SupportSet, group: Group) -> u16 {
+pub(crate) fn group_of(set: &mut SupportSet, group: Group) -> u16 {
     let found = set.groups.iter().position(|each| *each == group);
     let index = found.unwrap_or_else(|| {
         set.groups.push(group);
@@ -249,7 +249,12 @@ fn put(
 
 /// The spot of the surface at `contact` (description) that faces most as `facing` does, in
 /// imported coordinates.
-fn spot_at(model: &ModelParts, placed: &Placed<'_>, contact: Vec3, facing: DVec3) -> Spot {
+pub(crate) fn spot_at(
+    model: &ModelParts,
+    placed: &Placed<'_>,
+    contact: Vec3,
+    facing: DVec3,
+) -> Spot {
     let wanted = facing_out(model, facing);
     let normal = placed
         .surface_at(contact, Some(wanted), SPOT_REACH_MM as f32)
@@ -279,7 +284,7 @@ fn contact_of(model: &ModelParts, placed: &Placed<'_>, spot: Spot) -> Result<Vec
 
 /// `tree`, grown from points of its own, with each tip renamed to the one `named` gives for its
 /// point.
-fn renamed(tree: &SupportTree, named: &[usize]) -> SupportTree {
+pub(crate) fn renamed(tree: &SupportTree, named: &[usize]) -> SupportTree {
     let nodes = tree
         .nodes()
         .iter()

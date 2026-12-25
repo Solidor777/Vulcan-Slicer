@@ -57,6 +57,7 @@ use crate::shell_ui_mod::ShellUiMod;
 use crate::shortcuts::{plain, press_of, take_escape_claim};
 use crate::status::{self, file_title};
 use crate::strings::define_texts;
+use crate::support::SupportUiMod;
 use crate::theme::apply_theme;
 use crate::{
     GraphUiMod, ListsUiMod, PanelContext, Strings, Text, UiMod, UiRegistry, UiRegistryError,
@@ -322,6 +323,7 @@ impl ShellApp {
         let view = View3dUiMod::default();
         let mut mods: Vec<Box<dyn Mod>> = vec![Box::new(ListsUiMod), Box::new(view.clone())];
         mods.push(Box::new(PreviewUiMod));
+        mods.push(Box::new(SupportUiMod));
         mods.extend(shell_mod::window_mods(&bus));
         #[cfg(feature = "profile")]
         mods.push(Box::new(crate::ProfilerUiMod));
@@ -339,8 +341,14 @@ impl ShellApp {
         let strings = Strings::new(Arc::clone(engine.session().registry()));
 
         let graph = GraphUiMod::default();
-        let mut ui_mods: Vec<&dyn UiMod> =
-            vec![&ShellUiMod, &ListsUiMod, &view, &graph, &PreviewUiMod];
+        let mut ui_mods: Vec<&dyn UiMod> = vec![
+            &ShellUiMod,
+            &ListsUiMod,
+            &view,
+            &graph,
+            &PreviewUiMod,
+            &SupportUiMod,
+        ];
         #[cfg(feature = "profile")]
         ui_mods.push(&crate::ProfilerUiMod);
         ui_mods.extend(config.ui_mods.iter().map(|a_mod| a_mod.as_ref()));
@@ -958,10 +966,11 @@ impl ShellApp {
                 continue;
             }
             let panel = self.dock.key_panel(pointer);
+            let workspace = self.dock.workspace().key();
             let found = self
                 .session()
                 .keymap()
-                .lookup(&chord, panel.as_ref())
+                .lookup(&chord, panel.as_ref(), Some(workspace))
                 .cloned();
             match found {
                 Some(Action::Command(command)) => self.invoke(&command),
@@ -1013,11 +1022,11 @@ impl ShellApp {
                 None => {}
             }
         }
-        // The tools act in the 3D view of the Prepare workspace.
+        // The tools act in the 3D view of the Prepare and Support workspaces.
         let hint = match (self.dock.workspace(), self.view.tool()) {
-            (Workspace::Prepare, "select") => Some(ShellText::SelectHint),
-            (Workspace::Prepare, "lay_on_face") => Some(ShellText::FaceHint),
-            (Workspace::Prepare, _) => Some(ShellText::HandleHint),
+            (Workspace::Prepare | Workspace::Support, "select") => Some(ShellText::SelectHint),
+            (Workspace::Prepare | Workspace::Support, "lay_on_face") => Some(ShellText::FaceHint),
+            (Workspace::Prepare | Workspace::Support, _) => Some(ShellText::HandleHint),
             (Workspace::Preview, _) => Some(ShellText::PreviewHint),
             (Workspace::Graph, _) => None,
         };
@@ -1578,7 +1587,7 @@ fn save_settings(file: &SettingsFile, body: serde_json::Map<String, serde_json::
 }
 
 /// The default layout of each workspace.
-fn default_slots() -> [Slots; 3] {
+fn default_slots() -> [Slots; 4] {
     let panel = |id: &str| PanelId::parse(id).expect("a built-in panel id is valid");
     let mut bottom = vec![panel("lists.problems"), panel("lists.tasks")];
     if cfg!(feature = "profile") {
@@ -1591,6 +1600,24 @@ fn default_slots() -> [Slots; 3] {
         right: vec![
             vec![panel("lists.objects"), panel("lists.history")],
             vec![panel("lists.steps")],
+            vec![panel(shell_mod::PANEL_PROPERTIES)],
+        ],
+        shares: [0.0, 0.74, 0.26],
+    };
+    let mut support_bottom = vec![
+        panel("support.islands"),
+        panel("support.edits"),
+        panel("lists.problems"),
+    ];
+    if cfg!(feature = "profile") {
+        support_bottom.push(panel("profiler.main"));
+    }
+    let support = Slots {
+        left: Vec::new(),
+        centre: vec![panel(VIEW_PANEL)],
+        bottom: support_bottom,
+        right: vec![
+            vec![panel("support.rules")],
             vec![panel(shell_mod::PANEL_PROPERTIES)],
         ],
         shares: [0.0, 0.74, 0.26],
@@ -1612,7 +1639,7 @@ fn default_slots() -> [Slots; 3] {
         right: vec![vec![panel(shell_mod::PANEL_PROPERTIES)]],
         shares: [0.26, 0.48, 0.26],
     };
-    [prepare, preview, graph]
+    [prepare, support, preview, graph]
 }
 
 /// The window eframe runs.

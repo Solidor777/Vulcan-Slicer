@@ -176,7 +176,8 @@ impl Served {
     /// Sends Ctrl+C, waits until the program has ended in order and returns what it printed then.
     fn stop(mut self) -> Vec<String> {
         interrupt(self.program.0.id());
-        let until = Instant::now() + Duration::from_secs(30);
+        // The operating system can take most of a minute to free the graphics device.
+        let until = Instant::now() + Duration::from_secs(120);
         loop {
             if let Some(status) = self.program.0.try_wait().unwrap() {
                 assert!(status.success(), "{status}");

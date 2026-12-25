@@ -39,7 +39,7 @@ pub use ids::{CommandId, PanelId};
 pub use jobs::{
     JobFinish, JobId, JobInfo, JobKind, JobPart, JobProgress, JobStart, JobState, JobWork, Jobs,
 };
-pub use keymap::{Action, Keymap, KeymapConflict};
+pub use keymap::{Action, KeyLimit, Keymap, KeymapConflict};
 pub use keys::{Key, KeyChord, KeyParseError, Modifiers, Platform};
 pub use mesh_facts::MeshFacts;
 pub use panel::{DockSide, PanelDef};

@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Supports placed by a list of rules, taken from the first to the last: each rule finds its spots,
+//! leaves out those a support holds already and grows supports under the rest.
+
+use std::collections::HashMap;
+
+use glam::Vec3;
+use vulcan_geom::Spot;
+use vulcan_task::{Cancelled, TaskContext};
+
+use crate::branch::grow;
+use crate::buckets::Buckets;
+use crate::column::SupportPoint;
+use crate::edit::{group_of, renamed, sizes, spot_at};
+use crate::find::{Ask, Candidate, Island, Solid, Where, find};
+use crate::groups::Group;
+use crate::placed::{Clearances, ModelParts, Placed};
+use crate::profile::Profiles;
+use crate::set::{Maker, NoStand, RuleResult, SupportSet, Tip, Unreached};
+use crate::tree::SupportTree;
+
+#[cfg(test)]
+mod tests;
+
+/// How far round a tip a spot is held, as a share of the spacing of the tip's group. Spots of one
+/// layer are a spacing apart, so less than the whole spacing keeps each of them, and more than
+/// half of it leaves no room for another between two tips.
+const HELD_WITHIN: f32 = 0.75;
+
+/// The share of the work that is done once the spots are found.
+const FOUND: f32 = 0.4;
+
+/// The share of the work the rules are, once the spots are found.
+const RULED: f32 = 0.5;
+
+/// One rule: where supports go and what is put there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rule {
+    /// The number that names the rule in its list.
+    pub number: u32,
+    /// The kind of spot.
+    pub place: Where,
+    /// The least and most height above the model's lowest point, mm; the most may be infinite.
+    pub height_mm: [f32; 2],
+    /// The least and most area of the piece a spot is on, mm2; the most may be infinite.
+    pub area_mm2: [f32; 2],
+    /// What the supports are built to.
+    pub group: Group,
+    /// Whether trees may run into thicker supports that stand already.
+    pub join: bool,
+}
+
+/// The tips that stand, as what they hold.
+struct Standing {
+    /// Each tip with how far round it a spot is held, mm.
+    balls: Buckets<(Vec3, f32)>,
+    /// Where each tip touches.
+    tips: Vec<Vec3>,
+}
+
+impl Standing {
+    fn add(&mut self, tip: Vec3, spacing_mm: f32) {
+        self.balls
+            .insert(tip.truncate(), (tip, HELD_WITHIN * spacing_mm));
+        self.tips.push(tip);
+    }
+
+    /// Whether `island` has a tip on it.
+    fn on(&self, island: &Island) -> bool {
+        self.tips.iter().any(|&tip| island.held_by(tip))
+    }
+}
+
+/// Whether `at` lies in one of `balls`, none of which is wider than a bucket is.
+fn within(balls: &Buckets<(Vec3, f32)>, at: Vec3) -> bool {
+    balls
+        .around(at.truncate())
+        .any(|&(centre, radius)| centre.distance_squared(at) <= radius * radius)
+}
+
+/// `start` with the supports `rules` ask for under `model`, its layers read `layer_mm` thick.
+///
+/// The tips of `start` hold what is round them. A spot on a part that begins in the air is held
+/// only by a tip on that part. A spot a rule cannot support is listed with the rule unless a
+/// support of a later rule holds it.
+pub fn run(
+    model: &ModelParts,
+    rules: &[Rule],
+    mut start: SupportSet,
+    layer_mm: f64,
+    task: &TaskContext,
+) -> Result<SupportSet, Cancelled> {
+    let pass = start.passes;
+    start.passes += 1;
+    start.rules.clear();
+    start.edits.clear();
+    if rules.is_empty() {
+        return Ok(start);
+    }
+    let solids: Vec<Solid<'_>> = model
+        .parts
+        .iter()
+        .map(|(mesh, _, placement)| Solid {
+            mesh,
+            to_plate: *placement,
+        })
+        .collect();
+    let asks: Vec<Ask> = rules
+        .iter()
+        .map(|rule| Ask {
+            place: rule.place,
+            spacing_mm: rule.group.spacing_mm,
+            inset_mm: rule.group.size.tip_mm / 2.0,
+            height_mm: rule.height_mm,
+            area_mm2: rule.area_mm2,
+        })
+        .collect();
+    let finds = find(&solids, layer_mm, &asks, task)?;
+    task.set_progress(FOUND);
+
+    let numbers: Vec<u16> = rules
+        .iter()
+        .map(|rule| group_of(&mut start, rule.group.clone()))
+        .collect();
+    let widest_mm = start
+        .groups
+        .iter()
+        .fold(0.0, |widest: f32, group| widest.max(group.spacing_mm));
+    let cell_mm = HELD_WITHIN * widest_mm;
+    let mut standing = Standing {
+        balls: Buckets::new(cell_mm),
+        tips: Vec::new(),
+    };
+    for tree in &start.trees {
+        for (node, at) in tree.nodes().iter().enumerate() {
+            if at.point.is_some() {
+                let group = &start.groups[usize::from(tree.head_group(node))];
+                standing.add(at.position, group.spacing_mm);
+            }
+        }
+    }
+
+    let clearances = Clearances::default();
+    let placed = Placed::new(model, &clearances);
+    let candidates: usize = finds.by_ask.iter().map(Vec::len).sum();
+    let mut done = 0;
+    let mut failed: Vec<Vec<(Candidate, NoStand)>> = Vec::with_capacity(rules.len());
+    for ((rule, found), group) in rules.iter().zip(&finds.by_ask).zip(numbers) {
+        task.check()?;
+        // What this rule has taken holds its ball before anything of it has grown.
+        let mut taken = Buckets::new(cell_mm);
+        let mut islands_held = HashMap::new();
+        let mut wanted = Vec::new();
+        for candidate in found {
+            let at = candidate.at;
+            let held = match candidate.island {
+                Some(island) => *islands_held
+                    .entry(island)
+                    .or_insert_with(|| standing.on(&finds.islands[island as usize])),
+                None => within(&standing.balls, at) || within(&taken, at),
+            };
+            if !held {
+                taken.insert(at.truncate(), (at, HELD_WITHIN * rule.group.spacing_mm));
+                wanted.push(*candidate);
+            }
+        }
+        let points: Vec<SupportPoint> = wanted
+            .iter()
+            .map(|candidate| SupportPoint {
+                contact: candidate.at,
+                group,
+            })
+            .collect();
+        let built = sizes(&start);
+        let profiles = Profiles::new(&built).expect("every rule has a group");
+        let beside: &[SupportTree] = if rule.join { &start.trees } else { &[] };
+        let grown = grow(&points, beside, &placed, profiles, task)?;
+
+        // Tips are numbered in the order of their spots.
+        let mut stood: Vec<(usize, Vec3, u16)> = grown
+            .trees
+            .iter()
+            .flat_map(|tree| {
+                tree.nodes()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(node, at)| Some((at.point?, at.position, tree.head_group(node))))
+            })
+            .collect();
+        stood.sort_unstable_by_key(|(point, ..)| *point);
+        let mut named = vec![0; points.len()];
+        let tips = stood.len() as u32;
+        for (point, contact, head) in stood {
+            named[point] = start.tips.len();
+            start.tips.push(Tip {
+                spot: tip_spot(model, &placed, contact),
+                maker: Maker::Rule {
+                    pass,
+                    rule: rule.number,
+                },
+            });
+            standing.add(contact, start.groups[usize::from(head)].spacing_mm);
+        }
+        start
+            .trees
+            .extend(grown.trees.iter().map(|tree| renamed(tree, &named)));
+        failed.push(
+            grown
+                .failed
+                .iter()
+                .map(|&(point, why)| (wanted[point], why))
+                .collect(),
+        );
+        start.rules.push(RuleResult {
+            rule: rule.number,
+            tips,
+            unreached: Vec::new(),
+        });
+        done += found.len();
+        task.set_progress(FOUND + RULED * done as f32 / candidates.max(1) as f32);
+    }
+
+    for (result, failed) in start.rules.iter_mut().zip(failed) {
+        task.check()?;
+        result.unreached = failed
+            .into_iter()
+            .filter(|(candidate, _)| match candidate.island {
+                Some(island) => !standing.on(&finds.islands[island as usize]),
+                None => !within(&standing.balls, candidate.at),
+            })
+            .map(|(candidate, why)| Unreached {
+                spot: tip_spot(model, &placed, candidate.at),
+                why,
+            })
+            .collect();
+    }
+    start.drop_unused();
+    Ok(start)
+}
+
+/// The spot of the surface point nearest to `contact`.
+fn tip_spot(model: &ModelParts, placed: &Placed<'_>, contact: Vec3) -> Spot {
+    let hit = placed
+        .surface_at(contact, None, f32::INFINITY)
+        .expect("a model with spots has a surface");
+    // A normal comes back by the transpose of what takes spots out.
+    let facing = (model.frame.matrix3.transpose() * hit.normal).normalize_or_zero();
+    spot_at(model, placed, hit.at.as_vec3(), facing)
+}

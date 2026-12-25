@@ -10,10 +10,10 @@ use vulcan_graph::eval::MeshSource;
 use vulcan_graph::eval::ShapeKey;
 use vulcan_graph::frames::Frames;
 use vulcan_graph::scene::{self, MODEL, PLACE};
-use vulcan_graph::step::{Carries, InputDef, StepType, StepTypes, Work};
+use vulcan_graph::step::StepTypes;
 use vulcan_graph::{
-    Bodies, BodyRole, Catalog, Editor, History, KindId, KindSchema, Message, ObjectId, ParamSchema,
-    ParamValues, QualifiedName, Supports, Value, copies,
+    Bodies, BodyRole, Catalog, Editor, History, KindId, Message, ObjectId, ParamValues,
+    QualifiedName, Supports, Value, copies,
 };
 use vulcan_io::{MeshStore, write_stl};
 use vulcan_task::PoolConfig;
@@ -72,44 +72,6 @@ impl Shapes for Stand<'_> {
     }
 }
 
-/// The kind of a Supports step, for the commands that only look where one stands.
-struct SupportsStub(KindSchema, [InputDef; 1]);
-
-impl SupportsStub {
-    fn new() -> Arc<SupportsStub> {
-        let schema = KindSchema {
-            id: KindId::parse(scene::SUPPORTS).unwrap(),
-            label: "Supports".to_owned(),
-            params: ParamSchema::new(Vec::new()).unwrap(),
-        };
-        let input = InputDef {
-            name: name("input"),
-            label: "Input".to_owned(),
-            needed: true,
-            carries: Carries::Bodies,
-        };
-        Arc::new(SupportsStub(schema, [input]))
-    }
-}
-
-impl StepType for SupportsStub {
-    fn schema(&self) -> &KindSchema {
-        &self.0
-    }
-    fn version(&self) -> u32 {
-        1
-    }
-    fn inputs(&self) -> &[InputDef] {
-        &self.1
-    }
-    fn makes(&self) -> Carries {
-        Carries::Bodies
-    }
-    fn work(&self) -> Work<'_> {
-        Work::OnCommand
-    }
-}
-
 struct Project {
     session: Session,
     types: StepTypes,
@@ -127,7 +89,6 @@ impl Project {
     fn supported(with: &[usize]) -> Project {
         let mut types = StepTypes::default();
         vulcan_ops::register(&mut types);
-        types.add(SupportsStub::new());
         let mut catalog = Catalog::default();
         scene::add_scene_kinds(&mut catalog).unwrap();
         types.add_kinds(&mut catalog).unwrap();

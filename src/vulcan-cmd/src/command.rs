@@ -15,7 +15,9 @@ use vulcan_graph::{
     ParamValues, QualifiedName, SchemaError, Transaction, Value,
 };
 
-use crate::{CommandId, JobStart, JobWork, KeyChord, PanelId, Selection, Session, Shapes};
+use crate::{
+    CommandId, JobStart, JobWork, KeyChord, KeyLimit, PanelId, Selection, Session, Shapes,
+};
 
 /// Decides from the session whether a command can run now.
 pub type EnabledFn = Arc<dyn Fn(&Session, &ParamValues) -> bool + Send + Sync>;
@@ -60,10 +62,10 @@ pub struct CommandDef {
     /// The shortcuts that run the command with its choice setting set, each as the option's id
     /// and its chord.
     pub choice_shortcuts: Vec<(String, KeyChord)>,
-    /// The panel the command's shortcuts are limited to, when it has one: a shortcut of the command
-    /// acts only while that panel is the key panel, and there wins over an unlimited shortcut on the
-    /// same chord. The limit belongs to the command, so rebinding a shortcut keeps it.
-    pub shortcut_panel: Option<PanelId>,
+    /// Where the command's shortcuts work, when not everywhere: a shortcut of the command acts
+    /// only there, and there wins over an unlimited shortcut on the same chord. The limit belongs
+    /// to the command, so rebinding a shortcut keeps it.
+    pub shortcut_limit: Option<KeyLimit>,
     /// The parameters a run takes.
     pub params: ParamSchema,
     /// Whether the command can run now.
@@ -111,7 +113,7 @@ impl CommandDef {
             label: label.to_owned(),
             default_shortcut: None,
             choice_shortcuts: Vec::new(),
-            shortcut_panel: None,
+            shortcut_limit: None,
             params: ParamSchema::empty(),
             enabled: Arc::new(|_, _| true),
             body,
@@ -139,9 +141,16 @@ impl CommandDef {
         self
     }
 
-    /// Limits the command's shortcuts to the panel `panel`.
+    /// Limits the command's shortcuts to the panel `panel`, in place of any other limit.
     pub fn with_shortcut_panel(mut self, panel: PanelId) -> CommandDef {
-        self.shortcut_panel = Some(panel);
+        self.shortcut_limit = Some(KeyLimit::Panel(panel));
+        self
+    }
+
+    /// Limits the command's shortcuts to the workspace with the key `workspace`, such as
+    /// `support`, in place of any other limit.
+    pub fn with_shortcut_workspace(mut self, workspace: &str) -> CommandDef {
+        self.shortcut_limit = Some(KeyLimit::Workspace(workspace.to_owned()));
         self
     }
 

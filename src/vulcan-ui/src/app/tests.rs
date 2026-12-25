@@ -933,3 +933,24 @@ fn closing_a_minimized_window_with_changes_brings_it_back() {
     assert!(asked.contains(&egui::ViewportCommand::CancelClose));
     assert!(asked.contains(&egui::ViewportCommand::Minimized(false)));
 }
+
+#[test]
+fn every_workspace_opens_by_its_key() {
+    let mut window = Window::new(None);
+    // The toolkit reports the main shortcut key as `command` beside the platform's own key.
+    let held = egui::Modifiers {
+        ctrl: !cfg!(target_os = "macos"),
+        mac_cmd: cfg!(target_os = "macos"),
+        ..egui::Modifiers::COMMAND
+    };
+    for (key, workspace) in [
+        (egui::Key::Num2, Workspace::Support),
+        (egui::Key::Num3, Workspace::Preview),
+        (egui::Key::Num4, Workspace::Graph),
+        (egui::Key::Num1, Workspace::Prepare),
+    ] {
+        window.harness.key_press_modifiers(held, key);
+        window.frames();
+        assert_eq!(window.app().dock().workspace(), workspace);
+    }
+}

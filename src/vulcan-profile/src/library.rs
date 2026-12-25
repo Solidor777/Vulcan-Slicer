@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The saved profiles of a folder, beside the built-in machine.
+//! The saved profiles of a folder, beside the built-in ones.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -19,10 +19,10 @@ mod tests;
 pub struct Library {
     /// The folder that holds one folder of profiles for each kind.
     folder: PathBuf,
-    /// The machines: the built-in one first, then by name.
-    machines: Vec<Profile>,
-    /// The resins by name.
-    resins: Vec<Profile>,
+    /// The profiles of each kind, by kind: the built-in ones first, then by name.
+    profiles: [Vec<Profile>; Kind::ALL.len()],
+    /// How many profiles of each kind come with the program.
+    built_ins: [usize; Kind::ALL.len()],
     /// The file of each saved profile.
     files: BTreeMap<(Kind, String), PathBuf>,
     /// The files that could not be taken, by path.
@@ -30,17 +30,19 @@ pub struct Library {
 }
 
 impl Library {
-    /// Reads the profiles of `folder/machines` and `folder/resins`. A file that cannot be taken
-    /// is listed in [`Library::faults`]; a folder that does not exist holds no profiles.
+    /// Reads the profiles of `folder/machines`, `folder/resins`, `folder/support-types` and
+    /// `folder/support-rules`. A file that cannot be taken is listed in [`Library::faults`]; a
+    /// folder that does not exist holds no profiles.
     pub fn open(folder: &Path) -> Library {
+        let profiles = Kind::ALL.map(built_in::profiles);
         let mut library = Library {
             folder: folder.to_owned(),
-            machines: vec![built_in::photon_p1_max()],
-            resins: Vec::new(),
+            built_ins: profiles.each_ref().map(Vec::len),
+            profiles,
             files: BTreeMap::new(),
             faults: Vec::new(),
         };
-        for kind in [Kind::Machine, Kind::Resin] {
+        for kind in Kind::ALL {
             library.read_folder(kind);
         }
         library
@@ -48,10 +50,7 @@ impl Library {
 
     /// Every profile of `kind`.
     pub fn all(&self, kind: Kind) -> &[Profile] {
-        match kind {
-            Kind::Machine => &self.machines,
-            Kind::Resin => &self.resins,
-        }
+        &self.profiles[kind as usize]
     }
 
     /// The profile of `kind` called `name`.
@@ -66,7 +65,9 @@ impl Library {
 
     /// Whether the profile comes with the program.
     pub fn is_built_in(&self, kind: Kind, name: &str) -> bool {
-        kind == Kind::Machine && name == built_in::NAME
+        self.all(kind)[..self.built_ins[kind as usize]]
+            .iter()
+            .any(|profile| profile.name == name)
     }
 
     /// `wanted`, or `wanted` with the first number from 2 that no profile of `kind` has.
@@ -124,7 +125,7 @@ impl Library {
             let setting = ParamName::new("machine").expect("a built-in name is valid");
             let before = Value::Text(from.to_owned());
             let made: Vec<Profile> = self
-                .resins
+                .all(Kind::Resin)
                 .iter()
                 .filter(|resin| resin.values.get(&setting) == Some(&before))
                 .cloned()
@@ -173,15 +174,12 @@ impl Library {
     }
 
     fn list(&mut self, kind: Kind) -> &mut Vec<Profile> {
-        match kind {
-            Kind::Machine => &mut self.machines,
-            Kind::Resin => &mut self.resins,
-        }
+        &mut self.profiles[kind as usize]
     }
 
     /// Adds `profile` to its list, in place of the one with its name.
     fn put(&mut self, profile: Profile) {
-        let built_in = usize::from(profile.kind == Kind::Machine);
+        let built_in = self.built_ins[profile.kind as usize];
         let list = self.list(profile.kind);
         match list.iter().position(|known| known.name == profile.name) {
             Some(index) => list[index] = profile,
@@ -197,6 +195,8 @@ impl Library {
         self.folder.join(match kind {
             Kind::Machine => "machines",
             Kind::Resin => "resins",
+            Kind::SupportType => "support-types",
+            Kind::SupportRules => "support-rules",
         })
     }
 

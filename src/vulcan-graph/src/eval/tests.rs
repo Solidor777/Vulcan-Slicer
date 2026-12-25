@@ -3,16 +3,23 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use glam::{DVec3, Vec3};
-use vulcan_geom::Mesh;
+use vulcan_geom::{Mesh, Spot};
+use vulcan_support::{
+    Base, Braces, Group, Landing, Maker, Raft, Shape, SupportSet, SupportTree, SupportType, Tip,
+    TreeNode,
+};
 use vulcan_task::PoolConfig;
 
 use super::*;
 use crate::frames::placement;
 use crate::project::{Snapshot, ViewState, open, save};
 use crate::scene::{PLATE, add_scene_kinds, def, new_document};
-use crate::step::{Carries, InputDef, PlacementStep, ShapeStep, StepCall, StepOutput};
+use crate::step::{
+    Carries, InputDef, PlacementStep, PlacementUse, ShapeStep, StepCall, StepOutput,
+};
 use crate::{
     Body, Catalog, Editor, History, KindId, KindSchema, Object, ParamName, ParamSchema, ParamType,
+    Supports,
 };
 
 /// A folder for one test, moved to the recycle bin when dropped.
@@ -42,6 +49,8 @@ impl Drop for TempFolder {
 #[derive(Default)]
 struct Probe {
     runs: AtomicUsize,
+    /// How many times a saving step made its supports.
+    made: AtomicUsize,
     open: AtomicBool,
 }
 
@@ -53,6 +62,64 @@ enum Sort {
     Grow,
     /// Places, like a move and turn.
     Place,
+    /// Adds a support body and the description of one tree.
+    Prop,
+    /// Grows and adds a support body, and keeps the description.
+    Save,
+}
+
+/// The description of one tree with one tip.
+fn one_tree() -> SupportSet {
+    let size = SupportType {
+        name: "Medium".to_owned(),
+        tip_mm: 0.4,
+        tip_depth_mm: 0.2,
+        head_mm: 2.0,
+        trunk_mm: 1.0,
+        foot_mm: 4.0,
+        foot_height_mm: 1.0,
+        widest_trunk_mm: 2.0,
+        most_tips: 4,
+        distance_mm: 0.5,
+        steepest_lean_deg: 45.0,
+        small_pillars: false,
+    };
+    let node = |z, parent, point| TreeNode {
+        position: Vec3::new(0.0, 0.0, z),
+        radius_mm: 0.5,
+        parent,
+        point,
+        head: None,
+    };
+    let nodes = vec![node(0.0, None, None), node(5.0, Some(0), Some(0))];
+    SupportSet {
+        base: Base {
+            lift_mm: 5.0,
+            raft: Raft::None,
+            braces: Braces::None,
+            on_model: true,
+        },
+        passes: 1,
+        types: Vec::new(),
+        groups: vec![Group {
+            size,
+            shape: Shape::Tree,
+            lean_deg: 45.0,
+            spacing_mm: 4.0,
+        }],
+        tips: vec![Tip {
+            spot: Spot {
+                at: DVec3::ZERO,
+                facing: DVec3::NEG_Z,
+            },
+            maker: Maker::Rule { pass: 0, rule: 1 },
+        }],
+        trees: vec![SupportTree::new(nodes, 0, Landing::on_part(Vec3::ZERO))],
+        braces: Vec::new(),
+        rules: Vec::new(),
+        edits: Vec::new(),
+        tree_ends: vec![1],
+    }
 }
 
 struct Toy {
@@ -60,6 +127,7 @@ struct Toy {
     reads: PlacementUse,
     schema: KindSchema,
     inputs: Vec<InputDef>,
+    version: u32,
     probe: Arc<Probe>,
 }
 
@@ -69,7 +137,7 @@ impl StepType for Toy {
     }
 
     fn version(&self) -> u32 {
-        1
+        self.version
     }
 
     fn inputs(&self) -> &[InputDef] {
@@ -83,7 +151,7 @@ impl StepType for Toy {
     fn work(&self) -> Work<'_> {
         match self.sort {
             Sort::Place => Work::Placement(self),
-            Sort::Source | Sort::Grow => Work::Shape(self),
+            Sort::Source | Sort::Grow | Sort::Prop | Sort::Save => Work::Shape(self),
         }
     }
 }
@@ -99,6 +167,10 @@ impl ShapeStep for Toy {
         self.reads
     }
 
+    fn saves(&self) -> bool {
+        self.sort == Sort::Save
+    }
+
     fn run(&self, call: StepCall<'_>) -> Result<StepOutput, StepError> {
         self.probe.runs.fetch_add(1, Ordering::SeqCst);
         let value = |name: &str| call.settings.get(&param(name));
@@ -112,8 +184,21 @@ impl ShapeStep for Toy {
                     placement: DAffine3::IDENTITY,
                     role: BodyRole::Part,
                 }],
+                supports: None,
                 frame: DAffine3::IDENTITY,
             }
+        } else if self.sort == Sort::Prop {
+            let mut bodies = Bodies::clone(call.inputs[0].as_ref().unwrap());
+            bodies.bodies.push(Body {
+                mesh: Arc::clone(&bodies.bodies[0].mesh),
+                placement: DAffine3::IDENTITY,
+                role: BodyRole::Support,
+            });
+            bodies.supports = Some(Supports {
+                set: Arc::new(one_tree()),
+                placement: DAffine3::IDENTITY,
+            });
+            bodies
         } else {
             while value("slow") == Some(&Value::Bool(true))
                 && !self.probe.open.load(Ordering::SeqCst)
@@ -135,6 +220,24 @@ impl ShapeStep for Toy {
                     corner.z += *by as f32;
                 }
                 body.mesh = Arc::new(mesh);
+            }
+            if self.sort == Sort::Save {
+                let set = match call.saved {
+                    Some(saved) => Arc::clone(&saved.set),
+                    None => {
+                        self.probe.made.fetch_add(1, Ordering::SeqCst);
+                        Arc::new(one_tree())
+                    }
+                };
+                bodies.bodies.push(Body {
+                    mesh: Arc::clone(&bodies.bodies[0].mesh),
+                    placement: DAffine3::IDENTITY,
+                    role: BodyRole::Support,
+                });
+                bodies.supports = Some(Supports {
+                    set,
+                    placement: DAffine3::IDENTITY,
+                });
             }
             bodies
         };
@@ -160,8 +263,9 @@ fn toy(id: &str, sort: Sort, reads: PlacementUse, probe: &Arc<Probe>) -> Arc<Toy
         def(name, name, ty, Some(zero), "Where.")
     };
     let defs = match sort {
+        Sort::Prop => Vec::new(),
         Sort::Source => vec![def("mesh", "Mesh", ParamType::Mesh, None, "The mesh.")],
-        Sort::Grow => vec![
+        Sort::Grow | Sort::Save => vec![
             def(
                 "by",
                 "By",
@@ -200,6 +304,7 @@ fn toy(id: &str, sort: Sort, reads: PlacementUse, probe: &Arc<Probe>) -> Arc<Toy
             .then_some(input)
             .into_iter()
             .collect(),
+        version: 1,
         probe: Arc::clone(probe),
     })
 }
@@ -217,15 +322,29 @@ struct Rig {
 }
 
 fn toy_types(probe: &Arc<Probe>) -> StepTypes {
+    toy_types_with(probe, 1)
+}
+
+/// The toy step types, with the saving one at `saving_version`.
+fn toy_types_with(probe: &Arc<Probe>, saving_version: u32) -> StepTypes {
     let mut types = StepTypes::new();
     for (id, sort, reads) in [
         ("test.source", Sort::Source, PlacementUse::Nothing),
         ("test.grow", Sort::Grow, PlacementUse::Nothing),
         ("test.lean", Sort::Grow, PlacementUse::TurnScaleHeight),
         ("test.place", Sort::Place, PlacementUse::Nothing),
+        ("test.prop", Sort::Prop, PlacementUse::TurnScaleHeight),
     ] {
         types.add(toy(id, sort, reads, probe));
     }
+    let mut saving = toy(
+        "test.save",
+        Sort::Save,
+        PlacementUse::TurnScaleHeight,
+        probe,
+    );
+    Arc::get_mut(&mut saving).unwrap().version = saving_version;
+    types.add(saving);
     types
 }
 
@@ -506,6 +625,7 @@ fn a_frozen_step_gives_its_kept_result_after_save_and_reopen() {
         document: rig.editor.document().clone(),
         history: rig.editor.history().clone(),
         view: ViewState::default(),
+        results: rig.evaluator.saved(),
     };
     save(&path, &project, &rig.meshes, &mut |_| true).unwrap();
     let meshes = Arc::new(MeshStore::new(rig.folder.0.join("opened")));
@@ -552,9 +672,120 @@ fn the_key_of_a_step_does_not_change_between_builds() {
     let object = Object::new(ObjectId::from_raw(1).unwrap(), kind, values);
     let input = (blake3::hash(b"input"), DAffine3::IDENTITY);
     let frame = DAffine3::from_translation(DVec3::new(0.0, 0.0, 4.0));
-    let key = step_key(&*step, &object, frame, &[Some(input), None]);
+    let base = base_key(&*step, &object, frame, &[Some(input), None]);
+    let key = versioned(base, step.version());
     assert_eq!(
         key.to_hex().as_str(),
-        "8b04ec8aff1ecca4e07c0a8fe3a38c5064eae6977544973e23cf6ee0187ae852"
+        "489750358cb9aca3aa6a5a84abe14a29c97fabbca0d08506d1ef90e4ac01cfc5"
     );
+}
+
+#[test]
+fn supports_follow_a_later_place() {
+    let mut rig = rig(&["test.prop", "test.place"]);
+    let place = rig.steps[2];
+    let supports = |rig: &Rig| rig.evaluator.supports(rig.model, None).unwrap().unwrap();
+    let before = supports(&rig);
+    rig.runs();
+    rig.set(place, "move", Value::Point3(DVec3::new(10.0, 5.0, 0.0)));
+    assert_eq!(rig.runs(), 0);
+    let after = supports(&rig);
+    let bodies = rig.evaluator.bodies(rig.model, None).unwrap();
+    assert!(Arc::ptr_eq(&before.set, &after.set));
+    assert_eq!(after.placement.translation, DVec3::new(10.0, 5.0, 0.0));
+    assert_eq!(bodies.bodies[1].role, BodyRole::Support);
+    assert_eq!(bodies.bodies[1].placement, after.placement);
+    let drawn = rig.evaluator.drawn(rig.model).unwrap();
+    assert_eq!(drawn.bodies.supports, Some(after));
+}
+
+#[test]
+fn a_frozen_step_keeps_its_supports() {
+    let mut rig = rig(&["test.place", "test.prop"]);
+    let [_, place, prop] = rig.steps[..] else {
+        unreachable!()
+    };
+    rig.set(place, "turn", Value::Rotation(DVec3::new(0.3, 0.4, 0.5)));
+    rig.set(place, "move", Value::Point3(DVec3::new(10.0, 5.0, 2.0)));
+    rig.settle();
+    let before = rig.evaluator.bodies(rig.model, None).unwrap();
+    rig.freeze(prop);
+    // The frozen step stays where it was, whatever comes before it now.
+    rig.set(place, "move", Value::Point3(DVec3::ZERO));
+    rig.settle();
+    let kept = rig.evaluator.bodies(rig.model, None).unwrap();
+    assert_eq!(kept.bodies[1].role, BodyRole::Support);
+    let (before, kept) = (before.supports.as_ref(), kept.supports.as_ref());
+    let (before, kept) = (before.unwrap(), kept.unwrap());
+    assert!(Arc::ptr_eq(&before.set, &kept.set));
+    assert!(kept.placement.abs_diff_eq(before.placement, 1e-6));
+}
+
+/// A rig whose saving step has its project saved and opened again, by a program whose version of
+/// the step is `version`.
+fn reopened(version: u32) -> Rig {
+    let mut rig = rig(&["test.save"]);
+    let path = rig.folder.0.join("a.vulcan");
+    let project = Snapshot {
+        document: rig.editor.document().clone(),
+        history: rig.editor.history().clone(),
+        view: ViewState::default(),
+        results: rig.evaluator.saved(),
+    };
+    save(&path, &project, &rig.meshes, &mut |_| true).unwrap();
+    let meshes = Arc::new(MeshStore::new(rig.folder.0.join("opened")));
+    let loaded = open(&path, &rig.catalog, &meshes, &mut |_| true).unwrap();
+    let document = loaded.snapshot.document;
+    rig.editor = Editor::from_parts(document, History::default(), rig.catalog.clone());
+    rig.evaluator = evaluator(toy_types_with(&rig.probe, version), &meshes);
+    rig.evaluator.take_saved(loaded.snapshot.results);
+    rig.probe.made.store(0, Ordering::SeqCst);
+    rig.settle();
+    rig
+}
+
+impl Rig {
+    /// How many times the saving step made its supports, and whether it shows those of another
+    /// version.
+    fn made(&self) -> (usize, bool) {
+        let info = self.evaluator.state(self.model, self.steps[1]);
+        (self.probe.made.load(Ordering::SeqCst), info.older_version)
+    }
+}
+
+#[test]
+fn a_project_opens_without_running_the_step() {
+    let rig = reopened(1);
+    assert_eq!(rig.made(), (0, false));
+    assert_eq!(rig.state(1), StepState::Ready);
+    assert!(rig.evaluator.supports(rig.model, None).unwrap().is_some());
+}
+
+#[test]
+fn a_newer_step_keeps_the_saved_supports_until_asked() {
+    let mut rig = reopened(2);
+    assert_eq!(rig.made(), (0, true));
+    rig.set(rig.steps[1], "version", Value::Int(2));
+    rig.settle();
+    assert_eq!(rig.made(), (1, false));
+    rig.editor.undo().unwrap();
+    rig.settle();
+    assert_eq!(rig.made(), (1, true));
+}
+
+#[test]
+fn stop_keeps_the_last_good_result() {
+    let mut rig = rig(&["test.save"]);
+    let step = rig.steps[1];
+    rig.set(step, "slow", Value::Bool(true));
+    rig.set(step, "by", Value::mm(5.0));
+    rig.update();
+    rig.evaluator.stop(rig.model, step);
+    assert_eq!(rig.state(1), StepState::Failed(message(STOPPED)));
+    rig.settle();
+    assert_eq!(rig.drawn(), (1.0, false));
+    rig.probe.open.store(true, Ordering::SeqCst);
+    rig.set(step, "by", Value::mm(7.0));
+    rig.settle();
+    assert_eq!(rig.drawn(), (7.0, true));
 }

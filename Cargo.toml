@@ -4,6 +4,7 @@ members = [
     "src/vulcan-prof",
     "src/vulcan-task",
     "src/vulcan-geom",
+    "src/vulcan-support",
     "src/vulcan-io",
     "src/vulcan-graph",
     "src/vulcan-ops",
@@ -26,6 +27,7 @@ publish = false
 vulcan-prof = { path = "src/vulcan-prof" }
 vulcan-task = { path = "src/vulcan-task" }
 vulcan-geom = { path = "src/vulcan-geom" }
+vulcan-support = { path = "src/vulcan-support" }
 vulcan-io = { path = "src/vulcan-io" }
 vulcan-graph = { path = "src/vulcan-graph" }
 vulcan-ops = { path = "src/vulcan-ops" }
@@ -46,7 +48,7 @@ egui_kittest = "0.38.1"
 egui_tiles = { version = "0.19.0", features = ["serde"] }
 fbxcel = { version = "0.9.0", features = ["writer"] }
 getrandom = "0.3"
-glam = "0.34"
+glam = { version = "0.34", features = ["serde"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

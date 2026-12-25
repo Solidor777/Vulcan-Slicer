@@ -6,7 +6,7 @@ use std::sync::Arc;
 use glam::DAffine3;
 use vulcan_geom::{Box3, Mesh, placed_bounds};
 use vulcan_graph::eval::{MeshSource, ShapeKey};
-use vulcan_graph::{Bodies, Message, ObjectId, ParamName, ParamValues};
+use vulcan_graph::{Bodies, BodyRole, Message, ObjectId, ParamName, ParamValues, Supports};
 
 use crate::CommandId;
 
@@ -17,6 +17,10 @@ pub fn model_colour(text: &str) -> [f32; 3] {
         colour.map(|channel| f32::from(channel) / 255.0)
     })
 }
+
+/// The colour supports are drawn in, as red, green and blue from 0 to 1: a blue of more colour than
+/// the grey of a model that has none, so that the two differ in more than lightness.
+pub const SUPPORT_COLOUR: [f32; 3] = [0.34, 0.54, 0.72];
 
 /// The colour that `text` writes as `#rrggbb`, as red, green and blue.
 pub(crate) fn written_colour(text: &str) -> Option<[u8; 3]> {
@@ -49,13 +53,20 @@ pub trait Shapes {
     fn shape_key(&self, model: ObjectId) -> Option<ShapeKey>;
     /// The bodies of the model at `step`, or at its last step with `None`, or why there are none.
     fn bodies(&self, model: ObjectId, step: Option<ObjectId>) -> Result<Arc<Bodies>, Message>;
-    /// The mesh and placement of each body that [`bodies`](Shapes::bodies) gives. A mesh that is
-    /// not in memory is named and not read, for a worker to read.
+    /// The mesh, placement and role of each body that [`bodies`](Shapes::bodies) gives. A mesh
+    /// that is not in memory is named and not read, for a worker to read.
     fn parts(
         &self,
         model: ObjectId,
         step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3)>, Message>;
+    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message>;
+    /// The description of the supports of those bodies, without reading a mesh; `None` without
+    /// supports.
+    fn supports(
+        &self,
+        model: ObjectId,
+        step: Option<ObjectId>,
+    ) -> Result<Option<Supports>, Message>;
 }
 
 /// One thing wrong with the project, as a person is told about it.

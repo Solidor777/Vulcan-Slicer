@@ -374,6 +374,11 @@ impl<'a> CommandContext<'a> {
         &self.label
     }
 
+    /// Gives the history entry of this run another label than the one of the command's id.
+    pub(crate) fn set_label(&mut self, label: Message) {
+        self.label = label;
+    }
+
     /// Runs `f` as one recorded edit of the project and returns its result.
     ///
     /// When `f` fails, everything the edit did is rolled back. Every edit of one run joins the

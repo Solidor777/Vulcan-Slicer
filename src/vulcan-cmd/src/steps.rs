@@ -12,6 +12,7 @@ use crate::command::{schema, setting as def};
 use crate::{CommandContext, CommandError, MessageDef, Registrar, RegistryError, Session};
 
 mod graph;
+pub mod items;
 mod step;
 #[cfg(test)]
 mod tests;

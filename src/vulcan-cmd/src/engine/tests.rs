@@ -617,6 +617,7 @@ fn a_missing_mesh_shows_nothing_of_the_project_before_and_its_file_repairs_it() 
         document: session.editor().document().clone(),
         history: session.editor().history().clone(),
         view: session.view_state().clone(),
+        results: Vec::new(),
     };
     let none = MeshStore::new(folder.0.join("none"));
     save(&broken, &snapshot, &none, &mut |_| true).unwrap();

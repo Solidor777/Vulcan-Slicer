@@ -11,13 +11,14 @@ use super::{
 };
 use crate::control::StepKindInfo;
 use crate::objects::{FACTORS, check_colour};
+use crate::session::Request;
 use crate::{
     CommandContext, CommandDef, CommandError, CommandId, KeyChord, Mod, Registrar, RegistryError,
     Session,
 };
 
 /// The settings all steps share, which `step.set` leaves to the commands made for them.
-const SHARED: [&str; 10] = [
+const SHARED: [&str; 11] = [
     "label",
     "colour",
     "on",
@@ -28,6 +29,7 @@ const SHARED: [&str; 10] = [
     "kept_meshes",
     "kept_frames",
     "kept_key",
+    "kept_roles",
 ];
 
 const TEXTS: [(&str, &str); 10] = [
@@ -77,11 +79,12 @@ impl Mod for StepMod {
         for command in commands() {
             registrar.command(command)?;
         }
+        super::items::register(registrar)?;
         Ok(())
     }
 }
 
-fn command(
+pub(super) fn command(
     id: &str,
     label: &str,
     run: fn(&mut CommandContext<'_>, &ParamValues) -> Result<(), CommandError>,
@@ -210,6 +213,11 @@ fn commands() -> Vec<CommandDef> {
             ]))
             .internal(),
         key_command("step.toggle_shown", "Show step or final", "P", toggle_shown),
+        on_step(command("step.update", "Work it out again", update))
+            .with_params(schema(vec![step()])),
+        on_step(command("step.stop", "Stop step", stop)).with_params(schema(vec![step()])),
+        on_step(command("step.run_again", "Run step again", run_again))
+            .with_params(schema(vec![step()])),
         on_step(command("step.rename", "Rename step", rename))
             .with_params(schema(vec![step(), text("name", "Name", "Its new name.")])),
         on_step(command("step.set_colour", "Colour step", set_colour)).with_params(schema(vec![
@@ -249,7 +257,10 @@ fn is_addable(kind: &KindSchema) -> bool {
 }
 
 /// The step the setting `step` names, else the selected one.
-fn target(context: &CommandContext<'_>, params: &ParamValues) -> Result<ObjectId, CommandError> {
+pub(super) fn target(
+    context: &CommandContext<'_>,
+    params: &ParamValues,
+) -> Result<ObjectId, CommandError> {
     let step = reference(params, "step")
         .or_else(|| context.session().selected_step())
         .ok_or_else(|| refused("step.no_step"))?;
@@ -489,6 +500,31 @@ fn freeze(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
 fn unfreeze(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
     let step = target(context, params)?;
     store(context, step, "frozen", Value::Bool(false))
+}
+
+/// Has the step's record name the version of its type that the program has, so that its result is
+/// that version's.
+fn update(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let version = kind_of(context, step)
+        .and_then(|kind| kind.params.get(&name("version")))
+        .and_then(|def| def.default.clone())
+        .ok_or_else(|| refused("step.not_a_step"))?;
+    store(context, step, "version", version)
+}
+
+fn stop(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let model = model_of_step(context.session(), step)?;
+    context.session().request(Request::Stop(model, step));
+    Ok(())
+}
+
+fn run_again(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let model = model_of_step(context.session(), step)?;
+    context.session().request(Request::RunAgain(model, step));
+    Ok(())
 }
 
 fn show(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {

@@ -20,6 +20,7 @@ profile = [
     "vulcan-io/profile",
     "vulcan-geom/profile",
     "vulcan-task/profile",
+    "vulcan-support/profile",
 ]
 
 [dependencies]
@@ -30,6 +31,7 @@ vulcan-profile = { workspace = true }
 vulcan-graph = { workspace = true }
 vulcan-io = { workspace = true }
 vulcan-geom = { workspace = true }
+vulcan-support = { workspace = true }
 vulcan-task = { workspace = true }
 glam = { workspace = true }
 serde = { workspace = true }

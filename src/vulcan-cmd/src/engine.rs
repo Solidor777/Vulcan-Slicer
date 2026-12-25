@@ -10,15 +10,15 @@ use std::time::{Duration, Instant};
 use glam::DAffine3;
 use vulcan_geom::{Box3, Mesh, MeshHash, placed_bounds};
 use vulcan_graph::eval::{
-    Evaluator, MeshSource, ShapeKey, StepState, default_memory_limit, visible,
+    Evaluator, MeshSource, SavedSupports, ShapeKey, StepState, default_memory_limit, visible,
 };
-use vulcan_graph::project::{self, LoadWarning, ViewState};
+use vulcan_graph::project::{self, LoadWarning, Snapshot, ViewState};
 use vulcan_graph::scene::{self, GROUP, MODEL, PLATE};
 use vulcan_graph::step::{StepType, StepTypes};
 use vulcan_graph::working_folder::{self, CrashedRun, FolderError, WorkingFolder};
 use vulcan_graph::{
-    Bodies, Catalog, Document, EntryId, GestureId, KindId, Message, ObjectId, ParamName,
-    ParamValues, Value,
+    Bodies, BodyRole, Catalog, Document, EntryId, GestureId, KindId, Message, ObjectId, ParamName,
+    ParamValues, Supports, Value,
 };
 use vulcan_io::MeshStore;
 use vulcan_profile::{Kind, Library};
@@ -33,6 +33,7 @@ use crate::objects::{EditMod, HistoryMod, ObjectMod, SelectMod};
 use crate::plate::{self, PlateMod};
 use crate::problems::{self, ProblemMod};
 use crate::profiles::{self, ProfileMod, SharedLibrary};
+use crate::session::Request;
 use crate::slice::{self, PlatePictures, SharedSlices, SliceMod, Slices};
 use crate::steps::{GraphMod, register_kind, register_messages};
 use crate::{
@@ -104,6 +105,8 @@ struct SaveKey {
     path: Option<PathBuf>,
     modified: bool,
     view: ViewState,
+    /// The keys and versions of the saved supports.
+    results: Vec<(ShapeKey, u32)>,
 }
 
 /// An autosave on its way.
@@ -225,7 +228,7 @@ impl Engine {
         let mut session = Session::new(Arc::clone(&registry));
         let editor = files::new_editor(registry.catalog());
         session.set_project(editor, None, Default::default(), Vec::new());
-        let saved = save_key(&session);
+        let saved = save_key(&session, &[]);
         let facts = FactStore::new(Arc::clone(&meshes));
         let mut engine = Engine {
             session,
@@ -280,6 +283,9 @@ impl Engine {
             && let Some(path) = self.pending_save()
         {
             settings.insert(target.clone(), Value::Path(path));
+        }
+        if is_save(command) {
+            self.session.set_results(self.evaluator.saved());
         }
         let work = self
             .session
@@ -555,9 +561,11 @@ impl Engine {
                 return None;
             }
             let parts = self.evaluator.parts(model, None).ok()?;
+            // Supports are built by the program, so their surfaces are nothing to report.
             let facts = parts
                 .iter()
-                .map(|(source, _)| self.facts.of(&self.pool, source).facts())
+                .filter(|(.., role)| *role == BodyRole::Part)
+                .map(|(source, ..)| self.facts.of(&self.pool, source).facts())
                 .collect::<Option<Vec<_>>>()?;
             let edges = facts.iter().map(|facts| facts.open_edges).sum();
             if edges > 0 {
@@ -581,7 +589,7 @@ impl Engine {
                 self.facts.of(&self.pool, &source);
             }
             let last = self.evaluator.parts(model, None).unwrap_or_default();
-            for (source, _) in &last {
+            for (source, ..) in &last {
                 self.facts.of(&self.pool, source);
             }
         }
@@ -797,9 +805,11 @@ impl Engine {
         let project = self.session.project();
         let document = self.session.editor().document();
         let seen = (project, document.revision(), self.session.shown().clone());
-        if seen == self.seen {
+        let requests = self.session.take_requests();
+        if seen == self.seen && requests.is_empty() {
             return;
         }
+        let document = self.session.editor().document();
         if project != self.seen.0 {
             self.job_problems.clear();
             self.evaluator.reset();
@@ -808,7 +818,22 @@ impl Engine {
                 self.jobs.cancel(job);
             }
         }
+        let mut steps = Vec::new();
+        for request in requests {
+            match request {
+                // The evaluator has these before it keys the steps.
+                Request::Saved(saved) => self.evaluator.take_saved(saved),
+                other => steps.push(other),
+            }
+        }
         self.evaluator.update(document, &seen.2);
+        for request in steps {
+            match request {
+                Request::Stop(model, step) => self.evaluator.stop(model, step),
+                Request::RunAgain(model, step) => self.evaluator.run_again(model, step),
+                Request::Saved(_) => {}
+            }
+        }
         self.models = model_steps(document);
         self.seen = seen;
         self.want_facts();
@@ -842,7 +867,8 @@ impl Engine {
                 }
             }
         }
-        let key = save_key(&self.session);
+        let results = self.evaluator.saved();
+        let key = save_key(&self.session, &results);
         if key == self.saved {
             return ended;
         }
@@ -852,7 +878,10 @@ impl Engine {
             self.wake_at(last + AUTOSAVE_EVERY);
             return ended;
         }
-        let snapshot = files::snapshot(&self.session);
+        let snapshot = Snapshot {
+            results,
+            ..files::snapshot(&self.session)
+        };
         let meshes = Arc::clone(&self.meshes);
         let folder = self.folder.path().to_owned();
         let path = self.session.path();
@@ -942,7 +971,7 @@ pub(crate) fn project_name(path: Option<&std::path::Path>) -> String {
     )
 }
 
-fn save_key(session: &Session) -> SaveKey {
+fn save_key(session: &Session, results: &[SavedSupports]) -> SaveKey {
     let editor = session.editor();
     SaveKey {
         project: session.project(),
@@ -951,6 +980,10 @@ fn save_key(session: &Session) -> SaveKey {
         path: session.path().map(ToOwned::to_owned),
         modified: editor.is_modified(),
         view: session.view_state().clone(),
+        results: results
+            .iter()
+            .map(|result| (result.key, result.version))
+            .collect(),
     }
 }
 
@@ -1003,6 +1036,10 @@ fn load_problem(warning: &LoadWarning) -> Problem {
         }
         LoadWarning::HistoryLost => (
             plain("The history of this project could not be read.".to_owned()),
+            None,
+        ),
+        LoadWarning::ResultsLost => (
+            plain("The saved supports of this project could not be read.".to_owned()),
             None,
         ),
         LoadWarning::ViewLost => (
@@ -1082,9 +1119,18 @@ impl Shapes for EngineShapes<'_> {
         &self,
         model: ObjectId,
         step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
+    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message> {
         self.check_steps(model, step)?;
         self.evaluator.parts(model, step)
+    }
+
+    fn supports(
+        &self,
+        model: ObjectId,
+        step: Option<ObjectId>,
+    ) -> Result<Option<Supports>, Message> {
+        self.check_steps(model, step)?;
+        self.evaluator.supports(model, step)
     }
 }
 

@@ -9,8 +9,11 @@ use vulcan_graph::step::{
     Carries, InputDef, PlacementUse, ShapeStep, StepCall, StepError, StepOutput, StepType, Work,
 };
 use vulcan_graph::{
-    Bodies, Body, KindId, KindSchema, Message, ParamDef, ParamSchema, ParamType, Unit, Value,
+    Bodies, Body, BodyRole, KindId, KindSchema, Message, ParamDef, ParamSchema, ParamType,
+    ParamValues, Unit, Value,
 };
+
+use vulcan_task::TaskContext;
 
 use crate::import::grouped;
 
@@ -111,50 +114,65 @@ impl ShapeStep for Repair {
         let input = call.inputs[0]
             .as_ref()
             .expect("a step runs only with its needed inputs");
-        let settings = RepairSettings {
-            join_distance_mm: match call.settings.get(&name("join_distance")) {
-                Some(Value::Number { value, .. }) => *value,
-                _ => JOIN_DISTANCE_MM,
-            },
-            fill_holes: call.settings.get(&name("fill_holes")) != Some(&Value::Bool(false)),
-        };
-        let mut bodies = Vec::new();
-        let mut done = Vec::new();
-        let mut marks = Vec::new();
-        for body in &input.bodies {
-            match repair(&body.mesh, &settings, call.context) {
-                Ok(mut repaired) => {
-                    bodies.push(Body {
-                        mesh: Arc::new(std::mem::take(&mut repaired.mesh)),
-                        placement: body.placement,
-                        role: body.role,
-                    });
-                    done.push(repaired);
-                }
-                Err(RepairError::Cancelled) => return Err(StepError::Cancelled),
-                Err(RepairError::StillOpen { edges }) => {
-                    let place = body.placement.as_affine3();
-                    marks.extend(
-                        edges
-                            .into_iter()
-                            .map(|edge| edge.map(|end| place.transform_point3(end))),
-                    );
-                }
+        mend(input, call.settings, call.context)
+    }
+}
+
+/// What the step makes of `input` with `settings`: the parts repaired, the supports as they are.
+fn mend(
+    input: &Bodies,
+    settings: &ParamValues,
+    context: &TaskContext,
+) -> Result<StepOutput, StepError> {
+    let repairing = RepairSettings {
+        join_distance_mm: match settings.get(&name("join_distance")) {
+            Some(Value::Number { value, .. }) => *value,
+            _ => JOIN_DISTANCE_MM,
+        },
+        fill_holes: settings.get(&name("fill_holes")) != Some(&Value::Bool(false)),
+    };
+    let mut bodies = Vec::new();
+    let mut done = Vec::new();
+    let mut marks = Vec::new();
+    for body in &input.bodies {
+        // Supports are built by the step that describes them and are not mended.
+        if body.role == BodyRole::Support {
+            bodies.push(body.clone());
+            continue;
+        }
+        match repair(&body.mesh, &repairing, context) {
+            Ok(mut repaired) => {
+                bodies.push(Body {
+                    mesh: Arc::new(std::mem::take(&mut repaired.mesh)),
+                    placement: body.placement,
+                    role: body.role,
+                });
+                done.push(repaired);
+            }
+            Err(RepairError::Cancelled) => return Err(StepError::Cancelled),
+            Err(RepairError::StillOpen { edges }) => {
+                let place = body.placement.as_affine3();
+                marks.extend(
+                    edges
+                        .into_iter()
+                        .map(|edge| edge.map(|end| place.transform_point3(end))),
+                );
             }
         }
-        if !marks.is_empty() {
-            let why = still_open(marks.len());
-            return Err(StepError::FailedAt { why, marks });
-        }
-        Ok(StepOutput {
-            bodies: Bodies {
-                bodies,
-                frame: input.frame,
-            },
-            facts: facts(&done),
-            warnings: Vec::new(),
-        })
     }
+    if !marks.is_empty() {
+        let why = still_open(marks.len());
+        return Err(StepError::FailedAt { why, marks });
+    }
+    Ok(StepOutput {
+        bodies: Bodies {
+            bodies,
+            supports: input.supports.clone(),
+            frame: input.frame,
+        },
+        facts: facts(&done),
+        warnings: Vec::new(),
+    })
 }
 
 /// The message for a mesh with `edges` open edges left.
@@ -200,3 +218,6 @@ fn facts(done: &[Repaired]) -> String {
         said.join(", ")
     }
 }
+
+#[cfg(test)]
+mod tests;

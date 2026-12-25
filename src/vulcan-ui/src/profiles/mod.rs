@@ -67,6 +67,9 @@ define_texts! {
         Movement => "profiles.movement" = "Movement",
         AntiAliasing => "profiles.anti_aliasing" = "Anti-aliasing",
         ResinGroup => "profiles.resin_group" = "Resin",
+        Size => "profiles.size" = "Size",
+        More => "profiles.more" = "More",
+        Limits => "profiles.limits" = "Limits",
         ChooseResin => "profiles.choose_resin" = "Choose a resin",
         /// Placeholder: `name`.
         Missing => "profiles.missing" = "The resin {name} is not among the saved resins.",
@@ -108,6 +111,8 @@ fn kind_value(kind: Kind) -> Value {
     let id = match kind {
         Kind::Machine => "machine",
         Kind::Resin => "resin",
+        Kind::SupportType => "support_type",
+        Kind::SupportRules => "support_rules",
     };
     Value::Choice(id.to_owned())
 }

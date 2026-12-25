@@ -6,32 +6,40 @@ use std::collections::BTreeMap;
 
 use glam::{DAffine3, DMat3, DQuat, DVec3};
 use vulcan_graph::scene::{self, MODEL};
-use vulcan_graph::{ObjectId, ParamDef, ParamType, ParamValues, Value};
+use vulcan_graph::{BodyRole, ObjectId, ParamDef, ParamType, ParamValues, Value};
 
 use super::object::{NOTHING, chosen, reference, refusal, topmost};
 use super::place::{self, Motion, Transform, models_under};
-use super::{given_ref, is_kind, name, parts_of, setting};
+use super::{given_ref, is_kind, name, setting};
 use crate::{CommandContext, CommandError};
 
 pub(super) const NO_DIRECTION: &str = "object.direction_empty";
 
-/// The height of the lowest point of `node` and everything that moves with it after `by`, or
-/// `None` when there is nothing to measure.
+/// The height of the lowest point of `node` and everything that moves with it after `by`, over the
+/// bodies whose role `counts`, or `None` when there is nothing to measure.
 fn lowest(
     context: &CommandContext<'_>,
     node: ObjectId,
     by: DAffine3,
+    counts: impl Fn(BodyRole) -> bool,
 ) -> Result<Option<f64>, CommandError> {
     let session = context.session();
-    let models = models_under(session.editor().document(), &[node]);
-    let parts = parts_of(context.shapes(), &models, |model| {
-        session.shown().get(&model).copied()
-    })?;
-    Ok(parts
-        .iter()
-        .filter_map(|(mesh, placement)| context.shapes().bounds(mesh, &(by * *placement)))
-        .map(|bounds| bounds.min.z)
-        .reduce(f64::min))
+    let mut lowest: Option<f64> = None;
+    for model in models_under(session.editor().document(), &[node]) {
+        let bodies = context
+            .shapes()
+            .bodies(model, session.shown().get(&model).copied())
+            .map_err(CommandError::Failed)?;
+        lowest = bodies
+            .bodies
+            .iter()
+            .filter(|body| counts(body.role))
+            .filter_map(|body| context.shapes().bounds(&body.mesh, &(by * body.placement)))
+            .map(|bounds| bounds.min.z)
+            .chain(lowest)
+            .reduce(f64::min);
+    }
+    Ok(lowest)
 }
 
 /// The frame of `model` as it is drawn: after its shown step, else after its last one.
@@ -92,7 +100,9 @@ pub(super) fn lay_flat(
     let about = DAffine3::from_translation(centre)
         * DAffine3::from_mat3(turn)
         * DAffine3::from_translation(-centre);
-    let height = lowest(context, model, about)?.unwrap_or(0.0);
+    // Supports are made again for the turned model, so where they stand now says nothing.
+    let parts = |role| role == BodyRole::Part;
+    let height = lowest(context, model, about, parts)?.unwrap_or(0.0);
     let motion = Motion {
         turn,
         centre: Some(centre),
@@ -115,7 +125,7 @@ pub(super) fn drop_to_plate(
     let top = topmost(context.session().editor().document(), &nodes);
     let mut motions = BTreeMap::new();
     for &node in &top {
-        if let Some(height) = lowest(context, node, DAffine3::IDENTITY)? {
+        if let Some(height) = lowest(context, node, DAffine3::IDENTITY, |_| true)? {
             let motion = Motion {
                 turn: DMat3::IDENTITY,
                 centre: None,

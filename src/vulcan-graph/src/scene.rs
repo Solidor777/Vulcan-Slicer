@@ -31,6 +31,10 @@ pub const PLACE: &str = "step.place";
 
 /// The kind of the step that cuts a plate into layers.
 pub const SLICE: &str = "step.slice";
+/// The kind of the step that puts supports under a model by a list of rules.
+pub const SUPPORTS: &str = "step.supports";
+/// The kind of the step that changes supports by hand.
+pub const EDIT_SUPPORTS: &str = "step.edit_supports";
 
 /// The English text of each message of this module, by key. `{name}` stands for an argument.
 pub const TEXTS: [(&str, &str); 4] = [
@@ -422,8 +426,8 @@ fn keep_other_chains(
 /// Puts `step` into the steps of the model or plate `model`, after `after` or first. A step that
 /// is already linked is taken from its old place, so this also moves a step.
 ///
-/// The own Place of a model with copies stays last: it does not move, a step put after it goes
-/// before it, and a step put before it goes before the own Place of every copy.
+/// The own Place of a model (see [`own_place`]) stays last: it does not move, a step put after it
+/// goes before it, and a step put before it goes before the own Place of every copy.
 pub fn insert_step(
     edit: &mut Transaction<'_>,
     model: ObjectId,

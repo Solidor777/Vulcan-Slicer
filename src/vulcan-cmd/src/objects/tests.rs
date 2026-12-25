@@ -10,9 +10,10 @@ use vulcan_graph::eval::MeshSource;
 use vulcan_graph::eval::ShapeKey;
 use vulcan_graph::frames::Frames;
 use vulcan_graph::scene::{self, MODEL, PLACE};
-use vulcan_graph::step::StepTypes;
+use vulcan_graph::step::{Carries, InputDef, StepType, StepTypes, Work};
 use vulcan_graph::{
-    Bodies, Catalog, Editor, History, KindId, Message, ObjectId, ParamValues, QualifiedName, Value,
+    Bodies, BodyRole, Catalog, Editor, History, KindId, KindSchema, Message, ObjectId, ParamSchema,
+    ParamValues, QualifiedName, Supports, Value, copies,
 };
 use vulcan_io::{MeshStore, write_stl};
 use vulcan_task::PoolConfig;
@@ -59,8 +60,53 @@ impl Shapes for Stand<'_> {
         &self,
         _model: ObjectId,
         _step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
+    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message> {
         unimplemented!("no command here reads parts")
+    }
+    fn supports(
+        &self,
+        _model: ObjectId,
+        _step: Option<ObjectId>,
+    ) -> Result<Option<Supports>, Message> {
+        unimplemented!("no command here reads supports")
+    }
+}
+
+/// The kind of a Supports step, for the commands that only look where one stands.
+struct SupportsStub(KindSchema, [InputDef; 1]);
+
+impl SupportsStub {
+    fn new() -> Arc<SupportsStub> {
+        let schema = KindSchema {
+            id: KindId::parse(scene::SUPPORTS).unwrap(),
+            label: "Supports".to_owned(),
+            params: ParamSchema::new(Vec::new()).unwrap(),
+        };
+        let input = InputDef {
+            name: name("input"),
+            label: "Input".to_owned(),
+            needed: true,
+            carries: Carries::Bodies,
+        };
+        Arc::new(SupportsStub(schema, [input]))
+    }
+}
+
+impl StepType for SupportsStub {
+    fn schema(&self) -> &KindSchema {
+        &self.0
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn inputs(&self) -> &[InputDef] {
+        &self.1
+    }
+    fn makes(&self) -> Carries {
+        Carries::Bodies
+    }
+    fn work(&self) -> Work<'_> {
+        Work::OnCommand
     }
 }
 
@@ -74,8 +120,14 @@ struct Project {
 impl Project {
     /// Two imported models on one plate, apart from each other.
     fn new() -> Project {
+        Project::supported(&[])
+    }
+
+    /// The same, with a Supports step on each model that `with` names by its place among the two.
+    fn supported(with: &[usize]) -> Project {
         let mut types = StepTypes::default();
         vulcan_ops::register(&mut types);
+        types.add(SupportsStub::new());
         let mut catalog = Catalog::default();
         scene::add_scene_kinds(&mut catalog).unwrap();
         types.add_kinds(&mut catalog).unwrap();
@@ -111,6 +163,14 @@ impl Project {
                 })
                 .unwrap()
         });
+        for &index in with {
+            let model = models[index];
+            editor
+                .edit(&label, None, |edit| {
+                    copies::add_supports(edit, model, ParamValues::new())
+                })
+                .unwrap();
+        }
         editor.clear_history();
         let mods: [&dyn Mod; 3] = [&ObjectMod, &EditMod, &SelectMod];
         let mut session = Session::new(Arc::new(Registry::from_mods(mods).unwrap()));
@@ -168,6 +228,54 @@ fn five_drags_change_one_place_and_make_five_entries() {
     assert_eq!(project.entries(), 5);
     let moved = project.frames().end(model).translation - start;
     assert!(moved.abs_diff_eq(DVec3::new(5.0, 10.0, 0.0), 1e-9));
+}
+
+#[test]
+fn a_tilt_a_scale_and_a_height_go_before_the_supports() {
+    let mut project = Project::supported(&[0]);
+    let model = project.models[0];
+    project.session.set_selection(Selection::from_ids([model]));
+    let chain = |project: &Project| {
+        let document = project.session.editor().document();
+        scene::steps_of(document, model)
+    };
+    let value = |project: &Project, step: ObjectId, setting: &str| {
+        let document = project.session.editor().document();
+        document
+            .object(step)
+            .unwrap()
+            .value(&name(setting))
+            .cloned()
+    };
+    let [import, supports, own] = chain(&project)[..] else {
+        panic!("{:?}", chain(&project));
+    };
+
+    // No Place stands before the Supports step, so one is put there.
+    let tilt = DVec3::new(0.3, 0.0, 0.0);
+    project.run("object.turn", &[("by", Value::Rotation(tilt))]);
+    let [_, place, ..] = chain(&project)[..] else {
+        panic!("{:?}", chain(&project));
+    };
+    assert_eq!(chain(&project), [import, place, supports, own]);
+
+    // With the Supports step shown, that Place takes the scale and the height, and the own Place
+    // the position.
+    project.session.show_step(model, Some(supports));
+    project.run("object.scale", &[("z", Value::number(2.0))]);
+    let by = DVec3::new(4.0, 0.0, 6.0);
+    project.run("object.move", &[("by", Value::Point3(by))]);
+    assert_eq!(chain(&project), [import, place, supports, own]);
+    for (step, setting, want) in [
+        (place, "scale_z", Value::number(2.0)),
+        (place, "turn", Value::Rotation(tilt)),
+    ] {
+        assert_eq!(value(&project, step, setting), Some(want), "{setting}");
+    }
+    let height = Value::Point3(DVec3::new(0.0, 0.0, 6.0));
+    assert_eq!(value(&project, place, "move"), Some(height));
+    let at = Value::Point3(DVec3::new(4.0, 0.0, 0.0));
+    assert_eq!(value(&project, own, "move"), Some(at));
 }
 
 #[test]

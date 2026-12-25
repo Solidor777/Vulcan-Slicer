@@ -129,7 +129,7 @@ pub(super) fn export(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWo
         work: Box::new(move |_, task| {
             let mut models = Vec::new();
             for (mut model, parts) in written {
-                for (source, placement) in parts {
+                for (source, placement, _) in parts {
                     let mesh = match source {
                         MeshSource::Held(mesh) => mesh,
                         MeshSource::Stored(hash) => meshes.get(hash).map_err(failure)?,

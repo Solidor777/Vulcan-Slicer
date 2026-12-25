@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use glam::DVec3;
 
-use crate::ObjectId;
+use crate::{ObjectId, ParamName, ParamValues};
 
 #[cfg(test)]
 mod tests;
@@ -28,11 +28,15 @@ pub enum Unit {
     Celsius,
     /// A density in grams per millilitre.
     GramPerMillilitre,
+    /// A force in newtons.
+    Newton,
+    /// An area in square millimetres.
+    SquareMillimetre,
 }
 
 impl Unit {
     /// The unit's symbol: empty for a plain number, else `mm`, `rad`, `s`, `mm_per_s`,
-    /// `celsius` or `g_per_ml`.
+    /// `celsius`, `g_per_ml`, `n` or `mm2`.
     pub fn symbol(self) -> &'static str {
         match self {
             Unit::Dimensionless => "",
@@ -42,8 +46,24 @@ impl Unit {
             Unit::MillimetrePerSecond => "mm_per_s",
             Unit::Celsius => "celsius",
             Unit::GramPerMillilitre => "g_per_ml",
+            Unit::Newton => "n",
+            Unit::SquareMillimetre => "mm2",
         }
     }
+}
+
+/// One item of a list of items.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    /// The number that names the item in its list: above zero, kept when the list is re-ordered,
+    /// and held by no other item of the list.
+    pub number: u32,
+    /// The id of the item's kind.
+    pub kind: ParamName,
+    /// Whether the item is in effect.
+    pub on: bool,
+    /// The values of the kind's settings, by name.
+    pub values: ParamValues,
 }
 
 /// One parameter value of an object, a command or a message.
@@ -77,8 +97,17 @@ pub enum Value {
     /// The hash of a stored mesh.
     Mesh(blake3::Hash),
     /// An ordered list of values. A parameter of list type holds only booleans, whole numbers,
-    /// numbers, choices, 3D points and rotations.
+    /// numbers, choices, 3D points, rotations, spots, file paths and meshes.
     List(Vec<Value>),
+    /// An ordered list of items, each of one of the parameter's kinds.
+    Items(Vec<Item>),
+    /// A place on a model and the direction it faces.
+    Spot {
+        /// The position in millimetres, in imported coordinates.
+        at: DVec3,
+        /// The direction, of length 1, in imported coordinates.
+        facing: DVec3,
+    },
 }
 
 impl Value {
@@ -121,6 +150,8 @@ impl Value {
             Value::Path(_) => "path",
             Value::Mesh(_) => "mesh",
             Value::List(_) => "list",
+            Value::Items(_) => "items",
+            Value::Spot { .. } => "spot",
         }
     }
 

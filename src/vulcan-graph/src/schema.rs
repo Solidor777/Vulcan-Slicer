@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{KindId, ParamName, QualifiedName, Unit, Value};
+use crate::{Item, KindId, ParamName, QualifiedName, Unit, Value};
 
 #[cfg(test)]
 mod tests;
@@ -22,6 +22,21 @@ pub struct ChoiceOption {
     pub id: String,
     /// The option's English text.
     pub label: String,
+}
+
+/// How far from 1 the length of a spot's direction may be.
+const DIRECTION_TOLERANCE: f64 = 1e-6;
+
+/// One kind of item that a list of items may hold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemKind {
+    /// The kind's id, stored in each item of the kind.
+    pub id: ParamName,
+    /// The kind's English text.
+    pub label: String,
+    /// The settings an item of the kind holds. No setting is a list of items, a reference, a
+    /// mesh or a file path, or a list of meshes or file paths.
+    pub params: ParamSchema,
 }
 
 /// The type of a parameter and its limits.
@@ -84,8 +99,8 @@ pub enum ParamType {
     Mesh,
     /// An ordered list of items of one type, with a length limit.
     ///
-    /// The item type is `Bool`, `Int`, `Number`, `Choice`, `Point3`, `Rotation`, `FilePath` or
-    /// `Mesh`: no references, so a list never names another object.
+    /// The item type is `Bool`, `Int`, `Number`, `Choice`, `Point3`, `Rotation`, `Spot`,
+    /// `FilePath` or `Mesh`: no references, so a list never names another object.
     List {
         /// The type of every item.
         item: Box<ParamType>,
@@ -94,6 +109,15 @@ pub enum ParamType {
         /// The most items allowed.
         max_len: usize,
     },
+    /// An ordered list of items, each of one of the kinds, with a length limit.
+    Items {
+        /// The kinds an item may be of.
+        kinds: Vec<ItemKind>,
+        /// The most items allowed.
+        max_len: usize,
+    },
+    /// A place on a model and the direction it faces.
+    Spot,
     /// Any value. The command that declares it checks the value against the target object's
     /// schema.
     Any,
@@ -116,7 +140,38 @@ impl ParamType {
             ParamType::FilePath { .. } => "path",
             ParamType::Mesh => "mesh",
             ParamType::List { .. } => "list",
+            ParamType::Items { .. } => "items",
+            ParamType::Spot => "spot",
             ParamType::Any => return None,
+        })
+    }
+
+    /// A new item of the kind `kind` for the list `list`: switched on, numbered one above the
+    /// highest number in the list, and holding the values `given` with each missing setting at
+    /// its default.
+    ///
+    /// A type that is not a list of items has no kinds.
+    pub fn new_item(
+        &self,
+        kind: &ParamName,
+        given: &ParamValues,
+        list: &[Item],
+    ) -> Result<Item, SchemaError> {
+        let number = list.iter().map(|item| item.number).max().unwrap_or(0) + 1;
+        let kinds = match self {
+            ParamType::Items { kinds, .. } => kinds.as_slice(),
+            _ => &[],
+        };
+        let schema = item_schema(kinds, number, kind)?;
+        let values = schema.resolve(given).map_err(|fault| SchemaError::Item {
+            number,
+            fault: Box::new(fault),
+        })?;
+        Ok(Item {
+            number,
+            kind: kind.clone(),
+            on: true,
+            values,
         })
     }
 
@@ -151,6 +206,7 @@ impl ParamType {
                         | ParamType::Choice { .. }
                         | ParamType::Point3
                         | ParamType::Rotation
+                        | ParamType::Spot
                         | ParamType::FilePath { .. }
                         | ParamType::Mesh
                 ) =>
@@ -161,9 +217,65 @@ impl ParamType {
                 min_len, max_len, ..
             } if min_len > max_len => Some("inverted_range"),
             ParamType::List { item, .. } => item.definition_fault(),
+            ParamType::Items { kinds, .. } => kinds
+                .iter()
+                .flat_map(|kind| kind.params.defs())
+                .any(|def| !def.ty.fits_an_item())
+                .then_some("invalid_item_setting"),
             _ => None,
         }
     }
+
+    /// Whether a setting of an item may be of this type: one that names no other object, mesh or
+    /// file, and is no list of items.
+    fn fits_an_item(&self) -> bool {
+        match self {
+            ParamType::Items { .. }
+            | ParamType::Ref { .. }
+            | ParamType::RefList { .. }
+            | ParamType::Mesh
+            | ParamType::FilePath { .. } => false,
+            ParamType::List { item, .. } => item.fits_an_item(),
+            _ => true,
+        }
+    }
+}
+
+/// The settings of the kind `kind`, which the item numbered `number` is of.
+fn item_schema<'a>(
+    kinds: &'a [ItemKind],
+    number: u32,
+    kind: &ParamName,
+) -> Result<&'a ParamSchema, SchemaError> {
+    kinds
+        .iter()
+        .find(|known| &known.id == kind)
+        .map(|known| &known.params)
+        .ok_or_else(|| SchemaError::UnknownItemKind {
+            number,
+            kind: kind.clone(),
+        })
+}
+
+/// Checks one item of a list: its kind, that it holds every setting of the kind and no other, and
+/// each value.
+fn check_item(kinds: &[ItemKind], item: &Item) -> Result<(), SchemaError> {
+    let schema = item_schema(kinds, item.number, &item.kind)?;
+    let in_item = |fault| SchemaError::Item {
+        number: item.number,
+        fault: Box::new(fault),
+    };
+    if let Some(def) = schema
+        .defs()
+        .iter()
+        .find(|def| !item.values.contains_key(&def.name))
+    {
+        return Err(in_item(SchemaError::MissingParam {
+            name: def.name.clone(),
+        }));
+    }
+    // Every setting is there, so resolving only checks the names and the values.
+    schema.resolve(&item.values).map(|_| ()).map_err(in_item)
 }
 
 /// Why a value or a definition does not fit a schema.
@@ -273,13 +385,42 @@ pub enum SchemaError {
         /// The number of items given.
         found: usize,
     },
+    /// An item's number is zero or is held by an earlier item of the list.
+    #[error("item number {number} is zero or used twice")]
+    ItemNumber {
+        /// The item's number.
+        number: u32,
+    },
+    /// An item is of a kind the list does not hold.
+    #[error("item {number}: there is no kind `{kind}`")]
+    UnknownItemKind {
+        /// The item's number.
+        number: u32,
+        /// The kind given.
+        kind: ParamName,
+    },
+    /// A setting of an item does not fit the item's kind.
+    #[error("item {number}: {fault}")]
+    Item {
+        /// The item's number.
+        number: u32,
+        /// What is wrong, naming the setting.
+        fault: Box<SchemaError>,
+    },
+    /// The direction of a spot does not have length 1.
+    #[error("parameter `{name}` was given a direction that does not have length 1")]
+    SpotDirection {
+        /// The parameter checked.
+        name: ParamName,
+    },
     /// A definition is malformed.
     #[error("the definition of parameter `{name}` is invalid: {reason}")]
     InvalidDefinition {
         /// The parameter defined.
         name: ParamName,
         /// One of `inverted_range`, `non_finite_bound`, `empty_choice_list`, `invalid_choice_id`,
-        /// `duplicate_choice_id`, `zero_text_limit`, `invalid_list_item`, `default_fails_check`.
+        /// `duplicate_choice_id`, `zero_text_limit`, `invalid_list_item`, `invalid_item_setting`,
+        /// `default_fails_check`.
         reason: &'static str,
     },
     /// A grouping of the parameters is malformed.
@@ -323,8 +464,14 @@ pub struct ParamDef {
 impl ParamDef {
     /// Checks `value` against this definition: its type, then its unit, then that a number is
     /// finite, then its range. A 3D point, and a number or 3D point given to the any-type, must be
-    /// finite too. A list for a list type is checked for its length, then item by item against the
-    /// item type; the any-type accepts a list without looking at its items.
+    /// finite too, and so must a spot given to the any-type. A list for a list type is checked for
+    /// its length, then item by item against the item type; the any-type accepts a list without
+    /// looking at its items.
+    ///
+    /// A list of items is checked for its length, then item by item: a number above zero that no
+    /// earlier item holds, a known kind, and values for exactly the kind's settings that pass its
+    /// schema. A spot's position and direction are finite, and the direction has length 1 within
+    /// 1e-6.
     ///
     /// The kinds of a reference's target are not checked here: that needs the document.
     pub fn check(&self, value: &Value) -> Result<(), SchemaError> {
@@ -340,6 +487,36 @@ impl ParamDef {
             }
             (ParamType::Any, Value::Number { value, .. }) if !value.is_finite() => {
                 Err(SchemaError::NotFinite { name: name() })
+            }
+            (ParamType::Any | ParamType::Spot, Value::Spot { at, facing })
+                if !(at.is_finite() && facing.is_finite()) =>
+            {
+                Err(SchemaError::NotFinite { name: name() })
+            }
+            (ParamType::Spot, Value::Spot { facing, .. }) => {
+                if (facing.length() - 1.0).abs() > DIRECTION_TOLERANCE {
+                    return Err(SchemaError::SpotDirection { name: name() });
+                }
+                Ok(())
+            }
+            (ParamType::Items { kinds, max_len }, Value::Items(items)) => {
+                if items.len() > *max_len {
+                    return Err(SchemaError::ListLength {
+                        name: name(),
+                        min: 0,
+                        max: *max_len,
+                        found: items.len(),
+                    });
+                }
+                let mut numbers = BTreeSet::new();
+                items.iter().try_for_each(|item| {
+                    if item.number == 0 || !numbers.insert(item.number) {
+                        return Err(SchemaError::ItemNumber {
+                            number: item.number,
+                        });
+                    }
+                    check_item(kinds, item)
+                })
             }
             (
                 ParamType::List {
@@ -548,6 +725,8 @@ impl ParamSchema {
     /// The full set of values for this schema: each given value checked, each missing one filled
     /// from its default.
     ///
+    /// An item of a list of items is filled from the defaults of its kind in the same way.
+    ///
     /// A name the schema does not define and a required parameter left out are errors.
     pub fn resolve(&self, given: &ParamValues) -> Result<ParamValues, SchemaError> {
         if let Some(name) = given.keys().find(|name| self.get(name).is_none()) {
@@ -557,20 +736,42 @@ impl ParamSchema {
         for def in &self.defs {
             let value = match (given.get(&def.name), &def.default) {
                 (Some(value), _) => {
-                    def.check(value)?;
+                    let value = filled(&def.ty, value)?;
+                    def.check(&value)?;
                     value
                 }
-                (None, Some(default)) => default,
+                (None, Some(default)) => default.clone(),
                 (None, None) => {
                     return Err(SchemaError::MissingParam {
                         name: def.name.clone(),
                     });
                 }
             };
-            resolved.insert(def.name.clone(), value.clone());
+            resolved.insert(def.name.clone(), value);
         }
         Ok(resolved)
     }
+}
+
+/// `value` with each item of a list of items given its kind's missing values. An item of an
+/// unknown kind stays as it is, and so does any other value.
+fn filled(ty: &ParamType, value: &Value) -> Result<Value, SchemaError> {
+    let (ParamType::Items { kinds, .. }, Value::Items(items)) = (ty, value) else {
+        return Ok(value.clone());
+    };
+    let items = items.iter().map(|item| {
+        let mut item = item.clone();
+        if let Ok(schema) = item_schema(kinds, item.number, &item.kind) {
+            item.values = schema
+                .resolve(&item.values)
+                .map_err(|fault| SchemaError::Item {
+                    number: item.number,
+                    fault: Box::new(fault),
+                })?;
+        }
+        Ok(item)
+    });
+    items.collect::<Result<_, _>>().map(Value::Items)
 }
 
 /// The definition of one object kind.

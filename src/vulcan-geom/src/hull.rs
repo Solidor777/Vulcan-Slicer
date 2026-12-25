@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The convex hull of a mesh, and the flat areas of it that a model can rest on.
+//! The convex hull of a mesh, the flat areas of it that a model can rest on, and the convex
+//! hull of points in a plane.
 //!
 //! The hull is `parry3d`'s. The flat areas are translated from PrusaSlicer's "place on face"
 //! planes: a model can only rest on a face of its hull, and its limits leave out areas too
@@ -7,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use glam::{DAffine3, DQuat, DVec3, Vec3};
+use glam::{DAffine3, DQuat, DVec2, DVec3, Vec2, Vec3};
 use parry3d::math::Vector;
 use parry3d::transformation::try_convex_hull;
 
@@ -59,6 +60,18 @@ impl Hull {
     pub fn bounds(&self, placement: &DAffine3) -> Option<Box3> {
         Box3::of((self.points.iter()).map(|point| placement.transform_point3(point.as_dvec3())))
     }
+}
+
+/// The convex polygon round `points`, counter-clockwise, with no point on a straight side.
+/// Points that all lie on one line give the two ends of it.
+pub fn flat_hull(points: &[Vec2]) -> Vec<Vec2> {
+    // Adding zero turns -0 into 0, which `outer_polygon` sorts as one value.
+    let points = (points.iter())
+        .map(|point| (point.as_dvec2() + DVec2::ZERO).extend(0.0))
+        .collect();
+    (outer_polygon(points).into_iter())
+        .map(|point| point.truncate().as_vec2())
+        .collect()
 }
 
 /// A flat part of a hull that a model can rest on.

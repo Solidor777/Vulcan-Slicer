@@ -22,7 +22,7 @@ mod object;
 mod schema;
 mod value;
 
-pub use bodies::{Bodies, Body, BodyRole};
+pub use bodies::{Bodies, Body, BodyRole, Supports};
 pub use catalog::{Catalog, CatalogError};
 pub use document::{Document, DocumentContent};
 pub use editor::{EditError, Editor, Transaction};
@@ -31,7 +31,7 @@ pub use message::Message;
 pub use name::{KindId, NameError, Namespace, ParamName, QualifiedName, built_in_name};
 pub use object::{Object, ObjectId};
 pub use schema::{
-    ChoiceOption, KindSchema, OPTIONS_GROUP, ParamDef, ParamGroup, ParamSchema, ParamType,
-    ParamValues, SchemaError,
+    ChoiceOption, ItemKind, KindSchema, OPTIONS_GROUP, ParamDef, ParamGroup, ParamSchema,
+    ParamType, ParamValues, SchemaError,
 };
-pub use value::{Unit, Value};
+pub use value::{Item, Unit, Value};

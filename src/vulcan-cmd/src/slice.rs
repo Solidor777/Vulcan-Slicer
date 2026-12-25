@@ -32,7 +32,7 @@ use self::input::{Facts, Input, Prepared, Unplanned};
 use self::run::Looked;
 use crate::control::Picture;
 use crate::engine::Engine;
-use crate::problems::{gaps_closed, message, named, run_on, strayed};
+use crate::problems::{gaps_closed, message, named, peels_hard, run_on, strayed};
 use crate::profiles::{command_id, schema};
 use crate::steps::register_messages;
 use crate::{
@@ -160,7 +160,7 @@ pub struct SliceInfo {
 }
 
 /// What printing a slice takes, with the values in use now.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SliceNumbers {
     /// About how long the print takes, seconds; none while a needed value is missing.
     pub time_s: Option<f64>,
@@ -168,6 +168,43 @@ pub struct SliceNumbers {
     pub resin_ml: f64,
     /// The weight of that resin, grams; none without a density.
     pub weight_g: Option<f64>,
+    /// What the layers pull on the film.
+    pub peel: Option<Peel>,
+}
+
+/// What the layers of a slice pull on the film. The forces are of the whole plate, because the film
+/// pulls on everything at once, and are not calibrated for any printer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Peel {
+    /// The layer that pulls hardest, counted from 0; the lowest of several that pull alike.
+    pub layer: u32,
+    /// What that layer pulls, newtons.
+    pub force_n: f64,
+    /// The layers that pull harder than the machine's limit, counted from 0.
+    pub over: Vec<Range<u32>>,
+}
+
+/// The peel of layers that pull `pulls_n` newtons each, from the bottom, on a machine with the
+/// limit `limit_n`; none without layers.
+fn peel(pulls_n: &[f64], limit_n: Option<f64>) -> Option<Peel> {
+    let (mut layer, mut force_n) = (0, *pulls_n.first()?);
+    let mut over: Vec<Range<u32>> = Vec::new();
+    for (at, &pull_n) in (0..).zip(pulls_n) {
+        if pull_n > force_n {
+            (layer, force_n) = (at, pull_n);
+        }
+        if limit_n.is_some_and(|limit_n| pull_n > limit_n) {
+            match over.last_mut() {
+                Some(range) if range.end == at => range.end += 1,
+                _ => over.push(at..at + 1),
+            }
+        }
+    }
+    Some(Peel {
+        layer,
+        force_n,
+        over,
+    })
 }
 
 /// The gaps closed in the outlines of one model.
@@ -229,6 +266,8 @@ struct Made {
     prepared: Arc<Prepared>,
     layers: Layers,
     gaps: Vec<LayerGaps>,
+    /// The pull of each layer on the film, from the bottom, newtons.
+    pulls_n: Vec<f64>,
     /// Keeps the file of `layers`.
     _file: LayerPath,
 }
@@ -393,6 +432,7 @@ impl PlateSlice {
                 .then(|| print_time_s(settings, count)),
             resin_ml: ml,
             weight_g: (settings.density_g_ml > 0.0).then_some(ml * settings.density_g_ml),
+            peel: peel(&made.pulls_n, self.now.peel_limit_n),
         })
     }
 
@@ -613,8 +653,8 @@ impl Slices {
         )
     }
 
-    /// The models that stand where they cannot be printed, and the gaps of the slices that fit
-    /// their plates, as problems.
+    /// The models that stand where they cannot be printed, and the gaps and hard peels of the
+    /// slices that fit their plates, as problems.
     pub(crate) fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         for (&plate, held) in &self.plates {
@@ -628,6 +668,12 @@ impl Slices {
                 let name_of = held.names.get(&gaps.model).map_or("", String::as_str);
                 let layers = gaps.layers.clone();
                 problems.push(gaps_closed(gaps.model, name_of, gaps.count, layers));
+            }
+            if let Some(limit_n) = held.now.peel_limit_n
+                && let Some(peel) = peel(&made.pulls_n, Some(limit_n))
+                && !peel.over.is_empty()
+            {
+                problems.push(peels_hard(peel.layer, peel.force_n, limit_n));
             }
         }
         problems

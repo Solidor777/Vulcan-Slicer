@@ -6,6 +6,9 @@ use glam::{DAffine3, DVec3};
 use crate::step::{PlacementUse, StepType};
 use crate::{Object, ObjectId, Unit, Value};
 
+#[cfg(test)]
+mod tests;
+
 /// What a stored result is found by.
 pub(super) type Key = blake3::Hash;
 
@@ -35,9 +38,10 @@ pub(super) fn correction(reads: PlacementUse, frame: DAffine3) -> (DAffine3, DAf
     }
 }
 
-/// The key of the result of a shape step. `frame` is its first input's frame without the undeclared
-/// placement, and each input is its key and its frame relative to the first.
-pub(super) fn step_key(
+/// The key of a shape step's settings and inputs, to which [`versioned`] adds the step's version.
+/// `frame` is its first input's frame without the undeclared placement, and each input is its key
+/// and its frame relative to the first.
+pub(super) fn base_key(
     step: &dyn StepType,
     object: &Object,
     frame: DAffine3,
@@ -45,7 +49,6 @@ pub(super) fn step_key(
 ) -> Key {
     let mut hasher = blake3::Hasher::new();
     add_text(&mut hasher, &step.schema().id.to_string());
-    hasher.update(&step.version().to_le_bytes());
     for def in step.schema().params.defs() {
         add_text(&mut hasher, def.name.as_str());
         add_value(&mut hasher, object.value(&def.name));
@@ -64,6 +67,12 @@ pub(super) fn step_key(
     }
     add_matrix(&mut hasher, frame);
     hasher.finalize()
+}
+
+/// The key of the result that the version `version` of a step makes of the settings and inputs
+/// whose [`base_key`] is `base`.
+pub(super) fn versioned(base: Key, version: u32) -> Key {
+    blake3::keyed_hash(base.as_bytes(), &version.to_le_bytes())
 }
 
 /// The key a frozen step's saved result is stored under.
@@ -111,6 +120,8 @@ fn add_value(hasher: &mut blake3::Hasher, value: Option<&Value>) {
                     Unit::MillimetrePerSecond => 4,
                     Unit::Celsius => 5,
                     Unit::GramPerMillilitre => 6,
+                    Unit::Newton => 7,
+                    Unit::SquareMillimetre => 8,
                 },
             );
             hasher.update(&value.to_le_bytes());
@@ -157,6 +168,24 @@ fn add_value(hasher: &mut blake3::Hasher, value: Option<&Value>) {
             for item in items {
                 add_value(hasher, Some(item));
             }
+        }
+        Value::Items(items) => {
+            add_tag(hasher, 13);
+            add_length(hasher, items.len());
+            for item in items {
+                hasher.update(&item.number.to_le_bytes());
+                add_text(hasher, item.kind.as_str());
+                add_tag(hasher, u8::from(item.on));
+                for (name, value) in &item.values {
+                    add_text(hasher, name.as_str());
+                    add_value(hasher, Some(value));
+                }
+            }
+        }
+        Value::Spot { at, facing } => {
+            add_tag(hasher, 14);
+            add_numbers(hasher, &at.to_array());
+            add_numbers(hasher, &facing.to_array());
         }
     }
 }

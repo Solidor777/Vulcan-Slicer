@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Tests of one profile.
 
+use std::path::Path;
+
 use vulcan_graph::{ParamName, Value};
 
-use crate::{Kind, Profile, ProfileError};
+use crate::support::STARTING_RULES;
+use crate::{Kind, Library, Profile, ProfileError};
 
 fn name(text: &str) -> ParamName {
     ParamName::new(text).expect("a setting name")
@@ -73,4 +76,21 @@ fn a_second_lift_needs_a_speed_for_the_way_down() {
         .collect();
 
     assert!(missing.contains(&"normal_return_2_speed"), "{missing:?}");
+}
+
+#[test]
+fn a_rule_list_keeps_its_rules_and_types_in_its_file() {
+    // Opening reads the folder only, so a folder that does not exist holds the built-in ones.
+    let library = Library::open(Path::new("no-such-folder"));
+    let mut list = library
+        .get(Kind::SupportRules, STARTING_RULES)
+        .expect("the built-in rule list")
+        .clone();
+    let Some(Value::Items(rules)) = list.values.get_mut(&name("rules")) else {
+        panic!("a rule list holds rules");
+    };
+    rules[2].on = false;
+    rules[2].values.insert(name("spacing"), Value::mm(2.5));
+
+    assert_eq!(Profile::from_text(&list.to_text()), Ok(list));
 }

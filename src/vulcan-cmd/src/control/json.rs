@@ -14,8 +14,8 @@ use serde_json::{Map, Value as Json, json};
 use vulcan_graph::history_list::{HistoryRow, RowPlace};
 use vulcan_graph::project::{value_from_json, value_to_json};
 use vulcan_graph::{
-    KindId, Message, Object, ObjectId, ParamDef, ParamName, ParamSchema, ParamType, ParamValues,
-    Value,
+    Item, ItemKind, KindId, Message, Object, ObjectId, ParamDef, ParamName, ParamSchema, ParamType,
+    ParamValues, Value,
 };
 use vulcan_profile::Profile;
 
@@ -777,13 +777,35 @@ fn sample_value(ty: &ParamType) -> Option<Value> {
         ParamType::RefList { .. } => Value::RefList(ObjectId::from_raw(1).into_iter().collect()),
         ParamType::FilePath { .. } => Value::Path(PathBuf::new()),
         ParamType::List { item, .. } => Value::List(vec![sample_value(item)?]),
+        ParamType::Items { kinds, .. } => Value::Items(vec![sample_item(kinds.first()?)?]),
+        ParamType::Spot => Value::Spot {
+            at: DVec3::ZERO,
+            facing: DVec3::NEG_Z,
+        },
         ParamType::Mesh | ParamType::Any => return None,
+    })
+}
+
+/// An item of `kind`, numbered 1 and switched on, with a sample value for every setting.
+fn sample_item(kind: &ItemKind) -> Option<Item> {
+    let values = kind
+        .params
+        .defs()
+        .iter()
+        .map(|def| Some((def.name.clone(), sample_value(&def.ty)?)))
+        .collect::<Option<_>>()?;
+    Some(Item {
+        number: 1,
+        kind: kind.id.clone(),
+        on: true,
+        values,
     })
 }
 
 /// A parameter as JSON: its name, help text, type tag, unit symbol (left out for a plain number),
 /// range, default, choices, the kinds of object a ref names (empty for any), whether a ref may be
-/// empty and the `write` form a value of it is written in.
+/// empty, the kinds of item a list of items holds with the settings of each, and the `write` form
+/// a value of it is written in.
 fn param_json(def: &ParamDef) -> Json {
     let mut out = Map::new();
     out.insert("name".into(), json!(def.name.as_str()));
@@ -818,6 +840,20 @@ fn param_json(def: &ParamDef) -> Json {
         } => {
             out.insert("item".into(), json!(type_tag(item)));
             out.insert("min_len".into(), json!(min_len));
+            out.insert("max_len".into(), json!(max_len));
+        }
+        ParamType::Items { kinds, max_len } => {
+            let kinds: Vec<Json> = kinds
+                .iter()
+                .map(|kind| {
+                    json!({
+                        "id": kind.id.as_str(),
+                        "label": kind.label,
+                        "settings": params_json(&kind.params),
+                    })
+                })
+                .collect();
+            out.insert("kinds".into(), Json::Array(kinds));
             out.insert("max_len".into(), json!(max_len));
         }
         ParamType::Ref { kinds, optional } => {
@@ -1017,7 +1053,7 @@ fn slice_json(slice: &SliceInfo, texts: &Texts) -> Json {
         "beside": slice.beside,
         "cannot_slice": slice.cannot_slice.as_ref().map(refusal),
         "cannot_save": slice.cannot_save.as_ref().map(refusal),
-        "numbers": slice.numbers.map(|numbers| json!({
+        "numbers": slice.numbers.as_ref().map(|numbers| json!({
             "time_s": numbers.time_s,
             "resin_ml": numbers.resin_ml,
             "weight_g": numbers.weight_g,

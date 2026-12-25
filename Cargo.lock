@@ -1402,6 +1402,9 @@ name = "glam"
 version = "0.34.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "glamx"
@@ -4389,6 +4392,7 @@ dependencies = [
  "vulcan-prof",
  "vulcan-profile",
  "vulcan-resin",
+ "vulcan-support",
  "vulcan-task",
 ]
 
@@ -4400,6 +4404,7 @@ dependencies = [
  "earcutr",
  "glam 0.34.4",
  "parry3d",
+ "serde",
  "thiserror 2.0.23",
  "vulcan-prof",
  "vulcan-task",
@@ -4419,6 +4424,7 @@ dependencies = [
  "vulcan-geom",
  "vulcan-io",
  "vulcan-prof",
+ "vulcan-support",
  "vulcan-task",
  "zip",
  "zstd",
@@ -4476,6 +4482,8 @@ dependencies = [
  "vulcan-graph",
  "vulcan-prof",
  "vulcan-profile",
+ "vulcan-support",
+ "vulcan-task",
 ]
 
 [[package]]
@@ -4521,6 +4529,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "vulcan-support"
+version = "0.0.0"
+dependencies = [
+ "glam 0.34.4",
+ "serde",
+ "serde_json",
+ "vulcan-geom",
+ "vulcan-prof",
+ "vulcan-task",
+]
+
+[[package]]
 name = "vulcan-task"
 version = "0.0.0"
 dependencies = [
@@ -4554,6 +4574,7 @@ dependencies = [
  "vulcan-prof",
  "vulcan-profile",
  "vulcan-render",
+ "vulcan-support",
  "vulcan-task",
 ]
 

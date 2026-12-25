@@ -109,6 +109,9 @@ fn group_text(group: Group) -> ProfileText {
         Group::Movement => ProfileText::Movement,
         Group::AntiAliasing => ProfileText::AntiAliasing,
         Group::Resin => ProfileText::ResinGroup,
+        Group::Size => ProfileText::Size,
+        Group::More => ProfileText::More,
+        Group::Limits => ProfileText::Limits,
     }
 }
 

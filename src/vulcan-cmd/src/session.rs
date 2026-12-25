@@ -4,9 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use vulcan_geom::view::{CameraPose, ViewCamera};
+use vulcan_graph::eval::SavedSupports;
 use vulcan_graph::project::{LoadWarning, ViewState};
 use vulcan_graph::{Editor, GestureId, Message, ObjectId, ParamValues};
 use vulcan_io::MeshStore;
@@ -16,6 +17,17 @@ use crate::{
     Action, CommandBody, CommandContext, CommandDef, CommandError, CommandId, CommandStatus,
     JobFinish, JobStart, JobWork, Keymap, KeymapConflict, Platform, Registry, Selection, Shapes,
 };
+
+/// What a command asks of the engine's evaluator, which it cannot reach itself.
+#[derive(Debug)]
+pub(crate) enum Request {
+    /// The supports the opened project's file holds.
+    Saved(Vec<SavedSupports>),
+    /// Stop the run of a step of a model.
+    Stop(ObjectId, ObjectId),
+    /// Run a stopped step of a model again.
+    RunAgain(ObjectId, ObjectId),
+}
 
 /// One open project and what is done with it.
 #[derive(Debug)]
@@ -30,6 +42,10 @@ pub struct Session {
     path: Option<PathBuf>,
     /// What could not be read when the project was opened.
     load_warnings: Vec<LoadWarning>,
+    /// What waits for the engine.
+    requests: Mutex<Vec<Request>>,
+    /// The supports a save of the project writes, as the engine last gave them.
+    results: Vec<SavedSupports>,
     /// The selected objects.
     selection: Selection,
     /// The selected step.
@@ -63,6 +79,8 @@ impl Session {
             project: 0,
             path: None,
             load_warnings: Vec::new(),
+            requests: Mutex::default(),
+            results: Vec::new(),
             selection: Selection::new(),
             selected_step: None,
             view: ViewState::default(),
@@ -110,6 +128,8 @@ impl Session {
         self.project += 1;
         self.path = path;
         self.load_warnings = load_warnings;
+        self.requests = Mutex::default();
+        self.results = Vec::new();
         self.selection = Selection::new();
         self.selected_step = None;
         self.view = view;
@@ -124,6 +144,31 @@ impl Session {
     /// Sets the file path of the project.
     pub(crate) fn set_path(&mut self, path: PathBuf) {
         self.path = Some(path);
+    }
+
+    /// Leaves `request` for the engine, which takes it when the command has run.
+    pub(crate) fn request(&self, request: Request) {
+        let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        requests.push(request);
+    }
+
+    /// Takes what waits for the engine.
+    pub(crate) fn take_requests(&mut self) -> Vec<Request> {
+        let requests = self
+            .requests
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(requests)
+    }
+
+    /// The supports a save of the project writes.
+    pub(crate) fn results(&self) -> &[SavedSupports] {
+        &self.results
+    }
+
+    /// Sets the supports a save of the project writes.
+    pub(crate) fn set_results(&mut self, results: Vec<SavedSupports>) {
+        self.results = results;
     }
 
     /// What could not be read when the project was opened.

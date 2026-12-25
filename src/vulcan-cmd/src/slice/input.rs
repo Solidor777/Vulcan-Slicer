@@ -10,7 +10,9 @@ use vulcan_geom::outlines::{CutPlan, PlateSpot, SolidToCut};
 use vulcan_geom::{Box3, Mesh, MeshHash};
 use vulcan_graph::eval::{Evaluator, MeshSource, ShapeKey, StepState, visible};
 use vulcan_graph::scene::{self, MODEL};
-use vulcan_graph::{Document, KindId, Message, ObjectId, ParamName, Value, built_in_name as name};
+use vulcan_graph::{
+    BodyRole, Document, KindId, Message, ObjectId, ParamName, Value, built_in_name as name,
+};
 use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_profile::MachineValues;
 use vulcan_resin::print::PrintSettings;
@@ -24,7 +26,7 @@ use super::{
 };
 use crate::mesh_facts::Lookup;
 use crate::problems::{ARRANGE, Side, Stray, button, message, named, run_on, title};
-use crate::shapes::model_colour;
+use crate::shapes::{SUPPORT_COLOUR, model_colour};
 use crate::{FixAct, plate};
 
 /// How far a body may reach over a side of the build volume and still count as inside it,
@@ -161,6 +163,8 @@ pub(super) struct Input {
     pub(super) key: SliceKey,
     /// What the print file states, with the values in use now.
     pub(super) print: Option<PrintSettings>,
+    /// The hardest pull of a layer that the machine of the plate is to see, newtons.
+    pub(super) peel_limit_n: Option<f64>,
     pub(super) ready: Result<Arc<Prepared>, Box<Refusal>>,
     /// A model with a step that failed.
     pub(super) broken: Option<Refusal>,
@@ -214,7 +218,15 @@ pub(super) fn read(
 ) -> Input {
     vulcan_prof::scope!(crate::CMD, "slice.read");
     let print = plate::print_settings(document, plate);
-    let machine = plate::machine(document, plate).map(|machine| MachineValues::of(&machine));
+    let profile = plate::machine(document, plate);
+    let peel_limit_n =
+        profile
+            .as_ref()
+            .and_then(|profile| match profile.values.get(&name("peel_limit")) {
+                Some(&Value::Number { value, .. }) => Some(value),
+                _ => None,
+            });
+    let machine = profile.as_ref().map(MachineValues::of);
     let volume = machine.as_ref().map(|machine| machine.size_mm);
     let found = find(document, evaluator, plate, volume, facts);
     let key = SliceKey {
@@ -233,6 +245,7 @@ pub(super) fn read(
     Input {
         key,
         print,
+        peel_limit_n,
         ready,
         broken: found.broken,
         incomplete,
@@ -288,7 +301,7 @@ fn find(
         let mut unreadable = false;
         if let Some(parts) = &parts {
             let colour = model_colour(&text("colour"));
-            for (mesh, placement) in parts {
+            for (mesh, placement, role) in parts {
                 let (hash, facts) = match facts(mesh) {
                     Lookup::Known(hash, facts) => (hash, facts),
                     Lookup::Working => {
@@ -308,7 +321,10 @@ fn find(
                     mesh: mesh.clone(),
                     hash,
                     placement: *placement,
-                    colour,
+                    colour: match role {
+                        BodyRole::Part => colour,
+                        BodyRole::Support => SUPPORT_COLOUR,
+                    },
                 });
             }
         }

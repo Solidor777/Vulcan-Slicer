@@ -30,13 +30,14 @@ const OTHER_MACHINE: &str = "problem.other_machine";
 const COPY_HERE: &str = "problem.copy_here";
 const GAP: &str = "problem.gap";
 const GAPS: &str = "problem.gaps";
+const PEEL: &str = "problem.peel";
 const GO_TO: &str = "problem.go_to";
 const REPAIR: &str = "problem.repair";
 pub(crate) const ARRANGE: &str = "problem.arrange";
 const DROP: &str = "problem.drop";
 const SHOW: &str = "problem.show";
 
-const TEXTS: [(&str, &str); 19] = [
+const TEXTS: [(&str, &str); 20] = [
     (OPEN_EDGE, "{name} is not closed: 1 open edge."),
     (OPEN_EDGES, "{name} is not closed: {count} open edges."),
     (LEFT, "{name} sticks out {distance} mm on the left."),
@@ -51,6 +52,10 @@ const TEXTS: [(&str, &str); 19] = [
     (COPY_HERE, "Copy to this machine"),
     (GAP, "{name}: 1 gap closed, layers {first}-{last}."),
     (GAPS, "{name}: {count} gaps closed, layers {first}-{last}."),
+    (
+        PEEL,
+        "Layer {layer} pulls with about {force} N, over the limit of {limit} N. Not calibrated for your printer.",
+    ),
     (GO_TO, "Go to"),
     (REPAIR, "Repair"),
     (ARRANGE, "Arrange"),
@@ -231,6 +236,22 @@ pub(crate) fn gaps_closed(
             button(GO_TO, FixAct::ShowLayer(layers.start)),
             repair(model),
         ],
+    }
+}
+
+/// The problem of the layers of a slice that pull harder than the limit of `limit_n` newtons, of
+/// which layer `layer`, counted from 0, pulls hardest, with `force_n` newtons.
+pub(crate) fn peels_hard(layer: u32, force_n: f64, limit_n: f64) -> Problem {
+    // Layers are counted from 1 for a person.
+    let text = message(PEEL)
+        .with_arg(name("layer"), Value::Int(i64::from(layer) + 1))
+        .with_arg(name("force"), Value::Text(format!("{force_n:.0}")))
+        .with_arg(name("limit"), Value::Text(limit_n.to_string()));
+    Problem {
+        text,
+        model: None,
+        step: None,
+        fixes: vec![button(GO_TO, FixAct::ShowLayer(layer))],
     }
 }
 

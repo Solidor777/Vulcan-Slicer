@@ -72,7 +72,7 @@ pub(crate) fn fill_in(ctx: &egui::Context, cx: &mut PanelContext<'_>, setting: P
 }
 
 /// The settings that have their own switches and commands, or that the program keeps for itself.
-const HIDDEN: [&str; 10] = [
+const HIDDEN: [&str; 11] = [
     "label",
     "on",
     "fold",
@@ -82,6 +82,7 @@ const HIDDEN: [&str; 10] = [
     "kept_meshes",
     "kept_frames",
     "kept_key",
+    "kept_roles",
     "offset",
 ];
 

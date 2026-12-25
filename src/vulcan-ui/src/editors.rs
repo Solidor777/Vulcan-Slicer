@@ -139,9 +139,12 @@ pub fn param_field(
 /// Whether the user can edit a parameter of type `ty`. The other types are shown read-only.
 pub(crate) fn is_editable(ty: &ParamType) -> bool {
     match ty {
-        ParamType::Ref { .. } | ParamType::RefList { .. } | ParamType::Mesh | ParamType::Any => {
-            false
-        }
+        ParamType::Ref { .. }
+        | ParamType::RefList { .. }
+        | ParamType::Mesh
+        | ParamType::Items { .. }
+        | ParamType::Spot
+        | ParamType::Any => false,
         ParamType::List { item, .. } => is_editable(item),
         _ => true,
     }
@@ -251,6 +254,8 @@ pub(crate) fn show_field_with(
         | ParamType::Ref { .. }
         | ParamType::RefList { .. }
         | ParamType::Mesh
+        | ParamType::Items { .. }
+        | ParamType::Spot
         | ParamType::Any => (None, read_only(ui, name, &def.ty, value, env)),
     });
     inner.inner
@@ -269,7 +274,13 @@ fn list_item_text(item: &Value) -> String {
         Value::Path(path) => path.display().to_string(),
         Value::Point3(point) => triple_text(*point, Unit::Millimetre),
         Value::Rotation(angles) => triple_text(*angles, Unit::Radian),
-        Value::Text(_) | Value::Ref(_) | Value::RefList(_) | Value::Mesh(_) | Value::List(_) => {
+        Value::Text(_)
+        | Value::Ref(_)
+        | Value::RefList(_)
+        | Value::Mesh(_)
+        | Value::List(_)
+        | Value::Items(_)
+        | Value::Spot { .. } => {
             unreachable!("a list parameter holds no item of this type")
         }
     }
@@ -674,6 +685,7 @@ fn number_speed(unit: Unit) -> f64 {
         Unit::MillimetrePerSecond => 0.1,
         Unit::Celsius => 1.0,
         Unit::GramPerMillilitre => 0.01,
+        Unit::Newton | Unit::SquareMillimetre => 0.1,
     }
 }
 
@@ -1077,6 +1089,12 @@ fn read_only(
         }
         (ParamType::List { .. }, FieldValue::Single(Value::List(items))) => {
             strings.format(Text::FieldItems, &[("count", &items.len().to_string())])
+        }
+        (ParamType::Items { .. }, FieldValue::Single(Value::Items(items))) => {
+            strings.format(Text::FieldItems, &[("count", &items.len().to_string())])
+        }
+        (ParamType::Spot, FieldValue::Single(Value::Spot { at, .. })) => {
+            format!("{:.1}, {:.1}, {:.1} mm", at.x, at.y, at.z)
         }
         (ParamType::Mesh, FieldValue::Single(Value::Mesh(_))) => {
             strings.text(Text::FieldMesh).to_owned()

@@ -2,7 +2,7 @@
 //! The bar above the 3D view: the plate's machine and resin, and slicing and saving.
 
 use egui::{Button, ComboBox, Ui};
-use vulcan_cmd::plate::{changes, machine, picked_resin};
+use vulcan_cmd::plate::{PlateProfile, changes, machine, picked_resin};
 use vulcan_cmd::slice::Refusal;
 use vulcan_graph::{ObjectId, Value, built_in_name};
 use vulcan_profile::Kind;
@@ -33,11 +33,11 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk
     let mut open = None;
     ui.horizontal(|ui| {
         let of = machine.as_deref();
-        if picker(ui, cx, plate, Kind::Machine, of, of) == Some(Entry::Open) {
+        if picker(ui, cx, plate, PlateProfile::Machine, of, of) == Some(Entry::Open) {
             let name = machine.clone().unwrap_or_else(|| first_machine(cx));
             open = Some(BarAsk::Profiles(OpenProfiles::Show(Kind::Machine, name)));
         }
-        match picker(ui, cx, plate, Kind::Resin, resin.as_deref(), of) {
+        match picker(ui, cx, plate, PlateProfile::Resin, resin.as_deref(), of) {
             Some(Entry::Import) => {
                 invoke(cx, "profile.import");
                 open = Some(BarAsk::ImportResin(plate));
@@ -107,14 +107,15 @@ fn picker(
     ui: &mut Ui,
     cx: &mut PanelContext<'_>,
     plate: ObjectId,
-    kind: Kind,
+    held: PlateProfile,
     picked: Option<&str>,
     machine: Option<&str>,
 ) -> Option<Entry> {
     let strings = cx.strings();
-    let (label, command) = match kind {
-        Kind::Machine => (ProfileText::Machine, "plate.set_machine"),
-        Kind::Resin => (ProfileText::Resin, "plate.set_resin"),
+    let kind = held.kind();
+    let (label, command) = match held {
+        PlateProfile::Machine => (ProfileText::Machine, "plate.set_machine"),
+        PlateProfile::Resin => (ProfileText::Resin, "plate.set_resin"),
     };
     let (mut names, mut others) = (Vec::new(), Vec::new());
     for profile in cx.library().all(kind) {
@@ -133,9 +134,9 @@ fn picker(
     let mut chosen = None;
     let mut entry = None;
     ComboBox::from_id_salt(command)
-        .selected_text(picked.unwrap_or_else(|| match kind {
-            Kind::Machine => "",
-            Kind::Resin => strings.text(ProfileText::ChooseResin),
+        .selected_text(picked.unwrap_or_else(|| match held {
+            PlateProfile::Machine => "",
+            PlateProfile::Resin => strings.text(ProfileText::ChooseResin),
         }))
         .show_ui(ui, |ui| {
             let mut choice = |ui: &mut Ui, profile: &String| {
@@ -158,9 +159,9 @@ fn picker(
                 }
             }
             ui.separator();
-            let entries: &[(Entry, ProfileText)] = match kind {
-                Kind::Machine => &[(Entry::Open, ProfileText::Open)],
-                Kind::Resin => &[
+            let entries: &[(Entry, ProfileText)] = match held {
+                PlateProfile::Machine => &[(Entry::Open, ProfileText::Open)],
+                PlateProfile::Resin => &[
                     (Entry::Import, ProfileText::ImportResin),
                     (Entry::New, ProfileText::NewResin),
                     (Entry::Open, ProfileText::Open),

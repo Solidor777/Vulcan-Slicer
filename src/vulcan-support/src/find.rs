@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Finding the spots where a model wants support. The model is read as layers of cells, once, from
+//! the plate to its top, for every question asked of it.
+
+mod detect;
+mod field;
+mod islands;
+mod low;
+mod parts;
+mod sample;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use glam::{DAffine3, DVec2, Vec3};
+use vulcan_geom::Mesh;
+use vulcan_geom::outlines::{CutPlan, PlateSpot, SolidToCut};
+use vulcan_task::{Cancelled, TaskContext};
+
+use detect::{REFERENCE_RISE_MM, Rise, ledges};
+use field::{Field, Grid};
+pub use islands::Island;
+use islands::{standing_on_nothing, take_dust};
+use sample::{end_reach, sample_ends, sample_piece, sample_rim};
+
+vulcan_prof::group!(SUPPORT, "support");
+
+/// The cells rules work on: a few across a tip and coarse enough that a layer 50 mm deep is a few
+/// hundred rows.
+const GRID: Grid = Grid { pitch_mm: 0.1 };
+
+/// The fine cells across one of [`GRID`]'s.
+const FINE: i32 = 5;
+
+/// The cells islands are read on: finer than any printer's pixel, so that a piece a printed stack
+/// sees standing on nothing is seen here too.
+const FINE_GRID: Grid = Grid {
+    pitch_mm: GRID.pitch_mm / FINE as f32,
+};
+
+/// How many layers are read in one go.
+const BLOCK: usize = 32;
+
+/// A spot no higher than this is on the build plate itself, millimetres.
+const PLATE_CONTACT_MM: f32 = 1e-3;
+
+/// The kind of spot a rule asks for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Where {
+    /// Parts that begin in the air.
+    Islands,
+    /// Points lower than everything round them.
+    Lowest,
+    /// Surfaces that lean further than the smaller angle and not further than the larger.
+    Overhangs {
+        /// The smaller angle, degrees from the vertical.
+        from_deg: f32,
+        /// The larger angle, degrees from the vertical; 90 takes in a level face.
+        to_deg: f32,
+    },
+    /// The rims of overhangs, of islands or of both.
+    Edges {
+        /// Whether the rims of overhangs are asked for.
+        overhangs: bool,
+        /// Whether the rims of islands are asked for.
+        islands: bool,
+        /// The smaller angle of those overhangs, degrees from the vertical.
+        from_deg: f32,
+        /// The larger angle of those overhangs, degrees from the vertical.
+        to_deg: f32,
+    },
+}
+
+/// One question about a model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ask {
+    /// The kind of spot.
+    pub place: Where,
+    /// How far apart spots are put, millimetres.
+    pub spacing_mm: f32,
+    /// The radius of the tip, which spots keep from the outline, millimetres.
+    pub inset_mm: f32,
+    /// The least and most height above the model's lowest point, millimetres; the most may be
+    /// infinite.
+    pub height_mm: [f32; 2],
+    /// The least and most area of the piece a spot is on, mm2; the most may be infinite. A lowest
+    /// point has no area.
+    pub area_mm2: [f32; 2],
+}
+
+/// A spot an ask found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Candidate {
+    /// Where a tip should touch, millimetres in plate coordinates.
+    pub at: Vec3,
+    /// The area of the piece the spot is on, mm2: of one layer of an overhang, of the first layer
+    /// of an island, 0 for a lowest point.
+    pub area_mm2: f32,
+    /// The island the spot is on, as an index into [`Finds::islands`].
+    pub island: Option<u32>,
+}
+
+/// What a model was found to want.
+#[derive(Debug, Clone)]
+pub struct Finds {
+    /// For each ask its spots, from the lowest layer up, then by row and column.
+    pub by_ask: Vec<Vec<Candidate>>,
+    /// Every part that begins in the air, from the lowest up.
+    pub islands: Vec<Island>,
+}
+
+/// One body of a model.
+#[derive(Debug, Clone, Copy)]
+pub struct Solid<'a> {
+    /// The closed, welded mesh, in its own coordinates.
+    pub mesh: &'a Arc<Mesh>,
+    /// Takes the mesh's coordinates to the plate's, millimetres. Its determinant is positive.
+    pub to_plate: DAffine3,
+}
+
+/// Answers `asks` about `model`, read in layers of `layer_mm` from the plate up.
+pub fn find(
+    model: &[Solid<'_>],
+    layer_mm: f64,
+    asks: &[Ask],
+    task: &TaskContext,
+) -> Result<Finds, Cancelled> {
+    vulcan_prof::scope!(SUPPORT, "find");
+    let layer = layer_mm as f32;
+    let (mut lows, mut bottom_mm, mut top_mm) = (Vec::new(), f32::INFINITY, 0.0f32);
+    for solid in model {
+        let points = low::placed(solid.mesh, solid.to_plate, task)?;
+        for point in &points {
+            bottom_mm = bottom_mm.min(point.z);
+            top_mm = top_mm.max(point.z);
+        }
+        lows.extend(low::low_points(solid.mesh, &points, task)?);
+    }
+    let climb = Climb {
+        asks,
+        layer_mm: layer,
+        bottom_mm,
+    };
+
+    // The cuts at the middle of each layer.
+    let count = (f64::from(top_mm) / layer_mm - 0.5).ceil().max(0.0) as usize;
+    let heights: Vec<f32> = (0..count)
+        .map(|index| ((index as f64 + 0.5) * layer_mm) as f32)
+        .collect();
+    let solids = model
+        .iter()
+        .map(|solid| SolidToCut {
+            mesh: Arc::clone(solid.mesh),
+            shape: solid.to_plate,
+            places: vec![PlateSpot {
+                turn: 0.0,
+                shift: DVec2::ZERO,
+            }],
+        })
+        .collect();
+    let plan = CutPlan::new(solids, &heights, task)?;
+
+    let mut finds = Finds {
+        by_ask: vec![Vec::new(); asks.len()],
+        islands: Vec::new(),
+    };
+    climb.lowest(&lows, &mut finds.by_ask);
+
+    // How many layers below a layer its lean is measured over.
+    let window = (REFERENCE_RISE_MM / layer).round().max(1.0) as usize;
+    // The layers in memory: those of the block and the window under it, the first of them being
+    // layer `first`.
+    let mut held: Vec<Field> = Vec::new();
+    let mut first = 0;
+    // The fine layer under the block, and the specks on it too small to be islands.
+    let (mut under, mut dust) = (Field::default(), Field::default());
+    let numbers: Vec<usize> = (0..count).collect();
+    for block in numbers.chunks(BLOCK) {
+        let read = task.map_chunks(block, 1, |_, one| {
+            let outlines = plan.outlines(one[0]);
+            (
+                Field::of_outlines(&outlines, &GRID),
+                Field::of_outlines(&outlines, &FINE_GRID),
+            )
+        })?;
+        let (coarse, fine): (Vec<Field>, Vec<Field>) = read.into_iter().unzip();
+        held.extend(coarse);
+
+        // Read against the whole layer under each; only a speck under one asks again.
+        let standing = task.map_chunks(block, 1, |at, one| {
+            // Layer 0 stands on the plate.
+            if one[0] == 0 {
+                return Vec::new();
+            }
+            let below = at.checked_sub(1).map_or(&under, |under_at| &fine[under_at]);
+            standing_on_nothing(&fine[at], below)
+        })?;
+        // For each layer of the block, its islands and their pieces on the coarse cells.
+        let mut begun = Vec::with_capacity(block.len());
+        for (at, mut pieces) in standing.into_iter().enumerate() {
+            task.check()?;
+            if !dust.is_empty() {
+                let below = at.checked_sub(1).map_or(&under, |under_at| &fine[under_at]);
+                pieces = standing_on_nothing(&fine[at], &below.without(&dust));
+            }
+            dust = take_dust(&mut pieces, FINE_GRID);
+            let mut here = Vec::new();
+            for piece in pieces {
+                here.push((finds.islands.len() as u32, piece.coarsened(FINE)));
+                let plane_mm = heights[block[at]];
+                finds
+                    .islands
+                    .push(Island::new(&piece, FINE_GRID, plane_mm, layer, &lows));
+            }
+            begun.push(here);
+        }
+
+        let found = task.map_chunks(block, 1, |at, one| {
+            let number = one[0];
+            let seen = window.min(number);
+            if seen == 0 {
+                return Vec::new();
+            }
+            let here = &held[number - first];
+            let below = &held[number - 1 - first];
+            let ledges = ledges(here, below);
+            let rise = Rise {
+                layer: here,
+                below,
+                reference: &held[number - seen - first],
+                ledges: &ledges,
+                rise_mm: seen as f32 * layer,
+                layer_mm: layer,
+                grid: GRID,
+            };
+            climb.layer(number, &rise, &begun[at], &finds.islands)
+        })?;
+        for of_layer in found {
+            for (all, new) in finds.by_ask.iter_mut().zip(of_layer) {
+                all.extend(new);
+            }
+        }
+
+        under = fine.into_iter().last().unwrap_or_default();
+        let past = held.len().saturating_sub(window);
+        held.drain(..past);
+        first += past;
+    }
+    Ok(finds)
+}
+
+/// What every layer of one climb shares.
+struct Climb<'a> {
+    asks: &'a [Ask],
+    layer_mm: f32,
+    /// The model's lowest point, millimetres.
+    bottom_mm: f32,
+}
+
+impl Climb<'_> {
+    /// Whether an ask's limits let a spot at height `z` on a piece of `area_mm2` through.
+    fn lets(&self, ask: &Ask, z: f32, area_mm2: f32) -> bool {
+        let within = |value: f32, [least, most]: [f32; 2]| value >= least && value <= most;
+        z > PLATE_CONTACT_MM
+            && within(z - self.bottom_mm, ask.height_mm)
+            && (ask.place == Where::Lowest || within(area_mm2, ask.area_mm2))
+    }
+
+    /// Puts the low points in the lists of the asks for them.
+    fn lowest(&self, lows: &[Vec3], by_ask: &mut [Vec<Candidate>]) {
+        let order = |point: &Vec3| {
+            let [x, y] = GRID.cell_of(point.truncate());
+            ((point.z / self.layer_mm).floor() as i64, y, x)
+        };
+        let mut lows = lows.to_vec();
+        lows.sort_by_key(order);
+        for (ask, found) in self.asks.iter().zip(by_ask) {
+            if ask.place != Where::Lowest {
+                continue;
+            }
+            found.extend(
+                lows.iter()
+                    .filter(|low| self.lets(ask, low.z, 0.0))
+                    .map(|&at| Candidate {
+                        at,
+                        area_mm2: 0.0,
+                        island: None,
+                    }),
+            );
+        }
+    }
+
+    /// The spots of each ask on layer `number`, by row and column; `begun` holds the islands that
+    /// begin on it, each with its cells.
+    fn layer(
+        &self,
+        number: usize,
+        rise: &Rise<'_>,
+        begun: &[(u32, Field)],
+        islands: &[Island],
+    ) -> Vec<Vec<Candidate>> {
+        // A face that first shows in this layer lies at its bottom.
+        let z = number as f32 * self.layer_mm;
+        self.asks
+            .iter()
+            .map(|ask| {
+                let (of_islands, angles, rim) = match ask.place {
+                    Where::Islands => (true, None, false),
+                    Where::Lowest => (false, None, false),
+                    Where::Overhangs { from_deg, to_deg } => {
+                        (false, Some([from_deg, to_deg]), false)
+                    }
+                    Where::Edges {
+                        overhangs,
+                        islands,
+                        from_deg,
+                        to_deg,
+                    } => (islands, overhangs.then_some([from_deg, to_deg]), true),
+                };
+                // A tip ends on the surface when it stands its radius and a cell in.
+                let inset = GRID.cells_of(ask.inset_mm + GRID.pitch_mm);
+                let spacing = GRID.cells_of(ask.spacing_mm).max(1);
+                let sample = |piece: &Field, room: &Field| {
+                    if rim {
+                        return sample_rim(piece, room, inset, spacing);
+                    }
+                    let mut cells = sample_piece(piece, room, inset, spacing);
+                    // The end of a toe is held unless a spot stands close to it, not only
+                    // within the spacing.
+                    let reach = end_reach(spacing);
+                    for end in sample_ends(piece, room, inset, spacing) {
+                        let near = |cell: &[i32; 2]| {
+                            (cell[0] - end[0]).pow(2) + (cell[1] - end[1]).pow(2) < reach.pow(2)
+                        };
+                        if !cells.iter().any(near) {
+                            cells.push(end);
+                        }
+                    }
+                    cells
+                };
+                let mut found: Vec<([i32; 2], Candidate)> = Vec::new();
+                let mut add = |cell: [i32; 2], at: Vec3, area_mm2: f32, island: Option<u32>| {
+                    if self.lets(ask, at.z, area_mm2) {
+                        let spot = Candidate {
+                            at,
+                            area_mm2,
+                            island,
+                        };
+                        found.push((cell, spot));
+                    }
+                };
+                let on_layer = |[x, y]: [i32; 2]| GRID.centre_mm(x, y).extend(z);
+                if of_islands {
+                    for (index, piece) in begun {
+                        let island = &islands[*index as usize];
+                        let cells = if piece.is_empty() {
+                            Vec::new()
+                        } else {
+                            sample(piece, &piece.shrunk(inset))
+                        };
+                        // An island between the middles of the cells is held at its own.
+                        if cells.is_empty() {
+                            let cell = GRID.cell_of(island.at.truncate());
+                            add(cell, island.at, island.area_mm2, Some(*index));
+                        }
+                        for cell in cells {
+                            add(cell, on_layer(cell), island.area_mm2, Some(*index));
+                        }
+                    }
+                }
+                if let Some(angles) = angles {
+                    // Half of what one tip holds: a ledge that small is inside the tip that
+                    // would be put under it. The two constants fit measured holding widths of
+                    // about 1.65 mm for a 0.4 mm tip and 1.85 mm for a 0.5 mm one.
+                    let tip_mm2 = std::f32::consts::PI * ask.inset_mm * ask.inset_mm;
+                    let min_mm = tip_mm2.mul_add(2.9, 1.3) / 2.0;
+                    let pieces = rise.overhangs(angles, min_mm);
+                    if !pieces.is_empty() {
+                        let room = rise.layer.shrunk(inset);
+                        for piece in &pieces {
+                            let area_mm2 = GRID.area_mm2(piece.cell_count());
+                            for cell in sample(piece, &room) {
+                                add(cell, on_layer(cell), area_mm2, None);
+                            }
+                        }
+                    }
+                }
+                found.sort_by_key(|([x, y], _)| (*y, *x));
+                found.dedup_by_key(|(cell, _)| *cell);
+                found.into_iter().map(|(_, spot)| spot).collect()
+            })
+            .collect()
+    }
+}

@@ -9,7 +9,7 @@ use vulcan_geom::Box3;
 use vulcan_graph::copies;
 use vulcan_graph::eval::visible;
 use vulcan_graph::frames::{turn_angles, turn_matrix, turn_of};
-use vulcan_graph::scene::{self, GROUP, MODEL, PLACE};
+use vulcan_graph::scene::{self, GROUP, MODEL, PLACE, SUPPORTS};
 use vulcan_graph::{Document, KindId, ObjectId, ParamDef, ParamType, ParamValues, Unit, Value};
 
 use super::object::{BAD_CENTRE, UNEVEN_GROUP, refusal};
@@ -28,6 +28,20 @@ pub enum PlaceTarget {
     NewAfter(Option<ObjectId>),
 }
 
+/// Whether `step` is on.
+fn is_on(document: &Document, step: ObjectId) -> bool {
+    document
+        .object(step)
+        .is_some_and(|object| object.value(&name("on")) != Some(&Value::Bool(false)))
+}
+
+/// Whether `step` is a Supports step.
+fn is_supports(document: &Document, step: ObjectId) -> bool {
+    document
+        .object(step)
+        .is_some_and(|object| is_kind(object, SUPPORTS))
+}
+
 /// Whether `step` is a Place that is neither off nor frozen.
 fn is_live_place(document: &Document, step: ObjectId) -> bool {
     document.object(step).is_some_and(|object| {
@@ -43,18 +57,37 @@ fn is_live_place(document: &Document, step: ObjectId) -> bool {
 /// nothing.
 ///
 /// For a model with copies it is the Place that the copies share, which takes the height, the tilt
-/// and the scales; the position and the turn about the vertical go to the model's own Place.
+/// and the scales; the position and the turn about the vertical go to the model's own Place. A
+/// model with a Supports step that is on is split the same way, and its shared Place is always
+/// before its first Supports step, whichever step is shown or selected, so that the supports do not
+/// lean with the model.
 pub fn place_target(session: &Session, model: ObjectId) -> PlaceTarget {
     split_target(session, model).map_or_else(|| chain_target(session, model), |(_, shared)| shared)
 }
 
-/// The own Place of a model with copies and the Place its copies share, when a move, turn or
-/// scale is split between the two. It is not split when a step other than these two is shown, or
-/// another Place is selected: then that choice is followed.
+/// The own Place of a model with copies or supports and its shared Place, when a move, turn or
+/// scale is split between the two. Without a Supports step that is on, it is not split when a step
+/// other than these two is shown, or another Place is selected: then that choice is followed.
 fn split_target(session: &Session, model: ObjectId) -> Option<(ObjectId, PlaceTarget)> {
     let document = session.editor().document();
     let own = copies::own_place(document, model).filter(|&own| is_live_place(document, own))?;
     let steps = scene::steps_of(document, model);
+    let supported = steps
+        .iter()
+        .any(|&step| is_supports(document, step) && is_on(document, step));
+    if supported && let Some(first) = steps.iter().position(|&step| is_supports(document, step)) {
+        let before = &steps[..first];
+        let shared = before
+            .iter()
+            .rev()
+            .take_while(|&&step| !holds_frame(document, step))
+            .find(|&&step| is_live_place(document, step));
+        let target = shared.map_or_else(
+            || PlaceTarget::NewAfter(before.last().copied()),
+            |&shared| PlaceTarget::Edit(shared),
+        );
+        return Some((own, target));
+    }
     let shared = copies::shared_place(document, model);
     let other = |step: &ObjectId| *step != own && Some(*step) != shared && steps.contains(step);
     let shown = session.shown().get(&model).copied();
@@ -313,10 +346,10 @@ pub enum PlaceFrame {
 
 /// Whether `step` is on and frozen, so that no earlier step moves what comes after it.
 fn holds_frame(document: &Document, step: ObjectId) -> bool {
-    document.object(step).is_some_and(|object| {
-        object.value(&name("on")) != Some(&Value::Bool(false))
-            && object.value(&name("frozen")) == Some(&Value::Bool(true))
-    })
+    is_on(document, step)
+        && document
+            .object(step)
+            .is_some_and(|object| object.value(&name("frozen")) == Some(&Value::Bool(true)))
 }
 
 /// How the settings of `record`, a Place step of `model`, are drawn: `carried`, `seen` and `axes`

@@ -139,6 +139,7 @@ impl ShapeStep for Import {
                     placement: DAffine3::IDENTITY,
                     role: BodyRole::Part,
                 }],
+                supports: None,
                 frame: DAffine3::IDENTITY,
             },
             facts,

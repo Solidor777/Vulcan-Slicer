@@ -20,4 +20,5 @@ blake3 = { workspace = true }
 earcutr = { workspace = true }
 glam = { workspace = true }
 parry3d = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }

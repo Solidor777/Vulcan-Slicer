@@ -10,7 +10,9 @@ use vulcan_graph::eval::{Evaluator, ShapeKey, StepState};
 use vulcan_graph::project::ViewState;
 use vulcan_graph::scene::{self, IMPORT, MODEL, PLACE, PLATE};
 use vulcan_graph::step::StepTypes;
-use vulcan_graph::{Bodies, Catalog, Editor, KindId, Message, ObjectId, ParamValues, Value};
+use vulcan_graph::{
+    Bodies, BodyRole, Catalog, Editor, KindId, Message, ObjectId, ParamValues, Supports, Value,
+};
 use vulcan_io::MeshStore;
 use vulcan_task::{Pool, PoolConfig};
 
@@ -69,7 +71,14 @@ impl Shapes for NoShapes {
         &self,
         _model: ObjectId,
         _step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
+    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message> {
+        Err(Message::parse("step.no_step").unwrap())
+    }
+    fn supports(
+        &self,
+        _model: ObjectId,
+        _step: Option<ObjectId>,
+    ) -> Result<Option<Supports>, Message> {
         Err(Message::parse("step.no_step").unwrap())
     }
 }

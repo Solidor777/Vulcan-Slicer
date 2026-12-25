@@ -3,7 +3,9 @@
 
 use std::sync::LazyLock;
 
-use vulcan_graph::{ChoiceOption, ParamDef, ParamName, ParamType, Unit, Value};
+use vulcan_graph::{ChoiceOption, ItemKind, ParamDef, ParamName, ParamType, Unit, Value};
+
+use crate::support::{rule_items, type_item};
 
 /// What a profile describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -12,19 +14,33 @@ pub enum Kind {
     Machine,
     /// A resin on one printer.
     Resin,
+    /// The sizes of a support.
+    SupportType,
+    /// A list of rules that say where supports go.
+    SupportRules,
 }
 
 impl Kind {
+    /// Every kind, in the order of the variants.
+    pub(crate) const ALL: [Kind; 4] = [
+        Kind::Machine,
+        Kind::Resin,
+        Kind::SupportType,
+        Kind::SupportRules,
+    ];
+
     /// The word that names the kind in a profile file.
     pub(crate) fn token(self) -> &'static str {
         match self {
             Kind::Machine => "machine",
             Kind::Resin => "resin",
+            Kind::SupportType => "support-type",
+            Kind::SupportRules => "support-rules",
         }
     }
 }
 
-/// The part of a resin profile a setting is shown in.
+/// The part of a profile a setting is shown in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     /// How long each layer is lit.
@@ -35,6 +51,12 @@ pub enum Group {
     AntiAliasing,
     /// The resin itself.
     Resin,
+    /// The sizes of a support type.
+    Size,
+    /// The settings of a support type that are changed less often.
+    More,
+    /// The forces a machine should not pass.
+    Limits,
 }
 
 /// One setting of a profile.
@@ -42,7 +64,7 @@ pub enum Group {
 pub struct Field {
     /// The setting's name, type, limits and texts. The default is what a new profile holds.
     pub def: ParamDef,
-    /// Where a resin setting is shown; none for a machine setting and for the machine's name.
+    /// The heading the setting is shown under; none for a setting under no heading.
     pub group: Option<Group>,
     /// Whether the right value of a resin setting depends on the machine.
     pub of_machine: bool,
@@ -71,16 +93,20 @@ impl Field {
 pub fn fields(kind: Kind) -> &'static [Field] {
     static MACHINE: LazyLock<Vec<Field>> = LazyLock::new(machine_fields);
     static RESIN: LazyLock<Vec<Field>> = LazyLock::new(resin_fields);
+    static SUPPORT_TYPE: LazyLock<Vec<Field>> = LazyLock::new(support_type_fields);
+    static SUPPORT_RULES: LazyLock<Vec<Field>> = LazyLock::new(support_rules_fields);
     match kind {
         Kind::Machine => &MACHINE,
         Kind::Resin => &RESIN,
+        Kind::SupportType => &SUPPORT_TYPE,
+        Kind::SupportRules => &SUPPORT_RULES,
     }
 }
 
 /// The longest text a setting holds, in characters.
 const TEXT_CHARS: usize = 255;
 
-fn field(name: &str, label: &str, ty: ParamType, default: Value, help: &str) -> Field {
+pub(crate) fn field(name: &str, label: &str, ty: ParamType, default: Value, help: &str) -> Field {
     Field {
         def: ParamDef {
             name: ParamName::new(name).expect("a built-in setting name is valid"),
@@ -97,21 +123,29 @@ fn field(name: &str, label: &str, ty: ParamType, default: Value, help: &str) -> 
 }
 
 fn number(name: &str, label: &str, unit: Unit, max: f64, start: f64, help: &str) -> Field {
-    let ty = ParamType::Number {
-        unit,
-        min: 0.0,
-        max,
-    };
+    ranged(name, label, unit, [0.0, max], start, help)
+}
+
+/// A number from the first of `limits` to the second.
+pub(crate) fn ranged(
+    name: &str,
+    label: &str,
+    unit: Unit,
+    [min, max]: [f64; 2],
+    start: f64,
+    help: &str,
+) -> Field {
+    let ty = ParamType::Number { unit, min, max };
     let start = Value::Number { value: start, unit };
     field(name, label, ty, start, help)
 }
 
-fn whole(name: &str, label: &str, min: i64, max: i64, start: i64, help: &str) -> Field {
+pub(crate) fn whole(name: &str, label: &str, min: i64, max: i64, start: i64, help: &str) -> Field {
     let ty = ParamType::Int { min, max };
     field(name, label, ty, Value::Int(start), help)
 }
 
-fn text(name: &str, label: &str, start: &str, help: &str) -> Field {
+pub(crate) fn text(name: &str, label: &str, start: &str, help: &str) -> Field {
     let ty = ParamType::Text {
         multiline: false,
         max_chars: TEXT_CHARS,
@@ -120,7 +154,7 @@ fn text(name: &str, label: &str, start: &str, help: &str) -> Field {
 }
 
 /// A choice among `options`, each an id and its text. The first is where it starts.
-fn choice(name: &str, label: &str, options: &[(&str, &str)], help: &str) -> Field {
+pub(crate) fn choice(name: &str, label: &str, options: &[(&str, &str)], help: &str) -> Field {
     let ty = ParamType::Choice {
         options: options
             .iter()
@@ -139,7 +173,7 @@ fn choice(name: &str, label: &str, options: &[(&str, &str)], help: &str) -> Fiel
     )
 }
 
-fn yes_no(name: &str, label: &str, start: bool, help: &str) -> Field {
+pub(crate) fn yes_no(name: &str, label: &str, start: bool, help: &str) -> Field {
     field(name, label, ParamType::Bool, Value::Bool(start), help)
 }
 
@@ -159,6 +193,10 @@ fn machine_fields() -> Vec<Field> {
     };
     let pixels = |name: &str, label: &str, start: i64, help: &str| {
         whole(name, label, 1, 100_000, start, help)
+    };
+    let limit = |name: &str, label: &str, start: f64, help: &str| Field {
+        group: Some(Group::Limits),
+        ..ranged(name, label, Unit::Newton, [0.1, 1000.0], start, help)
     };
     vec![
         text(
@@ -193,6 +231,141 @@ fn machine_fields() -> Vec<Field> {
             "Thickest layer",
             0.15,
             "The largest layer height.",
+        ),
+        limit(
+            "peel_limit",
+            "Peel force limit",
+            30.0,
+            "The largest peel force of a layer wanted, a force that is not calibrated for this printer.",
+        ),
+        limit(
+            "cup_limit",
+            "Suction cup limit",
+            10.0,
+            "The largest pull of a suction cup wanted, a force that is not calibrated for this printer.",
+        ),
+    ]
+}
+
+/// The settings of a support type. A new type holds the sizes of a medium support.
+fn support_type_fields() -> Vec<Field> {
+    let size = |name: &str, label: &str, limits: [f64; 2], start: f64, help: &str| Field {
+        group: Some(Group::Size),
+        ..ranged(name, label, Unit::Millimetre, limits, start, help)
+    };
+    let more = |field: Field| Field {
+        group: Some(Group::More),
+        ..field
+    };
+    vec![
+        size(
+            "tip",
+            "Tip across",
+            [0.05, 2.0],
+            0.35,
+            "A starting value, not yet tested by a print.",
+        ),
+        size(
+            "tip_depth",
+            "Tip depth",
+            [0.0, 1.0],
+            0.07,
+            "How far the tip reaches into the model.",
+        ),
+        size(
+            "head",
+            "Head length",
+            [0.5, 10.0],
+            2.0,
+            "The length between the tip and the trunk.",
+        ),
+        size(
+            "trunk",
+            "Trunk across",
+            [0.2, 5.0],
+            1.0,
+            "The diameter of the trunk.",
+        ),
+        size(
+            "foot",
+            "Foot across",
+            [0.5, 30.0],
+            6.0,
+            "The diameter of the foot on the plate.",
+        ),
+        size(
+            "foot_height",
+            "Foot height",
+            [0.1, 5.0],
+            0.8,
+            "The height of the foot.",
+        ),
+        more(ranged(
+            "widest_trunk",
+            "Widest trunk of a tree",
+            Unit::Millimetre,
+            [0.2, 10.0],
+            3.0,
+            "The diameter the trunk of a tree grows to at most.",
+        )),
+        more(whole(
+            "most_tips",
+            "Most tips on a trunk",
+            1,
+            100,
+            6,
+            "How many tips one trunk carries at most.",
+        )),
+        more(ranged(
+            "distance",
+            "Distance from the model",
+            Unit::Millimetre,
+            [0.0, 5.0],
+            0.6,
+            "The distance a support keeps from the model.",
+        )),
+        more(ranged(
+            "steepest_lean",
+            "Steepest lean",
+            Unit::Radian,
+            [5.0_f64.to_radians(), 60.0_f64.to_radians()],
+            45.0_f64.to_radians(),
+            "How far a strut leans from the vertical at most.",
+        )),
+        more(yes_no(
+            "small_pillars",
+            "Small pillars",
+            true,
+            "Whether thin pillars stand where only the model lies below.",
+        )),
+    ]
+}
+
+/// The most rules, and the most types, a rule list holds.
+const MOST_ITEMS: usize = 100;
+
+/// The settings of a rule list: the rules, and the types they name, so that its file is all
+/// another person needs.
+fn support_rules_fields() -> Vec<Field> {
+    let items = |name: &str, label: &str, kinds: Vec<ItemKind>, help: &str| {
+        let ty = ParamType::Items {
+            kinds,
+            max_len: MOST_ITEMS,
+        };
+        field(name, label, ty, Value::Items(Vec::new()), help)
+    };
+    vec![
+        items(
+            "rules",
+            "Rules",
+            rule_items(),
+            "Where supports go, taken from the first rule to the last.",
+        ),
+        items(
+            "types",
+            "Support types",
+            vec![type_item()],
+            "The support types the rules name.",
         ),
     ]
 }

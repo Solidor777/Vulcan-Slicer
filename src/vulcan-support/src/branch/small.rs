@@ -164,7 +164,7 @@ fn tidy(tree: &mut SupportTree, placed: &Placed<'_>, profiles: Profiles<'_>) {
 /// about five degrees, so a run is not rebuilt for a turn nobody sees.
 const STRAIGHTER_RAD: f32 = 0.09;
 
-/// `tree` with a small pillar's ends leaving their faces along the normal for [`square_mm`],
+/// `tree` with a small pillar's ends leaving their faces along the normal for [`SQUARE_MM`],
 /// so each end meets its face square; `None` where a bend would lean a strut past 45 degrees.
 fn squared(
     tree: &SupportTree,

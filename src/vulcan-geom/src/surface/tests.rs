@@ -84,7 +84,7 @@ fn a_ray_finds_the_first_face() {
 #[test]
 fn the_nearest_face_that_looks_the_right_way() {
     let hit = searched(cube(), |tree, mesh| {
-        tree.nearest(mesh, DVec3::new(9.8, 5.0, 10.0), 1.0, Some(DVec3::X))
+        tree.nearest(mesh, DVec3::new(9.8, 5.0, 10.0), 1.0, Some(DVec3::X), None)
     })
     .expect("the side face is in reach");
     assert_eq!(hit.normal, DVec3::X);
@@ -111,7 +111,7 @@ fn the_nearest_point_agrees_with_a_look_at_every_face() {
                 })
                 .fold(f64::INFINITY, f64::min);
             let hit = tree
-                .nearest(mesh, to, 100.0, None)
+                .nearest(mesh, to, 100.0, None, None)
                 .expect("the sphere is in reach");
             assert!((hit.distance_mm - every).abs() < 1e-5, "at {to}");
         }

@@ -75,6 +75,7 @@ fn rules() -> ParamType {
     let spot = Value::Spot {
         at: DVec3::ZERO,
         facing: DVec3::NEG_Z,
+        origin: 0,
     };
     let kind = |id: &str, params: Vec<ParamDef>| ItemKind {
         id: name(id),
@@ -257,7 +258,7 @@ fn a_newer_file_that_we_can_read_keeps_its_unknown_step() {
     newer.document.restore_next_id(unknown.next().unwrap());
     let [first, second, third] = ["a.vulcan", "b.vulcan", "c.vulcan"].map(|f| folder.join(f));
     save_to(&first, &newer, &store);
-    rewrite(&first, &second, manifest::ENTRY, manifest(4, 3));
+    rewrite(&first, &second, manifest::ENTRY, manifest(5, 4));
 
     let loaded = open_from(&second, &store).unwrap();
     assert_eq!(loaded.warnings, [LoadWarning::UnknownStep(unknown)]);
@@ -274,7 +275,7 @@ fn a_newer_file_that_we_cannot_read_is_refused() {
     let store = MeshStore::new(folder.join("meshes"));
     let [first, second] = ["a.vulcan", "b.vulcan"].map(|f| folder.join(f));
     save_to(&first, &project(&store), &store);
-    rewrite(&first, &second, manifest::ENTRY, manifest(4, 4));
+    rewrite(&first, &second, manifest::ENTRY, manifest(5, 5));
 
     let error = open_from(&second, &store).unwrap_err();
 
@@ -382,6 +383,7 @@ fn items_survive_the_project_file() {
     let spot = |x| Value::Spot {
         at: DVec3::new(x, 2.0, 3.0),
         facing: DVec3::new(0.0, 0.6, -0.8),
+        origin: 0,
     };
     let ty = rules();
     let given = ParamValues::from([(name("force"), newtons(12.5))]);

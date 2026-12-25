@@ -30,11 +30,11 @@ pub struct Cup {
 
 /// A run of a row's dark pixels between two lit ones, and the hole it is part of.
 #[derive(Debug, Clone, Copy)]
-struct Gap {
-    row: u32,
-    x0: u32,
-    x1: u32,
-    hole: u32,
+pub(super) struct Gap {
+    pub row: u32,
+    pub x0: u32,
+    pub x1: u32,
+    pub hole: u32,
 }
 
 /// Dark pixels closed in on every side by what a layer cures, as one region.
@@ -59,7 +59,6 @@ pub(super) struct Holes {
 /// or a ceiling the model printed over them.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Cups {
-    below: Vec<(u32, u32, u32, u32)>,
     below_holes: Vec<(bool, Option<u32>)>,
     traced: Vec<Cup>,
 }
@@ -106,10 +105,6 @@ impl Cups {
                 (cup.layer, cup.force_n, cup.at_mm) = (index, force_n, at_mm);
             }
         }
-        self.below = gaps
-            .iter()
-            .map(|gap| (gap.row, gap.x0, gap.x1, gap.hole))
-            .collect();
         self.below_holes = holes.iter().map(|hole| (hole.vented, hole.cup)).collect();
     }
 
@@ -127,27 +122,35 @@ impl Cups {
         let Some(below) = below else {
             return (false, None);
         };
-        let length = gap.x1 - gap.x0;
-        let overlap = |x0: u32, x1: u32| gap.x1.min(x1).saturating_sub(gap.x0.max(x0));
-        let spans = below.spans();
-        let lit: u32 = spans[row_range(spans, gap.row, |span| span.row)]
-            .iter()
-            .map(|span| overlap(span.x0, span.x1))
-            .sum();
-        let (mut covered, mut vented, mut cup) = (lit, false, None);
-        for (_, x0, x1, hole) in &self.below[row_range(&self.below, gap.row, |entry| entry.0)] {
-            let shared = overlap(*x0, *x1);
-            if shared == 0 {
-                continue;
-            }
-            covered += shared;
-            let (hole_vented, hole_cup) = self.below_holes[*hole as usize];
+        let (mut vented, mut cup) = (false, None);
+        let open = open_beside(gap, below, |hole| {
+            let (hole_vented, hole_cup) = self.below_holes[hole as usize];
             vented |= hole_vented;
             cup = cup.or(hole_cup);
-        }
-        // Whatever of the gap is neither cured nor a hole below is open air.
-        (vented || covered < length, cup)
+        });
+        (vented || open, cup)
     }
+}
+
+/// Whether some pixel of `gap` is open air in `beside`, the layer under or over it: neither
+/// cured there nor part of a hole. Calls `shared` with each hole there that `gap` shares a
+/// pixel with.
+pub(super) fn open_beside(gap: &Gap, beside: &Cured, mut shared: impl FnMut(u32)) -> bool {
+    let overlap = |x0: u32, x1: u32| gap.x1.min(x1).saturating_sub(gap.x0.max(x0));
+    let spans = beside.spans();
+    let mut covered: u32 = spans[row_range(spans, gap.row, |span| span.row)]
+        .iter()
+        .map(|span| overlap(span.x0, span.x1))
+        .sum();
+    let gaps = &beside.holes().gaps;
+    for other in &gaps[row_range(gaps, gap.row, |other| other.row)] {
+        let pixels = overlap(other.x0, other.x1);
+        if pixels > 0 {
+            covered += pixels;
+            shared(other.hole);
+        }
+    }
+    covered < gap.x1 - gap.x0
 }
 
 /// The entries of `sorted`, ordered by row, that lie on `row`.
@@ -158,6 +161,25 @@ fn row_range<T>(sorted: &[T], row: u32, row_of: impl Fn(&T) -> u32) -> std::ops:
 }
 
 impl Holes {
+    /// The runs of every hole, in reading order.
+    pub(super) fn gaps(&self) -> &[Gap] {
+        &self.gaps
+    }
+
+    /// How many holes there are; a gap's `hole` is below this.
+    pub(super) fn count(&self) -> usize {
+        self.holes.len()
+    }
+
+    /// The pixels of `hole` and its middle, in pixels from the screen's top left corner. The
+    /// middle may lie beside the hole.
+    pub(super) fn middle(&self, hole: u32) -> (u64, [f64; 2]) {
+        let Hole {
+            pixels, x_px, y_px, ..
+        } = self.holes[hole as usize];
+        (pixels, [x_px / pixels as f64, y_px / pixels as f64])
+    }
+
     /// The dark runs between lit ones of a layer's `spans` on a screen `height` rows tall, in
     /// reading order and grouped into holes, leaving out open air reaching the screen's edge.
     pub(super) fn of(spans: &[Span], height: u32) -> Self {

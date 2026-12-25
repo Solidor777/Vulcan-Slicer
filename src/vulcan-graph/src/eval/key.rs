@@ -207,10 +207,11 @@ fn add_value(hasher: &mut blake3::Hasher, value: Option<&Value>) {
                 }
             }
         }
-        Value::Spot { at, facing } => {
+        Value::Spot { at, facing, origin } => {
             add_tag(hasher, 14);
             add_numbers(hasher, &at.to_array());
             add_numbers(hasher, &facing.to_array());
+            hasher.update(&origin.to_le_bytes());
         }
     }
 }

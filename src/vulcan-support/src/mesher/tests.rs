@@ -368,6 +368,7 @@ fn tip(number: u32) -> Tip {
         spot: Spot {
             at: DVec3::new(f64::from(number), 0.0, 30.0),
             facing: -DVec3::Z,
+            origin: 0,
         },
         maker: Maker::Rule {
             pass: 0,

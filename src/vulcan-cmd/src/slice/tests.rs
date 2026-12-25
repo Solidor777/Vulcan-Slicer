@@ -558,6 +558,7 @@ fn saving_with_a_lost_edit_asks_first() {
     let spot = Value::Spot {
         at: DVec3::new(5.0, 5.0, 0.0),
         facing: -DVec3::Z,
+        origin: 0,
     };
     let model = Value::Ref(Some(plate.model));
     let ran = plate.run(

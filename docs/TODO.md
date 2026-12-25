@@ -13,6 +13,7 @@ Remove an entry when it is done.
 - **Ctrl+C while `vulcan serve` is still opening a project** ends it the way a crash would.
 - **An import that ends while a handle is dragged splits the drag** into two history entries, so Esc takes back only the second part.
 - **A Place step with a pivot set by hand can shift the model** when an earlier step is turned. The axis and the angle are right.
+- **Saving can fail on Windows when another program holds the fresh file.** Vulcan writes a new file beside the old one and renames it; a virus scanner or the search index can have it open at that moment, and the rename is refused with "used by another process". Seen in the tests of model files on 2026-12-25: six failed in one run and none in the next three. Vulcan does not try a second time.
 - **The tests leave folders behind** in the system's temporary directory, eight or more per full run.
 
 ## Resin slicing

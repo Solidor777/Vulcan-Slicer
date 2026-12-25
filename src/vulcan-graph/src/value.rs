@@ -107,6 +107,9 @@ pub enum Value {
         at: DVec3,
         /// The direction, of length 1, in imported coordinates.
         facing: DVec3,
+        /// The number of the surface the place is on: the step that made it, 0 for the imported
+        /// surface.
+        origin: u32,
     },
 }
 

@@ -488,7 +488,7 @@ impl ParamDef {
             (ParamType::Any, Value::Number { value, .. }) if !value.is_finite() => {
                 Err(SchemaError::NotFinite { name: name() })
             }
-            (ParamType::Any | ParamType::Spot, Value::Spot { at, facing })
+            (ParamType::Any | ParamType::Spot, Value::Spot { at, facing, .. })
                 if !(at.is_finite() && facing.is_finite()) =>
             {
                 Err(SchemaError::NotFinite { name: name() })

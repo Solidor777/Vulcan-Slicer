@@ -173,6 +173,7 @@ fn spot_value(spot: Spot) -> Value {
     Value::Spot {
         at: spot.at,
         facing: spot.facing,
+        origin: spot.origin,
     }
 }
 

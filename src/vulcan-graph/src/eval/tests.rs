@@ -111,6 +111,7 @@ fn one_tree() -> SupportSet {
             spot: Spot {
                 at: DVec3::ZERO,
                 facing: DVec3::NEG_Z,
+                origin: 0,
             },
             maker: Maker::Rule { pass: 0, rule: 1 },
         }],

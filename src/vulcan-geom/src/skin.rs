@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The description of a skin: the texture that pushes the surface of a model sideways.
+
+use glam::{DVec3, Vec3};
+use serde::{Deserialize, Serialize};
+
+use crate::FaceSet;
+use crate::paint::Painted;
+
+/// What a skin looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pattern {
+    /// Random bumps at points along the surface.
+    Classic,
+    /// Perlin noise.
+    Perlin,
+    /// Billow noise.
+    Billow,
+    /// Ridged noise.
+    Ridged,
+    /// Cells.
+    Cells,
+    /// Waves.
+    Ripple,
+}
+
+/// The settings of a skin. Each pattern reads the ones it needs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkinSettings {
+    /// The pattern.
+    pub pattern: Pattern,
+    /// How far the surface is pushed, inwards and outwards, mm.
+    pub depth_mm: f32,
+    /// The distance between the points of the classic pattern, mm.
+    pub point_mm: f32,
+    /// The size of the features of a noise or of cells, mm.
+    pub feature_mm: f32,
+    /// How many layers of noise are added up.
+    pub detail: u32,
+    /// How strong each further layer of noise is, from 0 to 1.
+    pub roughness: f32,
+    /// The length of a ripple's wave, mm.
+    pub wave_mm: f32,
+    /// How far a ripple's waves shift, as a share of a wave.
+    pub shift: f32,
+    /// The height after which a ripple's waves shift, mm.
+    pub every_mm: f32,
+    /// Whether the first layer has a skin too.
+    pub first_layer: bool,
+    /// The number the random values come from.
+    pub seed: u64,
+}
+
+/// A place round which the skin fades out, in sized coordinates: imported ones times the model's
+/// size.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Calm {
+    /// The middle of the place.
+    pub at: Vec3,
+    /// There is no skin within this radius and the full skin 0.5 mm further out, mm.
+    pub radius_mm: f32,
+}
+
+/// The skin of one body of a model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Skin {
+    /// What it looks like.
+    pub settings: SkinSettings,
+    /// What takes imported coordinates to sized ones, axis by axis.
+    pub size: DVec3,
+    /// The middle of the model's box, sized.
+    pub middle: Vec3,
+    /// Half the longer side of that box across the upright axis, sized, mm.
+    pub half_width_mm: f32,
+    /// The faces of the body's mesh that may have a skin.
+    pub faces: FaceSet,
+    /// The painted area, where the skin is limited to one.
+    pub paint: Option<Painted>,
+    /// The places the skin fades out round.
+    pub calm: Vec<Calm>,
+}

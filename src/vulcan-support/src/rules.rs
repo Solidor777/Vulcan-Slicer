@@ -3,11 +3,10 @@
 //! leaves out those a support holds already and grows supports under the rest.
 
 use glam::Vec3;
-use vulcan_geom::Spot;
+use vulcan_geom::{Buckets, Spot};
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::branch::grow;
-use crate::buckets::Buckets;
 use crate::column::SupportPoint;
 use crate::edit::{group_of, renamed, sizes, spot_at};
 use crate::find::{Ask, Candidate, Island, Solid, Where, find};
@@ -256,12 +255,12 @@ pub fn run(
     Ok(start)
 }
 
-/// The spot of the surface point nearest to `contact`.
+/// The spot of the surface point nearest to `contact`, with the number of its face.
 fn tip_spot(model: &ModelParts, placed: &Placed<'_>, contact: Vec3) -> Spot {
     let hit = placed
-        .surface_at(contact, None, f32::INFINITY)
+        .surface_at(contact, None, f32::INFINITY, None)
         .expect("a model with spots has a surface");
     // A normal comes back by the transpose of what takes spots out.
     let facing = (model.frame.matrix3.transpose() * hit.normal).normalize_or_zero();
-    spot_at(model, placed, hit.at.as_vec3(), facing)
+    spot_at(model, placed, hit.at.as_vec3(), facing, hit.origin)
 }

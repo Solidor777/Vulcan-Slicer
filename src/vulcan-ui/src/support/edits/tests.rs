@@ -30,6 +30,7 @@ fn a_lost_edit_comes_first_and_can_be_removed() {
     let spot = |at: DVec3| Value::Spot {
         at,
         facing: DVec3::NEG_Z,
+        origin: 0,
     };
     // A support on the bottom face, then the removal of one that is nowhere.
     let added = serde_json::json!({ "spot": value_to_json(&spot(DVec3::new(2.0, 2.0, 0.0))) });

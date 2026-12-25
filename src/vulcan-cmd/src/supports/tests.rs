@@ -288,6 +288,7 @@ fn under(x: f64, y: f64, z: f64) -> Value {
     Value::Spot {
         at: DVec3::new(x, y, z),
         facing: -DVec3::Z,
+        origin: 0,
     }
 }
 
@@ -504,6 +505,7 @@ fn hand_supports_stay_when_the_supports_step_is_off() {
     let spot = Value::Spot {
         at: tip.at,
         facing: tip.facing,
+        origin: tip.origin,
     };
     bench.run(
         "support.remove",
@@ -655,6 +657,7 @@ fn confirm_keeps_the_support_that_an_edit_followed_to() {
     let beside = Value::Spot {
         at: tip.at + DVec3::X,
         facing: tip.facing,
+        origin: tip.origin,
     };
     let removed = ParamValues::from([(name("spots"), Value::List(vec![beside]))]);
     bench.add_item(step, "edits", "remove", &removed);
@@ -673,6 +676,7 @@ fn an_added_support_is_confirmed_with_no_supports_step_before_it() {
     let off_the_face = Value::Spot {
         at: DVec3::new(3.0, 3.0, -0.2),
         facing: -DVec3::Z,
+        origin: 0,
     };
     bench.run("support.place", &[("spot", off_the_face)]);
     let supports = bench.supports_step().unwrap();

@@ -60,7 +60,7 @@ pub fn add(
     group_of(set, group);
     let stands = tree.contacts().next().unwrap_or(contact);
     set.tips.push(Tip {
-        spot: spot_at(model, placed, stands, spot.facing),
+        spot: spot_at(model, placed, stands, spot.facing, spot.origin),
         maker,
     });
     set.trees.push(tree);
@@ -104,7 +104,7 @@ pub fn move_tip(
             })?
     };
     put(set, index, moved, profiles)?;
-    set.tips[tip].spot = spot_at(model, placed, contact, to.facing);
+    set.tips[tip].spot = spot_at(model, placed, contact, to.facing, to.origin);
     Ok(())
 }
 

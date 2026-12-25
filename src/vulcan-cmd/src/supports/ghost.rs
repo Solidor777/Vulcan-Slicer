@@ -165,7 +165,7 @@ impl Shown {
         } else {
             from
         };
-        let mut nearest: Option<(f64, DVec3)> = None;
+        let mut nearest: Option<(f64, DVec3, u32)> = None;
         for body in &bodies.bodies {
             let tree = self.surfaces.of(&body.mesh, task)?;
             let inverse = body.placement.inverse();
@@ -181,23 +181,24 @@ impl Shown {
             };
             // A millimetre of the ray is this long in the mesh's coordinates.
             let distance = found.distance_mm / along.length();
-            if nearest.is_none_or(|(best, _)| distance < best) {
+            if nearest.is_none_or(|(best, ..)| distance < best) {
                 // A normal goes by the inverse transpose, which keeps it square to its face.
                 let normal = inverse.matrix3.transpose() * found.normal;
-                nearest = Some((distance, normal.normalize_or_zero()));
+                nearest = Some((distance, normal.normalize_or_zero(), found.origin));
             }
         }
         // Past the plane nothing is left. A surface met from behind just after the ray leaves
         // what is cut away lies behind the face of the cut.
-        let nearest = nearest.filter(|&(distance, normal)| {
+        let nearest = nearest.filter(|&(distance, normal, _)| {
             beyond(from + direction * distance) <= 0.0 && !(opened && normal.dot(direction) > 0.0)
         });
-        Ok(nearest.map(|(distance, normal)| {
+        Ok(nearest.map(|(distance, normal, origin)| {
             let at = from + direction * distance;
             let frame = self.to_shown();
             let spot = Spot {
                 at: frame.inverse().transform_point3(at),
                 facing: (frame.matrix3.transpose() * normal).normalize_or_zero(),
+                origin,
             };
             (at, spot)
         }))
@@ -387,6 +388,7 @@ fn work(
     let spot_value = |spot: Spot| Value::Spot {
         at: spot.at,
         facing: spot.facing,
+        origin: spot.origin,
     };
     let edit = match &ask {
         GhostAsk::Add {

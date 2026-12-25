@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Encrust contributors
-//! What can go wrong in drawn layers: loose islands, suction cups and the peel force.
+//! What can go wrong in drawn layers: loose islands, suction cups, trapped resin and the peel
+//! force.
 //!
 //! The layers are read as drawn, from the lowest up, so what is found does not depend on how the
 //! model or its supports were made. Positions are on the screen's picture: a mirrored screen's
@@ -9,13 +10,16 @@
 mod contact;
 mod cups;
 mod pieces;
+mod pockets;
 mod pull;
 
 pub use cups::Cup;
 pub use pieces::{Cured, cure};
+pub use pockets::Pocket;
 
 use contact::{MIN_ISLAND_MM2, held};
 use cups::Cups;
+use pockets::Pockets;
 
 /// A piece of a layer that touches nothing below it.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +39,8 @@ pub struct Findings {
     pub islands: Vec<LooseIsland>,
     /// The suction cups holding 20 mm3 or more, however hard they pull.
     pub cups: Vec<Cup>,
+    /// The pockets of trapped resin holding 5 mm3 or more, in the order they close.
+    pub pockets: Vec<Pocket>,
 }
 
 /// Takes layers from the lowest up and reads each against the one before it, the only one kept.
@@ -44,6 +50,7 @@ pub struct Climb {
     below: Option<Cured>,
     islands: Vec<LooseIsland>,
     cups: Cups,
+    pockets: Pockets,
 }
 
 impl Climb {
@@ -55,6 +62,8 @@ impl Climb {
     /// Takes the next layer, `thickness_mm` millimetres thick. The first one lies on the plate.
     pub fn push(&mut self, layer: Cured, thickness_mm: f64) {
         self.cups
+            .push(self.layers, &layer, self.below.as_ref(), thickness_mm);
+        self.pockets
             .push(self.layers, &layer, self.below.as_ref(), thickness_mm);
         if let Some(below) = &self.below {
             for (piece, (shape, held)) in (0..).zip(layer.pieces().iter().zip(held(&layer, below)))
@@ -77,6 +86,7 @@ impl Climb {
         Findings {
             islands: self.islands,
             cups: self.cups.found(),
+            pockets: self.pockets.found(),
         }
     }
 }

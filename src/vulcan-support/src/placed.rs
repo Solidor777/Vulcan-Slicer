@@ -59,13 +59,15 @@ impl<'a> Placed<'a> {
 
     /// The point of the surface nearest to `near`, at most `reach_mm` away, in the coordinates of
     /// the description; `face` is the triangle of the part it is on. With `facing`, only faces
-    /// whose normal is within 30 degrees of it are looked at. Under an uneven scale the point is
+    /// whose normal is within 30 degrees of it are looked at; with `origin`, only faces with that
+    /// number. Under an uneven scale the point is
     /// the nearest in the mesh's own coordinates.
     pub fn surface_at(
         &self,
         near: Vec3,
         facing: Option<Vec3>,
         reach_mm: f32,
+        origin: Option<u32>,
     ) -> Option<SurfaceHit> {
         let near = near.as_dvec3();
         let reach_mm = f64::from(reach_mm);
@@ -78,6 +80,7 @@ impl<'a> Placed<'a> {
                     inverse.transform_point3(near),
                     reach_mm * stretch(&inverse),
                     facing.map(|facing| placement.matrix3.transpose() * facing.as_dvec3()),
+                    origin,
                 )?;
                 let at = placement.transform_point3(found.at);
                 let distance_mm = near.distance(at);

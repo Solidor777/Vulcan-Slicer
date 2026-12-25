@@ -3,10 +3,10 @@
 //! Where supports go on one piece of a layer.
 
 use glam::Vec2;
+use vulcan_geom::Buckets;
 use vulcan_geom::hull::flat_hull;
 
 use super::field::Field;
-use crate::buckets::Buckets;
 
 /// How near a point inside a piece may stand to one already taken, as a share of the
 /// spacing: the radius a support holds over.

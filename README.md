@@ -19,6 +19,8 @@ The full design is in `docs/superpowers/specs/2026-12-22-vulcan-slicer-design.md
 
 You need Node.js 22 and pnpm. `pnpm install` also sets up the git hooks. `pnpm gate:commit` runs the quick checks and `pnpm gate:push` runs all of them. `cargo run --release` builds and starts the program.
 
+Building also needs git, CMake and a C++ compiler (Visual Studio Build Tools, the Xcode command line tools, or gcc or clang), because the library that cuts and joins solids is written in C++. The first build also needs the network to fetch that library. You can instead name a prebuilt library in `MANIFOLD3D_LIB_DIR`.
+
 ## Licence
 
 Vulcan Slicer is licensed `AGPL-3.0-only`. The full text is in `LICENSE`. You may use, sell and change it, and you must share the source of what you distribute or offer over a network.

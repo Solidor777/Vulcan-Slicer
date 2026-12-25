@@ -11,6 +11,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Spot;
+use vulcan_geom::anchor::{FACING_DEG, REACH_MM};
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::base::{hand_pattern, strut_clear, tie};
@@ -34,12 +35,6 @@ mod tip;
 pub use column::move_foot;
 pub use tip::{add, move_tip};
 
-/// How far from a spot the tip it names may be, and the surface it is put on, mm.
-const SPOT_REACH_MM: f64 = 0.5;
-
-/// How far the face at a tip may be turned from the direction of the spot that names it, degrees.
-const SPOT_FACING_DEG: f64 = 30.0;
-
 /// Why a change by hand is not made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
@@ -57,29 +52,29 @@ pub enum Refused {
 }
 
 /// The tip nearest to `spot` within 0.5 mm on the plate whose own spot faces within 30 degrees of
-/// it, and how far off it is, mm. `frame` takes imported coordinates to millimetres on the plate.
+/// it, on the surface with the same number, and how far off it is, mm. `frame` takes imported coordinates to millimetres on the plate.
 pub fn find_tip(set: &SupportSet, spot: Spot, frame: &DAffine3) -> Option<(usize, f64)> {
     set.tips
         .iter()
         .enumerate()
         .filter_map(|(index, tip)| Some((index, apart_mm(tip.spot, spot, frame)?)))
-        .filter(|(_, off_mm)| *off_mm <= SPOT_REACH_MM)
+        .filter(|(_, off_mm)| *off_mm <= REACH_MM)
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// Whether `spot` names the support whose tip is at `held`, as [`find_tip`] reads it.
 fn names(spot: Spot, held: Spot, frame: &DAffine3) -> bool {
-    apart_mm(held, spot, frame).is_some_and(|off_mm| off_mm <= SPOT_REACH_MM)
+    apart_mm(held, spot, frame).is_some_and(|off_mm| off_mm <= REACH_MM)
 }
 
 /// The tip that an edit kept in a list changes, and how far off `spot` it is, mm.
 ///
 /// It is the one [`find_tip`] gives. The rules choose their spots anew on each run, so where there
-/// is none it is the nearest tip a rule made that faces within 30 degrees and is no further than
-/// half the diagonal of the square its group's spacing makes: on a grid of supports every place
-/// lies that near to one. `chosen` holds the spots that earlier edits of the list chose for a tip,
-/// by adding or moving it. A tip at one of them, or made by hand, is never taken so, and a `spot`
-/// that names one of them is looked for only where it stands.
+/// is none it is the nearest tip a rule made on the surface with the same number that faces within
+/// 30 degrees and is no further than half the diagonal of the square its group's spacing makes: on
+/// a grid of supports every place lies that near to one. `chosen` holds the spots that earlier
+/// edits of the list chose for a tip, by adding or moving it. A tip at one of them, or made by
+/// hand, is never taken so, and a `spot` that names one of them is looked for only where it stands.
 pub fn follow_tip(
     set: &SupportSet,
     spot: Spot,
@@ -101,11 +96,11 @@ pub fn follow_tip(
     })
 }
 
-/// How far apart on the plate the spot of a tip and `spot` are, mm; `None` where the two face
-/// more than 30 degrees apart.
+/// How far apart on the plate the spot of a tip and `spot` are, mm; `None` where the two have
+/// different numbers or face more than 30 degrees apart.
 fn apart_mm(tip: Spot, spot: Spot, frame: &DAffine3) -> Option<f64> {
-    let least_cos = SPOT_FACING_DEG.to_radians().cos();
-    (tip.facing.dot(spot.facing) >= least_cos)
+    let least_cos = FACING_DEG.to_radians().cos();
+    (tip.origin == spot.origin && tip.facing.dot(spot.facing) >= least_cos)
         .then(|| frame.transform_vector3(tip.at - spot.at).length())
 }
 
@@ -302,21 +297,23 @@ fn put(
     Ok(())
 }
 
-/// The spot of the surface at `contact` (description) that faces most as `facing` does, in
-/// imported coordinates.
+/// The spot at `contact` (description) on the surface numbered `origin`, facing as that surface
+/// does there where it faces nearly as `facing`, else as `facing`; in imported coordinates.
 pub(crate) fn spot_at(
     model: &ModelParts,
     placed: &Placed<'_>,
     contact: Vec3,
     facing: DVec3,
+    origin: u32,
 ) -> Spot {
     let wanted = facing_out(model, facing);
     let normal = placed
-        .surface_at(contact, Some(wanted), SPOT_REACH_MM as f32)
+        .surface_at(contact, Some(wanted), REACH_MM as f32, Some(origin))
         .map_or(wanted.as_dvec3(), |hit| hit.normal);
     Spot {
         at: model.frame.inverse().transform_point3(contact.as_dvec3()),
         facing: (model.frame.matrix3.transpose() * normal).normalize_or_zero(),
+        origin,
     }
 }
 
@@ -332,7 +329,7 @@ fn contact_of(model: &ModelParts, placed: &Placed<'_>, spot: Spot) -> Result<Vec
     let near = model.frame.transform_point3(spot.at).as_vec3();
     let facing = facing_out(model, spot.facing);
     placed
-        .surface_at(near, Some(facing), SPOT_REACH_MM as f32)
+        .surface_at(near, Some(facing), REACH_MM as f32, Some(spot.origin))
         .map(|hit| hit.at.as_vec3())
         .ok_or(Refused::NoSurface)
 }

@@ -5,6 +5,7 @@ members = [
     "src/vulcan-task",
     "src/vulcan-geom",
     "src/vulcan-support",
+    "src/vulcan-shape",
     "src/vulcan-io",
     "src/vulcan-graph",
     "src/vulcan-ops",
@@ -28,6 +29,7 @@ vulcan-prof = { path = "src/vulcan-prof" }
 vulcan-task = { path = "src/vulcan-task" }
 vulcan-geom = { path = "src/vulcan-geom" }
 vulcan-support = { path = "src/vulcan-support" }
+vulcan-shape = { path = "src/vulcan-shape" }
 vulcan-io = { path = "src/vulcan-io" }
 vulcan-graph = { path = "src/vulcan-graph" }
 vulcan-ops = { path = "src/vulcan-ops" }
@@ -53,6 +55,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 log = "0.4"
+manifold-csg = { version = "=0.5.1", default-features = false }
 parry3d = "0.31"
 ply-rs-bw = "4.0.1"
 png = "0.18"

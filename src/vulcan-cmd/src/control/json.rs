@@ -874,6 +874,7 @@ fn sample_value(ty: &ParamType) -> Option<Value> {
         ParamType::Spot => Value::Spot {
             at: DVec3::ZERO,
             facing: DVec3::NEG_Z,
+            origin: 0,
         },
         ParamType::Mesh | ParamType::Any => return None,
     })
@@ -1253,6 +1254,7 @@ fn spot_json(spot: vulcan_geom::Spot) -> Json {
     value_to_json(&Value::Spot {
         at: spot.at,
         facing: spot.facing,
+        origin: spot.origin,
     })
 }
 

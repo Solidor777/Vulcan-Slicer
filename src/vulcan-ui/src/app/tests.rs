@@ -976,6 +976,7 @@ impl Window {
         let spot = Value::Spot {
             at: glam::DVec3::splat(50.0),
             facing: glam::DVec3::NEG_Z,
+            origin: 0,
         };
         let values = serde_json::json!({ "spots": value_to_json(&Value::List(vec![spot])) });
         self.edit(

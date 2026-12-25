@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The mesh file: the magic `VMSH`, a version, then sections of a 4-byte tag, a 64-bit length and
 //! that many bytes of zstd data. `VERT` holds the corners as `f32` triples in millimetres and
-//! `FACE` the triangles as `u32` triples. All numbers are little-endian.
+//! `FACE` the triangles as `u32` triples. `ORIG`, written only for a mesh that has them, holds
+//! the numbers of the faces as `u32`. All numbers are little-endian.
 //!
 //! Compression: Zstandard, RFC 8878.
 
@@ -12,10 +13,14 @@ use vulcan_geom::Mesh;
 
 use crate::{IO, MeshIoError};
 
+#[cfg(test)]
+mod tests;
+
 const MAGIC: &[u8; 4] = b"VMSH";
 const VERSION: u32 = 1;
 const VERTICES: &[u8; 4] = b"VERT";
 const FACES: &[u8; 4] = b"FACE";
+const ORIGINS: &[u8; 4] = b"ORIG";
 const LEVEL: i32 = 3;
 
 /// Writes `mesh` in the mesh file format.
@@ -26,7 +31,12 @@ pub fn write_mesh(out: &mut dyn Write, mesh: &Mesh) -> io::Result<()> {
     let corners = mesh.vertices.iter().flat_map(|corner| corner.to_array());
     write_section(out, VERTICES, corners.flat_map(f32::to_le_bytes).collect())?;
     let indices = mesh.faces.as_flattened().iter();
-    write_section(out, FACES, indices.flat_map(|i| i.to_le_bytes()).collect())
+    write_section(out, FACES, indices.flat_map(|i| i.to_le_bytes()).collect())?;
+    if !mesh.origins.is_empty() {
+        let origins = mesh.origins.iter().flat_map(|origin| origin.to_le_bytes());
+        write_section(out, ORIGINS, origins.collect())?;
+    }
+    Ok(())
 }
 
 fn write_section(out: &mut dyn Write, tag: &[u8; 4], data: Vec<u8>) -> io::Result<()> {
@@ -52,6 +62,7 @@ fn sections(input: &mut dyn Read) -> io::Result<Mesh> {
         return Err(invalid("it is not a version 1 mesh file"));
     }
     let (mut vertices, mut faces) = (None, None);
+    let mut origins = Vec::new();
     loop {
         let mut head = Vec::new();
         (&mut *input).take(12).read_to_end(&mut head)?;
@@ -76,13 +87,24 @@ fn sections(input: &mut dyn Read) -> io::Result<Mesh> {
                 let face = |v: [[u8; 4]; 3]| v.map(u32::from_le_bytes);
                 faces = Some(triples(&packed)?.into_iter().map(face).collect());
             }
+            ORIGINS => origins = numbers(&packed)?,
             _ => {}
         }
     }
     match (vertices, faces) {
-        (Some(vertices), Some(faces)) => Ok(Mesh::new(vertices, faces)),
+        (Some(vertices), Some(faces)) => Ok(Mesh::new(vertices, faces).with_origins(origins)),
         _ => Err(invalid("a section is missing")),
     }
+}
+
+/// Unpacks a section into `u32` numbers.
+fn numbers(packed: &[u8]) -> io::Result<Vec<u32>> {
+    let data = zstd::decode_all(packed)?;
+    let (numbers, odd_bytes) = data.as_chunks::<4>();
+    if !odd_bytes.is_empty() {
+        return Err(invalid("a section does not hold whole numbers"));
+    }
+    Ok(numbers.iter().copied().map(u32::from_le_bytes).collect())
 }
 
 /// Unpacks a section into triples of 4-byte numbers.

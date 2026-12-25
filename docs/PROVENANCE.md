@@ -276,7 +276,8 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-resin/src/checks/cups.rs` | Encrust, `crates/core-analysis/src/cups.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-resin/src/checks/pull.rs` | Encrust, `crates/core-analysis/src/pull.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/tree.rs` | Encrust, `crates/core-supports/src/tree.rs`, `Landing` from `column.rs`, `PadCut` from `pad.rs`, 47b062e8, changed | AGPL-3.0-only |
-| `src/vulcan-support/src/buckets.rs` | Encrust, `crates/core-geometry/src/buckets.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-geom/src/buckets.rs` | Encrust, `crates/core-geometry/src/buckets.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/checks/pockets.rs` | Encrust, `crates/core-supports/src/trapped.rs`, 47b062e8, translated (the rule for joining and closing) | AGPL-3.0-only |
 | `src/vulcan-support/src/find/field.rs` | Encrust, `crates/core-supports/src/field.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/find/parts.rs` | Encrust, `crates/core-supports/src/field/parts.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/find/detect.rs` | Encrust, `crates/core-supports/src/detect.rs`, 47b062e8, changed | AGPL-3.0-only |

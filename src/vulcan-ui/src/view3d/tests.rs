@@ -606,6 +606,7 @@ fn support_under(bench: &mut PanelBench, model: ObjectId, at: DVec3) {
     let spot = Value::Spot {
         at,
         facing: DVec3::NEG_Z,
+        origin: 0,
     };
     bench.run("support.place", &[("spot", spot)]);
     frames_until(bench, "the support is made", |engine| {
@@ -699,6 +700,7 @@ fn a_dragged_tip_is_one_edit() {
     let spot = Value::Spot {
         at: start,
         facing: DVec3::NEG_Z,
+        origin: 0,
     };
     bench.run("support.select", &[("spots", Value::List(vec![spot]))]);
     // From below and in front, the tip is clear of its foot.
@@ -796,6 +798,7 @@ fn what_the_cross_section_takes_away_is_neither_picked_nor_given_a_support() {
     let spot = Value::Spot {
         at: gone,
         facing: DVec3::NEG_Z,
+        origin: 0,
     };
     bench.run("support.place", &[("spot", spot)]);
     frames_until(&mut bench, "the second support is made", |engine| {
@@ -949,6 +952,7 @@ fn ctrl_click_takes_a_chosen_support_out_and_adds_another() {
     let spot = Value::Spot {
         at: spots[1],
         facing: DVec3::NEG_Z,
+        origin: 0,
     };
     bench.run("support.place", &[("spot", spot)]);
     frames_until(&mut bench, "the second support is made", |engine| {

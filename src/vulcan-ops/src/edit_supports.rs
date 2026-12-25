@@ -4,6 +4,7 @@
 use std::sync::{Arc, LazyLock};
 
 use glam::{DAffine3, DVec3, Vec3};
+use vulcan_geom::anchor::{HELD_MM, REACH_MM};
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_geom::{Mesh, Spot};
 use vulcan_graph::built_in_name as name;
@@ -56,12 +57,6 @@ pub(crate) const LEANS_TOO_FAR: &str = "ops.leans_too_far";
 
 /// The key of the message for a change to a support that another stands on.
 pub(crate) const STOOD_ON: &str = "ops.stood_on";
-
-/// Up to how far from where it was put an edit counts as done there, mm.
-const HELD_MM: f64 = 0.05;
-
-/// How far from a spot the surface it names may be, mm.
-const REACH_MM: f32 = 0.5;
 
 /// The most edits a step holds, and the most spots one edit names.
 const MOST_EDITS: usize = 100_000;
@@ -655,7 +650,9 @@ impl Hand<'_, '_> {
         // A normal goes by the inverse transpose, which keeps it square to its face.
         let facing = self.model.frame.matrix3.inverse().transpose() * spot.facing;
         let facing = facing.normalize_or_zero().as_vec3();
-        let hit = self.placed.surface_at(near, Some(facing), REACH_MM)?;
+        let hit = self
+            .placed
+            .surface_at(near, Some(facing), REACH_MM as f32, Some(spot.origin))?;
         Some(hit.distance_mm)
     }
 
@@ -676,7 +673,7 @@ fn message(key: &str) -> Message {
 /// The spot the setting `setting` holds.
 fn spot(values: &ParamValues, setting: &str) -> Spot {
     match values.get(&name(setting)) {
-        Some(&Value::Spot { at, facing }) => Spot { at, facing },
+        Some(&Value::Spot { at, facing, origin }) => Spot { at, facing, origin },
         _ => unreachable!("`{setting}` is a spot that is always held"),
     }
 }
@@ -689,7 +686,7 @@ fn spots(values: &ParamValues) -> Vec<Spot> {
     spots
         .iter()
         .map(|value| match value {
-            &Value::Spot { at, facing } => Spot { at, facing },
+            &Value::Spot { at, facing, origin } => Spot { at, facing, origin },
             _ => unreachable!("a list of spots holds only spots"),
         })
         .collect()

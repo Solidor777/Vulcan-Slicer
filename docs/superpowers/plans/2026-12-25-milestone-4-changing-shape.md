@@ -99,7 +99,7 @@ Shared resources, one at a time, by the session: a timing run (the readings, Tas
 
 | Stop | Where | Kind |
 |---|---|---|
-| 1 The library in CI on three systems, once the branch is pushed: with the owner's word for an early push, or at the end of the milestone | before `pnpm gate:push` counts as done; holds no lane | stops nothing |
+| 1 The library in CI on three systems, once the branch is pushed: with the owner's word for an early push, or at the end of the milestone | before Task 26 | stops this lane, waits for the running session |
 | 2 Readings 2, 3, 4 | before Tasks 9 and 10 | stops this lane, waits for the running session |
 | 3 Reading 5 | before Task 12 | stops this lane, waits for the running session |
 

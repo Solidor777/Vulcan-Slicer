@@ -311,7 +311,7 @@ fn given_spots(params: &ParamValues) -> Vec<Spot> {
 /// The spot `value` holds.
 fn spot_of(value: &Value) -> Option<Spot> {
     match value {
-        &Value::Spot { at, facing } => Some(Spot { at, facing }),
+        &Value::Spot { at, facing, origin } => Some(Spot { at, facing, origin }),
         _ => None,
     }
 }
@@ -320,6 +320,7 @@ fn spot_value(spot: Spot) -> Value {
     Value::Spot {
         at: spot.at,
         facing: spot.facing,
+        origin: spot.origin,
     }
 }
 
@@ -631,10 +632,11 @@ fn mirrored(
         // A normal goes by the inverse transpose, which keeps it square to its face.
         let facing = model.frame.matrix3.inverse().transpose() * spot.facing;
         let facing: Vec3 = (facing.normalize_or_zero() * flip).as_vec3();
-        let hit = placed.surface_at(at.as_vec3(), Some(facing), MIRROR_REACH_MM)?;
+        let hit = placed.surface_at(at.as_vec3(), Some(facing), MIRROR_REACH_MM, None)?;
         Some(Spot {
             at: model.frame.inverse().transform_point3(hit.at),
             facing: (model.frame.matrix3.transpose() * hit.normal).normalize_or_zero(),
+            origin: hit.origin,
         })
     };
     Ok(spots.iter().map(twin).collect())
@@ -851,8 +853,8 @@ fn confirm(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
                     }
                 }
             }
-            &mut Value::Spot { at, facing } => {
-                let spot = Spot { at, facing };
+            &mut Value::Spot { at, facing, origin } => {
+                let spot = Spot { at, facing, origin };
                 let found = match (kind.as_str(), setting) {
                     // The tip this edit added says where it was put.
                     ("add", _) => target.after.as_ref().and_then(|set| {

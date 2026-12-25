@@ -19,14 +19,13 @@ use parry3d::shape::Triangle;
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::Mesh;
+use crate::anchor::FACING_DEG;
 
 #[cfg(test)]
 mod tests;
 
 /// The triangles boxed between two looks at whether the task is cancelled.
 const BOXED_AT_ONCE: usize = 1 << 16;
-/// How far the normal of a face may be turned from the direction looked for, degrees.
-const FACING_DEGREES: f64 = 30.0;
 
 /// The boxes of the triangles of one mesh, sorted into a tree. The corners stay in the mesh,
 /// which every search takes: it must be the mesh the tree was built from. A triangle without an
@@ -45,6 +44,8 @@ pub struct SurfaceHit {
     pub at: DVec3,
     /// The unit normal of the triangle, by the order of its corners.
     pub normal: DVec3,
+    /// The number of the triangle, as [`Mesh::origin`] has it.
+    pub origin: u32,
     /// How far the point is from where the search started, millimetres.
     pub distance_mm: f64,
 }
@@ -89,24 +90,30 @@ impl SurfaceTree {
             face,
             at: from + direction * distance_mm,
             normal: normal(mesh, face as usize)?,
+            origin: mesh.origin(face as usize),
             distance_mm,
         })
     }
 
     /// The point of the surface nearest to `to`, at most `reach_mm` away. With `facing`, only
-    /// faces whose normal is within 30 degrees of it are looked at.
+    /// faces whose normal is within 30 degrees of it are looked at; with `origin`, only faces with
+    /// that number.
     pub fn nearest(
         &self,
         mesh: &Mesh,
         to: DVec3,
         reach_mm: f64,
         facing: Option<DVec3>,
+        origin: Option<u32>,
     ) -> Option<SurfaceHit> {
         let facing = facing.map(DVec3::normalize);
-        let least = FACING_DEGREES.to_radians().cos();
+        let least = FACING_DEG.to_radians().cos();
         let point = parry(to.as_vec3());
         let reach = (reach_mm as f32).next_up();
         let (face, (_, projection)) = self.bvh.project_point(point, reach, |face, _| {
+            if origin.is_some_and(|origin| mesh.origin(face as usize) != origin) {
+                return None;
+            }
             if let Some(facing) = facing
                 && normal(mesh, face as usize)?.dot(facing) < least
             {
@@ -120,6 +127,7 @@ impl SurfaceTree {
             face,
             at,
             normal: normal(mesh, face as usize)?,
+            origin: mesh.origin(face as usize),
             distance_mm: to.distance(at),
         })
     }

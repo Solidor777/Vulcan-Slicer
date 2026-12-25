@@ -24,7 +24,7 @@ Remove an entry when it is done.
 
 ## Resin supports
 
-- **A change by hand to a support that a rule placed can move to a neighbour** when the rules run again after a tilt. It shows as moved, with the distance, until it is confirmed.
+- **A change by hand to a support that a rule placed can move to a neighbour** when the rules run again, as after a tilt or a changed spacing. It shows as moved, with the distance, until it is confirmed.
 - **A speck of the model's own ceiling can be listed as an island.** A strip thinner than a pixel at its ends looks loose for one layer, though it is joined. Seen once: 0.02 mm² on a tilted test model.
 - **A sliver of a foot, less than 0.1 mm wide, can still hang past an edge,** because the ground is checked in eight places round the end of the foot.
 - **Small helpers stand in several places:** whether a step is on, the support types a model knows, the names of support shapes, and test shapes. One of each would do.

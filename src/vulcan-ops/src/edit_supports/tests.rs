@@ -402,6 +402,20 @@ fn an_edit_never_lands_on_another_support() {
             scaled.transform_point3(here.at) + DVec3::Z * 5.0
         ));
 
+        // Nor is a rule's support that a hand moved there.
+        let tips = set_of(&large).tips.iter().map(|tip| tip.spot);
+        let from = tips
+            .min_by(|a, b| a.at.distance(here.at).total_cmp(&b.at.distance(here.at)))
+            .expect("the rules made supports");
+        let settings = vec![("spot", spot_value(from)), ("to", spot_value(here))];
+        let moving = edit_of("move_tip", 1, settings);
+        let missed = after(&large, &[moving, remove_at(beside(0.06))], task);
+        assert_eq!(states(&missed)[0], EditState::Held);
+        assert!(touches(
+            &missed,
+            scaled.transform_point3(here.at) + DVec3::Z * 5.0
+        ));
+
         // The added support is off; the edit of it does not go to a rule's.
         add.on = false;
         let edited = after(&large, &[add, remove_at(here)], task);

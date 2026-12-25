@@ -184,11 +184,7 @@ impl Engine {
             library: Arc::clone(&library),
         };
         let meshes = Arc::new(MeshStore::new(folder.meshes()));
-        let slices = Slices::new(
-            folder.path().join("slices"),
-            Arc::clone(&meshes),
-            config.pictures,
-        );
+        let slices = Slices::new(folder.slices(), Arc::clone(&meshes), config.pictures);
         let slice = SliceMod {
             slices: Arc::clone(&slices),
         };

@@ -209,21 +209,18 @@ pub trait PlatePictures: Send + Sync {
     ) -> Option<Vec<u8>>;
 }
 
-/// A file of layers, moved to the recycle bin when nothing uses it any more.
+/// A file of layers, deleted for good when nothing uses it any more: it is large, and slicing makes
+/// it again.
 struct LayerPath(PathBuf);
 
 impl Drop for LayerPath {
     fn drop(&mut self) {
-        let path = std::mem::take(&mut self.0);
-        // The move waits for the system, and the last user may be the window's thread.
-        std::thread::spawn(move || {
-            // The folder of the run may be gone already, and the file with it.
-            if path.exists()
-                && let Err(error) = vulcan_io::recycle(&path)
-            {
-                tracing::warn!(%error, "a file of layers stays until the run ends");
-            }
-        });
+        // The folder of the run may be gone already, and the file with it.
+        if let Err(error) = std::fs::remove_file(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "a file of layers stays until the run ends");
+        }
     }
 }
 

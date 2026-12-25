@@ -168,7 +168,7 @@ fn slice(
         std::fs::create_dir_all(folder)
             .map_err(|error| CommandError::Failed(plain(format!("Could not slice: {error}."))))?;
     }
-    // Declared before the file, so that the file is closed when the guard moves it away.
+    // Declared before the file, so that the file is closed when the guard deletes it.
     let guard = LayerPath(path.clone());
     let writer = Mutex::new(Writer {
         file: LayerFile::create(&path).map_err(failed)?,

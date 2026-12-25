@@ -958,10 +958,9 @@ impl PanelView for View3dView {
         let opening = preview && topped != Some(cx.session().project());
         // The top layer that the view chose by itself stays the top one of another slice.
         let follows = preview && self.auto_top == Some(view.layer);
-        if let Some(top) = top.filter(|&top| opening || view.layer > top) {
-            // A new slice with fewer layers shows the nearest one it has.
-            section::show_layer(cx, top);
-        } else if let Some(top) = top.filter(|&top| follows && view.layer < top) {
+        // A new slice with fewer layers shows the nearest one it has.
+        let moves = |&top: &u32| opening || view.layer > top || (follows && view.layer < top);
+        if let Some(top) = top.filter(moves) {
             section::show_layer(cx, top);
         }
         if opening || follows {

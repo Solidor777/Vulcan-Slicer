@@ -230,7 +230,7 @@ impl PanelBench {
             .state_mut()
             .engine_mut()
             .run(&id, &settings, None);
-        self.harness.run();
+        self.draw();
         ran.unwrap()
     }
 
@@ -268,8 +268,13 @@ impl PanelBench {
         });
     }
 
+    /// Draws until nothing moves, or a few frames when a step at work keeps its spinner turning.
+    pub(crate) fn draw(&mut self) {
+        self.harness.run_ok();
+    }
+
     /// Pumps the engine until `done`, which `what` names, and draws the result.
-    fn wait_until(&mut self, what: &str, done: impl Fn(&Engine) -> bool) {
+    pub(crate) fn wait_until(&mut self, what: &str, done: impl Fn(&Engine) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             self.harness.state_mut().engine_mut().pump();
@@ -279,7 +284,7 @@ impl PanelBench {
             assert!(Instant::now() < deadline, "waited too long until {what}");
             std::thread::sleep(Duration::from_millis(5));
         }
-        self.harness.run();
+        self.draw();
     }
 }
 

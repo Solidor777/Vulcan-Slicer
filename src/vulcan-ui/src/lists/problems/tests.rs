@@ -40,7 +40,7 @@ fn wait(bench: &mut PanelBench, what: &str, done: impl Fn(&PanelBench) -> bool) 
         std::thread::sleep(Duration::from_millis(5));
         bench.harness.step();
     }
-    bench.harness.run();
+    bench.draw();
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn the_repair_button_adds_a_step_and_its_row_says_what_it_did() {
     });
 
     bench.harness.get_by_label("Repair").click();
-    bench.harness.run();
+    bench.draw();
     bench.wait_for_steps();
 
     assert!(

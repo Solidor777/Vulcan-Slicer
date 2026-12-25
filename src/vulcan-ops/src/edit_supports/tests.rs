@@ -300,31 +300,63 @@ fn an_edit_whose_spot_is_gone_is_listed_as_lost() {
 }
 
 #[test]
+fn an_edit_of_a_rules_support_follows_it_after_a_tilt() {
+    on_worker(|task| {
+        let mut rules = one_rule("islands", 4.0);
+        let both = ["islands", "overhangs"].map(|kind| {
+            let spacing = vec![("spacing", Value::mm(4.0))];
+            let number = if kind == "islands" { 1 } else { 2 };
+            item(&SupportsStep, "rules", kind, number, spacing)
+        });
+        rules.insert(name("rules"), Value::Items(both.to_vec()));
+        let flat = supported(&model(slab(false), DAffine3::IDENTITY), &rules, task);
+        // Two supports away from the edges.
+        let near = |x: f64, y: f64| {
+            let there = under(x, y).at;
+            let tips = set_of(&flat).tips.iter().map(|tip| tip.spot);
+            tips.min_by(|a, b| a.at.distance(there).total_cmp(&b.at.distance(there)))
+                .expect("the rules made supports")
+        };
+        let (gone, from) = (near(-4.0, -4.0), near(4.0, 4.0));
+        let to = Spot {
+            at: from.at + DVec3::X * 0.5,
+            ..from
+        };
+        let edits = [
+            edit_of(
+                "remove",
+                1,
+                vec![("spots", Value::List(vec![spot_value(gone)]))],
+            ),
+            edit_of(
+                "move_tip",
+                2,
+                vec![("spot", spot_value(from)), ("to", spot_value(to))],
+            ),
+        ];
+        assert_eq!(states(&after(&flat, &edits, task)), [EditState::Held; 2]);
+
+        let tilt = DAffine3::from_rotation_x(0.05) * DAffine3::from_rotation_y(0.07);
+        let again = supported(&model(slab(false), tilt), &rules, task);
+        let edited = after(&again, &edits, task);
+
+        let states = states(&edited);
+        assert!(
+            matches!(
+                states[..],
+                [EditState::Moved { .. }, EditState::Moved { .. }]
+            ),
+            "{states:?}"
+        );
+        assert_eq!(set_of(&edited).tips.len(), set_of(&again).tips.len() - 1);
+        let lift = DAffine3::from_translation(DVec3::Z * 5.0);
+        assert!(touches(&edited, (lift * tilt).transform_point3(to.at)));
+    });
+}
+
+#[test]
 fn an_edit_never_lands_on_another_support() {
     on_worker(|task| {
-        let flat = model(slab(false), DAffine3::IDENTITY);
-        let base = supported(&flat, &one_rule("islands", 4.0), task);
-        let tip = set_of(&base).tips[0].spot;
-        let beside = Spot {
-            at: tip.at + DVec3::X * 0.6,
-            ..tip
-        };
-        let remove_at = |spot: Spot| {
-            let spots = Value::List(vec![spot_value(spot)]);
-            [edit_of("remove", 1, vec![("spots", spots)])]
-        };
-        let edited = after(&base, &remove_at(beside), task);
-
-        let lost = EditState::Lost {
-            lost: 1,
-            of: 1,
-            why: LostWhy::NoSupport,
-        };
-        assert_eq!(states(&edited), [lost]);
-        let mut set = set_of(&edited).clone();
-        set.edits.clear();
-        assert_eq!(&set, set_of(&after(&base, &[], task)));
-
         // Ten times as large, a distance in the model's units is ten times as long on the plate.
         let scaled = DAffine3::from_scale(DVec3::splat(10.0));
         let large = supported(
@@ -332,20 +364,49 @@ fn an_edit_never_lands_on_another_support() {
             &one_rule("islands", 40.0),
             task,
         );
-        let tip = set_of(&large).tips[0].spot;
+        // Between the supports the rules made, so that some stand near enough to be followed to.
+        let here = under(0.3, 0.3);
         let beside = |x: f64| Spot {
-            at: tip.at + DVec3::X * x,
-            ..tip
+            at: here.at + DVec3::X * x,
+            ..here
         };
-        assert_eq!(
-            states(&after(&large, &remove_at(beside(0.06)), task)),
-            [lost]
-        );
-        let moved = states(&after(&large, &remove_at(beside(0.03)), task));
+        let remove_at = |spot: Spot| {
+            let spots = Value::List(vec![spot_value(spot)]);
+            edit_of("remove", 2, vec![("spots", spots)])
+        };
+        let lost = EditState::Lost {
+            lost: 1,
+            of: 1,
+            why: LostWhy::NoSupport,
+        };
+        let mut add = add_at(1, here);
+
+        let moved = states(&after(
+            &large,
+            &[add.clone(), remove_at(beside(0.03))],
+            task,
+        ));
         assert!(
-            matches!(moved[..], [EditState::Moved { by_mm }] if (by_mm - 0.3).abs() < 1e-3),
+            matches!(moved[1], EditState::Moved { by_mm } if (by_mm - 0.3).abs() < 1e-3),
             "{moved:?}"
         );
+        // Further off, the spot names no support made by hand: a rule's is taken and that one stays.
+        let missed = after(&large, &[add.clone(), remove_at(beside(0.06))], task);
+        assert!(
+            matches!(states(&missed)[1], EditState::Moved { by_mm } if by_mm > 1.0),
+            "{:?}",
+            states(&missed)
+        );
+        assert!(touches(
+            &missed,
+            scaled.transform_point3(here.at) + DVec3::Z * 5.0
+        ));
+
+        // The added support is off; the edit of it does not go to a rule's.
+        add.on = false;
+        let edited = after(&large, &[add, remove_at(here)], task);
+        assert_eq!(states(&edited), [lost]);
+        assert_eq!(set_of(&edited).tips, set_of(&large).tips);
     });
 }
 

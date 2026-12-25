@@ -77,6 +77,21 @@ fn is_supported(document: &Document, model: ObjectId) -> bool {
         .any(|&step| scene::stands_on_supports(document, step) && is_on(document, step))
 }
 
+/// The steps of `model` before the first one that stands it on supports or makes them, where a new
+/// step goes so that the supports are worked out on its result. `None` without supports that are
+/// on.
+pub(crate) fn before_supports(document: &Document, model: ObjectId) -> Option<Vec<ObjectId>> {
+    if !is_supported(document, model) {
+        return None;
+    }
+    let mut steps = scene::steps_of(document, model);
+    let first = steps
+        .iter()
+        .position(|&step| scene::stands_on_supports(document, step))?;
+    steps.truncate(first);
+    Some(steps)
+}
+
 /// The own Place of a model with copies or supports and its shared Place, when a move, turn or
 /// scale is split between the two. A model that stands on supports is split also without
 /// a live own Place: the own Place is then `None`, and a new one at the end takes what is its.
@@ -86,12 +101,7 @@ fn split_target(session: &Session, model: ObjectId) -> Option<(Option<ObjectId>,
     let document = session.editor().document();
     let own = copies::own_place(document, model).filter(|&own| is_live_place(document, own));
     let steps = scene::steps_of(document, model);
-    if is_supported(document, model)
-        && let Some(first) = steps
-            .iter()
-            .position(|&step| scene::stands_on_supports(document, step))
-    {
-        let before = &steps[..first];
+    if let Some(before) = before_supports(document, model) {
         let shared = before
             .iter()
             .rev()

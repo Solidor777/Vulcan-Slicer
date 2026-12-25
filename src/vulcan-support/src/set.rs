@@ -169,6 +169,9 @@ pub struct EditResult {
     pub lost: Vec<u32>,
     /// The tips of the supports that the edit left with nothing to stand on.
     pub dropped: Vec<Spot>,
+    /// The spot of each tip that the edit was done to, as it was before the edit, by the place in
+    /// the edit of the part that names it.
+    pub taken: Vec<(u32, Spot)>,
 }
 
 /// The description of the supports of a body. Lengths are mm in the coordinates the step worked

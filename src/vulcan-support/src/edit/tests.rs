@@ -213,3 +213,23 @@ fn a_tip_is_not_found_from_the_other_side() {
     );
     assert_eq!(find_tip(&set, other_side, &DAffine3::IDENTITY), None);
 }
+
+#[test]
+fn a_tip_is_followed_to_a_rules_support_near_enough_and_no_other() {
+    under_a_plate(|mut scene, task| {
+        scene.add(0.0, heavy(), task);
+        let follow = |set: &SupportSet, x: f64, chosen: &[Spot]| {
+            follow_tip(set, under(x, 0.0), chosen, &DAffine3::IDENTITY).map(|(tip, _)| tip)
+        };
+        // A support made by hand is found only where it stands.
+        assert_eq!(follow(&scene.set, 1.0, &[]), None);
+
+        scene.set.tips[0].maker = Maker::Rule { pass: 0, rule: 1 };
+        // Half the diagonal of a square of 4 mm is 2.83 mm.
+        assert_eq!(follow(&scene.set, 2.8, &[]), Some(0));
+        assert_eq!(follow(&scene.set, 2.9, &[]), None);
+        assert_eq!(follow(&scene.set, 2.8, &[under(2.8, 0.0)]), None);
+        // A rule's support that a hand moved to where it stands is left alone.
+        assert_eq!(follow(&scene.set, 2.8, &[under(0.0, 0.0)]), None);
+    });
+}

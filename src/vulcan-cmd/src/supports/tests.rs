@@ -643,3 +643,48 @@ fn a_support_with_no_room_is_not_recorded() {
     assert_eq!(said, ["1 of 1 have no room on the other side."]);
     bench.close();
 }
+
+#[test]
+fn confirm_keeps_the_support_that_an_edit_followed_to() {
+    let mut bench = Bench::new("follow");
+    let models = Value::RefList(vec![bench.model()]);
+    bench.run("support.add", &[("models", models)]);
+    bench.run("support.place", &[("spot", cube_under(3.0, 3.0))]);
+    let step = bench.edit_step().unwrap();
+    let tip = bench.description().tips[0].spot;
+    let beside = Value::Spot {
+        at: tip.at + DVec3::X,
+        facing: tip.facing,
+    };
+    let removed = ParamValues::from([(name("spots"), Value::List(vec![beside]))]);
+    bench.add_item(step, "edits", "remove", &removed);
+    assert!(matches!(bench.states()[1], EditState::Moved { .. }));
+
+    let settings = [("step", Value::Ref(Some(step))), ("item", Value::Int(2))];
+    bench.run("support.confirm", &settings);
+
+    assert_eq!(bench.states(), [EditState::Held; 2]);
+    bench.close();
+}
+
+#[test]
+fn an_added_support_is_confirmed_with_no_supports_step_before_it() {
+    let mut bench = Bench::new("confirm-off");
+    let off_the_face = Value::Spot {
+        at: DVec3::new(3.0, 3.0, -0.2),
+        facing: -DVec3::Z,
+    };
+    bench.run("support.place", &[("spot", off_the_face)]);
+    let supports = bench.supports_step().unwrap();
+    bench.switch_off(supports);
+    assert!(matches!(bench.states()[0], EditState::Moved { .. }));
+
+    let step = Value::Ref(bench.edit_step());
+    bench.run(
+        "support.confirm",
+        &[("step", step), ("item", Value::Int(1))],
+    );
+
+    assert_eq!(bench.states(), [EditState::Held]);
+    bench.close();
+}

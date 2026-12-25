@@ -436,17 +436,13 @@ impl Engine {
             self.refresh_slices();
         }
         changed |= slice::lock(&self.slices).poll(&self.jobs, &self.pool);
-        {
-            changed |= self.checks.poll(&Sources {
-                document: self.session.editor().document(),
-                evaluator: &self.evaluator,
-                pool: &self.pool,
-                meshes: &self.meshes,
-            });
-        }
-        {
-            changed |= self.poll_ghost();
-        }
+        changed |= self.checks.poll(&Sources {
+            document: self.session.editor().document(),
+            evaluator: &self.evaluator,
+            pool: &self.pool,
+            meshes: &self.meshes,
+        });
+        changed |= self.poll_ghost();
         changed |= self.autosave();
         self.answer_worker_calls();
         self.answer_waits();

@@ -364,6 +364,20 @@ pub fn stands_on_supports(document: &Document, step: ObjectId) -> bool {
     *object.kind() == kind(SUPPORTS) || (*object.kind() == kind(EDIT_SUPPORTS) && adds())
 }
 
+/// Whether a step that is on and stands `model` on supports comes before `step` in its chain.
+pub fn follows_supports(document: &Document, model: ObjectId, step: ObjectId) -> bool {
+    steps_of(document, model)
+        .into_iter()
+        .take_while(|&earlier| earlier != step)
+        .any(|earlier| {
+            stands_on_supports(document, earlier)
+                && document
+                    .object(earlier)
+                    .and_then(|object| object.value(&param("on")))
+                    != Some(&Value::Bool(false))
+        })
+}
+
 /// The models and groups directly under `parent`; with `None`, those without a parent.
 pub fn members(document: &Document, parent: Option<ObjectId>) -> Vec<ObjectId> {
     let (model, group, name) = (kind(MODEL), kind(GROUP), param("parent"));

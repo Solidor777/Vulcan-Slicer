@@ -749,8 +749,8 @@ struct Target {
     edits: Vec<Item>,
     /// Which of them.
     at: usize,
-    /// The supports that come into the step.
-    before: Option<SupportSet>,
+    /// The support steps before the step.
+    pass: u16,
     /// The supports the step gives.
     after: Option<SupportSet>,
     /// Takes imported coordinates to the plate, in millimetres.
@@ -796,15 +796,10 @@ impl Target {
             step,
             edits,
             at,
-            before,
+            pass: before.map_or(0, |set| set.passes),
             after: supports(step)?,
             frame: context.shapes().frame_before(model, step),
         })
-    }
-
-    /// The spot of the tip that `spot` names among the supports that come in.
-    fn named_before(&self, spot: Spot) -> Option<Spot> {
-        tip_spot(self.before.as_ref()?, spot, &self.frame)
     }
 
     /// How the step's result says the edit fared.
@@ -814,12 +809,13 @@ impl Target {
         results.iter().find(|result| result.edit == number)
     }
 
-    /// The spot of the tip that `spot` names, among the supports that come in or, for one that an
-    /// earlier edit of the step made, among those the step gives.
-    fn found(&self, spot: Spot) -> Spot {
-        self.named_before(spot)
-            .or_else(|| tip_spot(self.after.as_ref()?, spot, &self.frame))
-            .unwrap_or(spot)
+    /// The spot of the tip that the step did the part `part` of the edit to.
+    fn taken(&self, part: u32) -> Option<Spot> {
+        let taken = &self.result()?.taken;
+        taken
+            .iter()
+            .find(|&&(of, _)| of == part)
+            .map(|&(_, spot)| spot)
     }
 
     /// Records `values` in place of those of the edit.
@@ -849,9 +845,9 @@ fn confirm(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
         let setting = setting.as_str();
         match value {
             Value::List(spots) => {
-                for value in spots {
-                    if let Some(spot) = spot_of(value) {
-                        *value = spot_value(target.found(spot));
+                for (part, value) in (0..).zip(spots) {
+                    if let Some(spot) = target.taken(part) {
+                        *value = spot_value(spot);
                     }
                 }
             }
@@ -860,8 +856,10 @@ fn confirm(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
                 let found = match (kind.as_str(), setting) {
                     // The tip this edit added says where it was put.
                     ("add", _) => target.after.as_ref().and_then(|set| {
-                        let pass = target.before.as_ref()?.passes;
-                        let maker = Maker::Hand { pass, edit: number };
+                        let maker = Maker::Hand {
+                            pass: target.pass,
+                            edit: number,
+                        };
                         let tip = set.tips.iter().find(|tip| tip.maker == maker)?;
                         Some(tip.spot)
                     }),
@@ -869,7 +867,8 @@ fn confirm(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
                         .after
                         .as_ref()
                         .and_then(|set| tip_spot(set, spot, &target.frame)),
-                    _ => Some(target.found(spot)),
+                    (_, "second") => target.taken(1),
+                    _ => target.taken(0),
                 };
                 *value = spot_value(found.unwrap_or(spot));
             }

@@ -7,6 +7,8 @@
 //! stands. Every change is made in the coordinates of the description, and one that is refused
 //! leaves the set as it was.
 
+use std::f64::consts::FRAC_1_SQRT_2;
+
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Spot;
 use vulcan_task::{Cancelled, TaskContext};
@@ -18,7 +20,7 @@ use crate::groups::{Group, SupportType};
 use crate::mesher::sound;
 use crate::placed::{ModelParts, Placed};
 use crate::profile::{Profiles, SupportProfile};
-use crate::set::{HandBrace, SupportSet, Unreached};
+use crate::set::{HandBrace, Maker, SupportSet, Unreached};
 use crate::tree::{SupportTree, TreeNode};
 
 mod column;
@@ -57,19 +59,62 @@ pub enum Refused {
 /// The tip nearest to `spot` within 0.5 mm on the plate whose own spot faces within 30 degrees of
 /// it, and how far off it is, mm. `frame` takes imported coordinates to millimetres on the plate.
 pub fn find_tip(set: &SupportSet, spot: Spot, frame: &DAffine3) -> Option<(usize, f64)> {
-    let least_cos = SPOT_FACING_DEG.to_radians().cos();
     set.tips
         .iter()
         .enumerate()
-        .filter(|(_, tip)| tip.spot.facing.dot(spot.facing) >= least_cos)
-        .map(|(index, tip)| {
-            (
-                index,
-                frame.transform_vector3(tip.spot.at - spot.at).length(),
-            )
-        })
+        .filter_map(|(index, tip)| Some((index, apart_mm(tip.spot, spot, frame)?)))
         .filter(|(_, off_mm)| *off_mm <= SPOT_REACH_MM)
         .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Whether `spot` names the support whose tip is at `held`, as [`find_tip`] reads it.
+fn names(spot: Spot, held: Spot, frame: &DAffine3) -> bool {
+    apart_mm(held, spot, frame).is_some_and(|off_mm| off_mm <= SPOT_REACH_MM)
+}
+
+/// The tip that an edit kept in a list changes, and how far off `spot` it is, mm.
+///
+/// It is the one [`find_tip`] gives. The rules choose their spots anew on each run, so where there
+/// is none it is the nearest tip a rule made that faces within 30 degrees and is no further than
+/// half the diagonal of the square its group's spacing makes: on a grid of supports every place
+/// lies that near to one. `chosen` holds the spots that earlier edits of the list chose for a tip,
+/// by adding or moving it. A tip at one of them, or made by hand, is never taken so, and a `spot`
+/// that names one of them is looked for only where it stands.
+pub fn follow_tip(
+    set: &SupportSet,
+    spot: Spot,
+    chosen: &[Spot],
+    frame: &DAffine3,
+) -> Option<(usize, f64)> {
+    let is_chosen = |spot: Spot| chosen.iter().any(|&held| names(spot, held, frame));
+    find_tip(set, spot, frame).or_else(|| {
+        if is_chosen(spot) {
+            return None;
+        }
+        set.tips
+            .iter()
+            .enumerate()
+            .filter(|(_, tip)| matches!(tip.maker, Maker::Rule { .. }) && !is_chosen(tip.spot))
+            .filter_map(|(index, tip)| Some((index, apart_mm(tip.spot, spot, frame)?)))
+            .filter(|&(index, off_mm)| off_mm <= follow_reach_mm(set, index))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    })
+}
+
+/// How far apart on the plate the spot of a tip and `spot` are, mm; `None` where the two face
+/// more than 30 degrees apart.
+fn apart_mm(tip: Spot, spot: Spot, frame: &DAffine3) -> Option<f64> {
+    let least_cos = SPOT_FACING_DEG.to_radians().cos();
+    (tip.facing.dot(spot.facing) >= least_cos)
+        .then(|| frame.transform_vector3(tip.at - spot.at).length())
+}
+
+/// How far from a spot the rule's tip `tip` may be and still be followed to, mm.
+fn follow_reach_mm(set: &SupportSet, tip: usize) -> f64 {
+    let tree = &set.trees[tree_index(set, tip)];
+    let node = tree.nodes().iter().position(|node| node.point == Some(tip));
+    let group = tree.head_group(node.expect("a tree has a node for each of its tips"));
+    f64::from(set.groups[usize::from(group)].spacing_mm) * FRAC_1_SQRT_2
 }
 
 /// Removes `tips`, and each trunk with its last tip. A support that stood on one that is gone is

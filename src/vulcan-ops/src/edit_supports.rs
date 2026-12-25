@@ -81,7 +81,8 @@ static INPUTS: LazyLock<[InputDef; 1]> = LazyLock::new(|| {
 ///
 /// The edits are done from the first to the last on the supports that come in. Each finds the
 /// supports it changes by the spots of their tips, so that it follows them when an earlier step
-/// changes; one that finds nothing changes nothing and is listed as lost.
+/// changes, also to where a rule now puts them; one that finds nothing changes nothing and is
+/// listed as lost.
 pub struct EditSupportsStep;
 
 impl StepType for EditSupportsStep {
@@ -90,7 +91,7 @@ impl StepType for EditSupportsStep {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn inputs(&self) -> &[InputDef] {
@@ -157,18 +158,28 @@ fn edited(
     let pass = begin(&mut set, &own);
     let clearances = Clearances::default();
     let placed = Placed::new(&model, &clearances);
-    for item in edits {
-        task.check()?;
-        let applied = Hand {
-            set: &mut set,
-            model: &model,
-            placed: &placed,
-            pass,
-            task,
+    // The spots the edits so far chose for a tip, also those of an edit that is off or lost.
+    let mut chosen = Vec::new();
+    for item in items(settings, "edits") {
+        if item.on {
+            task.check()?;
+            let applied = Hand {
+                set: &mut set,
+                model: &model,
+                placed: &placed,
+                chosen: Some(&chosen),
+                pass,
+                task,
+            }
+            .apply(item)?
+            .map_err(StepError::Failed)?;
+            set.edits.push(applied.result(item.number));
         }
-        .apply(item)?
-        .map_err(StepError::Failed)?;
-        set.edits.push(applied.result(item.number));
+        match item.kind.as_str() {
+            "add" => chosen.push(spot(&item.values, "spot")),
+            "move_tip" => chosen.push(spot(&item.values, "to")),
+            _ => {}
+        }
     }
     finished(input, &model, set, task)
 }
@@ -224,6 +235,8 @@ pub fn try_edit(
         set: &mut set,
         model: &model,
         placed: &placed,
+        // A new edit names a support where it stands.
+        chosen: None,
         pass,
         task,
     }
@@ -297,6 +310,7 @@ pub fn try_adds(
             set: &mut set,
             model: &model,
             placed: &placed,
+            chosen: None,
             pass,
             task,
         }
@@ -358,6 +372,8 @@ struct Applied {
     failed: Vec<(u32, Fault)>,
     /// The tips each part names, by the place of the part.
     named: Vec<(u32, usize)>,
+    /// The spots of the tips found, as they were then, by the place of the part.
+    taken: Vec<(u32, Spot)>,
     /// The tips of the supports left with nothing to stand on, and why each found nothing.
     dropped: Vec<(Spot, LostWhy)>,
 }
@@ -371,6 +387,7 @@ impl Applied {
             of: 1,
             failed: Vec::new(),
             named: Vec::new(),
+            taken: Vec::new(),
             dropped: Vec::new(),
         }
     }
@@ -388,6 +405,7 @@ impl Applied {
             of: 1,
             failed: vec![(part, why)],
             named: Vec::new(),
+            taken: Vec::new(),
             dropped: Vec::new(),
         }
     }
@@ -416,6 +434,7 @@ impl Applied {
             state: self.state(),
             lost: self.failed.iter().map(|&(part, _)| part).collect(),
             dropped: self.dropped.iter().map(|&(spot, _)| spot).collect(),
+            taken: self.taken.clone(),
         }
     }
 }
@@ -425,6 +444,9 @@ struct Hand<'a, 'b> {
     set: &'a mut SupportSet,
     model: &'a ModelParts,
     placed: &'a Placed<'b>,
+    /// For an edit kept in the list, which may follow a support that a rule put elsewhere, the
+    /// spots that the edits before it chose for a tip.
+    chosen: Option<&'a [Spot]>,
     /// The support steps before this one.
     pass: u16,
     task: &'a TaskContext,
@@ -541,8 +563,12 @@ impl Hand<'_, '_> {
         let Some(to_off_mm) = self.off_surface(to) else {
             return Applied::not_part(1, Fault::Refused(Refused::NoSurface));
         };
+        let taken = self.set.tips[tip].spot;
         match edit::move_tip(self.set, tip, to, self.model, self.placed) {
-            Ok(()) => Applied::done(tip, off_mm.max(to_off_mm)),
+            Ok(()) => Applied {
+                taken: vec![(0, taken)],
+                ..Applied::done(tip, off_mm.max(to_off_mm))
+            },
             Err(why) => Applied::not_part(1, Fault::Refused(why)),
         }
     }
@@ -554,7 +580,10 @@ impl Hand<'_, '_> {
         };
         let to = self.model.frame.transform_point3(to).as_vec3().truncate();
         match edit::move_foot(self.set, tip, to, self.placed) {
-            Ok(()) => Applied::done(tip, off_mm),
+            Ok(()) => Applied {
+                taken: vec![(0, self.set.tips[tip].spot)],
+                ..Applied::done(tip, off_mm)
+            },
             Err(why) => Applied::not(Fault::Refused(why)),
         }
     }
@@ -587,12 +616,14 @@ impl Hand<'_, '_> {
             of: spots.len() as u32,
             failed: Vec::new(),
             named: Vec::new(),
+            taken: Vec::new(),
             dropped: Vec::new(),
         };
         for (part, &spot) in (0..).zip(spots) {
             match self.tip(spot) {
                 Ok((tip, off_mm)) => {
                     applied.named.push((part, tip));
+                    applied.taken.push((part, self.set.tips[tip].spot));
                     applied.off_mm = applied.off_mm.max(off_mm);
                     if !applied.changed.contains(&tip) {
                         applied.changed.push(tip);
@@ -606,11 +637,14 @@ impl Hand<'_, '_> {
 
     /// The tip `spot` names and how far off it is, mm.
     fn tip(&self, spot: Spot) -> Result<(usize, f64), Fault> {
-        edit::find_tip(self.set, spot, &self.model.frame).ok_or_else(|| {
-            match self.off_surface(spot) {
-                Some(_) => Fault::NoSupport,
-                None => Fault::Refused(Refused::NoSurface),
-            }
+        let frame = &self.model.frame;
+        let found = match self.chosen {
+            Some(chosen) => edit::follow_tip(self.set, spot, chosen, frame),
+            None => edit::find_tip(self.set, spot, frame),
+        };
+        found.ok_or_else(|| match self.off_surface(spot) {
+            Some(_) => Fault::NoSupport,
+            None => Fault::Refused(Refused::NoSurface),
         })
     }
 

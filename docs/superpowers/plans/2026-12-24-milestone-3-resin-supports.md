@@ -12,8 +12,6 @@
 
 **Execution method:** parallel, owned by the running session
 
-**Approval:** open. The running session approves this plan or changes it, and records that here with its reason.
-
 **The request it serves:** the owner asked for standard and tree supports for resin, "automatic support generation in n stages", different supports by rules the user configures, manual support editing, the non-destructive step graph, and every operation open to scripts and MCP.
 
 **Approved** on 2026-12-24 by the running session under the owner's authority of 2026-12-23, renewed on 2026-12-24. Reasons: every task traces to a section of the design, and the design to a request of the owner; the departures listed at the end are needed for the design to work with the code as it is, or keep the result nearer to the owner's words (an island beside a support is not taken as held). Two choices a person will notice are settled here: the peel force is shown after slicing, because the film pulls on the whole plate at once; a click on a tip or its branch selects that support, a click on a trunk or foot selects all it carries.

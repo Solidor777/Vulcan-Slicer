@@ -24,7 +24,10 @@ Remove an entry when it is done.
 
 ## Resin supports
 
-- **A change by hand to a support that a rule placed is lost when the model is tilted,** even a little, because the rules then choose other spots. It is listed as lost, with a button to give it a new place. Supports added by hand stay.
+- **A change by hand to a support that a rule placed can move to a neighbour** when the rules run again after a tilt. It shows as moved, with the distance, until it is confirmed.
+- **A speck of the model's own ceiling can be listed as an island.** A strip thinner than a pixel at its ends looks loose for one layer, though it is joined. Seen once: 0.02 mm² on a tilted test model.
+- **A sliver of a foot, less than 0.1 mm wide, can still hang past an edge,** because the ground is checked in eight places round the end of the foot.
+- **Small helpers stand in several places:** whether a step is on, the support types a model knows, the names of support shapes, and test shapes. One of each would do.
 - **Tip strength by height is not built:** every tip of a type is as strong at the bottom of a tall model as at its top.
 - **Sizes, spacing, peel force and suction limits are not calibrated.** Test prints settle them.
 - **A few trunks stand nearer to the model than their own radius** (3 of 816 on one test model, 23 of 4,479 on the large job). None crosses the model.

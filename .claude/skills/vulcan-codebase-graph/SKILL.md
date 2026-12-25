@@ -14,7 +14,7 @@ None of these crates uses egui. Load `vulcan-codebase-cmd` for the commands that
 | `vulcan-graph` | Records and history (`Document`, `Object`, `Editor`, `Transaction`, `History`), schemas (`Catalog`, `KindSchema`, `ParamSchema`, `ParamDef`, `Value`, `Unit`, `Message`), and the modules `scene`, `step`, `copies`, `frames`, `eval`, `project`, `working_folder`, `layout`, `history_list` |
 | `vulcan-ops` | The step types (Import, Place, Repair, Supports, Edit supports, Slice), `register`, `new_project` and the message texts `TEXTS` |
 | `vulcan-io` | STL, OBJ, PLY, 3MF, AMF and FBX (`Format`, `read_models`, `write_models`), `read_stl`, `write_stl`, the mesh files (`MeshStore`), `write_beside`, `recycle` |
-| `vulcan-geom` | `Mesh`, `MeshHash`, `Box3`, `weld`, `repair` (`repair`, `open_edges`, `flaws`), `hull` (`convex_hull`, `flat_areas`), `outlines` (`CutPlan`), `arrange` (`Footprint`, `arrange`), camera types in `view` |
+| `vulcan-geom` | `Mesh`, `MeshHash`, `Box3`, `weld`, `repair` (`repair`, `open_edges`, `flaws`), `hull` (`convex_hull`, `flat_areas`), `outlines` (`CutPlan`), `arrange` (`Footprint`, `arrange`), `surface` (`SurfaceTree`, `SurfaceCache`: rays and nearest points), `spot` (finding a place on a surface again), camera types in `view` |
 | `vulcan-resin` | `raster` (rings to `LayerRuns` pixels), `print` (`PrintSettings`, layer packing, `write_pp1m`, the reader `PrintFile`), `estimate` (time, resin), `compare` (two print files, pixel by pixel), `checks` (loose islands, suction cups, peel force, read from drawn layers) |
 | `vulcan-support` | `SupportSet` (the description of all supports of a body: tips, trees, braces, results of rules and edits), `find` (spots that want support), `rules` (`run`), `branch` (trees), `column` (heads, landings), `edit` (changes by hand), `mesher`, `pick`, `placed` (the model the supports meet) |
 | `vulcan-profile` | `Profile`, `Library` (saved and built-in), `fields` (the settings of a machine or resin), `photon_p1_max`, `MachineValues` |
@@ -33,7 +33,7 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
 - `Evaluator::parts` names a mesh that is not in memory (`MeshSource::Stored`) without reading it. `shape_key` tells one shape of a model from another, whatever its placement.
 - `Bodies` is what flows between steps: meshes, each with a placement and a `BodyRole`, plus the frame from imported coordinates to the plate.
 - `Bodies::supports` carries the `SupportSet` beside the meshes, in coordinates of its own with a placement. Edit supports changes the description and meshes it again; it never edits the support mesh.
-- A step that `saves` (Supports, Edit supports) has its result written with the project (`SavedSupports`). A project made by an older version keeps those supports, marked, until `step.update`.
+- A step that `saves` (Supports) has its result written with the project (`SavedSupports`). Edit supports is worked out again on it. A project made by an older version keeps those supports, marked, until `step.update`.
 - A tilt goes to the Place before the supports (`copies`, `stands_on_supports`), so the rules run again on the tilted model.
 - A project file is a ZIP written by `project::save` and read by `project::open`. `write_small_files` and `read_small_files` do the same for the working folder of a run (`WorkingFolder`).
 

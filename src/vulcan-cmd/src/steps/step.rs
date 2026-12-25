@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The commands of the steps of a model.
 
-use vulcan_graph::scene::{self, IMPORT, SLICE};
+use vulcan_graph::scene::{self, EDIT_SUPPORTS, IMPORT, PLACE, SLICE, SUPPORTS};
 use vulcan_graph::step::StepTypes;
 use vulcan_graph::{Catalog, KindSchema, ObjectId, ParamType, ParamValues, QualifiedName, Value};
 
@@ -10,7 +10,7 @@ use super::{
     refused, register_kind, register_messages, schema, text, text_of,
 };
 use crate::control::StepKindInfo;
-use crate::objects::{FACTORS, check_colour};
+use crate::objects::{FACTORS, PlaceTarget, before_supports, check_colour, place_target};
 use crate::session::Request;
 use crate::{
     CommandContext, CommandDef, CommandError, CommandId, KeyChord, Mod, Registrar, RegistryError,
@@ -32,7 +32,7 @@ const SHARED: [&str; 11] = [
     "kept_roles",
 ];
 
-const TEXTS: [(&str, &str); 10] = [
+const TEXTS: [(&str, &str); 12] = [
     ("step.no_model", "Select a model first."),
     ("step.no_step", "Select a step first."),
     (
@@ -52,6 +52,14 @@ const TEXTS: [(&str, &str); 10] = [
         "Import cannot be off. Hide the model instead.",
     ),
     ("step.own_command", "This setting has its own command."),
+    (
+        "step.set_before_supports",
+        "Set this in the Place before the supports.",
+    ),
+    (
+        "step.place_with_tools",
+        "Change this with the move, rotate or scale tool, which adds a Place before the supports.",
+    ),
 ];
 
 /// Registers the step kinds and the commands that work on steps.
@@ -293,10 +301,6 @@ fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     let model = model_of_params(session, params)?;
     let chain = scene::steps_of(session.editor().document(), model);
     let shown = session.shown().get(&model).copied();
-    let after = reference(params, "after")
-        .or(shown)
-        .or_else(|| chain.last().copied());
-
     let catalog = session.editor().catalog();
     let kind = vulcan_graph::KindId::parse(text_of(params, "kind"))
         .ok()
@@ -304,6 +308,15 @@ fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
         .filter(|kind| is_step_kind(kind) && is_addable(kind))
         .ok_or_else(|| refused("step.kind"))?;
     let id = kind.id.clone();
+    // A step goes before the supports, so that they are worked out on its result, unless it is
+    // itself one of the two support steps.
+    let end = || {
+        let document = session.editor().document();
+        let support_step = [SUPPORTS, EDIT_SUPPORTS].contains(&id.to_string().as_str());
+        let before = before_supports(document, model).filter(|_| !support_step);
+        before.as_ref().unwrap_or(&chain).last().copied()
+    };
+    let after = reference(params, "after").or(shown).or_else(end);
     if after.is_some_and(|after| !chain.contains(&after)) {
         return Err(refused("step.not_in_model"));
     }
@@ -425,6 +438,7 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     let Some(value) = params.get(&name("value")).cloned() else {
         return Ok(());
     };
+    check_under_supports(context.session(), step, setting.as_str(), &value)?;
     let others = linked_factors(context, step, setting.as_str(), &value);
     context.edit(|tx| {
         tx.set(step, &setting, value)?;
@@ -433,6 +447,44 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
         }
         Ok(())
     })
+}
+
+/// Refuses a tilt, a scale or a height for a Place that comes after supports, which would lean,
+/// size or raise the supports with the model.
+fn check_under_supports(
+    session: &Session,
+    step: ObjectId,
+    setting: &str,
+    value: &Value,
+) -> Result<(), CommandError> {
+    let document = session.editor().document();
+    let Some(object) = document
+        .object(step)
+        .filter(|object| object.kind().to_string() == PLACE)
+    else {
+        return Ok(());
+    };
+    let old = object.value(&name(setting));
+    let changes = match (setting, old, value) {
+        ("turn", Some(Value::Rotation(old)), Value::Rotation(new)) => {
+            old.truncate() != new.truncate()
+        }
+        ("move", Some(Value::Point3(old)), Value::Point3(new)) => old.z != new.z,
+        _ => FACTORS.contains(&setting) && old != Some(value),
+    };
+    if !changes {
+        return Ok(());
+    }
+    let Ok(model) = model_of_step(session, step) else {
+        return Ok(());
+    };
+    if !scene::follows_supports(document, model, step) {
+        return Ok(());
+    }
+    Err(refused(match place_target(session, model) {
+        PlaceTarget::Edit(_) => "step.set_before_supports",
+        PlaceTarget::NewAfter(_) => "step.place_with_tools",
+    }))
 }
 
 /// The other two factors of a Place with linked scale, scaled as `value` scales the factor

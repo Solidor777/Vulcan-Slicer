@@ -183,11 +183,12 @@ impl<'a> PanelContext<'a> {
         self.env.engine.evaluator()
     }
 
-    /// What the layers of `model` hold; none for a model without a Supports step that is on.
+    /// The hand edits that found no place, over all models.
     pub(crate) fn lost_edits(&self) -> Vec<LostEdit> {
         self.env.engine.lost_edits()
     }
 
+    /// What the layers of `model` hold; none for a model without a Supports step that is on.
     pub(crate) fn checks(&self, model: ObjectId) -> Option<Arc<ModelChecks>> {
         self.env.engine.checks(model)
     }

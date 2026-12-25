@@ -202,14 +202,27 @@ pub(crate) fn show_field_with(
     env: &EditorEnv<'_>,
     suffix: Suffix,
 ) -> (Option<ParamChange>, Response) {
+    show_field_axes(ui, def, value, env, suffix, [true; 3])
+}
+
+/// Draws the editor as [`show_field_with`] does, with the fields of a 3D point or rotation that
+/// `open` leaves out disabled. A parameter of any other type ignores `open`.
+pub(crate) fn show_field_axes(
+    ui: &mut Ui,
+    def: &ParamDef,
+    value: &FieldValue,
+    env: &EditorEnv<'_>,
+    suffix: Suffix,
+    open: [bool; 3],
+) -> (Option<ParamChange>, Response) {
     let name = def.label.as_str();
     let inner = ui.add_enabled_ui(env.enabled, |ui| match &def.ty {
         ParamType::Number { unit, min, max } => {
             number_editor(ui, name, *unit, *min..=*max, value, false, env)
         }
         ParamType::Int { min, max } => int_editor(ui, name, *min..=*max, value, env),
-        ParamType::Point3 => point3_editor(ui, name, value, env, suffix),
-        ParamType::Rotation => rotation_editor(ui, name, value, env, suffix),
+        ParamType::Point3 => point3_editor(ui, name, value, env, Fields { suffix, open }),
+        ParamType::Rotation => rotation_editor(ui, name, value, env, Fields { suffix, open }),
         ParamType::Bool => bool_editor(ui, name, value),
         ParamType::Text { .. } if def.name.as_str() == "colour" => {
             colour_editor(ui, name, value, env)
@@ -590,6 +603,8 @@ struct Look {
     suffix: Suffix,
     /// Whether 0 shows as an empty field, and an empty field reads as 0.
     blank_at_zero: bool,
+    /// Whether the field is disabled although the editor around it is not.
+    closed: bool,
 }
 
 /// A drag field over a number of the stored unit `unit`.
@@ -661,7 +676,7 @@ fn drag_number(
             }
         })
         .custom_parser(|text| parse_recording(text, &parse, &refused, mixed_text));
-    let response = ui.add(field);
+    let response = ui.add_enabled(!look.closed, field);
     remember_refusal(ui, id, &refused);
     let differs = display != round_to_decimals(old, DECIMALS);
     let gesture = track_gesture(ui, &response);
@@ -708,6 +723,7 @@ fn number_editor(
         speed: number_speed(unit),
         suffix: Suffix::Shown,
         blank_at_zero,
+        closed: false,
     };
     let (change, response) = drag_number(ui, unit, shown, mixed, bounds, look, env);
     let change = change.map(|change| ParamChange {
@@ -820,6 +836,14 @@ pub(crate) fn names_its_axes(ty: &ParamType) -> bool {
 /// One field of a three-component editor: the text of its accessible name and the edit it reports.
 type Axis = (Text, fn(f64) -> ParamEdit);
 
+/// How the three fields of a point or a rotation show.
+#[derive(Clone, Copy)]
+struct Fields {
+    suffix: Suffix,
+    /// Which of the three fields can be edited.
+    open: [bool; 3],
+}
+
 /// The editor of a parameter of three components of the stored unit `unit`: one drag field for
 /// each, unbounded, in one wrapped row. A field is named by its `axes` text with the parameter
 /// name `name`. The returned response covers all three fields.
@@ -830,8 +854,9 @@ fn triple_editor(
     value: &FieldValue,
     axes: [Axis; 3],
     env: &EditorEnv<'_>,
-    suffix: Suffix,
+    fields: Fields,
 ) -> (Option<ParamChange>, Response) {
+    let Fields { suffix, open } = fields;
     let parts: [(f64, bool); 3] = match value {
         FieldValue::Single(Value::Point3(vector) | Value::Rotation(vector)) => {
             vector.to_array().map(|component| (component, false))
@@ -846,11 +871,16 @@ fn triple_editor(
         speed: number_speed(unit),
         suffix,
         blank_at_zero: false,
+        closed: false,
     };
     axis_row(ui, suffix, |ui| {
         let mut change = None;
         let mut responses = Vec::with_capacity(3);
-        for ((shown, mixed), (text, edit)) in parts.into_iter().zip(axes) {
+        for (((shown, mixed), (text, edit)), open) in parts.into_iter().zip(axes).zip(open) {
+            let look = Look {
+                closed: !open,
+                ..look
+            };
             let (axis_change, response) =
                 drag_number(ui, unit, shown, mixed, unbounded.clone(), look, env);
             let axis_name = env.strings.format(text, &[("param", name)]);
@@ -876,14 +906,14 @@ fn point3_editor(
     name: &str,
     value: &FieldValue,
     env: &EditorEnv<'_>,
-    suffix: Suffix,
+    fields: Fields,
 ) -> (Option<ParamChange>, Response) {
     let axes: [Axis; 3] = [
         (Text::FieldPointX, ParamEdit::PointX),
         (Text::FieldPointY, ParamEdit::PointY),
         (Text::FieldPointZ, ParamEdit::PointZ),
     ];
-    triple_editor(ui, name, Unit::Millimetre, value, axes, env, suffix)
+    triple_editor(ui, name, Unit::Millimetre, value, axes, env, fields)
 }
 
 /// The editor of a rotation parameter: x, y and z drag fields in display angle units, with the
@@ -893,14 +923,14 @@ fn rotation_editor(
     name: &str,
     value: &FieldValue,
     env: &EditorEnv<'_>,
-    suffix: Suffix,
+    fields: Fields,
 ) -> (Option<ParamChange>, Response) {
     let axes: [Axis; 3] = [
         (Text::FieldAngleX, ParamEdit::AngleX),
         (Text::FieldAngleY, ParamEdit::AngleY),
         (Text::FieldAngleZ, ParamEdit::AngleZ),
     ];
-    triple_editor(ui, name, Unit::Radian, value, axes, env, suffix)
+    triple_editor(ui, name, Unit::Radian, value, axes, env, fields)
 }
 
 /// The editor of a boolean parameter: a checkbox with no text of its own, indeterminate when

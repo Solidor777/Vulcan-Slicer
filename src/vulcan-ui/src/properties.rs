@@ -6,8 +6,9 @@
 
 use egui::emath::round_to_decimals;
 use vulcan_cmd::CommandId;
+use vulcan_cmd::objects::{PlaceTarget, place_target};
 use vulcan_cmd::plate::picked_resin;
-use vulcan_graph::scene::{self, EDIT_SUPPORTS, PLATE, SLICE, SUPPORTS};
+use vulcan_graph::scene::{self, EDIT_SUPPORTS, PLACE, PLATE, SLICE, SUPPORTS};
 use vulcan_graph::{
     Document, GestureId, KindId, Object, ObjectId, ParamDef, ParamName, ParamType, ParamValues,
     Unit, Value,
@@ -15,7 +16,7 @@ use vulcan_graph::{
 
 use crate::editors::{
     EditorEnv, FieldValue, ParamEdit, Suffix, common_params, is_editable, names_its_axes,
-    show_field_with, take_cancelled_gestures,
+    show_field_axes, take_cancelled_gestures,
 };
 use crate::icons::ICON_FAMILY;
 use crate::lists::{is_kind, kind_is, model_of};
@@ -43,8 +44,15 @@ define_texts! {
     enum SupportsText {
         FirstSets => "properties.first_supports_sets"
             = "Lift, raft and braces are set by the first Supports step.",
+        SetInPlaceBefore => "properties.set_before_supports"
+            = "Set tilt, scale and height in the Place before the supports.",
+        SetWithTools => "properties.place_with_tools"
+            = "Change tilt, scale and height with the move, rotate and scale tools, which add a Place before the supports.",
     }
 }
+
+/// The settings of a Place step after supports that would size the supports with the model.
+const SCALE_OF_PLACE: [&str; 4] = ["scale_x", "scale_y", "scale_z", "scale_linked"];
 
 /// The settings of a Supports step that only the first one of a model decides.
 const OF_FIRST_SUPPORTS: [&str; 6] = [
@@ -356,6 +364,13 @@ pub(crate) fn setting_rows(
         _ => None,
     };
     let later = supports.is_some_and(|(model, step)| supports_before(document, model, step));
+    // The model of a Place step after supports, which takes no tilt, scale or height.
+    let on_supports = match existing[..] {
+        [step] if kind_is(first, PLACE) => {
+            model_of(document, step).filter(|&model| scene::follows_supports(document, model, step))
+        }
+        _ => None,
+    };
     let shown: Vec<&ParamDef> = common_params(&objects, catalog)
         .into_iter()
         .filter(|def| {
@@ -366,6 +381,7 @@ pub(crate) fn setting_rows(
                 && !(is_step && name == "colour")
                 && !(supports.is_some() && name == "rule_list")
                 && !(later && OF_FIRST_SUPPORTS.contains(&name))
+                && !(on_supports.is_some() && SCALE_OF_PLACE.contains(&name))
         })
         .collect();
     let properties = kind
@@ -424,7 +440,14 @@ pub(crate) fn setting_rows(
                 ui.allocate_ui_with_layout(egui::vec2(columns.field, height), down, |ui| {
                     ui.set_width(columns.field);
                     fill_width(ui, &def.ty, columns.field);
-                    let (change, response) = show_field_with(ui, def, &value, &env, Suffix::Hidden);
+                    // A tilt is a turn about X or Y, a height a move along Z.
+                    let open = match def.name.as_str() {
+                        "turn" if on_supports.is_some() => [false, false, true],
+                        "move" if on_supports.is_some() => [true, true, false],
+                        _ => [true; 3],
+                    };
+                    let (change, response) =
+                        show_field_axes(ui, def, &value, &env, Suffix::Hidden, open);
                     if !names_its_axes(&def.ty) {
                         response.clone().labelled_by(label.id).accessible_name(name);
                     }
@@ -473,6 +496,13 @@ pub(crate) fn setting_rows(
     }
     if later {
         ui.label(strings.text(SupportsText::FirstSets));
+    }
+    if let Some(model) = on_supports {
+        let note = match place_target(session, model) {
+            PlaceTarget::Edit(_) => SupportsText::SetInPlaceBefore,
+            PlaceTarget::NewAfter(_) => SupportsText::SetWithTools,
+        };
+        ui.label(strings.text(note));
     }
     if resin.is_some() && ui.button(strings.text(SliceText::SaveToResin)).clicked() {
         cx.invoke(command_id("profile.save_from_project"));

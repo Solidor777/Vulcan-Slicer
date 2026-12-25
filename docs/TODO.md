@@ -7,12 +7,13 @@ Remove an entry when it is done.
 - **A hand-made project file can hang the program.** Steps or groups that refer to each other in a loop are not refused when the file is opened. Vulcan never writes such a file.
 - **An opened step that is frozen shows no triangle count and no time** until it is worked out again.
 - **Three commands are offered when they cannot run:** "Ungroup", "Replace file" and "Fold" are not greyed when the selection does not allow them. The last two say why after the click; "Ungroup" does nothing.
-- **Opening the graphics card can hang on Windows with an NVIDIA card.** The graphics tests stopped for good in 4 of about 440 runs that ran one at a time, and in none of 756 that ran six at a time. The stuck call is Direct3D 12 device creation inside the NVIDIA driver, in a debug build. The cause is not known. The tests of the 3D view, while each opened a device of its own, stopped for good 2 times in about 40 runs at six at a time; with one shared device, in none of 91. Whether Vulcan itself can hang this way when it starts has not been measured.
+- **Opening the graphics card can hang on Windows with an NVIDIA card.** The graphics tests stopped for good in 4 of about 440 runs that ran one at a time, and in none of 756 that ran six at a time. The stuck call is Direct3D 12 device creation inside the NVIDIA driver, in a debug build. The cause is not known. The tests of the 3D view, while each opened a device of its own, stopped for good 3 times in about 45 runs at six at a time; with one shared device, in none of 91. Whether Vulcan itself can hang this way when it starts has not been measured.
 - **The tests of the 3D view crashed once on Linux** with a memory fault, on a computer that draws in software, while several of them opened a graphics device at once. The next run passed. They share one device now. Whether that was the cause is not known; a second such crash needs a reading of its stacks.
 - **Closing can be slow on Windows after a slice.** Vulcan frees the graphics device that drew the preview pictures of the print file. That took 0.1 to 0.5 seconds on a calm machine and up to 27 seconds when Windows was stalling other programs too. Nothing is lost by it: the project and the recovery copy are written before.
 - **Ctrl+C while `vulcan serve` is still opening a project** ends it the way a crash would.
 - **An import that ends while a handle is dragged splits the drag** into two history entries, so Esc takes back only the second part.
 - **A Place step with a pivot set by hand can shift the model** when an earlier step is turned. The axis and the angle are right.
+- **The tests leave folders behind** in the system's temporary directory, eight or more per full run.
 
 ## Resin slicing
 

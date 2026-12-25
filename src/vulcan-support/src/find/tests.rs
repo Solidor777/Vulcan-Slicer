@@ -69,20 +69,13 @@ fn add_box(mesh: &mut Mesh, [x0, y0, z0]: [f32; 3], [x1, y1, z1]: [f32; 3]) {
     add_prism(mesh, &ring(z0), &ring(z1));
 }
 
-/// A table of 40 x 40 x 3 mm, its underside 10 mm up, on one leg, with a pin hanging 2 mm under
-/// the corner at the origin to a point.
-fn table() -> Mesh {
-    let mut mesh = Mesh::default();
-    add_box(&mut mesh, [0.0, 0.0, 10.0], [40.0, 40.0, 13.0]);
-    add_box(&mut mesh, [17.0, 17.0, 0.0], [23.0, 23.0, 10.5]);
+/// Adds a pin of 2 x 2 mm that comes to a point at `tip`, 2.5 mm under its top.
+fn add_pin(mesh: &mut Mesh, tip: Vec3) {
     let base = mesh.vertices.len() as u32;
-    mesh.vertices.extend([
-        Vec3::new(1.0, 1.0, 8.0),
-        Vec3::new(0.0, 0.0, 10.5),
-        Vec3::new(2.0, 0.0, 10.5),
-        Vec3::new(2.0, 2.0, 10.5),
-        Vec3::new(0.0, 2.0, 10.5),
-    ]);
+    mesh.vertices.push(tip);
+    let ring = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    mesh.vertices
+        .extend(ring.map(|[x, y]| tip + Vec3::new(x, y, 2.5)));
     let faces = [
         [0, 2, 1],
         [0, 3, 2],
@@ -93,6 +86,15 @@ fn table() -> Mesh {
     ];
     mesh.faces
         .extend(faces.map(|face| face.map(|corner| base + corner)));
+}
+
+/// A table of 40 x 40 x 3 mm, its underside 10 mm up, on one leg, with a pin hanging 2 mm under
+/// the corner at the origin to a point.
+fn table() -> Mesh {
+    let mut mesh = Mesh::default();
+    add_box(&mut mesh, [0.0, 0.0, 10.0], [40.0, 40.0, 13.0]);
+    add_box(&mut mesh, [17.0, 17.0, 0.0], [23.0, 23.0, 10.5]);
+    add_pin(&mut mesh, Vec3::new(1.0, 1.0, 8.0));
     mesh
 }
 
@@ -212,4 +214,16 @@ fn a_flat_bottom_between_two_layers_is_found() {
     let found = finds(mesh, vec![ask(Where::Islands)]);
     assert_eq!(found.islands.len(), 1);
     assert!(found.by_ask[0].len() > 4, "{:?}", found.by_ask[0]);
+}
+
+#[test]
+fn a_low_point_inside_another_part_asks_for_nothing() {
+    let mut mesh = Mesh::default();
+    add_box(&mut mesh, [0.0, 0.0, 6.0], [10.0, 10.0, 18.0]);
+    let (inside, open) = (Vec3::new(5.0, 5.0, 12.0), Vec3::new(20.0, 5.0, 12.0));
+    add_pin(&mut mesh, inside);
+    add_pin(&mut mesh, open);
+    let found = finds(mesh, vec![ask(Where::Lowest)]);
+    let spots: Vec<Vec3> = found.by_ask[0].iter().map(|spot| spot.at).collect();
+    assert_eq!(spots, [open]);
 }

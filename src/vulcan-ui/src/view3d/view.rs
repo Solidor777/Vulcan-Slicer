@@ -23,11 +23,13 @@ use super::bars::{
 };
 use super::drag::HandleDrag;
 use super::lay::{self, Areas};
-use super::picture::{Picture, Surroundings};
+use super::menu::MenuFor;
+use super::picture::{Hit, Picture, Surroundings};
 use super::scene::{Bounds, Model, Target, models, plate_size, selected_nodes, target};
 use super::section::{self, Cut, SectionDrag};
 use super::slider;
-use super::{Request, Shared, Tool, command_id, lock, menu, name};
+use super::supports::{self, Sight, SupportDrag, SupportView, Tooling};
+use super::{Request, Shared, SupportTool, Tool, command_id, lock, menu, name};
 use crate::panel_context::right_clicked;
 use crate::theme;
 use crate::{NavAction, PanelContext, PanelView, Text, WheelAction};
@@ -56,6 +58,8 @@ struct Content<'a> {
     models: &'a [Model],
     target: Option<&'a Target>,
     cut: Option<Cut>,
+    /// The tool of the Support workspace, while the view is in it.
+    support: Option<&'a Tooling>,
 }
 
 /// What lies over the picture and takes clicks: the handle of the cross-section and the areas of
@@ -73,6 +77,8 @@ enum Drag {
     Nav(NavDrag),
     /// The handle of the cross-section.
     Section(SectionDrag),
+    /// A tip or a foot of a support.
+    Support(SupportDrag),
     /// Cancelled with Esc; nothing more until the button is let go.
     Cancelled,
 }
@@ -83,6 +89,7 @@ enum Pick {
     Hover,
     Click {
         toggle: bool,
+        at: Pos2,
     },
     Box {
         add: bool,
@@ -107,14 +114,17 @@ pub(super) struct View3dView {
     pending: Option<Pick>,
     /// The model under the pointer and the point of it seen there.
     hover: Option<(ObjectId, DVec3)>,
+    /// Whether what is seen there is of its supports.
+    hover_support: bool,
     /// Where the pointer and the camera were when the hover was last asked for.
     asked: Option<(Pos2, Camera)>,
     /// The drag of a number in the number bar.
     number: Option<NumberDrag>,
     /// The camera as the session holds it: of which project, which one and its pose.
     stored: Option<(u64, ViewCamera, Option<CameraPose>)>,
-    /// Where the open menu stands, and whether it is for a model.
-    menu: Option<(Pos2, bool)>,
+    /// Where the open menu stands, and what it is for.
+    menu: Option<(Pos2, MenuFor)>,
+    support: SupportView,
     /// The flat areas of the lay on face tool.
     areas: Areas,
     /// The number being typed while the bar asks how many copies to make.
@@ -257,6 +267,8 @@ impl View3dView {
             wanted: None,
             pending: None,
             hover: None,
+            hover_support: false,
+            support: SupportView::default(),
             asked: None,
             number: None,
             stored: None,
@@ -378,7 +390,7 @@ impl View3dView {
             let at = point(pos, rect);
             self.wanted = Some((Pick::Menu(pos), ScreenRect::spanning(at, at)));
         } else {
-            self.menu = Some((pos, false));
+            self.menu = Some((pos, MenuFor::Empty));
         }
     }
 
@@ -574,9 +586,15 @@ impl View3dView {
         cx: &mut PanelContext<'_>,
         response: &egui::Response,
         gizmo: Option<Gizmo>,
-        target: Option<&Target>,
+        content: &Content<'_>,
         over: &Overlay,
     ) {
+        let &Content {
+            models,
+            target,
+            support,
+            ..
+        } = content;
         let handle = over.handle.as_ref();
         let rect = response.rect;
         let viewport = size_of_rect(rect);
@@ -585,12 +603,13 @@ impl View3dView {
 
         if matches!(
             self.drag,
-            Some(Drag::Handle(_) | Drag::Box(_) | Drag::Section(_))
+            Some(Drag::Handle(_) | Drag::Box(_) | Drag::Section(_) | Drag::Support(_))
         ) && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
             match self.drag.replace(Drag::Cancelled) {
                 Some(Drag::Handle(drag)) => drag.cancel(cx),
                 Some(Drag::Section(drag)) => drag.cancel(cx),
+                Some(Drag::Support(_)) => self.support.cancel(),
                 _ => {}
             }
         }
@@ -609,7 +628,20 @@ impl View3dView {
                     }
                     _ => match handle.and_then(|handle| handle.press(press)) {
                         Some(drag) => Drag::Section(drag),
-                        None => Drag::Box(press),
+                        None => match support {
+                            None => Drag::Box(press),
+                            Some(tooling) if tooling.tool == SupportTool::Select => {
+                                let sight = self.sight(rect);
+                                let front = self.front();
+                                let front = front.as_ref();
+                                match self.support.press(cx, sight, models, press, front) {
+                                    Some(drag) => Drag::Support(drag),
+                                    None => Drag::Box(press),
+                                }
+                            }
+                            // Adding and bracing are done by clicks.
+                            Some(_) => Drag::Cancelled,
+                        },
                     },
                 });
             }
@@ -639,7 +671,28 @@ impl View3dView {
                     if let Some(pos) = pos {
                         let area = ScreenRect::spanning(point(*from, rect), point(pos, rect));
                         let add = modifiers.command;
-                        self.wanted = Some((Pick::Box { add }, area));
+                        if support.is_some() {
+                            // A box takes supports behind the model too, so no pick is asked.
+                            let sight = Sight {
+                                camera: self.camera,
+                                rect,
+                            };
+                            self.support.boxed(cx, sight, models, area, add);
+                        } else {
+                            self.wanted = Some((Pick::Box { add }, area));
+                        }
+                    }
+                    self.drag = None;
+                }
+            }
+            Some(Drag::Support(drag)) => {
+                if !down(egui::PointerButton::Primary) {
+                    if let Some(pos) = pos {
+                        let sight = Sight {
+                            camera: self.camera,
+                            rect,
+                        };
+                        self.support.release(sight, drag, pos);
                     }
                     self.drag = None;
                 }
@@ -700,7 +753,15 @@ impl View3dView {
                         lay::lay(cx, model, over.faces[face].normal);
                     } else {
                         let toggle = modifiers.command;
-                        self.wanted = Some((Pick::Click { toggle }, ScreenRect::spanning(at, at)));
+                        if let Some(tooling) = support
+                            && self.picture.is_none()
+                        {
+                            let seen = (self.sight(rect), models, tooling);
+                            self.support.click(ui, cx, seen, pos, None, toggle);
+                        } else {
+                            let pick = Pick::Click { toggle, at: pos };
+                            self.wanted = Some((pick, ScreenRect::spanning(at, at)));
+                        }
                     }
                 }
             }
@@ -708,27 +769,68 @@ impl View3dView {
         if response.secondary_clicked()
             && let Some(pos) = pos
         {
-            self.ask_menu(pos, rect);
+            match support {
+                Some(_) if self.picture.is_none() => {
+                    let sight = self.sight(rect);
+                    let on = self.support.menu_at(cx, sight, models, pos, None);
+                    let on = if on { MenuFor::Support } else { MenuFor::Empty };
+                    self.menu = Some((pos, on));
+                }
+                _ => self.ask_menu(pos, rect),
+            }
         }
     }
 
+    fn sight(&self, rect: Rect) -> Sight {
+        Sight {
+            camera: self.camera,
+            rect,
+        }
+    }
+
+    /// What the last answered pick under the pointer saw.
+    fn front(&self) -> Option<Hit> {
+        self.hover.map(|(model, point)| Hit {
+            model,
+            support: self.hover_support,
+            point,
+        })
+    }
+
     /// Takes the answer of the last pick and asks for the next.
-    fn pick(&mut self, ui: &Ui, cx: &mut PanelContext<'_>, rect: Rect) {
+    fn pick(
+        &mut self,
+        ui: &Ui,
+        cx: &mut PanelContext<'_>,
+        rect: Rect,
+        models: &[Model],
+        support: Option<&Tooling>,
+    ) {
+        let sight = self.sight(rect);
         let Some(picture) = &mut self.picture else {
             return;
         };
         let scale = f64::from(ui.ctx().pixels_per_point());
         if let Some(hits) = picture.take_pick() {
-            let first = hits.first().map(|(id, hit)| (*id, hit.point));
+            let first = hits.first().map(|hit| (hit.model, hit.point));
             let selection = cx.session().selection().ids();
             match self.pending.take() {
-                Some(Pick::Hover) => self.hover = first,
-                Some(Pick::Click { toggle }) => {
-                    let ids = after_click(selection, first.map(|(id, _)| id), toggle);
-                    select(cx, ids);
+                Some(Pick::Hover) => {
+                    self.hover = first;
+                    self.hover_support = hits.first().is_some_and(|hit| hit.support);
                 }
+                Some(Pick::Click { toggle, at }) => match support {
+                    Some(tooling) => {
+                        let seen = (sight, models, tooling);
+                        self.support.click(ui, cx, seen, at, hits.first(), toggle);
+                    }
+                    None => {
+                        let ids = after_click(selection, first.map(|(id, _)| id), toggle);
+                        select(cx, ids);
+                    }
+                },
                 Some(Pick::Box { add }) => {
-                    let mut ids: BTreeSet<ObjectId> = hits.iter().map(|(id, _)| *id).collect();
+                    let mut ids: BTreeSet<ObjectId> = hits.iter().map(|hit| hit.model).collect();
                     if add {
                         ids.extend(selection);
                     }
@@ -742,11 +844,18 @@ impl View3dView {
                     }
                 }
                 Some(Pick::Menu(at)) => {
-                    let hit = first.map(|(id, _)| id);
-                    if let Some(id) = hit {
+                    let front = hits.first();
+                    let on_support =
+                        support.is_some() && self.support.menu_at(cx, sight, models, at, front);
+                    let on = if on_support {
+                        MenuFor::Support
+                    } else if let Some((id, _)) = first {
                         select(cx, right_clicked(selection, id));
-                    }
-                    self.menu = Some((at, hit.is_some()));
+                        MenuFor::Model
+                    } else {
+                        MenuFor::Empty
+                    };
+                    self.menu = Some((at, on));
                 }
                 None => {}
             }
@@ -796,6 +905,7 @@ impl View3dView {
             models,
             target,
             cut,
+            support,
         } = content;
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         if rect.width() < 1.0 || rect.height() < 1.0 {
@@ -816,7 +926,7 @@ impl View3dView {
         let handle = cut.and_then(|cut| section::Handle::new(cut, &around, &self.camera, rect));
         let (faces, facing) = self.faces(cx, tool, models, rect);
         let over = Overlay { handle, faces };
-        self.interact(ui, cx, &response, gizmo, target, &over);
+        self.interact(ui, cx, &response, gizmo, content, &over);
         let plane = cut.map(|cut| cut.plane());
         {
             let mut shared = lock(&self.shared);
@@ -852,6 +962,26 @@ impl View3dView {
         };
 
         let mut behind = models.iter().any(|model| !model.current);
+        let pointer = ui.input(|input| input.pointer.latest_pos());
+        let sight = self.sight(rect);
+        let held = match &self.drag {
+            Some(Drag::Support(drag)) => Some(drag),
+            _ => None,
+        };
+        let ghost = self
+            .support
+            .ghost(ui, cx, (sight, models, support), pointer, held);
+        let extras = if support.is_some() {
+            let front = self.front();
+            // While something is dragged, nothing else is pointed at.
+            let at = ui.input(|input| input.pointer.hover_pos());
+            let at = at.filter(|_| self.drag.is_none());
+            let seen = (sight, models);
+            self.support
+                .extras(ui, cx, seen, at, front.as_ref(), ghost.as_deref())
+        } else {
+            Vec::new()
+        };
         if let Some(state) = cx.gpu() {
             let picture = self.picture.get_or_insert_with(|| Picture::new(state));
             let scale = ui.ctx().pixels_per_point();
@@ -865,6 +995,7 @@ impl View3dView {
                 plate,
                 handles: &handles,
                 cut: plane,
+                extras: &extras,
             };
             let (texture, waiting) = picture.draw(cx.pool(), models, hovered, &surroundings);
             behind |= waiting;
@@ -879,7 +1010,10 @@ impl View3dView {
                 words,
             );
         }
-        self.pick(ui, cx, rect);
+        self.pick(ui, cx, rect, models, support);
+        if support.is_some() {
+            supports::mark_islands(&painter, cx, sight);
+        }
         let pointer = ui.input(|input| input.pointer.hover_pos());
         let hovered = pointer.and_then(|at| lay::under(&over.faces, at));
         lay::paint(&painter, &over.faces, hovered);
@@ -917,6 +1051,17 @@ impl View3dView {
                     StrokeKind::Inside,
                 );
             }
+            (None | Some(Drag::Support(_)), Some(pos))
+                if rect.contains(pos)
+                    && ghost
+                        .as_ref()
+                        .is_some_and(|ghost| ghost.edit.is_some() && ghost.made.is_err()) =>
+            {
+                if let Some(Err(why)) = ghost.as_ref().map(|ghost| &ghost.made) {
+                    let why = cx.strings().message(why);
+                    text(pos + egui::vec2(14.0, 14.0), Align2::LEFT_TOP, &why);
+                }
+            }
             (None, Some(pos)) if rect.contains(pos) => {
                 let under = self
                     .hover
@@ -932,8 +1077,8 @@ impl View3dView {
         }
         step_bar(ui, cx, rect);
         self.store_camera(cx);
-        if let Some((at, on_model)) = self.menu
-            && !menu::show(ui, cx, at, on_model)
+        if let Some((at, on)) = self.menu
+            && !menu::show(ui, cx, at, on)
         {
             self.menu = None;
         }
@@ -943,15 +1088,35 @@ impl View3dView {
 impl PanelView for View3dView {
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let slice = cx.slice();
-        let (tool, preview, section, topped) = {
+        let (tool, preview, section, topped, tooling) = {
             let mut shared = lock(&self.shared);
             if std::mem::take(&mut shared.copy_asked) {
                 self.copies = Some("1".to_owned());
             }
             let section = section::shown(cx, &shared);
-            (shared.tool, shared.preview, section, shared.topped)
+            let tooling = (shared.support && !shared.preview).then(|| Tooling {
+                tool: shared.support_tool,
+                type_name: shared.add_type.clone(),
+                shape: shared.add_shape,
+            });
+            // In the Support workspace the tools of supports take the place of the model's.
+            let tool = if tooling.is_some() {
+                Tool::Select
+            } else {
+                shared.tool
+            };
+            (tool, shared.preview, section, shared.topped, tooling)
         };
-        self.leave_tool(ui, cx, tool);
+        match &tooling {
+            Some(tooling) if self.drag.is_none() && self.menu.is_none() => {
+                self.support.leave(ui, cx, tooling.tool);
+            }
+            Some(_) => {}
+            None => {
+                self.support.cancel();
+                self.leave_tool(ui, cx, tool);
+            }
+        }
         let view = cx.session().view_state();
         let top = slice.layers.checked_sub(1);
         // Preview opens at the top layer, where the whole model shows.
@@ -972,7 +1137,16 @@ impl PanelView for View3dView {
         };
         let cut = section.and_then(|held| Cut::new(held, layer, preview, &slice));
         ui.horizontal_top(|ui| {
-            theme::panel(ui, |ui| tool_rail(ui, cx, tool));
+            theme::panel(ui, |ui| match &tooling {
+                Some(tooling) => {
+                    let tools = SupportTool::ALL.map(|(_, id, label, _)| (id, label));
+                    tool_rail(ui, cx, "view.support_tool", &tools, tooling.tool.id());
+                }
+                None => {
+                    let tools = Tool::ALL.map(|(_, id, label)| (id, label));
+                    tool_rail(ui, cx, "view.tool", &tools, tool.id());
+                }
+            });
             ui.vertical(|ui| {
                 let models = models(cx.session(), cx.evaluator());
                 let target = target(cx.session(), cx.evaluator(), |id| cx.world_box(id));
@@ -986,7 +1160,12 @@ impl PanelView for View3dView {
                 } else {
                     // In a narrow panel the bar takes a second row rather than lose a control.
                     ui.horizontal_wrapped(|ui| {
-                        if matches!(tool, Tool::Select | Tool::LayOnFace) {
+                        if let Some(tooling) = &tooling {
+                            let next = supports::bar(ui, cx, &models, tooling);
+                            let mut shared = lock(&self.shared);
+                            shared.add_type = next.type_name;
+                            shared.add_shape = next.shape;
+                        } else if matches!(tool, Tool::Select | Tool::LayOnFace) {
                             if preview {
                                 // Nothing is copied or arranged in Preview.
                                 return section::axis_choice(ui, cx, section);
@@ -1015,6 +1194,7 @@ impl PanelView for View3dView {
                         models: &models,
                         target: target.as_ref(),
                         cut,
+                        support: tooling.as_ref(),
                     };
                     self.view(ui, cx, &content, size);
                     if slides {

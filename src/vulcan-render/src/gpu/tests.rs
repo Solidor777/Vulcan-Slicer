@@ -73,6 +73,8 @@ fn item(mesh: &Arc<Mesh>, placement: DAffine3) -> SceneItem {
         placement,
         colour: [0.2, 0.6, 0.4],
         selected: false,
+        dimmed: false,
+        kind: ItemKind::Solid,
     }
 }
 
@@ -112,6 +114,8 @@ fn a_cube_is_drawn_and_found_at_three_pixels() {
         placement: DAffine3::IDENTITY,
         colour: [0.2, 0.6, 0.4],
         selected: false,
+        dimmed: false,
+        kind: ItemKind::Solid,
     }];
     for (mesh, index) in renderer.missing_blocks(&items) {
         let block = build_block(&mesh, index);

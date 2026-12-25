@@ -7,7 +7,7 @@
 use egui::emath::round_to_decimals;
 use vulcan_cmd::CommandId;
 use vulcan_cmd::plate::picked_resin;
-use vulcan_graph::scene::{self, PLATE, SLICE, SUPPORTS};
+use vulcan_graph::scene::{self, EDIT_SUPPORTS, PLATE, SLICE, SUPPORTS};
 use vulcan_graph::{
     Document, GestureId, KindId, Object, ObjectId, ParamDef, ParamName, ParamType, ParamValues,
     Unit, Value,
@@ -23,7 +23,7 @@ use crate::panel_context::{follow_focus, scrolled_rows};
 use crate::property_heading::rows_by_property;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
-use crate::support::rule_cards;
+use crate::support::{edit_list, rule_cards};
 use crate::theme::{self, PANEL_MARGIN};
 use crate::units::{DECIMALS, display_number, suffix, to_display};
 use crate::{Icon, PanelContext, PanelView, Strings, Text};
@@ -323,6 +323,13 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
     let later = supports.is_some_and(|(model, step)| supports_before(document, model, step));
     if let Some((model, step)) = supports {
         rule_cards(ui, cx, model, step);
+    }
+    // An Edit supports step shows its hand edits.
+    if let [step] = existing[..]
+        && kind_is(first, EDIT_SUPPORTS)
+        && let Some(model) = model_of(document, step)
+    {
+        edit_list(ui, cx, model, &[step]);
     }
     let shown: Vec<&ParamDef> = common_params(&objects, catalog)
         .into_iter()

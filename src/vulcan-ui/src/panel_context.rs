@@ -9,8 +9,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, MutexGuard};
 
 use eframe::egui_wgpu::RenderState;
+use vulcan_cmd::checks::ModelChecks;
 use vulcan_cmd::engine::Engine;
 use vulcan_cmd::slice::{SeenLayer, SliceInfo};
+use vulcan_cmd::supports::ghost::{Ghost, GhostAsk};
 use vulcan_cmd::{CommandId, JobId, Jobs, MeshFacts, PanelId, Platform, Problem, Session};
 use vulcan_geom::{Box3, Mesh};
 use vulcan_graph::eval::Evaluator;
@@ -40,6 +42,8 @@ pub(crate) enum PanelEffect {
     CancelGesture(GestureId),
     /// Stop a running job.
     CancelJob(JobId),
+    /// Work out the ghost of a change to the supports of a model, or take the ghost away.
+    AskGhost(ObjectId, Option<GhostAsk>),
 }
 
 /// What every panel reads, the same for all of them in one frame.
@@ -178,6 +182,11 @@ impl<'a> PanelContext<'a> {
         self.env.engine.evaluator()
     }
 
+    /// What the layers of `model` hold; none for a model without a Supports step that is on.
+    pub(crate) fn checks(&self, model: ObjectId) -> Option<Arc<ModelChecks>> {
+        self.env.engine.checks(model)
+    }
+
     /// The jobs, running and ended.
     pub fn jobs(&self) -> &'a Jobs {
         self.env.engine.jobs()
@@ -212,6 +221,11 @@ impl<'a> PanelContext<'a> {
     /// The last picture of a layer of the project's plate that was asked for and is drawn.
     pub fn seen_layer(&self) -> Option<Arc<SeenLayer>> {
         self.env.engine.seen_layer(self.plate())
+    }
+
+    /// The last ghost of a change to supports that was worked out.
+    pub fn ghost(&self) -> Option<Arc<Ghost>> {
+        self.env.engine.ghost()
     }
 
     /// The first plate of the project.
@@ -280,6 +294,12 @@ impl<'a> PanelContext<'a> {
     /// Queues stopping the job `id`.
     pub fn cancel_job(&mut self, id: JobId) {
         self.effects.push(PanelEffect::CancelJob(id));
+    }
+
+    /// Queues working out the ghost of a change to the supports of `model`; `None` takes the ghost
+    /// away.
+    pub fn ask_ghost(&mut self, model: ObjectId, ask: Option<GhostAsk>) {
+        self.effects.push(PanelEffect::AskGhost(model, ask));
     }
 
     /// Draws the menu entry of `command` and invokes it when chosen.

@@ -253,12 +253,13 @@ pub fn finished(
 /// How many supports there are, one to a tip, and the volume of their mesh.
 fn facts(tips: usize, mesh: &Mesh) -> String {
     // The divergence theorem: the signed volumes of the tetrahedra from the origin to each face.
-    let mm3: f64 = (0..mesh.faces.len())
+    let mm3 = (0..mesh.faces.len())
         .map(|face| {
             let [a, b, c] = mesh.corners(face).map(|corner| corner.as_dvec3());
             a.dot(b.cross(c)) / 6.0
         })
-        .sum();
+        // The sum of no numbers is -0, which would show its sign.
+        .fold(0.0, |sum, of_face| sum + of_face);
     let what = if tips == 1 { "support" } else { "supports" };
     format!("{} {what}, {:.1} ml", grouped(tips as u64), mm3 / 1000.0)
 }

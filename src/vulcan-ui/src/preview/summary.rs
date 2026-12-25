@@ -5,8 +5,11 @@ use std::time::{Duration, Instant};
 
 use vulcan_cmd::slice::{Refusal, SliceInfo, SliceState};
 use vulcan_cmd::{JobId, JobState};
+use vulcan_graph::eval::visible;
+use vulcan_graph::scene::MODEL;
 use vulcan_graph::{Message, Value, built_in_name as name};
 
+use crate::lists::kind_is;
 use crate::lists::problems::fix_button;
 use crate::panel_context::scrolled_rows;
 use crate::shell_mod::{CMD_WORKSPACE, command_id};
@@ -43,6 +46,13 @@ define_texts! {
         OneBeside => "preview.one_beside" = "1 model beside the plate is not in this slice.",
         /// Placeholder: `count`.
         Beside => "preview.beside" = "{count} models beside the plate are not in this slice.",
+        /// Placeholders: `layer`, `force`.
+        StrongestPull => "preview.strongest_pull"
+            = "Strongest pull: layer {layer}, about {force} N, not calibrated for your printer",
+        /// Placeholders: `name`, `layer`, `force`.
+        Cup => "preview.cup"
+            = "{name}: suction cup at layer {layer}, about {force} N, not calibrated for your printer",
+        Show => "preview.show_layer" = "Show",
     }
 }
 
@@ -192,6 +202,48 @@ fn running(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, info: &SliceInfo, left:
     ui.ctx().request_repaint_after(PROGRESS_PERIOD);
 }
 
+/// A line about the layer `layer`, counted from 0, with the button that shows it.
+fn shown_layer(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, text: &str, layer: u32) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(text);
+        if ui.button(cx.strings().text(SummaryText::Show)).clicked() {
+            let settings = [(name("layer"), Value::Int(layer.into()))];
+            let settings = settings.into_iter().collect();
+            cx.run_command(command_id("view.layer"), settings, None);
+        }
+    });
+}
+
+/// The suction cups of the models that are shown.
+fn cups(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+    let strings = cx.strings();
+    let document = cx.session().editor().document();
+    for object in document.objects() {
+        let model = object.id();
+        if !kind_is(object, MODEL) || !visible(document, model) {
+            continue;
+        }
+        let Some(checks) = cx.checks(model) else {
+            continue;
+        };
+        let called = match object.value(&name("name")) {
+            Some(Value::Text(called)) => called.as_str(),
+            _ => "",
+        };
+        for cup in &checks.cups {
+            let layer = grouped(u64::from(cup.layer) + 1);
+            let force = format!("{:.0}", cup.force_n);
+            let args = [
+                ("name", called),
+                ("layer", layer.as_str()),
+                ("force", force.as_str()),
+            ];
+            let text = strings.format(SummaryText::Cup, &args);
+            shown_layer(ui, cx, &text, cup.layer);
+        }
+    }
+}
+
 /// What printing the slice takes, what it leaves out and why it cannot be saved.
 pub(super) struct SummaryPanel;
 
@@ -204,7 +256,7 @@ impl PanelView for SummaryPanel {
 fn summary(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
     let info = cx.slice();
     let strings = cx.strings();
-    match info.numbers {
+    match &info.numbers {
         Some(numbers) => {
             if let Some(seconds) = numbers.time_s {
                 let total = (seconds / 60.0).round().max(1.0) as u64;
@@ -244,6 +296,19 @@ fn summary(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
             ui.label(strings.format(SummaryText::Beside, &[("count", &count)]));
         }
     }
+    if let Some(peel) = info
+        .numbers
+        .as_ref()
+        .and_then(|numbers| numbers.peel.as_ref())
+    {
+        // Layers are counted from 1 for a person.
+        let layer = grouped(u64::from(peel.layer) + 1);
+        let force = format!("{:.0}", peel.force_n);
+        let args = [("layer", layer.as_str()), ("force", force.as_str())];
+        let text = strings.format(SummaryText::StrongestPull, &args);
+        shown_layer(ui, cx, &text, peel.layer);
+    }
+    cups(ui, cx);
     // In every other state the line over the layer says what to do.
     if info.state == SliceState::Ready
         && let Some(why) = &info.cannot_save

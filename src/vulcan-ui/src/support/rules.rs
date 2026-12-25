@@ -3,7 +3,7 @@
 
 use vulcan_graph::eval::StepState;
 use vulcan_graph::project::value_to_json;
-use vulcan_graph::scene::{self, MODEL, SUPPORTS};
+use vulcan_graph::scene::{self, SUPPORTS};
 use vulcan_graph::{
     Document, GestureId, Item, Message, ObjectId, ParamValues, Value, built_in_name,
 };
@@ -11,16 +11,17 @@ use vulcan_profile::Kind;
 use vulcan_profile::support::rule_items;
 
 use super::cards::{self, Card, KnownType};
+use super::shown_model;
 use crate::editors::take_cancelled_gestures;
-use crate::lists::{is_kind, model_of};
+use crate::lists::is_kind;
 use crate::panel_context::scrolled_rows;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
 use crate::theme;
-use crate::{PanelContext, PanelView};
+use crate::{PanelContext, PanelView, Strings};
 
 define_texts! {
-    enum RulesText {
+    pub(super) enum RulesText {
         SelectModel => "support.select_model" = "Select a model to support.",
         NoSupports => "support.no_supports" = "No supports yet",
         AddSupports => "support.add" = "Add supports",
@@ -52,8 +53,8 @@ const REFRESH: std::time::Duration = std::time::Duration::from_millis(100);
 /// The width of the bar of a step at work, in logical pixels.
 const BAR_WIDTH: f32 = 90.0;
 
-/// The dragged card: its step and the number of its rule.
-struct Dragged(ObjectId, u32);
+/// A dragged item of a step's list: the step and the item's number.
+pub(super) struct Dragged(pub(super) ObjectId, pub(super) u32);
 
 /// The view of the Rules panel.
 pub(super) struct RulesView;
@@ -64,11 +65,7 @@ impl PanelView for RulesView {
         let strings = cx.strings();
         let document = session.editor().document();
         let selected = session.selected_step();
-        let model = session
-            .selection()
-            .primary()
-            .filter(|&id| is_kind(document, id, MODEL))
-            .or_else(|| model_of(document, selected?));
+        let model = shown_model(session);
         theme::panel(ui, |ui| {
             let Some(model) = model else {
                 ui.weak(strings.text(RulesText::SelectModel));
@@ -180,7 +177,8 @@ pub(crate) fn rule_cards(
             })
             .collect();
         add_rule(ui, cx, step, rules, &types);
-        drop_dragged(ui, cx, step, &drawn);
+        let order: Vec<u32> = rules.iter().map(|rule| rule.number).collect();
+        drop_dragged(ui, cx, step, "rules", &order, &drawn);
     });
     for gesture in take_cancelled_gestures(ui.ctx()) {
         cx.cancel_gesture(gesture);
@@ -199,7 +197,12 @@ fn head(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId, step: Obj
 }
 
 /// How far the work of the step is, and what can be done about it.
-fn progress(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId, step: ObjectId) {
+pub(super) fn progress(
+    ui: &mut egui::Ui,
+    cx: &mut PanelContext<'_>,
+    model: ObjectId,
+    step: ObjectId,
+) {
     let strings = cx.strings();
     let info = cx.evaluator().state(model, step);
     let target = || vec![("step", Value::Ref(Some(step)))];
@@ -226,10 +229,21 @@ fn progress(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId, step:
         _ => {}
     }
     if info.older_version {
-        ui.label(strings.text(RulesText::Older));
-        if ui.button(strings.text(RulesText::WorkAgain)).clicked() {
-            run(cx, "step.update", target(), None);
-        }
+        ui.label(older_text(strings));
+        work_again_button(ui, cx, step);
+    }
+}
+
+/// What is said of a step whose result an older version of the program made.
+pub(crate) fn older_text(strings: &Strings) -> &str {
+    strings.text(RulesText::Older)
+}
+
+/// The button that has such a step worked out by this version.
+pub(crate) fn work_again_button(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId) {
+    if ui.button(cx.strings().text(RulesText::WorkAgain)).clicked() {
+        let target = vec![("step", Value::Ref(Some(step)))];
+        run(cx, "step.update", target, None);
     }
 }
 
@@ -380,11 +394,15 @@ fn new_rule_values(rules: &[Item], types: &[KnownType<'_>]) -> String {
     serde_json::Value::Object(values).to_string()
 }
 
-/// While a card is dragged, marks where it would go; on release moves its rule there.
-fn drop_dragged(
+/// While an item of the list `setting` of `step` is dragged, marks where it would go; on release
+/// moves it there. `order` holds the numbers of the whole list, `drawn` the rows on screen, in
+/// the list's order.
+pub(super) fn drop_dragged(
     ui: &mut egui::Ui,
     cx: &mut PanelContext<'_>,
     step: ObjectId,
+    setting: &str,
+    order: &[u32],
     drawn: &[(u32, egui::Rect)],
 ) {
     let Some(dragged) = egui::DragAndDrop::payload::<Dragged>(ui.ctx()) else {
@@ -398,17 +416,30 @@ fn drop_dragged(
         return;
     }
     let others: Vec<_> = drawn.iter().filter(|(other, _)| *other != number).collect();
-    let to = others
+    let above = others
         .iter()
         .take_while(|(_, rect)| rect.center().y < pointer.y)
         .count();
-    if drawn.get(to).is_some_and(|(there, _)| *there == number) {
+    // The place in the list without the dragged item: before the row below the pointer, else
+    // after the last row.
+    let rest: Vec<u32> = order.iter().copied().filter(|&at| at != number).collect();
+    let place = |row: u32| rest.iter().position(|&at| at == row);
+    let to = match others.get(above) {
+        Some((row, _)) => place(*row),
+        None => others
+            .last()
+            .and_then(|(row, _)| place(*row).map(|at| at + 1)),
+    };
+    let Some(to) = to else {
+        return;
+    };
+    if order.get(to) == Some(&number) {
         return;
     }
     if ui.input(|input| input.pointer.any_released()) {
         let settings = vec![
             ("step", Value::Ref(Some(step))),
-            ("setting", Value::Text("rules".to_owned())),
+            ("setting", Value::Text(setting.to_owned())),
             ("item", Value::Int(i64::from(number))),
             ("to", Value::Int(i64::try_from(to).unwrap_or(i64::MAX))),
         ];
@@ -416,7 +447,7 @@ fn drop_dragged(
         return;
     }
     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    let line = match to.checked_sub(1) {
+    let line = match above.checked_sub(1) {
         Some(above) => others.get(above).map(|(_, rect)| rect.bottom()),
         None => others.first().map(|(_, rect)| rect.top()),
     };

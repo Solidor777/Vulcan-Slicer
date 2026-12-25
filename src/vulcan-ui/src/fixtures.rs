@@ -165,6 +165,7 @@ impl BenchState {
                 PanelEffect::CancelJob(id) => {
                     self.engine_mut().cancel_job(id);
                 }
+                PanelEffect::AskGhost(model, ask) => self.engine_mut().ask_ghost(model, ask),
             }
         }
         self.engine_mut().pump();

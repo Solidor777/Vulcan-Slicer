@@ -179,6 +179,17 @@ pub(crate) fn sentence(strings: &Strings, item: &Item) -> String {
     strings.format(CardText::Sentence, &args)
 }
 
+/// Draws the handle, named `name`, that drags `payload` to another place in its list.
+pub(super) fn grip<P: std::any::Any + Send + Sync>(ui: &mut egui::Ui, name: &str, payload: P) {
+    let grip = ui.add(
+        egui::Label::new("::")
+            .selectable(false)
+            .sense(egui::Sense::drag()),
+    );
+    grip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    grip.dnd_set_drag_payload(payload);
+}
+
 /// Draws one card and returns where it is. `drag` is what its grip carries.
 pub(super) fn card<P: std::any::Any + Send + Sync>(
     ui: &mut egui::Ui,
@@ -196,13 +207,7 @@ pub(super) fn card<P: std::any::Any + Send + Sync>(
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let grip_name = strings.format(CardText::Drag, &args);
-            let grip = ui.add(
-                egui::Label::new("::")
-                    .selectable(false)
-                    .sense(egui::Sense::drag()),
-            );
-            grip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &grip_name));
-            grip.dnd_set_drag_payload(drag);
+            grip(ui, &grip_name, drag);
             ui.label(&number);
             let sentence = sentence(strings, item);
             let name = strings.format(CardText::Rule, &[args[0], ("sentence", &sentence)]);

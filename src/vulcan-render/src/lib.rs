@@ -18,6 +18,6 @@ pub use gizmo::{
     GizmoTriangle, Handle, Rgba,
 };
 pub use gpu::{
-    CutPlane, MESH_MEMORY_BYTES, MeshBlock, PickHit, Scene, SceneItem, ViewRenderer, block_count,
-    build_block, picture,
+    CutPlane, ItemKind, MESH_MEMORY_BYTES, MeshBlock, PickHit, Scene, SceneItem, ViewRenderer,
+    block_count, build_block, picture,
 };

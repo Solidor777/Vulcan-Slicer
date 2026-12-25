@@ -18,10 +18,12 @@ use vulcan_cmd::control::server::{RemoteServer, RemoteServerError};
 use vulcan_cmd::control::{ControlHandle, PendingCall, control_channel};
 use vulcan_cmd::engine::{Engine, EngineConfig, EngineError, Ran};
 use vulcan_cmd::{
-    Action, CommandError, CommandId, JobId, JobState, Key, Keymap, Mod, PanelId, Platform,
+    Action, CommandError, CommandId, FixAct, JobId, JobState, Key, Keymap, Mod, PanelId, Platform,
+    Problem,
 };
 use vulcan_graph::{
-    ChoiceOption, ObjectId, ParamDef, ParamName, ParamType, ParamValues, Value, built_in_name,
+    ChoiceOption, Message, ObjectId, ParamDef, ParamName, ParamType, ParamValues, Value,
+    built_in_name,
 };
 use vulcan_profile::Kind;
 use vulcan_task::PoolConfig;
@@ -57,7 +59,7 @@ use crate::shell_ui_mod::ShellUiMod;
 use crate::shortcuts::{plain, press_of, take_escape_claim};
 use crate::status::{self, file_title};
 use crate::strings::define_texts;
-use crate::support::SupportUiMod;
+use crate::support::{SupportUiMod, supports_line};
 use crate::theme::apply_theme;
 use crate::{
     GraphUiMod, ListsUiMod, PanelContext, Strings, Text, UiMod, UiRegistry, UiRegistryError,
@@ -79,6 +81,14 @@ define_texts! {
         Save => "shell.unsaved_save" = "Save",
         Discard => "shell.unsaved_discard" = "Don't save",
         Cancel => "shell.unsaved_cancel" = "Cancel",
+        LostTitle => "shell.lost_edits_title" = "Save print file",
+        LostOne => "shell.lost_edit"
+            = "1 hand edit lost its place. The print file will not have it.",
+        /// Placeholder: `count`.
+        LostMany => "shell.lost_edits"
+            = "{count} hand edits lost their place. The print file will not have them.",
+        SaveAnyway => "shell.save_anyway" = "Save anyway",
+        ShowLost => "shell.show_lost_edits" = "Show them",
         RunningTitle => "shell.running_title" = "Still running",
         /// Placeholders: `name`.
         StillRunning => "shell.still_running" = "{name} is still running. Closing stops it.",
@@ -296,6 +306,9 @@ pub struct ShellApp {
     view: View3dUiMod,
     /// The files the window starts with, until the first frame has taken them.
     start_files: Vec<PathBuf>,
+    /// The settings of a save of a print file and the number of hand edits it would leave out,
+    /// while the question about them is open.
+    lost_save: Option<(ParamValues, i64)>,
     /// The bytes the question whether to clear the history names, while it is open.
     clearing: Option<u64>,
     dialogs: Option<Box<dyn FileDialogs>>,
@@ -418,6 +431,7 @@ impl ShellApp {
             view,
             start_files: config.files,
             clearing: None,
+            lost_save: None,
             dialogs: config.file_dialogs,
             control,
             driver: Driver::new(queue),
@@ -485,6 +499,8 @@ impl ShellApp {
         self.take_requests();
         let preview = self.dock.workspace() == Workspace::Preview;
         self.view.set_in_preview(preview);
+        self.view
+            .set_in_support(self.dock.workspace() == Workspace::Support);
         if preview && self.follow.look(&mut self.core.engine) {
             ctx.request_repaint();
         }
@@ -631,6 +647,7 @@ impl ShellApp {
             PanelEffect::CancelJob(id) => {
                 self.core.engine.cancel_job(id);
             }
+            PanelEffect::AskGhost(model, ask) => self.core.engine.ask_ghost(model, ask),
         }
     }
 
@@ -680,6 +697,11 @@ impl ShellApp {
                 if [CMD_OPEN, CMD_RECOVER].contains(&command.to_string().as_str()) {
                     self.opening = Some((job, command, params));
                 }
+            }
+            Err(CommandError::Failed(why))
+                if command.to_string() == CMD_SAVE_PRINT && lost_edits(&why).is_some() =>
+            {
+                self.lost_save = lost_edits(&why).map(|count| (params, count));
             }
             Err(CommandError::UnsavedChanges) => {
                 self.closing = Some(Closing::Asking(Then::Run { command, params }));
@@ -931,6 +953,7 @@ impl ShellApp {
             || self.closing.is_some()
             || self.offers_recovery()
             || self.clearing.is_some()
+            || self.lost_save.is_some()
             || self.settings.is_some()
     }
 
@@ -1029,7 +1052,11 @@ impl ShellApp {
             (Workspace::Preview, _) => Some(ShellText::PreviewHint),
             (Workspace::Graph, _) => None,
         };
+        let supports = (self.dock.workspace() == Workspace::Support)
+            .then(|| supports_line(env))
+            .flatten();
         let told = status::Told {
+            supports: supports.as_deref(),
             message: self.message.as_deref(),
             offer_save_as: self.message.is_some() && self.message == self.failed_save,
             hint: hint.map(|text| env.strings.text(text)),
@@ -1111,6 +1138,67 @@ impl ShellApp {
         }
         self.draw_unsaved(ctx);
         self.draw_clear_history(ctx);
+        self.draw_lost_save(ctx);
+    }
+
+    /// The question before a print file leaves out hand edits, while it is asked.
+    fn draw_lost_save(&mut self, ctx: &egui::Context) {
+        let Some((params, count)) = &self.lost_save else {
+            return;
+        };
+        let strings = &self.core.strings;
+        let line = if *count == 1 {
+            strings.text(ShellText::LostOne).to_owned()
+        } else {
+            strings.format(ShellText::LostMany, &[("count", &count.to_string())])
+        };
+        let buttons = [
+            ShellText::SaveAnyway,
+            ShellText::ShowLost,
+            ShellText::Cancel,
+        ]
+        .map(|text| strings.text(text));
+        let title = strings.text(ShellText::LostTitle);
+        let answer = show_dialog(ctx, "lost_edits_dialog", title, &[line], &buttons, Some(2));
+        match answer {
+            DialogAnswer::Open => {}
+            DialogAnswer::Button(0) => {
+                let mut params = params.clone();
+                params.insert(built_in_name("lost_edits"), Value::Int(*count));
+                self.lost_save = None;
+                self.run(shell_mod::command_id(CMD_SAVE_PRINT), params, None);
+            }
+            DialogAnswer::Button(1) => {
+                self.lost_save = None;
+                self.show_lost_edits();
+            }
+            DialogAnswer::Button(_) => self.lost_save = None,
+        }
+    }
+
+    /// Goes to the Support workspace with the first step selected that has a lost hand edit, so
+    /// that the settings list its edits.
+    fn show_lost_edits(&mut self) {
+        self.dock.show_workspace(Workspace::Support);
+        // Only the problem of a lost hand edit offers to remove an item of a step's list.
+        let lost = self.core.engine.problems().into_iter().find(|problem| {
+            problem.fixes.iter().any(|fix| {
+                matches!(&fix.act, FixAct::Run { command, .. }
+                    if command.to_string() == "step.remove_item")
+            })
+        });
+        if let Some(Problem {
+            model: Some(model),
+            step,
+            ..
+        }) = lost
+        {
+            let settings = ParamValues::from([
+                (built_in_name("objects"), Value::RefList(vec![model])),
+                (built_in_name("step"), Value::Ref(step)),
+            ]);
+            self.run(shell_mod::command_id("select.set"), settings, None);
+        }
     }
 
     /// The question before the history is cleared, while it is asked.
@@ -1565,6 +1653,19 @@ fn restore(ctx: &egui::Context) {
 fn hold_open(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     restore(ctx);
+}
+
+/// How many hand edits a refused save of a print file would leave out, when `why` refused it for
+/// that.
+fn lost_edits(why: &Message) -> Option<i64> {
+    match why.key().to_string().as_str() {
+        "slice.lost_edit" => Some(1),
+        "slice.lost_edits" => match why.args().get(&built_in_name("count")) {
+            Some(&Value::Int(count)) => Some(count),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// A number of bytes in the largest decimal unit that keeps it at one or more.

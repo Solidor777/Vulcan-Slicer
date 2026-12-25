@@ -47,6 +47,13 @@ define_texts! {
         FrameAll => "view3d.frame_all" = "Frame all",
         LookFrom => "view3d.look_from" = "Look from",
         LayOnFace => "view3d.lay_on_face" = "Lay on face",
+        AddSupport => "view3d.add_support" = "Add",
+        Brace => "view3d.brace" = "Brace",
+        SupportType => "view3d.support_type" = "Type",
+        SupportShape => "view3d.support_shape" = "Shape",
+        Tree => "view3d.tree" = "Tree",
+        Vertical => "view3d.vertical" = "Vertical",
+        Angled => "view3d.angled" = "Angled",
         Layer => "view3d.layer" = "Layer",
         Copy => "view3d.copy" = "Copy",
         HowMany => "view3d.how_many" = "How many?",
@@ -72,15 +79,21 @@ const COUNT_WIDTH: f32 = 48.0;
 const RAIL_WIDTH: f32 = 52.0;
 
 /// The column of tool buttons, all as wide as the column.
-pub(super) fn tool_rail(ui: &mut Ui, cx: &mut PanelContext<'_>, active: Tool) {
+pub(super) fn tool_rail(
+    ui: &mut Ui,
+    cx: &mut PanelContext<'_>,
+    command: &str,
+    tools: &[(&str, View3dText)],
+    active: &str,
+) {
     let size = egui::vec2(RAIL_WIDTH, ui.available_height());
     let justified = egui::Layout::top_down(egui::Align::Min).with_cross_justify(true);
     ui.allocate_ui_with_layout(size, justified, |ui| {
         ui.set_width(RAIL_WIDTH);
-        for (tool, id, label) in Tool::ALL {
+        for &(id, label) in tools {
             let label = cx.strings().text(label).to_owned();
             let action = Action::Choice {
-                command: command_id("view.tool"),
+                command: command_id(command),
                 option: id.to_owned(),
             };
             let hint = match shortcut_text(cx.session(), &action, cx.platform()) {
@@ -90,12 +103,12 @@ pub(super) fn tool_rail(ui: &mut Ui, cx: &mut PanelContext<'_>, active: Tool) {
                 None => label.clone(),
             };
             if ui
-                .selectable_label(tool == active, label)
+                .selectable_label(id == active, label)
                 .on_hover_text(hint)
                 .clicked()
             {
                 let settings = ParamValues::from([(name("tool"), Value::Choice(id.to_owned()))]);
-                cx.run_command(command_id("view.tool"), settings, None);
+                cx.run_command(command_id(command), settings, None);
             }
         }
     });

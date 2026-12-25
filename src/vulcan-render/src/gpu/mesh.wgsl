@@ -76,7 +76,8 @@ fn shade_fs(in: MeshVertex) -> @location(0) vec4<f32> {
         let along = (in.world.x + in.world.y + in.world.z) / STRIPE_PERIOD;
         colour = select(STRIPE_DARK, STRIPE_LIGHT, fract(along) < 0.5);
     }
-    return vec4<f32>(colour * shade, 1.0);
+    // Only the pipeline of ghosts blends, so elsewhere the opacity is 1.
+    return vec4<f32>(colour * shade, in.colour.a);
 }
 
 // The instance's number and the distance from the eye plane along the view direction.

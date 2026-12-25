@@ -701,6 +701,9 @@ impl Behavior<Pane> for DockBehavior<'_> {
         let panel = PanelId::parse(&pane.panel).ok();
         let def = panel.and_then(|panel| self.env.session().registry().panel(&panel));
         match def {
+            Some(def) if pane.panel == "support.islands" => {
+                crate::support::tab_title(self.env, &def.label).into()
+            }
             Some(def) => def.label.as_str().into(),
             None => pane.panel.as_str().into(),
         }

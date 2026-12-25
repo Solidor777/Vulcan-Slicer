@@ -80,6 +80,25 @@ const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array!
     1 => Float32x3, 2 => Float32x3, 3 => Float32x3, 4 => Float32x3, 5 => Unorm8x4, 6 => Uint32
 ];
 
+/// How an item is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ItemKind {
+    /// An object: it covers what lies behind it, is picked and is filled where a cut opens it.
+    #[default]
+    Solid,
+    /// A mesh that lies on faces of solids and is drawn over them, such as a highlight. A pick
+    /// and a cut leave it out.
+    Marking,
+    /// A mesh that shows what is not there yet, half see-through. A pick and a cut leave it out.
+    Ghost,
+}
+
+/// The share of its colour a dimmed item keeps.
+const DIMMED_SHARE: f32 = 0.55;
+
+/// How opaque a ghost is, of 255.
+const GHOST_OPACITY: u8 = 128;
+
 /// One object of the scene.
 #[derive(Clone, Debug)]
 pub struct SceneItem {
@@ -93,6 +112,10 @@ pub struct SceneItem {
     pub colour: [f32; 3],
     /// Drawn in the selection colour.
     pub selected: bool,
+    /// Drawn darker, as what is being worked out anew.
+    pub dimmed: bool,
+    /// How it is drawn.
+    pub kind: ItemKind,
 }
 
 impl SceneItem {
@@ -101,11 +124,14 @@ impl SceneItem {
         self.object == other.object
             && Weak::ptr_eq(&self.mesh, &other.mesh)
             && self.placement == other.placement
+            && self.kind == other.kind
     }
 
     /// Whether both draw in the same colour.
     fn same_look(&self, other: &SceneItem) -> bool {
-        self.colour == other.colour && self.selected == other.selected
+        self.colour == other.colour
+            && self.selected == other.selected
+            && self.dimmed == other.dimmed
     }
 }
 
@@ -241,6 +267,10 @@ pub struct ViewRenderer {
     queue: wgpu::Queue,
     /// Draws mesh blocks into the multisampled picture.
     shade_pipeline: wgpu::RenderPipeline,
+    /// Draws the blocks of markings over the faces they lie on.
+    marking_pipeline: wgpu::RenderPipeline,
+    /// Blends the blocks of ghosts into the picture.
+    ghost_pipeline: wgpu::RenderPipeline,
     /// Draws mesh blocks into the picture of object numbers and depths.
     pick_pipeline: wgpu::RenderPipeline,
     /// The plate grid and the handles.
@@ -260,8 +290,12 @@ pub struct ViewRenderer {
     targets: Option<Targets>,
     /// What the picture shows; `None` when it must be redrawn.
     drawn: Option<Drawn>,
-    /// The blocks in view in the picture, each with its instance.
+    /// The blocks of solids in view in the picture, each with its instance.
     blocks: Vec<(GpuBlock, u32)>,
+    /// Those of markings.
+    markings: Vec<(GpuBlock, u32)>,
+    /// Those of ghosts.
+    ghosts: Vec<(GpuBlock, u32)>,
     /// One instance per scene item of the picture.
     instances: Option<wgpu::Buffer>,
     /// Whether the picture of object numbers matches the drawn one.
@@ -353,8 +387,13 @@ fn push_instance(bytes: &mut Vec<u8>, item: &SceneItem) {
     } else {
         item.colour
     };
-    let [r, g, b] = base.map(|c| (c * 255.0).round() as u8);
-    bytes.extend_from_slice(&[r, g, b, 255]);
+    let share = if item.dimmed { DIMMED_SHARE } else { 1.0 };
+    let [r, g, b] = base.map(|c| (c * share * 255.0).round() as u8);
+    let opacity = match item.kind {
+        ItemKind::Ghost => GHOST_OPACITY,
+        ItemKind::Solid | ItemKind::Marking => 255,
+    };
+    bytes.extend_from_slice(&[r, g, b, opacity]);
     bytes.extend_from_slice(&(item.object + 1).to_ne_bytes());
 }
 
@@ -462,7 +501,17 @@ impl ViewRenderer {
             bind_group_layouts: &[Some(&bind_layout)],
             immediate_size: 0,
         });
-        let make = |label, fragment, format: wgpu::TextureFormat, samples| {
+        let make = |label, fragment, format: wgpu::TextureFormat, samples, kind| {
+            // A marking has the depth of the face it lies on, and a ghost hides nothing.
+            let (depth_compare, depth_write, blend) = match kind {
+                ItemKind::Solid => (wgpu::CompareFunction::Less, true, None),
+                ItemKind::Marking => (wgpu::CompareFunction::LessEqual, true, None),
+                ItemKind::Ghost => (
+                    wgpu::CompareFunction::Less,
+                    false,
+                    Some(wgpu::BlendState::ALPHA_BLENDING),
+                ),
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -487,14 +536,18 @@ impl ViewRenderer {
                     module: &module,
                     entry_point: Some(fragment),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(format.into())],
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                 }),
                 // Meshes may be open or turned inside out, so both sides are drawn.
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(depth_compare),
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
@@ -522,8 +575,28 @@ impl ViewRenderer {
         ViewRenderer {
             device: device.clone(),
             queue: queue.clone(),
-            shade_pipeline: make("view meshes", "shade_fs", COLOUR_FORMAT, SAMPLES),
-            pick_pipeline: make("view pick", "pick_fs", pick::FORMAT, 1),
+            shade_pipeline: make(
+                "view meshes",
+                "shade_fs",
+                COLOUR_FORMAT,
+                SAMPLES,
+                ItemKind::Solid,
+            ),
+            marking_pipeline: make(
+                "view markings",
+                "shade_fs",
+                COLOUR_FORMAT,
+                SAMPLES,
+                ItemKind::Marking,
+            ),
+            ghost_pipeline: make(
+                "view ghosts",
+                "shade_fs",
+                COLOUR_FORMAT,
+                SAMPLES,
+                ItemKind::Ghost,
+            ),
+            pick_pipeline: make("view pick", "pick_fs", pick::FORMAT, 1, ItemKind::Solid),
             overlay: Overlay::new(device, &layout, COLOUR_FORMAT, DEPTH_FORMAT, SAMPLES),
             cap: Cap::new(device, &bind_layout, &layout, &module),
             memory_bytes,
@@ -534,6 +607,8 @@ impl ViewRenderer {
             targets: None,
             drawn: None,
             blocks: Vec::new(),
+            markings: Vec::new(),
+            ghosts: Vec::new(),
             instances: None,
             pick_fresh: false,
             pick: None,
@@ -651,6 +726,8 @@ impl ViewRenderer {
         self.overlay
             .prepare(&self.device, drawn.plate, &drawn.handles);
         self.blocks.clear();
+        self.markings.clear();
+        self.ghosts.clear();
         self.redraws += 1;
         // The box around the objects, in world millimetres.
         let mut around: Option<Box3> = None;
@@ -668,9 +745,14 @@ impl ViewRenderer {
                 }
                 continue;
             }
+            let list = match item.kind {
+                ItemKind::Solid => &mut self.blocks,
+                ItemKind::Marking => &mut self.markings,
+                ItemKind::Ghost => &mut self.ghosts,
+            };
             for block in held.blocks.iter().flatten() {
                 if blocks::in_view(&block.bounds, &to_clip) {
-                    self.blocks.push((block.clone(), instance as u32));
+                    list.push((block.clone(), instance as u32));
                     held.drawn_at = self.redraws;
                 }
             }
@@ -736,10 +818,24 @@ impl ViewRenderer {
                 self.instances.as_ref(),
                 &self.blocks,
             );
+            paint_blocks(
+                &mut pass,
+                &self.marking_pipeline,
+                self.instances.as_ref(),
+                &self.markings,
+            );
             if cap.is_some() {
                 self.cap.paint(&mut pass, &targets.sum_group);
             }
             self.overlay.paint(&mut pass);
+            // The overlay binds its own groups, and a ghost lies over the grid it hides in part.
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            paint_blocks(
+                &mut pass,
+                &self.ghost_pipeline,
+                self.instances.as_ref(),
+                &self.ghosts,
+            );
             #[cfg(feature = "profile")]
             if let Some(scope) = scope {
                 scope.end(&mut pass);

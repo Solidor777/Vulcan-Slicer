@@ -3,17 +3,55 @@
 
 use std::sync::Arc;
 
-use vulcan_graph::ObjectId;
+use vulcan_cmd::Session;
+use vulcan_graph::eval::StepState;
+use vulcan_graph::scene::{self, EDIT_SUPPORTS, MODEL, SUPPORTS};
+use vulcan_graph::{ObjectId, Value, built_in_name};
 
+use crate::lists::{is_kind, model_of};
+use crate::panel_context::PanelEnv;
 use crate::shell_mod::panel_id;
-use crate::{PanelContext, PanelView, UiMod, UiRegistrar, UiRegistryError};
+use crate::{PanelView, UiMod, UiRegistrar, UiRegistryError};
 
 pub(crate) mod cards;
+mod edits;
+mod islands;
 mod rules;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use rules::rule_cards;
+pub(crate) use edits::edit_list;
+pub(crate) use islands::tab_title;
+pub(crate) use rules::{older_text, rule_cards, work_again_button};
+
+/// The model the panels are about: the selected one, else the one of the selected step.
+pub(crate) fn shown_model(session: &Session) -> Option<ObjectId> {
+    let document = session.editor().document();
+    session
+        .selection()
+        .primary()
+        .filter(|&id| is_kind(document, id, MODEL))
+        .or_else(|| model_of(document, session.selected_step()?))
+}
+
+/// How many supports the shown model has and their volume, as the last step that is on and makes
+/// supports says it; none while that step has no result.
+pub(crate) fn supports_line(env: PanelEnv<'_>) -> Option<String> {
+    let session = env.session();
+    let document = session.editor().document();
+    let model = shown_model(session)?;
+    let step = scene::steps_of(document, model)
+        .into_iter()
+        .rfind(|&step| {
+            let on = document
+                .object(step)
+                .and_then(|object| object.value(&built_in_name("on")));
+            on != Some(&Value::Bool(false))
+                && (is_kind(document, step, SUPPORTS) || is_kind(document, step, EDIT_SUPPORTS))
+        })?;
+    let info = env.engine.evaluator().state(model, step);
+    (info.state == StepState::Ready).then_some(info.facts)
+}
 
 /// The ids of the panels.
 const PANELS: [&str; 3] = ["support.rules", "support.islands", "support.edits"];
@@ -31,23 +69,16 @@ impl UiMod for SupportUiMod {
             registrar.panel_view(
                 &panel_id(id),
                 Arc::new(move || -> Box<dyn PanelView> {
-                    if id == "support.rules" {
-                        Box::new(rules::RulesView)
-                    } else {
-                        Box::new(EmptyView)
+                    match id {
+                        "support.rules" => Box::new(rules::RulesView),
+                        "support.islands" => Box::new(islands::IslandsView),
+                        _ => Box::new(edits::EditsView),
                     }
                 }),
             )?;
         }
         Ok(())
     }
-}
-
-/// A panel with nothing in it.
-struct EmptyView;
-
-impl PanelView for EmptyView {
-    fn ui(&mut self, _ui: &mut egui::Ui, _cx: &mut PanelContext<'_>) {}
 }
 
 /// An item of a Supports or Edit supports step that the next click in the view puts anew.

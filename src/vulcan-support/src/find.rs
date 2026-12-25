@@ -138,6 +138,8 @@ pub fn find(
         }
         lows.extend(low::low_points(solid.mesh, &points, task)?);
     }
+    let layer_of = |low: &Vec3| (low.z / layer).floor().max(0.0) as usize;
+    lows.sort_by_key(layer_of);
     let climb = Climb {
         asks,
         layer_mm: layer,
@@ -166,8 +168,9 @@ pub fn find(
         by_ask: vec![Vec::new(); asks.len()],
         islands: Vec::new(),
     };
-    climb.lowest(&lows, &mut finds.by_ask);
-
+    // The low points with nothing right under them. Where parts of a model overlap, the low points
+    // of one lie inside another, which holds them.
+    let mut open: Vec<Vec3> = Vec::new();
     // How many layers below a layer its lean is measured over.
     let window = (REFERENCE_RISE_MM / layer).round().max(1.0) as usize;
     // The layers in memory: those of the block and the window under it, the first of them being
@@ -197,6 +200,17 @@ pub fn find(
             let below = at.checked_sub(1).map_or(&under, |under_at| &fine[under_at]);
             standing_on_nothing(&fine[at], below)
         })?;
+        for (at, number) in block.iter().enumerate() {
+            let below = at.checked_sub(1).map_or(&under, |under_at| &fine[under_at]);
+            let from = lows.partition_point(|low| layer_of(low) < *number);
+            let here = lows[from..]
+                .iter()
+                .take_while(|&low| layer_of(low) == *number);
+            open.extend(here.filter(|low| {
+                let [x, y] = FINE_GRID.cell_of(low.truncate());
+                !below.contains(x, y)
+            }));
+        }
         // For each layer of the block, its islands and their pieces on the coarse cells.
         let mut begun = Vec::with_capacity(block.len());
         for (at, mut pieces) in standing.into_iter().enumerate() {
@@ -248,6 +262,7 @@ pub fn find(
         held.drain(..past);
         first += past;
     }
+    climb.lowest(&open, &mut finds.by_ask);
     Ok(finds)
 }
 

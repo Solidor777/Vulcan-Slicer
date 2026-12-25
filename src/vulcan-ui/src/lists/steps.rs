@@ -15,6 +15,7 @@ use super::{
 };
 use crate::asks::addable_kinds;
 use crate::panel_context::{follow_focus, scrolled_rows};
+use crate::support::{older_text, work_again_button};
 use crate::{Icon, PanelContext, PanelView, Strings, Text, labels, theme};
 
 /// What the right-click menu of a row offers.
@@ -292,6 +293,13 @@ impl StepsPanel {
             }
         });
         let mut rect = head.response.rect.union(line.response.rect);
+        if info.older_version {
+            let button = ui.horizontal(|ui| {
+                ui.add_space(indent);
+                work_again_button(ui, cx, step);
+            });
+            rect = rect.union(button.response.rect);
+        }
         if matches!(info.state, StepState::Failed(_)) {
             let of_this =
                 |problem: &Problem| problem.model == Some(model) && problem.step == Some(step);
@@ -367,7 +375,8 @@ fn warning_mark(ui: &mut egui::Ui, strings: &Strings, info: &StepInfo) {
         .kept_is_old
         .then(|| strings.text(ListText::Outdated).to_owned());
     let warnings = info.warnings.iter().map(|warning| strings.message(warning));
-    let lines: Vec<String> = outdated.into_iter().chain(warnings).collect();
+    let older = info.older_version.then(|| older_text(strings).to_owned());
+    let lines: Vec<String> = outdated.into_iter().chain(older).chain(warnings).collect();
     if !lines.is_empty() {
         let colour = ui.visuals().warn_fg_color;
         mark(ui, glyph::WARNING, &lines.join("\n"), colour);

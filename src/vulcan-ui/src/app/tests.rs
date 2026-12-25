@@ -774,7 +774,7 @@ fn a_slice_run_opens_preview_and_shows_the_numbers() {
     assert_eq!(window.app().dock().workspace(), Workspace::Preview);
     window.wait_for_label("Layer 100 of 100");
     window.harness.get_by_label("100 layers");
-    window.harness.get_by_label_contains("about ");
+    window.harness.get_by_label_contains(" min");
     window.harness.get_by_label_contains(" ml");
     window.harness.get_by_label("Layer picture");
     // The 3D view has its layer slider in Preview.

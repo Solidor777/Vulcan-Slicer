@@ -11,7 +11,7 @@ use vulcan_cmd::objects::{PlaceFrame, Record, common_centre, placed};
 use vulcan_geom::{Box3, Mesh};
 use vulcan_graph::eval::{Evaluator, visible};
 use vulcan_graph::frames::{turn_angles, turn_matrix};
-use vulcan_graph::{Document, Object, ObjectId, Value, scene};
+use vulcan_graph::{BodyRole, Document, Object, ObjectId, Supports, Value, scene};
 
 use super::name;
 use crate::lists::kind_is as is_kind;
@@ -23,7 +23,12 @@ pub(super) type Parts = Vec<(Arc<Mesh>, DAffine3)>;
 pub(super) struct Model {
     pub(super) id: ObjectId,
     pub(super) name: String,
+    /// The parts of the model, then the meshes of its supports.
     pub(super) parts: Parts,
+    /// How many of `parts` are parts of the model.
+    pub(super) own: usize,
+    /// What the meshes of the supports are made from.
+    pub(super) supports: Option<Supports>,
     pub(super) colour: [f32; 3],
     /// Whether the parts are the result of the model as it is now.
     pub(super) current: bool,
@@ -98,17 +103,22 @@ pub(super) fn models(session: &Session, evaluator: &Evaluator) -> Vec<Model> {
         .filter(|object| visible(document, object.id()))
         .map(|object| {
             let drawn = evaluator.drawn(object.id());
+            // A failed step ends with an old result and nothing more to wait for.
+            let current = evaluator.is_settled() || drawn.as_ref().is_some_and(|d| d.current);
+            let supports = drawn.as_ref().and_then(|d| d.bodies.supports.clone());
+            let mut bodies = drawn.map_or_else(Vec::new, |d| d.bodies.bodies.clone());
+            bodies.sort_by_key(|body| body.role == BodyRole::Support);
+            let own = bodies.partition_point(|body| body.role == BodyRole::Part);
             Model {
                 id: object.id(),
                 name: text(object, "name").to_owned(),
-                // A failed step ends with an old result and nothing more to wait for.
-                current: evaluator.is_settled() || drawn.as_ref().is_some_and(|d| d.current),
-                parts: drawn.map_or_else(Vec::new, |drawn| {
-                    let bodies = drawn.bodies.bodies.iter();
-                    bodies
-                        .map(|body| (Arc::clone(&body.mesh), body.placement))
-                        .collect()
-                }),
+                current,
+                parts: bodies
+                    .into_iter()
+                    .map(|body| (body.mesh, body.placement))
+                    .collect(),
+                own,
+                supports,
                 colour: vulcan_cmd::model_colour(text(object, "colour")),
                 selected: line(document, object.id()).any(|node| selection.contains(node.id())),
             }

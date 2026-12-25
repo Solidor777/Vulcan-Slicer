@@ -48,7 +48,7 @@ pub use panel::{DockSide, PanelDef};
 pub use registry::{MessageDef, Mod, Registrar, Registry, RegistryBuilder, RegistryError};
 pub use selection::Selection;
 pub use session::{Session, SupportSelection};
-pub use shapes::{Fix, FixAct, Problem, Shapes, model_colour};
+pub use shapes::{Fix, FixAct, Problem, SUPPORT_COLOUR, Shapes, model_colour};
 /// The names and values of a command's settings.
 pub use vulcan_graph::{ParamName, ParamValues, Value};
 /// The formats of model files, which the file's ending names.

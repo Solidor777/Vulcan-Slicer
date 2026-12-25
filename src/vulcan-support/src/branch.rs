@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use glam::Vec3;
 use vulcan_task::{Cancelled, TaskContext};
 
+use crate::SUPPORT;
 use crate::base::braceable;
 use crate::buckets::Buckets;
 use crate::clear::{Beam, clear};
@@ -25,8 +26,7 @@ use crate::profile::{BRACE_SPAN_MM, JOIN_DISTANCE_MM, Profiles, SupportProfile};
 use crate::set::NoStand;
 use crate::tree::{Landing, SupportTree, TreeNode};
 
-mod alone;
-mod carriers;
+pub(crate) mod carriers;
 mod ground;
 mod harvest;
 mod merge;
@@ -35,7 +35,6 @@ mod shortcut;
 mod small;
 mod sound;
 mod speculate;
-pub use alone::grown_alone;
 use carriers::{Carriers, THICKER_BY_MM};
 use rescue::rescue;
 use small::tidy_small_pillars;
@@ -71,6 +70,7 @@ pub fn grow(
     profiles: Profiles<'_>,
     task: &TaskContext,
 ) -> Result<Grown, Cancelled> {
+    vulcan_prof::scope!(SUPPORT, "grow");
     let columns = columns(points, placed, profiles, task)?;
     let mut carriers = Carriers::new(JOIN_DISTANCE_MM);
     carriers.take(beside, profiles);

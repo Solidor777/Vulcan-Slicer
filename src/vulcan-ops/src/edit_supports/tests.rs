@@ -3,20 +3,25 @@
 
 use std::sync::Arc;
 
-use glam::{DAffine3, DVec3, Vec3};
+use glam::{DAffine3, DVec3, Vec2, Vec3};
 use vulcan_graph::{BodyRole, ParamName};
 use vulcan_task::{Pool, PoolConfig, Queue, TaskEnd};
 
 use super::*;
 use crate::supports::{SupportsStep, support};
 
-/// Adds a slab from 10 to 12 mm above the plate, 10 mm to each side of the middle.
-fn add_slab(mesh: &mut Mesh) {
+/// Adds a box from `low` to `high`.
+fn add_box(mesh: &mut Mesh, low: Vec3, high: Vec3) {
     let base = mesh.vertices.len() as u32;
-    for z in [10.0, 12.0] {
+    for z in [low.z, high.z] {
         mesh.vertices.extend(
-            [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]]
-                .map(|[x, y]| Vec3::new(x, y, z)),
+            [
+                [low.x, low.y],
+                [high.x, low.y],
+                [high.x, high.y],
+                [low.x, high.y],
+            ]
+            .map(|[x, y]| Vec3::new(x, y, z)),
         );
     }
     let faces = [
@@ -35,6 +40,15 @@ fn add_slab(mesh: &mut Mesh) {
     ];
     mesh.faces
         .extend(faces.map(|face| face.map(|corner| base + corner)));
+}
+
+/// Adds a slab from 10 to 12 mm above the plate, 10 mm to each side of the middle.
+fn add_slab(mesh: &mut Mesh) {
+    add_box(
+        mesh,
+        Vec3::new(-10.0, -10.0, 10.0),
+        Vec3::new(10.0, 10.0, 12.0),
+    );
 }
 
 /// Adds a pin that hangs from inside the slab to a point 4 mm above the plate.
@@ -295,8 +309,11 @@ fn an_edit_never_lands_on_another_support() {
             at: tip.at + DVec3::X * 0.6,
             ..tip
         };
-        let spots = Value::List(vec![spot_value(beside)]);
-        let edited = after(&base, &[edit_of("remove", 1, vec![("spots", spots)])], task);
+        let remove_at = |spot: Spot| {
+            let spots = Value::List(vec![spot_value(spot)]);
+            [edit_of("remove", 1, vec![("spots", spots)])]
+        };
+        let edited = after(&base, &remove_at(beside), task);
 
         let lost = EditState::Lost {
             lost: 1,
@@ -307,5 +324,97 @@ fn an_edit_never_lands_on_another_support() {
         let mut set = set_of(&edited).clone();
         set.edits.clear();
         assert_eq!(&set, set_of(&after(&base, &[], task)));
+
+        // Ten times as large, a distance in the model's units is ten times as long on the plate.
+        let scaled = DAffine3::from_scale(DVec3::splat(10.0));
+        let large = supported(
+            &model(slab(false), scaled),
+            &one_rule("islands", 40.0),
+            task,
+        );
+        let tip = set_of(&large).tips[0].spot;
+        let beside = |x: f64| Spot {
+            at: tip.at + DVec3::X * x,
+            ..tip
+        };
+        assert_eq!(
+            states(&after(&large, &remove_at(beside(0.06)), task)),
+            [lost]
+        );
+        let moved = states(&after(&large, &remove_at(beside(0.03)), task));
+        assert!(
+            matches!(moved[..], [EditState::Moved { by_mm }] if (by_mm - 0.3).abs() < 1e-3),
+            "{moved:?}"
+        );
+    });
+}
+
+#[test]
+fn a_support_left_with_nothing_to_stand_on_is_told() {
+    on_worker(|task| {
+        // A plate 30 mm up over a shelf with one hole, too narrow for the thin support's clearance.
+        let mut mesh = Mesh::default();
+        add_box(
+            &mut mesh,
+            Vec3::new(-25.0, -20.0, 30.0),
+            Vec3::new(25.0, 20.0, 32.0),
+        );
+        let hole = (Vec2::new(-8.1, -1.0), Vec2::new(-5.1, 2.0));
+        for (low, high) in [
+            (Vec2::new(-30.0, -25.0), Vec2::new(hole.0.x, 25.0)),
+            (Vec2::new(hole.1.x, -25.0), Vec2::new(30.0, 25.0)),
+            (Vec2::new(hole.0.x, -25.0), Vec2::new(hole.1.x, hole.0.y)),
+            (Vec2::new(hole.0.x, hole.1.y), Vec2::new(hole.1.x, 25.0)),
+        ] {
+            add_box(&mut mesh, low.extend(3.0), high.extend(20.0));
+        }
+        let input = model(Arc::new(mesh), DAffine3::IDENTITY);
+        let shared = vec![
+            (name("lift"), Value::mm(0.0)),
+            (name("raft"), Value::Choice("none".to_owned())),
+            (name("on_model"), Value::Bool(false)),
+        ];
+        let mut supports = settings(&SupportsStep, vec![("rules", Vec::new())]);
+        supports.extend(shared);
+        let base = supported(&input, &supports, task);
+
+        let type_of = |number: u32, called: &str, trunk_mm: f64, clearance_mm: f64| {
+            let values = vec![
+                ("name", Value::Text(called.to_owned())),
+                ("trunk", Value::mm(trunk_mm)),
+                ("distance", Value::mm(clearance_mm)),
+            ];
+            item(&EditSupportsStep, "types", "type", number, values)
+        };
+        let spot = |x: f64, y: f64| Spot {
+            at: DVec3::new(x, y, 30.0),
+            facing: DVec3::NEG_Z,
+        };
+        let add = |number: u32, (x, y): (f64, f64), called: &str| {
+            let values = vec![
+                ("spot", spot_value(spot(x, y))),
+                ("type", Value::Text(called.to_owned())),
+            ];
+            edit_of("add", number, values)
+        };
+        let spots = Value::List(vec![spot_value(spot(-6.6, 0.5))]);
+        let edits = vec![
+            add(1, (-6.6, 0.5), "Heavy"),
+            add(2, (-11.1, 0.0), "Light"),
+            edit_of("remove", 3, vec![("spots", spots)]),
+        ];
+        let types = vec![type_of(1, "Heavy", 1.2, 0.6), type_of(2, "Light", 0.8, 1.2)];
+        let settings = settings(&EditSupportsStep, vec![("edits", edits), ("types", types)]);
+        let edited = edited(&base, &settings, &SurfaceCache::default(), task)
+            .expect("the step works")
+            .bodies;
+
+        assert_eq!(set_of(&edited).tips, []);
+        let [first, second, third] = states(&edited)[..] else {
+            panic!("{:?}", states(&edited));
+        };
+        assert_eq!(first, EditState::Held);
+        assert!(matches!(second, EditState::Lost { .. }), "{second:?}");
+        assert_eq!(third, EditState::Held);
     });
 }

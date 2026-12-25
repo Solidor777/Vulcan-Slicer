@@ -36,7 +36,7 @@ pub(super) struct Carrier {
 
 /// Every carrier stood so far, bucketed by the squares of plate it passes over, so a
 /// front asks nine buckets rather than every strut of every group before it.
-pub(super) struct Carriers {
+pub(crate) struct Carriers {
     pub(super) all: Vec<Carrier>,
     /// The tips each tree stood so far carries, and the most its group lets it carry.
     pub(super) trunks: Vec<(usize, usize)>,
@@ -47,7 +47,7 @@ pub(super) struct Carriers {
 
 impl Carriers {
     /// `cell_mm` is the furthest any group reaches across to merge.
-    pub(super) fn new(cell_mm: f32) -> Self {
+    pub(crate) fn new(cell_mm: f32) -> Self {
         Self {
             all: Vec::new(),
             trunks: Vec::new(),
@@ -58,7 +58,7 @@ impl Carriers {
 
     /// Takes on the struts and trunks of `trees`. A tip's strut carries only its tip; a
     /// small-pillar tree's trunk is left out, as it may yet be run into a support beside it.
-    pub(super) fn take(&mut self, trees: &[SupportTree], profiles: Profiles<'_>) {
+    pub(crate) fn take(&mut self, trees: &[SupportTree], profiles: Profiles<'_>) {
         for tree in trees {
             let profile = profiles.of(tree.group());
             if let Some(host) = self.host_of(tree) {
@@ -111,20 +111,28 @@ impl Carriers {
 
     /// The tree of [`Self::trunks`] that `tree` stands on, if it stands on one.
     pub(super) fn host_of(&self, tree: &SupportTree) -> Option<usize> {
+        self.hosts_of(tree).next()
+    }
+
+    /// The tree of each carrier that the landing of `tree` lies on, where it lands on a support;
+    /// its own trunk is among them where `tree` has been taken on.
+    pub(crate) fn hosts_of(&self, tree: &SupportTree) -> impl Iterator<Item = usize> {
         let at = tree.landing().base;
-        if !tree.landing().on_support {
-            return None;
-        }
-        self.near(at)
-            .into_iter()
+        let near = if tree.landing().on_support {
+            self.near(at)
+        } else {
+            Vec::new()
+        };
+        near.into_iter()
             .map(|index| &self.all[index])
-            .find_map(|carrier| {
+            .filter(move |carrier| {
                 let along = carrier.bottom - carrier.top;
                 let share = ((at - carrier.top).dot(along)
                     / along.length_squared().max(f32::EPSILON))
                 .clamp(0.0, 1.0);
-                (at.distance(carrier.top + along * share) <= SEATED_MM).then_some(carrier.tree)
+                at.distance(carrier.top + along * share) <= SEATED_MM
             })
+            .map(|carrier| carrier.tree)
     }
 
     /// Whether tree `host` can take on `tips` more within the most it carries and `most`.

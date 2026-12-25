@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 use glam::DVec3;
 
 use crate::frames::vector;
-use crate::scene::{MODEL, PLACE, SUPPORTS, copy_step, insert_step, kind, param, steps_of, target};
+use crate::scene::{
+    MODEL, PLACE, SUPPORTS, copy_step, insert_step, kind, param, stands_on_supports, steps_of,
+    target,
+};
 use crate::{Document, EditError, ObjectId, ParamValues, Transaction, Value};
 
 #[cfg(test)]
@@ -55,7 +58,7 @@ fn is_place(document: &Document, step: ObjectId) -> bool {
 }
 
 /// The Place that only `model` has, the last of its steps, when the model has copies or the Place
-/// comes after a Supports step.
+/// comes after a step that stands the model on supports.
 pub fn own_place(document: &Document, model: ObjectId) -> Option<ObjectId> {
     let set = set_of(document, model);
     let chain = steps_of(document, model);
@@ -63,7 +66,7 @@ pub fn own_place(document: &Document, model: ObjectId) -> Option<ObjectId> {
     if set.len() < 2
         && !before
             .iter()
-            .any(|&step| is_kind_of(document, step, SUPPORTS))
+            .any(|&step| stands_on_supports(document, step))
     {
         return None;
     }
@@ -74,12 +77,13 @@ pub fn own_place(document: &Document, model: ObjectId) -> Option<ObjectId> {
 }
 
 /// The last Place that `model` shares with its copies, when it has copies and there is one. For a
-/// model with a Supports step, the last Place before the first of them, with or without copies.
+/// model that stands on supports, the last Place before the first step that makes them, with or
+/// without copies.
 pub fn shared_place(document: &Document, model: ObjectId) -> Option<ObjectId> {
     let chain = steps_of(document, model);
     if let Some(first) = chain
         .iter()
-        .position(|&step| is_kind_of(document, step, SUPPORTS))
+        .position(|&step| stands_on_supports(document, step))
     {
         return chain[..first]
             .iter()

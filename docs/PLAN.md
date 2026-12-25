@@ -83,13 +83,15 @@ Rules for every milestone:
 
 **Done when:** all test jobs pass the collision and support checks. Both stay experimental until someone prints them.
 
-## Milestone 10: Add-ons
+## Milestone 10: Add-ons and themes
 
+- Theme editing in the settings window. The stock dark and light themes are the starting points: copy one, change its colours and see the change at once, then save it under a name.
+- One theme colours the whole program, the graph and the 3D view too, where some colours are still fixed in the code.
 - Scripts inside the program, with a script editor.
 - Guide and examples for writing a new operation, panel or file format.
 - A stable, versioned interface for add-ons.
 
-**Done when:** a person or agent new to the project adds an operation using only the guide.
+**Done when:** a person or agent new to the project adds an operation using only the guide, and a theme edited from the stock dark one recolours every panel and is there after a restart.
 
 ## Milestone 11: Test prints and first release
 
@@ -129,6 +131,7 @@ Rules for every milestone:
 | Multi-material | 8 (its data fields in 1) |
 | Non-planar slicing | 9 |
 | Print fixtures | 9 |
+| Theme editing, stock dark and light themes | 10 (the two stock themes exist since 1) |
 | Good UX | every milestone |
 | Worker threads, profiling | 1 |
 | Tool interface, MCP, scripts | 1, then 10 |

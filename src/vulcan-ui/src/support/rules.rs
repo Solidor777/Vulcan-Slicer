@@ -2,7 +2,6 @@
 //! The rules of a Supports step: how far its work is, the list they came from and a card for each.
 
 use vulcan_graph::eval::StepState;
-use vulcan_graph::project::value_to_json;
 use vulcan_graph::scene::{self, SUPPORTS};
 use vulcan_graph::{
     Document, GestureId, Item, Message, ObjectId, ParamValues, Value, built_in_name,
@@ -15,6 +14,7 @@ use super::shown_model;
 use crate::editors::take_cancelled_gestures;
 use crate::lists::is_kind;
 use crate::panel_context::scrolled_rows;
+use crate::properties::setting_rows;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
 use crate::theme;
@@ -51,7 +51,7 @@ const STOPPED: &str = "graph.stopped";
 const REFRESH: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The width of the bar of a step at work, in logical pixels.
-const BAR_WIDTH: f32 = 90.0;
+const BAR_WIDTH: f32 = 70.0;
 
 /// A dragged item of a step's list: the step and the item's number.
 pub(super) struct Dragged(pub(super) ObjectId, pub(super) u32);
@@ -85,7 +85,11 @@ impl PanelView for RulesView {
                 }
                 return;
             };
-            scrolled_rows(ui, |ui| rule_cards(ui, cx, model, step));
+            scrolled_rows(ui, |ui| {
+                rule_cards(ui, cx, model, step);
+                ui.separator();
+                setting_rows(ui, cx, &[step], false);
+            });
         });
     }
 }
@@ -176,7 +180,7 @@ pub(crate) fn rule_cards(
                 (item.number, rect)
             })
             .collect();
-        add_rule(ui, cx, step, rules, &types);
+        add_rule(ui, cx, step);
         let order: Vec<u32> = rules.iter().map(|rule| rule.number).collect();
         drop_dragged(ui, cx, step, "rules", &order, &drawn);
     });
@@ -329,13 +333,6 @@ fn naming_row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId, nami
                     ("name", Value::Text(wanted.clone())),
                 ];
                 run(cx, "support.save_rules", saved, None);
-                // The step's rules are now those of the saved list.
-                let named = vec![
-                    ("step", Value::Ref(Some(step))),
-                    ("name", Value::Text("rule_list".to_owned())),
-                    ("value", Value::Text(wanted.clone())),
-                ];
-                run(cx, "step.set", named, None);
                 done = true;
             }
             done |= ui.button(strings.text(RulesText::Cancel)).clicked();
@@ -348,50 +345,21 @@ fn naming_row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId, nami
 }
 
 /// The button that adds a rule of each kind.
-fn add_rule(
-    ui: &mut egui::Ui,
-    cx: &mut PanelContext<'_>,
-    step: ObjectId,
-    rules: &[Item],
-    types: &[KnownType<'_>],
-) {
+fn add_rule(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId) {
     let text = cx.strings().text(RulesText::AddRule);
     ui.menu_button(text, |ui| {
         for kind in rule_items() {
             if ui.button(&kind.label).clicked() {
-                let values = new_rule_values(rules, types);
                 let settings = vec![
                     ("step", Value::Ref(Some(step))),
                     ("setting", Value::Text("rules".to_owned())),
                     ("kind", Value::Text(kind.id.as_str().to_owned())),
-                    ("values", Value::Text(values)),
+                    ("values", Value::Text("{}".to_owned())),
                 ];
                 run(cx, "step.add_item", settings, None);
             }
         }
     });
-}
-
-/// The settings a new rule is given: none when the step knows the type a rule starts with, else
-/// the type of the last rule, as a list saved from a step holds only the types its rules name.
-fn new_rule_values(rules: &[Item], types: &[KnownType<'_>]) -> String {
-    let starting = rule_items()
-        .first()
-        .and_then(|kind| kind.params.get(&built_in_name("type")))
-        .and_then(|def| def.default.clone());
-    let known = |wanted: &str| {
-        types
-            .iter()
-            .any(|known| cards::text(known.item, "name") == wanted)
-    };
-    let mut values = serde_json::Map::new();
-    if let (Some(Value::Text(starting)), Some(last)) = (starting, rules.last())
-        && !known(&starting)
-    {
-        let last = Value::Text(cards::text(last, "type").to_owned());
-        values.insert("type".to_owned(), value_to_json(&last));
-    }
-    serde_json::Value::Object(values).to_string()
 }
 
 /// While an item of the list `setting` of `step` is dragged, marks where it would go; on release

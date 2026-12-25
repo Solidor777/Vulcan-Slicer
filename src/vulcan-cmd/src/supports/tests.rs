@@ -6,15 +6,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::{DAffine3, DVec3, Vec3};
+use serde_json::{Map, Value as Json};
 use vulcan_geom::Mesh;
+use vulcan_graph::project::value_to_json;
 use vulcan_graph::scene::EDIT_SUPPORTS;
 use vulcan_graph::scene::{self, MODEL, SUPPORTS};
 use vulcan_graph::{BodyRole, Item, KindId, ObjectId, ParamValues, Value, built_in_name as name};
 use vulcan_io::write_stl;
 use vulcan_profile::Kind;
-use vulcan_support::SupportSet;
+use vulcan_support::{EditState, SupportSet};
 use vulcan_task::PoolConfig;
 
+use crate::FixAct;
 use crate::JobState;
 use crate::engine::{Engine, EngineConfig};
 use crate::fixtures::cmd;
@@ -22,14 +25,14 @@ use crate::profiles::{SharedLibrary, lock};
 
 /// An engine that holds a 10 mm cube, and the library its support commands use.
 /// Its folder is moved to the recycle bin at the end.
-struct Bench {
+pub(super) struct Bench {
     folder: PathBuf,
     library: SharedLibrary,
-    engine: Engine,
+    pub(super) engine: Engine,
 }
 
 impl Bench {
-    fn new(test: &str) -> Bench {
+    pub(super) fn new(test: &str) -> Bench {
         let cube = [(Vec3::ZERO, Vec3::splat(10.0))];
         Bench::holding(test, &cube)
     }
@@ -92,30 +95,71 @@ impl Bench {
         bench
     }
 
-    fn model(&self) -> ObjectId {
+    pub(super) fn model(&self) -> ObjectId {
         let kind = KindId::parse(MODEL).unwrap();
         let document = self.engine.session().editor().document();
         document.objects_of_kind(&kind).next().unwrap().id()
     }
 
     /// Runs a command and pumps until its job and all steps have ended.
-    fn run(&mut self, command: &str, settings: &[(&str, Value)]) {
+    pub(super) fn run(&mut self, command: &str, settings: &[(&str, Value)]) {
         let settings: ParamValues = settings
             .iter()
             .map(|(id, value)| (name(id), value.clone()))
             .collect();
         self.engine.run(&cmd(command), &settings, None).unwrap();
+        self.pump_until(|engine| {
+            let mut jobs = engine.jobs().iter();
+            !jobs.any(|job| job.state == JobState::Running) && engine.evaluator().is_settled()
+        });
+    }
+
+    pub(super) fn pump_until(&mut self, done: impl Fn(&Engine) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             self.engine.pump();
-            let jobs = self.engine.jobs();
-            let running = jobs.iter().any(|job| job.state == JobState::Running);
-            if !running && self.engine.evaluator().is_settled() {
+            if done(&self.engine) {
                 return;
             }
             assert!(Instant::now() < deadline, "the work did not end");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Adds a step of `kind` to the model and gives its id.
+    pub(super) fn add_step(&mut self, kind: &str) -> ObjectId {
+        let model = Value::Ref(Some(self.model()));
+        let asked = Value::Text(kind.to_owned());
+        self.run("step.add", &[("model", model), ("kind", asked)]);
+        let document = self.engine.session().editor().document();
+        // A new step goes before the model's own Place.
+        scene::steps_of(document, self.model())
+            .into_iter()
+            .rfind(|&step| document.object(step).unwrap().kind().to_string() == kind)
+            .unwrap()
+    }
+
+    /// Adds an item of `kind` with `values` to the list `setting` of `step`.
+    pub(super) fn add_item(
+        &mut self,
+        step: ObjectId,
+        setting: &str,
+        kind: &str,
+        values: &ParamValues,
+    ) {
+        let values: Map<String, Json> = values
+            .iter()
+            .map(|(setting, value)| (setting.to_string(), value_to_json(value)))
+            .collect();
+        self.run(
+            "step.add_item",
+            &[
+                ("step", Value::Ref(Some(step))),
+                ("setting", Value::Text(setting.to_owned())),
+                ("kind", Value::Text(kind.to_owned())),
+                ("values", Value::Text(Json::Object(values).to_string())),
+            ],
+        );
     }
 
     fn transform(&mut self, command: &str, by: Value) {
@@ -162,7 +206,7 @@ impl Bench {
     }
 
     /// Closes the engine, which waits for what it still writes, and recycles the folder.
-    fn close(self) {
+    pub(super) fn close(self) {
         self.engine.close().unwrap();
         // The workers finish their queued work after the engine is gone, so a file may still be open.
         if let Err(error) = vulcan_io::recycle(&self.folder) {
@@ -272,6 +316,106 @@ fn the_first_edit_makes_the_step_and_one_undo_takes_it_back() {
 }
 
 #[test]
+fn a_hand_edit_keeps_its_type_under_a_list_without_it() {
+    let mut bench = Bench::new("keep-type");
+    let models = Value::RefList(vec![bench.model()]);
+    bench.run("support.add", &[("models", models)]);
+    let step = ("step", Value::Ref(bench.supports_step()));
+    let text = |text: &str| Value::Text(text.to_owned());
+    // The first rule is the only one that names the heavy type.
+    let first = [
+        step.clone(),
+        ("setting", text("rules")),
+        ("item", Value::Int(1)),
+    ];
+    bench.run("step.remove_item", &first);
+    bench.run(
+        "support.save_rules",
+        &[step.clone(), ("name", text("Plain"))],
+    );
+    bench.run(
+        "support.use_rules",
+        &[step.clone(), ("name", text("Starting rules"))],
+    );
+    bench.run(
+        "support.place",
+        &[("spot", under(5.0, 5.0, 0.0)), ("type", text("Heavy"))],
+    );
+
+    bench.run("support.use_rules", &[step, ("name", text("Plain"))]);
+
+    let set = bench.description();
+    assert!(set.types.iter().any(|size| size.name == "Heavy"));
+    assert_eq!(set.edits.len(), 1);
+    assert_eq!(set.edits[0].state, EditState::Held);
+    bench.close();
+}
+
+#[test]
+fn a_rule_added_to_a_step_without_types_brings_its_type() {
+    let mut bench = Bench::new("add-rule");
+    // The step a first hand edit makes holds no rules and no types.
+    bench.run("support.place", &[("spot", under(5.0, 5.0, 0.0))]);
+    assert!(bench.types().is_empty());
+    let text = |text: &str| Value::Text(text.to_owned());
+
+    bench.run(
+        "step.add_item",
+        &[
+            ("step", Value::Ref(bench.supports_step())),
+            ("setting", text("rules")),
+            ("kind", text("islands")),
+            ("values", text("{}")),
+        ],
+    );
+
+    let names: Vec<_> = bench
+        .types()
+        .iter()
+        .map(|item| item.values[&name("name")].clone())
+        .collect();
+    assert_eq!(names, [text("Medium")]);
+    let model = bench.model();
+    let step = bench.supports_step();
+    let made = bench
+        .engine
+        .evaluator()
+        .supports(model, step)
+        .unwrap()
+        .unwrap();
+    assert!(made.set.rules[0].tips > 0);
+    bench.close();
+}
+
+#[test]
+fn saving_rules_replaces_only_the_list_of_the_step() {
+    let mut bench = Bench::new("save-rules");
+    let models = Value::RefList(vec![bench.model()]);
+    bench.run("support.add", &[("models", models)]);
+    let step = ("step", Value::Ref(bench.supports_step()));
+    let save = [step.clone(), ("name", Value::Text("Mine".to_owned()))];
+    bench.run("support.save_rules", &save);
+    bench.run("support.save_rules", &save);
+    let other = ("name", Value::Text("Starting rules".to_owned()));
+    bench.run("support.use_rules", &[step, other]);
+
+    let settings = save.map(|(id, value)| (name(id), value));
+    let refused = bench.engine.run(
+        &cmd("support.save_rules"),
+        &ParamValues::from(settings),
+        None,
+    );
+
+    let registry = bench.engine.session().registry();
+    let why = refused.unwrap_err().message();
+    assert_eq!(
+        registry.text(&why),
+        "There is already a profile called Mine."
+    );
+    bench.close();
+}
+
+#[test]
 fn mirroring_puts_supports_on_the_other_side() {
     // A table top of 30 x 20 mm on a leg in its middle.
     let table = [
@@ -310,5 +454,192 @@ fn mirroring_puts_supports_on_the_other_side() {
             .any(|twin| twin.spot.at.distance(other) <= 0.05);
         assert!(twin, "no support at {other}: {:?}", set.tips);
     }
+    bench.close();
+}
+
+/// The place on the cube's underside at `x`, `y`, facing down.
+fn cube_under(x: f64, y: f64) -> Value {
+    under(x, y, 0.0)
+}
+
+/// A table top of 30 x 20 mm on a leg in its middle, with a block just under one half of it.
+fn table_with_a_block() -> [(Vec3, Vec3); 3] {
+    [
+        (Vec3::new(-15.0, -10.0, 20.0), Vec3::new(15.0, 10.0, 22.0)),
+        (Vec3::new(-2.0, -2.0, 0.0), Vec3::new(2.0, 2.0, 20.0)),
+        (Vec3::new(3.0, -10.0, 0.0), Vec3::new(15.0, 10.0, 19.9)),
+    ]
+}
+
+impl Bench {
+    /// The last Edit supports step of the model.
+    fn edit_step(&self) -> Option<ObjectId> {
+        let document = self.engine.session().editor().document();
+        scene::steps_of(document, self.model())
+            .into_iter()
+            .rfind(|&step| document.object(step).unwrap().kind().to_string() == EDIT_SUPPORTS)
+    }
+
+    /// The state of each hand edit of the model.
+    fn states(&self) -> Vec<EditState> {
+        self.description()
+            .edits
+            .iter()
+            .map(|edit| edit.state)
+            .collect()
+    }
+
+    fn switch_off(&mut self, step: ObjectId) {
+        let step = ("step", Value::Ref(Some(step)));
+        self.run("step.set_on", &[step, ("on", Value::Bool(false))]);
+    }
+}
+
+#[test]
+fn hand_supports_stay_when_the_supports_step_is_off() {
+    let mut bench = Bench::new("off");
+    let models = Value::RefList(vec![bench.model()]);
+    bench.run("support.add", &[("models", models)]);
+    let tip = bench.description().tips[0].spot;
+    let spot = Value::Spot {
+        at: tip.at,
+        facing: tip.facing,
+    };
+    bench.run(
+        "support.remove",
+        &[("spots", Value::List(vec![spot.clone()]))],
+    );
+    bench.run("support.place", &[("spot", spot)]);
+
+    let supports = bench.supports_step().unwrap();
+    bench.switch_off(supports);
+
+    assert_eq!(bench.description().tips.len(), 1);
+    let [remove, add] = bench.states()[..] else {
+        panic!("{:?}", bench.states());
+    };
+    assert!(matches!(remove, EditState::Lost { .. }), "{remove:?}");
+    assert_eq!(add, EditState::Held);
+
+    // Off or gone, a tilt still goes under the supports, and the model rests at their lift.
+    let models = Value::RefList(vec![bench.model()]);
+    for gone in [false, true] {
+        if gone {
+            bench.run("step.remove", &[("step", Value::Ref(Some(supports)))]);
+        }
+        let before = bench.description();
+        bench.transform("object.turn", Value::Rotation(DVec3::new(0.05, 0.0, 0.0)));
+        bench.run("object.drop", &[("objects", models.clone())]);
+        assert!(!Arc::ptr_eq(&before, &bench.description()));
+        let lowest = bench.lowest_mm();
+        assert!((lowest - 5.0).abs() < 1e-4, "{lowest}");
+    }
+    bench.close();
+}
+
+#[test]
+fn re_place_moves_the_target_of_a_move_of_an_added_support() {
+    let mut bench = Bench::new("replace");
+    bench.run("support.place", &[("spot", cube_under(3.0, 3.0))]);
+    let step = bench.edit_step().unwrap();
+    let moved = ParamValues::from([
+        (name("spot"), cube_under(3.0, 3.0)),
+        (name("to"), cube_under(30.0, 3.0)),
+    ]);
+    bench.add_item(step, "edits", "move_tip", &moved);
+    assert_ne!(bench.states()[1], EditState::Held);
+
+    let settings = [
+        ("step", Value::Ref(Some(step))),
+        ("item", Value::Int(2)),
+        ("spot", cube_under(7.0, 7.0)),
+    ];
+    bench.run("support.re_place", &settings);
+
+    assert_eq!(bench.states(), [EditState::Held; 2]);
+    let at = bench.description().tips[0].spot.at;
+    assert!(at.distance(DVec3::new(7.0, 7.0, 0.0)) < 1e-3, "{at}");
+    bench.close();
+}
+
+#[test]
+fn removing_a_lost_entry_leaves_what_the_edit_did() {
+    let mut bench = Bench::new("entry");
+    bench.run("support.place", &[("spot", cube_under(3.0, 3.0))]);
+    bench.run("support.place", &[("spot", cube_under(7.0, 7.0))]);
+    let step = bench.edit_step().unwrap();
+    let spots = vec![cube_under(3.0, 3.0), cube_under(30.0, 3.0)];
+    let removed = ParamValues::from([(name("spots"), Value::List(spots))]);
+    bench.add_item(step, "edits", "remove", &removed);
+
+    let problems = bench.engine.problems();
+    let registry = bench.engine.session().registry();
+    let lost = problems
+        .iter()
+        .find(|problem| registry.text(&problem.text).contains("lost"))
+        .expect("the lost entry is a problem");
+    let Some(FixAct::Run { command, params }) = lost.fixes.last().map(|fix| fix.act.clone()) else {
+        panic!("{lost:?}");
+    };
+    bench.engine.run(&command, &params, None).unwrap();
+    bench.pump_until(|engine| engine.evaluator().is_settled());
+
+    assert_eq!(bench.states(), [EditState::Held; 3]);
+    assert_eq!(bench.description().tips.len(), 1);
+    bench.close();
+}
+
+#[test]
+fn islands_are_not_said_to_be_none_before_a_check() {
+    let mut bench = Bench::new("unchecked");
+    let model = ("model", Value::Ref(Some(bench.model())));
+    let settings = ParamValues::from([(name(model.0), model.1)]);
+
+    let refused = bench
+        .engine
+        .run(&cmd("support.next_island"), &settings, None);
+
+    let why = refused.unwrap_err().message();
+    assert_eq!(
+        bench.engine.session().registry().text(&why),
+        "Add supports to have the model checked for islands."
+    );
+    bench.close();
+}
+
+#[test]
+fn a_support_placed_with_the_edit_step_off_is_made() {
+    let mut bench = Bench::new("stepoff");
+    bench.run("support.place", &[("spot", cube_under(3.0, 3.0))]);
+    let off = bench.edit_step().unwrap();
+    bench.switch_off(off);
+
+    bench.run("support.place", &[("spot", cube_under(7.0, 7.0))]);
+
+    assert_ne!(bench.edit_step(), Some(off));
+    assert_eq!(bench.description().tips.len(), 1);
+    bench.close();
+}
+
+#[test]
+fn a_support_with_no_room_is_not_recorded() {
+    let mut bench = Bench::holding("noroom", &table_with_a_block());
+    bench.run("support.place", &[("spot", under(9.0, 0.0, 20.0))]);
+    assert_eq!(bench.supports_step(), None);
+
+    bench.run("support.place", &[("spot", under(-9.0, 0.0, 20.0))]);
+    let spots = Value::List(vec![under(-9.0, 0.0, 20.0)]);
+    bench.run("support.mirror", &[("spots", spots)]);
+
+    assert_eq!(bench.states(), [EditState::Held]);
+    let registry = bench.engine.session().registry();
+    let said: Vec<String> = bench
+        .engine
+        .jobs()
+        .iter()
+        .flat_map(|job| &job.said)
+        .map(|said| registry.text(said))
+        .collect();
+    assert_eq!(said, ["1 of 1 have no room on the other side."]);
     bench.close();
 }

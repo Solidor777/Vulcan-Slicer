@@ -109,7 +109,7 @@ struct SaveKey {
     modified: bool,
     view: ViewState,
     /// The keys and versions of the saved supports.
-    results: Vec<(ShapeKey, u32)>,
+    results: Vec<(ShapeKey, ShapeKey)>,
 }
 
 /// An autosave on its way.
@@ -201,6 +201,9 @@ impl Engine {
         let support = SupportMod {
             library: Arc::clone(&library),
         };
+        let step_files = StepFilesMod {
+            library: Arc::clone(&library),
+        };
         let built_in: [&dyn Mod; 15] = [
             &SceneMod,
             &OpsMod,
@@ -208,7 +211,7 @@ impl Engine {
             &EditMod,
             &HistoryMod,
             &SelectMod,
-            &StepFilesMod,
+            &step_files,
             &GraphMod,
             &CameraMod,
             &files,
@@ -1027,7 +1030,7 @@ fn save_key(session: &Session, results: &[SavedSupports]) -> SaveKey {
         view: session.view_state().clone(),
         results: results
             .iter()
-            .map(|result| (result.key, result.version))
+            .map(|result| (result.key, result.versions))
             .collect(),
     }
 }

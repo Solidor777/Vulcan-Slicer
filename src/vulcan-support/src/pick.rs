@@ -9,6 +9,7 @@
 
 use glam::Vec3;
 
+use crate::edit::sizes;
 use crate::mesher::{is_small, trunk_radius_at_mm};
 use crate::profile::{Profiles, SupportProfile};
 use crate::set::SupportSet;
@@ -82,11 +83,7 @@ pub fn grab(
     direction: Vec3,
     slack_mm: impl Fn(f32) -> f32,
 ) -> Option<Grab> {
-    let sizes: Vec<SupportProfile> = set
-        .groups
-        .iter()
-        .map(|group| SupportProfile::of(group, &set.base))
-        .collect();
+    let sizes = sizes(set);
     let profiles = Profiles::new(&sizes)?;
     let direction = direction.normalize_or_zero();
     set.trees
@@ -102,12 +99,21 @@ pub fn grab(
                 .iter()
                 .map(|met| (met.off_drawn, met.enters_mm))
                 .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))?;
-            let part = met.into_iter().min_by(|a, b| {
+            let nearest = met.iter().min_by(|a, b| {
                 a.off_aim
                     .total_cmp(&b.off_aim)
                     .then_with(|| a.along_mm.total_cmp(&b.along_mm))
                     .then_with(|| rank(a.part).cmp(&rank(b.part)))
             })?;
+            // The stick stands over its own foot and both carry the same tips, so seen from above
+            // a ray that meets the foot means the foot.
+            let foot = met
+                .iter()
+                .find(|met| met.part == Part::Foot && met.off_aim == 0.0);
+            let part = match foot {
+                Some(foot) if nearest.part == Part::Trunk => foot,
+                _ => nearest,
+            };
             let grab = Grab {
                 tree,
                 part: part.part,

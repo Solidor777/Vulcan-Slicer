@@ -295,7 +295,6 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-support/src/placed.rs` (`point_triangle`) | Encrust, `crates/core-geometry/src/closest.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/profile.rs` | Encrust, `crates/printer-profiles/src/support*` (numbers and size methods), 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/branch.rs` | Encrust, `crates/core-supports/src/branch.rs`, 47b062e8, changed | AGPL-3.0-only |
-| `src/vulcan-support/src/branch/alone.rs` | Encrust, `crates/core-supports/src/branch/alone.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/branch/carriers.rs` | Encrust, `crates/core-supports/src/branch/carriers.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/branch/ground.rs` | Encrust, `crates/core-supports/src/branch/ground.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/branch/harvest.rs` | Encrust, `crates/core-supports/src/branch/harvest.rs`, 47b062e8, changed | AGPL-3.0-only |

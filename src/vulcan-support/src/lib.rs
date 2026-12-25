@@ -11,6 +11,8 @@ mod clearances;
 pub mod column;
 pub mod edit;
 pub mod find;
+#[cfg(test)]
+mod fixtures;
 mod groups;
 pub mod mesher;
 mod pad;
@@ -22,7 +24,9 @@ pub mod rules;
 mod set;
 mod tree;
 
-pub use buckets::{Buckets, cell_of_point, cells_around};
+vulcan_prof::group!(pub(crate) SUPPORT, "support");
+
+pub use buckets::Buckets;
 pub use groups::{Group, Shape, SupportType};
 pub use set::{
     Base, Braces, EditResult, EditState, HandBrace, LostWhy, Maker, NoStand, Raft, RuleResult,

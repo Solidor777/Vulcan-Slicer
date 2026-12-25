@@ -9,7 +9,7 @@ use std::time::Duration;
 use eframe::egui::{self, Color32, Key, Modifiers, Painter, Pos2, Rect, Stroke, Ui};
 use glam::{DAffine3, DVec2, DVec3, Vec3};
 use vulcan_cmd::supports::ghost::{Ghost, GhostAsk};
-use vulcan_cmd::{FixAct, ParamValues, SUPPORT_COLOUR, Value};
+use vulcan_cmd::{ParamValues, Value};
 use vulcan_geom::{Mesh, Spot};
 use vulcan_graph::{ObjectId, Supports, built_in_name, scene};
 use vulcan_profile::Kind;
@@ -31,9 +31,11 @@ use crate::support::{RePlace, ask_re_place, asked_re_place, pointed_rule, shown_
 /// How far the pointer may pass a support and still take it, in points.
 const SLACK_PT: f64 = 6.0;
 
-const CHOSEN_COLOUR: [f32; 3] = [0.95, 0.65, 0.20];
+const CHOSEN_COLOUR: [f32; 3] = [1.0, 0.95, 0.30];
 const POINTED_COLOUR: [f32; 3] = [0.75, 0.88, 1.0];
 const LOST_COLOUR: [f32; 3] = [0.90, 0.15, 0.10];
+/// Far from the colour of supports, so that the one not yet there shows among them.
+const GHOST_COLOUR: [f32; 3] = [0.55, 1.0, 0.55];
 
 /// The radius of the ball at the spot of a lost support, in millimetres.
 const BALL_MM: f64 = 0.8;
@@ -153,9 +155,10 @@ fn chosen_tips(cx: &PanelContext<'_>, model: ObjectId, set: &SupportSet) -> Vec<
     if chosen.model != Some(model) {
         return Vec::new();
     }
+    let frame = cx.evaluator().frames().end(model);
     let spots = chosen.spots.iter();
     spots
-        .filter_map(|&spot| find_tip(set, spot).map(|(tip, _)| tip))
+        .filter_map(|&spot| find_tip(set, spot, &frame).map(|(tip, _)| tip))
         .collect()
 }
 
@@ -354,23 +357,11 @@ static BALL: LazyLock<Arc<Mesh>> = LazyLock::new(|| {
     Arc::new(Mesh::new(vertices, faces))
 });
 
-/// The places of the supports that lost theirs, in world millimetres, as the problems name them.
+/// The places of the supports that lost theirs, in world millimetres.
 fn lost_places(cx: &PanelContext<'_>, models: &[Model]) -> Vec<DVec3> {
-    let lost = cx.problems().into_iter().filter(|problem| {
-        let key = problem.text.key().to_string();
-        let lost = key == "problem.lost_support" || key == "problem.lost_supports";
-        lost && models.iter().any(|model| problem.model == Some(model.id))
-    });
-    lost.filter_map(|problem| {
-        problem.fixes.iter().find_map(|fix| match &fix.act {
-            FixAct::Run { params, .. } => match params.get(&name("at")) {
-                Some(&Value::Point3(at)) => Some(at),
-                _ => None,
-            },
-            _ => None,
-        })
-    })
-    .collect()
+    let lost = cx.lost_edits().into_iter();
+    let shown = lost.filter(|lost| models.iter().any(|model| model.id == lost.model));
+    shown.filter_map(|lost| lost.at).collect()
 }
 
 /// The trees that the rule whose card is under the pointer made, with their support mesh.
@@ -822,7 +813,7 @@ impl SupportView {
             extras.push(Extra {
                 mesh: Arc::clone(mesh),
                 placement: *placement,
-                colour: SUPPORT_COLOUR,
+                colour: GHOST_COLOUR,
                 kind: ItemKind::Ghost,
             });
         }

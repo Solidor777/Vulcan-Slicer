@@ -2,7 +2,10 @@
 //! Finding the spots where a model wants support. The model is read as layers of cells, once, from
 //! the plate to its top, for every question asked of it.
 
+use crate::SUPPORT;
+
 mod detect;
+mod faces;
 mod field;
 mod islands;
 mod low;
@@ -20,12 +23,11 @@ use vulcan_geom::outlines::{CutPlan, PlateSpot, SolidToCut};
 use vulcan_task::{Cancelled, TaskContext};
 
 use detect::{REFERENCE_RISE_MM, Rise, ledges};
+use faces::Faces;
 use field::{Field, Grid};
 pub use islands::Island;
-use islands::{standing_on_nothing, take_dust};
+use islands::{Trace, standing_on_nothing, take_dust};
 use sample::{end_reach, sample_ends, sample_piece, sample_rim};
-
-vulcan_prof::group!(SUPPORT, "support");
 
 /// The cells rules work on: a few across a tip and coarse enough that a layer 50 mm deep is a few
 /// hundred rows.
@@ -85,8 +87,9 @@ pub struct Ask {
     /// The least and most height above the model's lowest point, millimetres; the most may be
     /// infinite.
     pub height_mm: [f32; 2],
-    /// The least and most area of the piece a spot is on, mm2; the most may be infinite. A lowest
-    /// point has no area.
+    /// The least and most area of what a spot is on, mm2; the most may be infinite. An overhang
+    /// and its rim count the whole face, seen from below; an island the layer it begins with; a
+    /// lowest point has no area.
     pub area_mm2: [f32; 2],
 }
 
@@ -95,8 +98,9 @@ pub struct Ask {
 pub struct Candidate {
     /// Where a tip should touch, millimetres in plate coordinates.
     pub at: Vec3,
-    /// The area of the piece the spot is on, mm2: of one layer of an overhang, of the first layer
-    /// of an island, 0 for a lowest point.
+    /// The area of what the spot is on, mm2: of the whole face of an overhang where the ask limits
+    /// the area and of one layer of it where it does not, of the first layer of an island, 0 for a
+    /// lowest point.
     pub area_mm2: f32,
     /// The island the spot is on, as an index into [`Finds::islands`].
     pub island: Option<u32>,
@@ -179,6 +183,10 @@ pub fn find(
     let mut first = 0;
     // The fine layer under the block, and the specks on it too small to be islands.
     let (mut under, mut dust) = (Field::default(), Field::default());
+    let mut traces: Vec<Trace> = Vec::new();
+    // For each ask the faces its overhangs make, and for each of its spots on one a piece of it.
+    let mut faces: Vec<Faces> = asks.iter().map(|_| Faces::default()).collect();
+    let mut on_faces: Vec<Vec<Option<u32>>> = vec![Vec::new(); asks.len()];
     let numbers: Vec<usize> = (0..count).collect();
     for block in numbers.chunks(BLOCK) {
         let read = task.map_chunks(block, 1, |_, one| {
@@ -219,15 +227,22 @@ pub fn find(
                 let below = at.checked_sub(1).map_or(&under, |under_at| &fine[under_at]);
                 pieces = standing_on_nothing(&fine[at], &below.without(&dust));
             }
-            dust = take_dust(&mut pieces, FINE_GRID);
+            let specks = take_dust(&mut pieces, FINE_GRID);
+            let plane_mm = heights[block[at]];
+            let trace = |piece: &Field| Trace::of(piece, plane_mm, &traces);
             let mut here = Vec::new();
             for piece in pieces {
                 here.push((finds.islands.len() as u32, piece.coarsened(FINE)));
-                let plane_mm = heights[block[at]];
-                finds
-                    .islands
-                    .push(Island::new(&piece, FINE_GRID, plane_mm, layer, &lows));
+                let traced = trace(&piece);
+                finds.islands.push(Island::new(
+                    &piece, &traced, FINE_GRID, plane_mm, layer, &lows,
+                ));
             }
+            let next: Vec<Trace> = specks.iter().map(trace).collect();
+            traces = next;
+            dust = specks
+                .iter()
+                .fold(Field::default(), |all, speck| all.with(speck));
             begun.push(here);
         }
 
@@ -235,7 +250,7 @@ pub fn find(
             let number = one[0];
             let seen = window.min(number);
             if seen == 0 {
-                return Vec::new();
+                return asks.iter().map(|_| OfLayer::default()).collect();
             }
             let here = &held[number - first];
             let below = &held[number - 1 - first];
@@ -251,9 +266,14 @@ pub fn find(
             };
             climb.layer(number, &rise, &begun[at], &finds.islands)
         })?;
-        for of_layer in found {
-            for (all, new) in finds.by_ask.iter_mut().zip(of_layer) {
-                all.extend(new);
+        for (number, of_layer) in block.iter().zip(found) {
+            task.check()?;
+            for (ask, new) in of_layer.into_iter().enumerate() {
+                let first = faces[ask].add(*number, window, new.pieces);
+                for (spot, piece) in new.spots {
+                    finds.by_ask[ask].push(spot);
+                    on_faces[ask].push(piece.map(|piece| first + piece));
+                }
             }
         }
 
@@ -262,8 +282,33 @@ pub fn find(
         held.drain(..past);
         first += past;
     }
+    for ((ask, spots), (faces, on_faces)) in asks
+        .iter()
+        .zip(&mut finds.by_ask)
+        .zip(faces.iter_mut().zip(on_faces))
+    {
+        task.check()?;
+        let mut on_faces = on_faces.into_iter();
+        spots.retain_mut(|spot| {
+            let Some(piece) = on_faces.next().flatten() else {
+                return true;
+            };
+            spot.area_mm2 = GRID.area_mm2(faces.cells(piece));
+            climb.lets(ask, spot.at.z, spot.area_mm2)
+        });
+    }
     climb.lowest(&open, &mut finds.by_ask);
     Ok(finds)
+}
+
+/// What one ask finds on one layer.
+#[derive(Default)]
+struct OfLayer {
+    /// The spots, by row and column, each with the piece of `pieces` it is on where the area of
+    /// that piece's face is still to be judged.
+    spots: Vec<(Candidate, Option<u32>)>,
+    /// The overhanging pieces of the layer, for an ask that limits the area of their faces.
+    pieces: Vec<Field>,
 }
 
 /// What every layer of one climb shares.
@@ -316,7 +361,7 @@ impl Climb<'_> {
         rise: &Rise<'_>,
         begun: &[(u32, Field)],
         islands: &[Island],
-    ) -> Vec<Vec<Candidate>> {
+    ) -> Vec<OfLayer> {
         // A face that first shows in this layer lies at its bottom.
         let z = number as f32 * self.layer_mm;
         self.asks
@@ -356,15 +401,28 @@ impl Climb<'_> {
                     }
                     cells
                 };
-                let mut found: Vec<([i32; 2], Candidate)> = Vec::new();
-                let mut add = |cell: [i32; 2], at: Vec3, area_mm2: f32, island: Option<u32>| {
-                    if self.lets(ask, at.z, area_mm2) {
+                // The area of a face is known only once all its layers are taken.
+                let by_face = angles.is_some() && ask.area_mm2 != [0.0, f32::INFINITY];
+                let mut found: Vec<([i32; 2], Candidate, Option<u32>)> = Vec::new();
+                let mut faces = Vec::new();
+                let mut add = |cell: [i32; 2],
+                               at: Vec3,
+                               area_mm2: f32,
+                               island: Option<u32>,
+                               face: Option<u32>| {
+                    // A spot on a face passes the area limit here and is judged with its face.
+                    let judged_mm2 = if face.is_some() {
+                        ask.area_mm2[0]
+                    } else {
+                        area_mm2
+                    };
+                    if self.lets(ask, at.z, judged_mm2) {
                         let spot = Candidate {
                             at,
                             area_mm2,
                             island,
                         };
-                        found.push((cell, spot));
+                        found.push((cell, spot, face));
                     }
                 };
                 let on_layer = |[x, y]: [i32; 2]| GRID.centre_mm(x, y).extend(z);
@@ -379,10 +437,10 @@ impl Climb<'_> {
                         // An island between the middles of the cells is held at its own.
                         if cells.is_empty() {
                             let cell = GRID.cell_of(island.at.truncate());
-                            add(cell, island.at, island.area_mm2, Some(*index));
+                            add(cell, island.at, island.area_mm2, Some(*index), None);
                         }
                         for cell in cells {
-                            add(cell, on_layer(cell), island.area_mm2, Some(*index));
+                            add(cell, on_layer(cell), island.area_mm2, Some(*index), None);
                         }
                     }
                 }
@@ -397,15 +455,22 @@ impl Climb<'_> {
                         let room = rise.layer.shrunk(inset);
                         for piece in &pieces {
                             let area_mm2 = GRID.area_mm2(piece.cell_count());
+                            let face = by_face.then_some(faces.len() as u32);
                             for cell in sample(piece, &room) {
-                                add(cell, on_layer(cell), area_mm2, None);
+                                add(cell, on_layer(cell), area_mm2, None, face);
+                            }
+                            if by_face {
+                                faces.push(piece.clone());
                             }
                         }
                     }
                 }
-                found.sort_by_key(|([x, y], _)| (*y, *x));
-                found.dedup_by_key(|(cell, _)| *cell);
-                found.into_iter().map(|(_, spot)| spot).collect()
+                found.sort_by_key(|([x, y], ..)| (*y, *x));
+                found.dedup_by_key(|(cell, ..)| *cell);
+                OfLayer {
+                    spots: found.into_iter().map(|(_, spot, on)| (spot, on)).collect(),
+                    pieces: faces,
+                }
             })
             .collect()
     }

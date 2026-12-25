@@ -222,7 +222,13 @@ fn connected(
         }
         let radius = feet[one].radius_mm.min(feet[two].radius_mm);
         let half_width = radius + lean_in_mm(thickness_mm);
-        let side = (to - from).normalize_or_zero().perp() * half_width;
+        let along = (to - from).normalize_or_zero();
+        let side = along.perp() * half_width;
+        // The ends lean in too: at the plate the strip still runs from foot to foot.
+        let (from, to) = (
+            from - along * lean_in_mm(thickness_mm),
+            to + along * lean_in_mm(thickness_mm),
+        );
         let strip = [from - side, to - side, to + side, from + side];
         slab(mesh, &strip, thickness_mm);
     }
@@ -230,7 +236,8 @@ fn connected(
 }
 
 /// The edges of the Euclidean minimum spanning tree of `points`, by Prim's algorithm on
-/// the complete graph ("Shortest connection networks and some generalizations", 1957). Quadratic in the feet, which number in the hundreds, not the faces.
+/// the complete graph ("Shortest connection networks and some generalizations", 1957). Quadratic in
+/// the feet, a few thousand at the most, not in the faces.
 fn spanning_tree(points: &[Vec2], task: &TaskContext) -> Result<Vec<(usize, usize)>, Cancelled> {
     let count = points.len();
     let mut joined = vec![false; count];

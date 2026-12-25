@@ -8,8 +8,9 @@ use vulcan_graph::{Item, Message, ObjectId, ParamDef, ParamName, ParamType, Para
 
 use super::step::{command, target};
 use super::{def, kind_of, link, name, register_messages, schema, text, text_of};
-use crate::profiles::refusal;
-use crate::{CommandContext, CommandDef, CommandError, Registrar, RegistryError};
+use crate::profiles::{SharedLibrary, refusal};
+use crate::supports::rules::types_for_rule;
+use crate::{CommandContext, CommandDef, CommandError, CommandId, Registrar, RegistryError};
 
 #[cfg(test)]
 mod tests;
@@ -39,17 +40,21 @@ const TEXTS: [(&str, &str); 7] = [
 /// The body of one item command.
 type Run = fn(&mut CommandContext<'_>, &ParamValues) -> Result<(), CommandError>;
 
-/// Registers the commands on items. They are internal: each needs settings no person types.
-pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+/// Registers the commands on items. They are internal: each needs settings no person types. A
+/// new support rule may bring its type from the saved profiles of `library`.
+pub(crate) fn register(
+    registrar: &mut Registrar<'_>,
+    library: &SharedLibrary,
+) -> Result<(), RegistryError> {
     register_messages(registrar, &TEXTS)?;
-    for command in commands() {
+    for command in commands(SharedLibrary::clone(library)) {
         registrar.command(command.internal())?;
     }
     Ok(())
 }
 
-fn commands() -> Vec<CommandDef> {
-    let with = |id: &str, label: &str, run: Run, own: Vec<ParamDef>| {
+fn commands(library: SharedLibrary) -> Vec<CommandDef> {
+    let params = |own: Vec<ParamDef>| {
         let mut settings = vec![
             link("step", "Step", "The step; empty for the selected one."),
             text(
@@ -59,7 +64,10 @@ fn commands() -> Vec<CommandDef> {
             ),
         ];
         settings.extend(own);
-        command(id, label, run).with_params(schema(settings))
+        schema(settings)
+    };
+    let with = |id: &str, label: &str, run: Run, own: Vec<ParamDef>| {
+        command(id, label, run).with_params(params(own))
     };
     let whole = |id: &str, label: &str, min, default, help: &str| {
         let ty = ParamType::Int { min, max: i64::MAX };
@@ -79,23 +87,23 @@ fn commands() -> Vec<CommandDef> {
         "The settings of the item as a JSON object, each value in the form that names its type, \
          as step.set takes it, such as {\"spacing\": {\"mm\": 3}}. A setting left out takes its default.",
     );
+    let add = CommandDef::new(
+        CommandId::parse("step.add_item").expect("a built-in command id is valid"),
+        "Add item",
+        move |context, given| add(context, &library, given),
+    );
     vec![
-        with(
-            "step.add_item",
-            "Add item",
-            add,
-            vec![
-                kind(),
-                values,
-                whole(
-                    "at",
-                    "Place",
-                    -1,
-                    Some(Value::Int(-1)),
-                    "The place of the new item, counted from 0; -1 for the end.",
-                ),
-            ],
-        ),
+        add.with_params(params(vec![
+            kind(),
+            values,
+            whole(
+                "at",
+                "Place",
+                -1,
+                Some(Value::Int(-1)),
+                "The place of the new item, counted from 0; -1 for the end.",
+            ),
+        ])),
         with(
             "step.set_item",
             "Change item",
@@ -154,6 +162,8 @@ struct List {
     /// The type of the setting, which knows the kinds of item.
     ty: ParamType,
     items: Vec<Item>,
+    /// The support types the step is given with the change.
+    types: Option<Vec<Item>>,
 }
 
 impl List {
@@ -180,6 +190,7 @@ impl List {
             setting: def.name.clone(),
             ty: def.ty.clone(),
             items: items.clone(),
+            types: None,
         })
     }
 
@@ -220,7 +231,12 @@ impl List {
             .unwrap_or_default();
         let message = Message::parse(key).expect("a built-in message key is valid");
         context.set_label(message.with_arg(name("kind"), Value::Text(label)));
-        context.edit(|tx| Ok(tx.set(self.step, &self.setting, Value::Items(self.items))?))
+        context.edit(|tx| {
+            if let Some(types) = self.types {
+                tx.set(self.step, &name("types"), Value::Items(types))?;
+            }
+            Ok(tx.set(self.step, &self.setting, Value::Items(self.items))?)
+        })
     }
 }
 
@@ -245,9 +261,16 @@ fn values_of(text: &str) -> Result<ParamValues, CommandError> {
         .collect()
 }
 
-fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+fn add(
+    context: &mut CommandContext<'_>,
+    library: &SharedLibrary,
+    params: &ParamValues,
+) -> Result<(), CommandError> {
     let mut list = List::of(context, params)?;
     let item = list.new_item(params, &values_of(text_of(params, "values"))?)?;
+    if list.setting.as_str() == "rules" {
+        list.types = types_for_rule(context, library, list.step, &item)?;
+    }
     // A negative place and one past the end are the end.
     let at = usize::try_from(whole_of(params, "at")).unwrap_or(usize::MAX);
     let kind = item.kind.clone();

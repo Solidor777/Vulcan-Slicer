@@ -20,7 +20,7 @@ use crate::frames::Frames;
 use crate::scene::{self, MODEL, param, target};
 use crate::step::{ShapeStep, StepError, StepType, StepTypes, Work};
 use crate::{Bodies, BodyRole, Document, Message, ObjectId, ParamValues, Supports, Value};
-use key::{Key, base_key, correction, snap, versioned};
+use key::{Key, base_key, correction, result_key, snap, versioned, versions_of};
 use run::{EVAL, moved, moved_supports, read_back, run_step};
 use store::{Store, Stored};
 
@@ -66,11 +66,13 @@ pub type ShapeKey = blake3::Hash;
 /// The supports a step gave, as the project file keeps them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedSupports {
-    /// The key of the settings and inputs they were made from, without the step's version. For a
-    /// frozen step that is no longer what its settings and inputs give, the key of its kept result.
+    /// The key of the settings and inputs they were made from, without the version of any step.
+    /// For a frozen step that is no longer what its settings and inputs give, the key of its kept
+    /// result.
     pub key: ShapeKey,
-    /// The version of the step type that made them.
-    pub version: u32,
+    /// What tells the versions of the step types that made them: that of the step and those of
+    /// the steps before it.
+    pub versions: ShapeKey,
     /// Their description.
     pub set: Arc<SupportSet>,
     /// One line about the result.
@@ -82,8 +84,13 @@ pub struct SavedSupports {
 impl SavedSupports {
     /// Whether this is what a frozen step whose kept result has the key `kept` keeps.
     fn is_kept_as(&self, kept: ShapeKey) -> bool {
-        self.key == kept || versioned(self.key, self.version) == kept
+        self.key == kept || result_key(self.key, self.versions) == kept
     }
+}
+
+/// What the saved supports are held and ordered by.
+fn entry_name(result: &SavedSupports) -> ([u8; 32], [u8; 32]) {
+    (*result.key.as_bytes(), *result.versions.as_bytes())
 }
 
 /// Where the mesh of a body is.
@@ -148,6 +155,10 @@ pub enum StepState {
 struct Node {
     /// What the steps after it put into their keys; `None` when it can have no result.
     key: Option<Key>,
+    /// The same without the versions of the step types, for the keys of saved supports.
+    plain: Option<Key>,
+    /// Which versions of the step types give its result.
+    lineage: Lineage,
     /// The stored result it shows, and the matrix that takes it to the plate.
     slot: Option<(Key, DAffine3)>,
     /// The frame after the step.
@@ -165,14 +176,25 @@ struct Node {
     keyed: Option<Keyed>,
 }
 
+/// The versions of a step and the steps before it.
+#[derive(Clone, Copy, PartialEq)]
+struct Lineage {
+    /// What tells the versions the program has from others.
+    versions: Key,
+    /// Whether the record of each of these steps names the version the program has.
+    recorded: bool,
+}
+
 /// What the key of a shape step's result was made of.
 #[derive(Clone, Copy)]
 struct Keyed {
-    /// The key of its settings and inputs.
-    base: Key,
-    /// The version of the step type whose result it is.
-    version: u32,
-    /// Whether that is not the version the program has.
+    /// The key of its settings and inputs without any version.
+    plain: Key,
+    /// The versions whose result it is.
+    versions: Key,
+    /// The key of that result.
+    key: Key,
+    /// Whether those are not the versions the program has.
     older: bool,
     /// Whether the project keeps the step's supports.
     saves: bool,
@@ -182,6 +204,8 @@ struct Keyed {
 #[derive(Clone, Copy, PartialEq)]
 struct Source {
     key: Key,
+    plain: Key,
+    lineage: Lineage,
     /// The stored result it shows, and the matrix that takes it to the plate.
     slot: (Key, DAffine3),
     /// The frame after it.
@@ -249,8 +273,8 @@ pub struct Evaluator {
     drawn: BTreeMap<ObjectId, (Key, Drawn)>,
     /// The writes of dropped meshes.
     writes: Vec<Task<Result<(), MeshIoError>>>,
-    /// The supports of the open project's file, by key and version.
-    saved: HashMap<(ShapeKey, u32), Arc<SavedSupports>>,
+    /// The supports of the open project's file, by key and versions.
+    saved: BTreeMap<([u8; 32], [u8; 32]), Arc<SavedSupports>>,
 }
 
 impl Evaluator {
@@ -276,7 +300,7 @@ impl Evaluator {
             running: HashMap::new(),
             drawn: BTreeMap::new(),
             writes: Vec::new(),
-            saved: HashMap::new(),
+            saved: BTreeMap::new(),
         }
     }
 
@@ -353,7 +377,7 @@ impl Evaluator {
     pub fn take_saved(&mut self, saved: Vec<SavedSupports>) {
         self.saved = saved
             .into_iter()
-            .map(|result| ((result.key, result.version), Arc::new(result)))
+            .map(|result| (entry_name(&result), Arc::new(result)))
             .collect();
     }
 
@@ -371,16 +395,14 @@ impl Evaluator {
                 continue;
             };
             // A frozen step whose settings or inputs have moved on is found by its kept result.
-            let (key, version) = match saving {
-                Some(keyed) if versioned(keyed.base, keyed.version) == node_key => {
-                    (keyed.base, keyed.version)
-                }
-                _ => (node_key, node.keyed.map_or(0, |keyed| keyed.version)),
+            let (key, versions) = match saving {
+                Some(keyed) if keyed.key == node_key => (keyed.plain, keyed.versions),
+                _ => (node_key, node.lineage.versions),
             };
             let result = match self.store.get(&slot) {
                 Some(stored) => stored.supports.as_ref().map(|supports| SavedSupports {
                     key,
-                    version,
+                    versions,
                     set: Arc::clone(&supports.set),
                     facts: stored.facts.clone(),
                     warnings: stored.warnings.clone(),
@@ -388,11 +410,11 @@ impl Evaluator {
                 // Not made yet since the project was opened: what the file held stays.
                 None => self
                     .saved
-                    .get(&(key, version))
+                    .get(&(*key.as_bytes(), *versions.as_bytes()))
                     .map(|result| SavedSupports::clone(result)),
             };
             if let Some(result) = result {
-                found.insert((*result.key.as_bytes(), result.version), result);
+                found.insert(entry_name(&result), result);
             }
         }
         found.into_values().collect()
@@ -402,7 +424,8 @@ impl Evaluator {
     /// it was stopped, for as long as its settings and inputs stay as they are or until
     /// [`run_again`](Evaluator::run_again).
     pub fn stop(&mut self, model: ObjectId, step: ObjectId) {
-        self.take_ended();
+        // A run may have ended since the last look, and then there is nothing left to stop.
+        self.pump();
         let Some(key) = self.own_key(model, step) else {
             return;
         };
@@ -629,6 +652,11 @@ impl Evaluator {
         let frame = self.frames.before(model, step);
         let mut node = Node {
             key: None,
+            plain: None,
+            lineage: Lineage {
+                versions: versions_of(&[], None),
+                recorded: true,
+            },
             slot: None,
             frame,
             inputs: Vec::new(),
@@ -673,21 +701,37 @@ impl Evaluator {
             self.add_node(document, owners, (owner, from));
             node.inputs.push((owner, from));
             let source = &self.nodes[&(owner, from)];
-            inputs.push(Some(source.key.zip(source.slot).map(|(key, slot)| {
-                Source {
-                    key,
-                    slot,
-                    frame: source.frame,
-                }
+            let keys = source.key.zip(source.plain).zip(source.slot);
+            inputs.push(Some(keys.map(|((key, plain), slot)| Source {
+                key,
+                plain,
+                lineage: source.lineage,
+                slot,
+                frame: source.frame,
             })));
         }
         let blocked = node.problem.is_some() || inputs.contains(&Some(None));
         let inputs: Vec<Option<Source>> = inputs.into_iter().map(Option::flatten).collect();
         let first = inputs.first().copied().flatten();
+        let versions: Vec<Option<Key>> = inputs
+            .iter()
+            .map(|input| input.map(|input| input.lineage.versions))
+            .collect();
+        let recorded = inputs.iter().flatten().all(|input| input.lineage.recorded);
+        let own = step_type.version();
+        let names_own = object.value(&param("version")) == Some(&Value::Int(own.into()));
+        node.lineage = Lineage {
+            versions: versions_of(&versions, Some(own)),
+            recorded: recorded && names_own,
+        };
         if object.value(&param("on")) == Some(&Value::Bool(false)) {
             node.off = true;
             node.problem = None;
+            if let Some(input) = first {
+                node.lineage = input.lineage;
+            }
             node.key = first.map(|input| input.key);
+            node.plain = first.map(|input| input.plain);
             node.slot = first.map(|input| input.slot);
         } else {
             match step_type.work() {
@@ -696,6 +740,7 @@ impl Evaluator {
                     node.frame = matrix * frame;
                     if !blocked {
                         node.key = first.map(|input| input.key);
+                        node.plain = first.map(|input| input.plain);
                         node.slot = first.map(|input| (input.slot.0, matrix * input.slot.1));
                     }
                 }
@@ -704,11 +749,14 @@ impl Evaluator {
                 Work::Shape(shape) => {
                     node.owns = true;
                     if !blocked {
-                        let (keyed, key, to_plate) =
-                            self.add_job(&step_type, shape, object, frame, &inputs);
+                        let lineage = node.lineage;
+                        let (keyed, to_plate) =
+                            self.add_job(&step_type, shape, object, frame, &inputs, lineage);
                         node.keyed = Some(keyed);
-                        node.key = Some(key);
-                        node.slot = Some((key, to_plate));
+                        node.key = Some(keyed.key);
+                        // Saved supports of other versions are another result to the steps after.
+                        node.plain = Some(if keyed.saves { keyed.key } else { keyed.plain });
+                        node.slot = Some((keyed.key, to_plate));
                     }
                 }
             }
@@ -719,11 +767,8 @@ impl Evaluator {
         self.nodes.insert(id, node);
     }
 
-    /// The key of a shape step, what it was made of, and the matrix that puts its result back on
-    /// the plate; records how to make the result.
-    ///
-    /// Saved supports are used when they were made from the same settings and inputs by the
-    /// version the step's record names, or else by the version the program has.
+    /// What the key of a shape step's result was made of, and the matrix that puts the result back
+    /// on the plate; records how to make it.
     fn add_job(
         &mut self,
         step: &Arc<dyn StepType>,
@@ -731,35 +776,34 @@ impl Evaluator {
         object: &crate::Object,
         frame: DAffine3,
         inputs: &[Option<Source>],
-    ) -> (Keyed, Key, DAffine3) {
+        lineage: Lineage,
+    ) -> (Keyed, DAffine3) {
         let (take_off, put_back) = correction(shape.reads(), frame);
-        let relative: Vec<Option<(Key, DAffine3)>> = inputs
-            .iter()
-            .map(|input| input.map(|input| (input.key, frame.inverse() * input.frame)))
-            .collect();
-        let base = base_key(&**step, object, snap(take_off * frame), &relative);
-        let own = step.version();
-        let recorded = match object.value(&param("version")) {
-            Some(Value::Int(version)) => u32::try_from(*version).ok(),
-            _ => None,
+        let base = |key_of: fn(&Source) -> Key| {
+            let relative: Vec<Option<(Key, DAffine3)>> = inputs
+                .iter()
+                .map(|input| input.map(|input| (key_of(&input), frame.inverse() * input.frame)))
+                .collect();
+            base_key(&**step, object, snap(take_off * frame), &relative)
         };
+        let plain = base(|input| input.plain);
         let saves = shape.saves();
-        let saved = saves
-            .then(|| {
-                recorded
-                    .and_then(|version| self.saved.get(&(base, version)))
-                    .or_else(|| self.saved.get(&(base, own)))
-            })
-            .flatten()
-            .cloned();
-        let version = saved.as_ref().map_or(own, |saved| saved.version);
+        let saved = saves.then(|| self.saved_for(plain, lineage)).flatten();
+        let versions = saved
+            .as_ref()
+            .map_or(lineage.versions, |saved| saved.versions);
+        let key = if saves {
+            result_key(plain, versions)
+        } else {
+            versioned(base(|input| input.key), step.version())
+        };
         let keyed = Keyed {
-            base,
-            version,
-            older: version != own,
+            plain,
+            versions,
+            key,
+            older: versions != lineage.versions,
             saves,
         };
-        let key = versioned(base, version);
         self.jobs.entry(key).or_insert_with(|| Job {
             step: Arc::clone(step),
             settings: object.values().clone(),
@@ -769,7 +813,24 @@ impl Evaluator {
                 .collect(),
             saved,
         });
-        (keyed, key, put_back)
+        (keyed, put_back)
+    }
+
+    /// The saved supports for the settings and inputs whose key is `plain`. Where every record
+    /// names the program's version, only what these versions made; otherwise the person has not
+    /// asked for them, and supports of other versions come first.
+    fn saved_for(&self, plain: Key, lineage: Lineage) -> Option<Arc<SavedSupports>> {
+        let plain = *plain.as_bytes();
+        let current = self.saved.get(&(plain, *lineage.versions.as_bytes()));
+        if lineage.recorded {
+            return current.cloned();
+        }
+        self.saved
+            .range((plain, [0; 32])..=(plain, [u8::MAX; 32]))
+            .map(|(_, saved)| saved)
+            .find(|saved| saved.versions != lineage.versions)
+            .or(current)
+            .cloned()
     }
 
     /// Replaces what `node` would make with the result saved in the step, when it has one.
@@ -860,6 +921,7 @@ impl Evaluator {
         // A placement step passes its input's key on, so only the frame tells that it has moved.
         node.kept_is_old = node.key != kept_key || !node.frame.abs_diff_eq(start * frame, 1e-6);
         node.key = kept_key.or(Some(slot));
+        node.plain = node.key;
         node.frozen = true;
         node.slot = Some((slot, start));
         node.frame = start * frame;

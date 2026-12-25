@@ -86,27 +86,6 @@ impl SupportTree {
             .unwrap_or(self.group)
     }
 
-    /// The group of every tip the tree carries, in the order its nodes are stored.
-    pub fn tip_groups(&self) -> impl Iterator<Item = u16> + '_ {
-        self.nodes
-            .iter()
-            .filter(|node| node.is_leaf())
-            .map(|node| node.head.unwrap_or(self.group))
-    }
-
-    /// The tree without the tips built to `group`, or `None` when its trunk is that
-    /// group's or nothing is left to hold.
-    #[must_use]
-    pub fn without_group(&self, group: u16) -> Option<Self> {
-        if self.group == group {
-            return None;
-        }
-        let cut: Vec<usize> = (0..self.nodes.len())
-            .filter(|node| self.nodes[*node].is_leaf() && self.head_group(*node) == group)
-            .collect();
-        self.without(&cut)
-    }
-
     /// Bends the tree onto a knee: a new root at `position` that the old one hangs from,
     /// for a support that had to lean before it found room to stand.
     pub fn stand_on_knee(&mut self, position: Vec3, radius_mm: f32) {
@@ -208,18 +187,6 @@ impl SupportTree {
         }
     }
 
-    /// Puts the foot at `base`, which always stands on the plate once a hand has aimed it.
-    pub fn move_landing(&mut self, base: Vec3) {
-        self.landing = Landing {
-            base,
-            on_model: false,
-            pad_offset: Vec2::ZERO,
-            pad_cut: None,
-            on_support: false,
-            in_plate: false,
-        };
-    }
-
     /// Builds every strut of the tree `radius_mm` wide, for one that is to be as thin as
     /// a small pillar all the way up.
     pub fn set_radius_mm(&mut self, radius_mm: f32) {
@@ -293,11 +260,7 @@ impl SupportTree {
     /// Whether `node` is one of `cut` or hangs, through its parents, from one of them.
     fn hangs_from(&self, node: usize, cut: &[usize]) -> bool {
         let mut at = Some(node);
-        // No longer than the tree is deep; the count guards a file with a loop in it.
-        for _ in 0..=self.nodes.len() {
-            let Some(here) = at else {
-                return false;
-            };
+        while let Some(here) = at {
             if cut.contains(&here) {
                 return true;
             }

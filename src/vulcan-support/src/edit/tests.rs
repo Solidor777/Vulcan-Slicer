@@ -4,42 +4,16 @@
 use std::sync::Arc;
 
 use glam::{DAffine3, DVec3, Vec2, Vec3};
+use vulcan_geom::Spot;
 use vulcan_geom::surface::SurfaceTree;
-use vulcan_geom::{Mesh, Spot};
 use vulcan_task::{Pool, PoolConfig, Queue, TaskContext, TaskEnd};
 
 use super::*;
 use crate::column::MAX_LEAN_PER_DROP;
+use crate::fixtures::block;
 use crate::groups::Shape;
 use crate::placed::Clearances;
 use crate::set::{Base, Braces, Maker, Raft, Tip};
-
-fn block(low: [f32; 3], high: [f32; 3]) -> Mesh {
-    let corners = (0..8)
-        .map(|at| {
-            let pick = |axis: usize| {
-                if at & (1 << axis) != 0 {
-                    high[axis]
-                } else {
-                    low[axis]
-                }
-            };
-            Vec3::new(pick(0), pick(1), pick(2))
-        })
-        .collect();
-    let faces = [
-        [0, 2, 3, 1],
-        [4, 5, 7, 6],
-        [0, 1, 5, 4],
-        [2, 6, 7, 3],
-        [0, 4, 6, 2],
-        [1, 3, 7, 5],
-    ]
-    .iter()
-    .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]])
-    .collect();
-    Mesh::new(corners, faces)
-}
 
 fn group(tip_mm: f32, trunk_mm: f32) -> Group {
     Group {
@@ -233,6 +207,9 @@ fn a_tip_is_not_found_from_the_other_side() {
         facing: DVec3::Z,
     };
 
-    assert_eq!(find_tip(&set, under(0.0, 0.0)), Some((0, 0.0)));
-    assert_eq!(find_tip(&set, other_side), None);
+    assert_eq!(
+        find_tip(&set, under(0.0, 0.0), &DAffine3::IDENTITY),
+        Some((0, 0.0))
+    );
+    assert_eq!(find_tip(&set, other_side, &DAffine3::IDENTITY), None);
 }

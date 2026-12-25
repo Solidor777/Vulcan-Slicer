@@ -295,7 +295,7 @@ fn fill_width(ui: &mut egui::Ui, ty: &ParamType, width: f32) {
 
 /// Draws the settings the objects `ids` share, and queues a command for each change.
 pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &[ObjectId]) {
-    let mut focus_wanted = cx.take_focus_request();
+    let focus_wanted = cx.take_focus_request();
     let session = cx.session();
     let strings = cx.strings();
     let document = session.editor().document();
@@ -314,13 +314,11 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
         strings.format(Text::PropertiesObjects, &[("count", &count)])
     };
     ui.heading(title);
-    let is_step = first.kind().to_string().starts_with("step.");
     // A Supports step shows its rules as cards above its other settings.
     let supports = match existing[..] {
         [step] if kind_is(first, SUPPORTS) => model_of(document, step).map(|model| (model, step)),
         _ => None,
     };
-    let later = supports.is_some_and(|(model, step)| supports_before(document, model, step));
     if let Some((model, step)) = supports {
         rule_cards(ui, cx, model, step);
     }
@@ -331,6 +329,33 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
     {
         edit_list(ui, cx, model, &[step]);
     }
+    setting_rows(ui, cx, &existing, focus_wanted);
+}
+
+/// Draws a field for each setting the objects `ids` share, and queues a command for each change.
+/// `focus_wanted` puts the keyboard focus on the first of them that can be changed.
+pub(crate) fn setting_rows(
+    ui: &mut egui::Ui,
+    cx: &mut PanelContext<'_>,
+    ids: &[ObjectId],
+    mut focus_wanted: bool,
+) {
+    let session = cx.session();
+    let strings = cx.strings();
+    let document = session.editor().document();
+    let objects: Vec<&Object> = ids.iter().filter_map(|id| document.object(*id)).collect();
+    let existing: Vec<ObjectId> = objects.iter().map(|object| object.id()).collect();
+    let Some(first) = objects.first() else {
+        return;
+    };
+    let catalog = session.registry().catalog();
+    let kind = catalog.kind(first.kind());
+    let is_step = first.kind().to_string().starts_with("step.");
+    let supports = match existing[..] {
+        [step] if kind_is(first, SUPPORTS) => model_of(document, step).map(|model| (model, step)),
+        _ => None,
+    };
+    let later = supports.is_some_and(|(model, step)| supports_before(document, model, step));
     let shown: Vec<&ParamDef> = common_params(&objects, catalog)
         .into_iter()
         .filter(|def| {

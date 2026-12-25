@@ -12,8 +12,7 @@ pub(super) const RING_EPSILON_MM: f32 = 1e-4;
 /// One circle of a tube: where along the tube it sits, and how wide it is there.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Ring {
-    /// Distance from the top of the tube along its axis, millimetres. Negative above it,
-    /// which is where a sphere tip reaches.
+    /// Distance from the top of the tube along its axis, millimetres. Negative above it.
     pub(super) along_mm: f32,
     pub(super) radius_mm: f32,
 }

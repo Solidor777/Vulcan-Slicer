@@ -129,6 +129,8 @@ fn list_settings(list: &Profile) -> ParamValues {
 /// A Supports step as a command reads it.
 struct Step {
     id: ObjectId,
+    /// The list the step's rules came from, empty for none.
+    rule_list: String,
     rules: Vec<Item>,
     /// The step's own types.
     types: Vec<Item>,
@@ -148,6 +150,11 @@ impl Step {
         }
         .filter(|&id| is_kind(document, id, SUPPORTS))
         .ok_or_else(|| refusal("Choose a Supports step.".to_owned()))?;
+        Ok(Step::at(document, id))
+    }
+
+    /// The Supports step `id`.
+    fn at(document: &Document, id: ObjectId) -> Step {
         let model = KindId::parse(MODEL).expect("a built-in kind id is valid");
         let mut chain = document
             .objects_of_kind(&model)
@@ -161,12 +168,20 @@ impl Step {
                 .map_or(0, |at| at + 1),
         );
         let known = known_types(document, &chain);
-        Ok(Step {
+        let rule_list = match document
+            .object(id)
+            .and_then(|step| step.value(&name("rule_list")))
+        {
+            Some(Value::Text(list)) => list.clone(),
+            _ => String::new(),
+        };
+        Step {
             id,
+            rule_list,
             rules: items(document, id, "rules").to_vec(),
             types: items(document, id, "types").to_vec(),
             known,
-        })
+        }
     }
 }
 
@@ -248,8 +263,8 @@ pub(super) fn use_rules(
     })
 }
 
-/// Saves the rules of the step, and the types they name, as a list. A saved list of that name is
-/// replaced.
+/// Saves the rules of the step, and the types they name, as a list, which the step then names. Of
+/// the saved lists, only the one the step names already is replaced.
 pub(super) fn save_rules(
     context: &mut CommandContext<'_>,
     library: &SharedLibrary,
@@ -275,7 +290,57 @@ pub(super) fn save_rules(
         list.set(&name(setting), Value::Items(value))
             .map_err(failure)?;
     }
-    lock(library).save(list).map_err(failure)
+    let mut saved = lock(library);
+    if wanted != step.rule_list && saved.get(Kind::SupportRules, wanted).is_some() {
+        let name = wanted.to_owned();
+        return Err(failure(ProfileError::NameTaken { name }));
+    }
+    saved.save(list).map_err(failure)?;
+    drop(saved);
+    if wanted == step.rule_list {
+        return Ok(());
+    }
+    context.edit(|edit| {
+        edit.set(step.id, &name("rule_list"), Value::Text(wanted.to_owned()))?;
+        Ok(())
+    })
+}
+
+/// The types of `step` with one called `wanted` added, copied from a step before it, else from the
+/// saved types; `None` when the step holds one.
+fn with_type(
+    context: &CommandContext<'_>,
+    library: &SharedLibrary,
+    step: &Step,
+    wanted: &str,
+) -> Result<Option<Vec<Item>>, CommandError> {
+    if named(&step.types, wanted).is_some() {
+        return Ok(None);
+    }
+    let values = match named(&step.known, wanted) {
+        Some(item) => item.values.clone(),
+        None => found(&lock(library), Kind::SupportType, wanted)?.values,
+    };
+    let mut types = step.types.clone();
+    let ty = types_setting(context, step.id);
+    push_type(&mut types, &ty, wanted, &values)?;
+    Ok(Some(types))
+}
+
+/// The types the step `id` has to hold from now on to take `rule`: `None` when it is not a
+/// Supports step or holds the rule's type.
+pub(crate) fn types_for_rule(
+    context: &CommandContext<'_>,
+    library: &SharedLibrary,
+    id: ObjectId,
+    rule: &Item,
+) -> Result<Option<Vec<Item>>, CommandError> {
+    let document = context.session().editor().document();
+    if !is_kind(document, id, SUPPORTS) {
+        return Ok(None);
+    }
+    let step = Step::at(document, id);
+    with_type(context, library, &step, item_text(rule, "type"))
 }
 
 /// Gives a rule of the step a type, which the step gets a copy of when it does not hold it.
@@ -297,16 +362,11 @@ pub(super) fn use_type(
     let wanted = text(params, "name");
     rule.values
         .insert(name("type"), Value::Text(wanted.to_owned()));
-    if named(&step.types, wanted).is_none() {
-        let values = match named(&step.known, wanted) {
-            Some(item) => item.values.clone(),
-            None => found(&lock(library), Kind::SupportType, wanted)?.values,
-        };
-        let ty = types_setting(context, step.id);
-        push_type(&mut step.types, &ty, wanted, &values)?;
-    }
+    let types = with_type(context, library, &step, wanted)?;
     context.edit(|edit| {
-        edit.set(step.id, &name("types"), Value::Items(step.types))?;
+        if let Some(types) = types {
+            edit.set(step.id, &name("types"), Value::Items(types))?;
+        }
         edit.set(step.id, &name("rules"), Value::Items(step.rules))?;
         Ok(())
     })

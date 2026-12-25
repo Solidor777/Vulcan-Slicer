@@ -12,6 +12,7 @@ use vulcan_task::{Pool, PoolConfig, Queue, TaskContext, TaskEnd};
 
 use super::*;
 use crate::column::{Column, SupportPoint, columns};
+use crate::fixtures::block;
 use crate::groups::{Group, Shape, SupportType};
 use crate::placed::{Clearances, ModelParts};
 use crate::set::{Base, Braces, HandBrace, Maker, Tip};
@@ -26,34 +27,6 @@ fn on_worker<T: Send + 'static>(work: impl FnOnce(&TaskContext) -> T + Send + 's
         TaskEnd::Done(done) => done,
         _ => panic!("the work did not finish"),
     }
-}
-
-/// The box from `low` to `high`, its faces outward.
-fn block(low: [f32; 3], high: [f32; 3]) -> Mesh {
-    let corners = (0..8)
-        .map(|at| {
-            let pick = |axis: usize| {
-                if at & (1 << axis) != 0 {
-                    high[axis]
-                } else {
-                    low[axis]
-                }
-            };
-            Vec3::new(pick(0), pick(1), pick(2))
-        })
-        .collect();
-    let faces = [
-        [0, 2, 3, 1],
-        [4, 5, 7, 6],
-        [0, 1, 5, 4],
-        [2, 6, 7, 3],
-        [0, 4, 6, 2],
-        [1, 3, 7, 5],
-    ]
-    .iter()
-    .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]])
-    .collect();
-    Mesh::new(corners, faces)
 }
 
 /// The medium type.
@@ -258,8 +231,8 @@ fn trunks_keep_their_distance_from_an_overhang_over_a_ledge() {
 }
 
 /// Fails unless each shell of `mesh` is closed, every edge used once each way, and faces
-/// outward.
-fn assert_closed_shells(mesh: &Mesh) {
+/// outward. Returns how many shells there are.
+fn assert_closed_shells(mesh: &Mesh) -> usize {
     let mut edges: HashMap<(u32, u32), i32> = HashMap::new();
     let mut shell_of: Vec<usize> = (0..mesh.vertices.len()).collect();
     fn top(shell_of: &mut [usize], mut at: usize) -> usize {
@@ -298,6 +271,7 @@ fn assert_closed_shells(mesh: &Mesh) {
     for volume in volumes.values() {
         assert!(*volume > 0.0, "a shell of volume {volume}");
     }
+    volumes.len()
 }
 
 #[test]
@@ -323,7 +297,8 @@ fn every_shell_is_closed() {
                 set.tips = (0..3).map(tip).collect();
                 let (_, set, mesh) = supported(
                     vec![block([-20.0, -10.0, 30.0], [20.0, 10.0, 31.0])],
-                    [-8.0, 0.0, 8.0].map(|x| Vec3::new(x, 1.0, 30.0)).to_vec(),
+                    // Feet as near to each other as the last two leave a strip shorter than its lean.
+                    [-8.0, 0.0, 3.0].map(|x| Vec3::new(x, 1.0, 30.0)).to_vec(),
                     set,
                     task,
                 );
@@ -343,9 +318,48 @@ fn every_shell_is_closed() {
                     reach(0.0) < reach(thickness_mm),
                     "the raft at the plate is as wide as at its top"
                 );
+                let underside = mesh
+                    .faces
+                    .iter()
+                    .map(|face| face.map(|corner| mesh.vertices[corner as usize]));
+                for [a, b, c] in underside.filter(|face| face.iter().all(|at| at.z == 0.0)) {
+                    let up = (b - a).cross(c - a).z;
+                    assert!(up < 1e-4, "a face under the raft looks up: {a} {b} {c}");
+                }
             }
         }
     }
+}
+
+#[test]
+fn braces_tie_neighbours_and_the_pair_chosen_by_hand() {
+    let shells = |braces: Braces, by_hand: bool| {
+        let mesh = on_worker(move |task| {
+            let mut set = empty_set(Shape::Vertical, Raft::None, braces);
+            if by_hand {
+                set.braces.push(HandBrace {
+                    first: 0,
+                    second: 2,
+                });
+            }
+            set.tips = (0..3).map(tip).collect();
+            let (_, _, mesh) = supported(
+                vec![block([-20.0, -10.0, 30.0], [20.0, 10.0, 31.0])],
+                [-8.0, 0.0, 8.0].map(|x| Vec3::new(x, 1.0, 30.0)).to_vec(),
+                set,
+                task,
+            );
+            mesh
+        });
+        assert_closed_shells(&mesh)
+    };
+    let plain = shells(Braces::None, false);
+    let zigzag = shells(Braces::Zigzag { from_mm: 2.0 }, false) - plain;
+    let cross = shells(Braces::Cross { from_mm: 2.0 }, false) - plain;
+    // Both pairs of neighbours are tied, one strut to a level, and two where they cross.
+    assert!(zigzag >= 2 && zigzag % 2 == 0, "{zigzag}");
+    assert_eq!(cross, 2 * zigzag);
+    assert!(shells(Braces::None, true) > plain);
 }
 
 /// A tip of the rule with number `number`.

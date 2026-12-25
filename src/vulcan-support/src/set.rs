@@ -157,12 +157,18 @@ pub enum EditState {
 }
 
 /// The state of one hand edit.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EditResult {
     /// The number of the edit.
     pub edit: u32,
     /// How it fared.
     pub state: EditState,
+    /// The parts of the edit that were not done, each by its place in the edit: the entry of its
+    /// list, 0 for the support and 1 for the target of a moved tip, 0 and 1 for the ends of a
+    /// brace.
+    pub lost: Vec<u32>,
+    /// The tips of the supports that the edit left with nothing to stand on.
+    pub dropped: Vec<Spot>,
 }
 
 /// The description of the supports of a body. Lengths are mm in the coordinates the step worked

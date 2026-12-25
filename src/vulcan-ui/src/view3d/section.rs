@@ -226,7 +226,10 @@ pub(super) fn shown(cx: &PanelContext<'_>, shared: &Shared) -> Option<Section> {
 /// The switch of the cross-section and, while there is one, the buttons that choose which way
 /// it cuts.
 pub(super) fn axis_choice(ui: &mut Ui, cx: &mut PanelContext<'_>, held: Option<Section>) {
-    ui.separator();
+    // A line parts the switch from what stands before it in the row.
+    if ui.cursor().left() > ui.max_rect().left() {
+        ui.separator();
+    }
     let label = cx.strings().text(View3dText::Section);
     if ui.selectable_label(held.is_some(), label).clicked() {
         cx.run_command(command_id("view.section"), ParamValues::new(), None);

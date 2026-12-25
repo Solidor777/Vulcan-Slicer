@@ -7,7 +7,7 @@
 //! stands. Every change is made in the coordinates of the description, and one that is refused
 //! leaves the set as it was.
 
-use glam::{DVec3, Vec3};
+use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Spot;
 use vulcan_task::{Cancelled, TaskContext};
 
@@ -54,15 +54,20 @@ pub enum Refused {
     BelowTheTip,
 }
 
-/// The tip nearest to `spot` within 0.5 mm whose own spot faces within 30 degrees of it, and how
-/// far off it is, mm.
-pub fn find_tip(set: &SupportSet, spot: Spot) -> Option<(usize, f64)> {
+/// The tip nearest to `spot` within 0.5 mm on the plate whose own spot faces within 30 degrees of
+/// it, and how far off it is, mm. `frame` takes imported coordinates to millimetres on the plate.
+pub fn find_tip(set: &SupportSet, spot: Spot, frame: &DAffine3) -> Option<(usize, f64)> {
     let least_cos = SPOT_FACING_DEG.to_radians().cos();
     set.tips
         .iter()
         .enumerate()
         .filter(|(_, tip)| tip.spot.facing.dot(spot.facing) >= least_cos)
-        .map(|(index, tip)| (index, tip.spot.at.distance(spot.at)))
+        .map(|(index, tip)| {
+            (
+                index,
+                frame.transform_vector3(tip.spot.at - spot.at).length(),
+            )
+        })
         .filter(|(_, off_mm)| *off_mm <= SPOT_REACH_MM)
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
@@ -196,13 +201,14 @@ pub fn brace(
     let profiles = Profiles::new(&sizes).ok_or(Refused::NoRoom)?;
     let (from_mm, cross) = hand_pattern(set.base.braces);
     let (low, high) = (one.min(two), one.max(two));
-    let struts = tie(&set.trees[low], &set.trees[high], profiles, from_mm, cross);
+    let trunks = [&set.trees[low], &set.trees[high]];
+    let struts = tie(trunks[0], trunks[1], profiles, from_mm, cross);
     if struts.is_empty() {
         return Err(Refused::BelowTheTip);
     }
     if !struts
         .iter()
-        .any(|strut| strut_clear(placed, profiles, strut))
+        .any(|strut| strut_clear(placed, trunks, profiles, strut))
     {
         return Err(Refused::NoRoom);
     }

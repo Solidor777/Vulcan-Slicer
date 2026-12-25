@@ -125,25 +125,12 @@ pub(crate) fn support(
     }
     let mut start = match incoming {
         Some(supports) => supports.set.moved(&supports.placement),
-        None => SupportSet {
-            base,
-            passes: 0,
-            types: Vec::new(),
-            groups: Vec::new(),
-            tips: Vec::new(),
-            trees: Vec::new(),
-            braces: Vec::new(),
-            rules: Vec::new(),
-            edits: Vec::new(),
-            tree_ends: Vec::new(),
-        },
+        None => empty_set(base),
     };
-    for item in items(settings, "types") {
-        let size = support_type(&item.values);
-        if start.types.iter().all(|known| known.name != size.name) {
-            start.types.push(size);
-        }
-    }
+    let own = items(settings, "types")
+        .iter()
+        .map(|item| support_type(&item.values));
+    add_types(&mut start, own);
     let rules = items(settings, "rules")
         .iter()
         .filter(|item| item.on)
@@ -152,6 +139,15 @@ pub(crate) fn support(
     let layer_mm = number(settings, "layer");
     let set = run(&model, &rules, start, layer_mm, task)?;
     finished(input, &model, set, task)
+}
+
+/// Adds to `set` each type of `own` whose name no type of it has yet.
+pub(crate) fn add_types(set: &mut SupportSet, own: impl IntoIterator<Item = SupportType>) {
+    for size in own {
+        if set.types.iter().all(|known| known.name != size.name) {
+            set.types.push(size);
+        }
+    }
 }
 
 /// The bodies of `bodies` with the role Part, as supports meet them, raised by `lift_mm`.
@@ -250,16 +246,22 @@ pub fn finished(
     })
 }
 
-/// How many supports there are, one to a tip, and the volume of their mesh.
-fn facts(tips: usize, mesh: &Mesh) -> String {
-    // The divergence theorem: the signed volumes of the tetrahedra from the origin to each face.
-    let mm3 = (0..mesh.faces.len())
+/// The volume `mesh` encloses where `placement` puts it, mm3, by the divergence theorem: the
+/// signed volumes of the tetrahedra from the origin to each face.
+pub fn volume_mm3(mesh: &Mesh, placement: &DAffine3) -> f64 {
+    let signed = (0..mesh.faces.len())
         .map(|face| {
             let [a, b, c] = mesh.corners(face).map(|corner| corner.as_dvec3());
             a.dot(b.cross(c)) / 6.0
         })
         // The sum of no numbers is -0, which would show its sign.
         .fold(0.0, |sum, of_face| sum + of_face);
+    signed * placement.matrix3.determinant()
+}
+
+/// How many supports there are, one to a tip, and the volume of their mesh.
+fn facts(tips: usize, mesh: &Mesh) -> String {
+    let mm3 = volume_mm3(mesh, &DAffine3::IDENTITY);
     let what = if tips == 1 { "support" } else { "supports" };
     format!("{} {what}, {:.1} ml", grouped(tips as u64), mm3 / 1000.0)
 }
@@ -289,6 +291,31 @@ fn warnings(set: &SupportSet) -> Vec<Message> {
         warnings.push(message(RAFT_LEFT_OUT));
     }
     warnings
+}
+
+/// A set with no supports in it, on `base`.
+pub(crate) fn empty_set(base: Base) -> SupportSet {
+    SupportSet {
+        base,
+        passes: 0,
+        types: Vec::new(),
+        groups: Vec::new(),
+        tips: Vec::new(),
+        trees: Vec::new(),
+        braces: Vec::new(),
+        rules: Vec::new(),
+        edits: Vec::new(),
+        tree_ends: Vec::new(),
+    }
+}
+
+/// What supports share where no Supports step says: what a new one starts with.
+pub fn starting_base() -> Base {
+    let params = &SupportsStep.schema().params;
+    let settings = params
+        .resolve(&ParamValues::new())
+        .expect("every setting of the step has a default");
+    base(&settings)
 }
 
 /// What all the supports share, by the step's own settings.

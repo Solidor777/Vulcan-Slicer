@@ -2,9 +2,10 @@
 //! Reading the supports of a model, and the spot a ray meets on it, for a caller outside the
 //! window. Both are worked out on a worker.
 
-use glam::{DAffine3, DVec3};
-use vulcan_geom::{Mesh, Spot};
+use glam::DVec3;
+use vulcan_geom::Spot;
 use vulcan_graph::{BodyRole, ObjectId, Supports};
+use vulcan_ops::supports::volume_mm3;
 use vulcan_support::{EditResult, Maker, RuleResult, Shape, SupportType};
 use vulcan_task::{Queue, Task};
 
@@ -100,18 +101,6 @@ impl Engine {
                 Some(info(&supports, mm3, with_tips))
             }))
     }
-}
-
-/// The volume `mesh` encloses where `placement` puts it, by the divergence theorem: the signed
-/// volumes of the tetrahedra from the origin to each face.
-fn volume_mm3(mesh: &Mesh, placement: &DAffine3) -> f64 {
-    let signed: f64 = (0..mesh.faces.len())
-        .map(|face| {
-            let [a, b, c] = mesh.corners(face).map(|corner| corner.as_dvec3());
-            a.dot(b.cross(c)) / 6.0
-        })
-        .sum();
-    signed * placement.matrix3.determinant()
 }
 
 /// What `supports` holds, its mesh enclosing `mm3`.

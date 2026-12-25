@@ -4,7 +4,7 @@
 
 use vulcan_graph::scene::{self, EDIT_SUPPORTS};
 use vulcan_graph::{Item, ObjectId, Value, built_in_name};
-use vulcan_support::{EditState, LostWhy};
+use vulcan_support::EditState;
 
 use super::cards::{self, grip};
 use super::rules::{Dragged, RulesText, drop_dragged, progress, run};
@@ -38,7 +38,8 @@ define_texts! {
         Confirm => "support.edit_confirm" = "Confirm",
         RePlace => "support.edit_re_place" = "Re-place",
         Remove => "support.edit_remove" = "Remove",
-        ClickPlace => "support.click_new_place" = "Click the new place in the view.",
+        ClickPlace => "support.click_new_place" = "Click the new place on the model.",
+        ClickSupport => "support.click_new_support" = "Click the support to use instead.",
         /// Placeholder: `number`.
         Drag => "support.drag_edit" = "Drag edit {number}",
         /// Placeholder: `number`.
@@ -82,6 +83,8 @@ struct Entry<'a> {
     number: usize,
     /// How it fared; none for one that is off or whose step has no result.
     state: Option<EditState>,
+    /// The first of its own parts that was not done, which can then be given a new place.
+    lost_part: Option<u32>,
 }
 
 impl Entry<'_> {
@@ -116,21 +119,26 @@ pub(crate) fn edit_list(
             continue;
         };
         entries.extend(items.iter().enumerate().map(|(index, item)| {
-            let state = supports.as_ref().and_then(|supports| {
+            let result = supports.as_ref().and_then(|supports| {
                 let results = &supports.set.edits;
-                let result = results.iter().find(|result| result.edit == item.number);
-                result.map(|result| result.state)
+                results.iter().find(|result| result.edit == item.number)
             });
             Entry {
                 step,
                 item,
                 number: index + 1,
-                state: state.filter(|_| item.on),
+                state: result.map(|result| result.state).filter(|_| item.on),
+                lost_part: result.and_then(|result| result.lost.first().copied()),
             }
         }));
     }
-    if asked_re_place(ui.ctx()).is_some_and(|asked| steps.contains(&asked.step)) {
-        ui.label(strings.text(EditsText::ClickPlace));
+    if let Some(asked) = asked_re_place(ui.ctx()).filter(|asked| steps.contains(&asked.step)) {
+        let text = if asked.on_support {
+            EditsText::ClickSupport
+        } else {
+            EditsText::ClickPlace
+        };
+        ui.label(strings.text(text));
     }
     if entries.is_empty() {
         ui.weak(strings.text(EditsText::NoEdits));
@@ -172,6 +180,7 @@ fn row(
         item,
         number,
         state,
+        lost_part,
     } = entry;
     let strings = cx.strings();
     let number = number.to_string();
@@ -207,17 +216,18 @@ fn row(
             }
             let edit = sentence(strings, cx, model, item);
             match state {
-                Some(EditState::Lost { lost, of, why }) => {
+                Some(EditState::Lost { lost, of, .. }) => {
                     let (lost, of) = (lost.to_string(), of.to_string());
                     let args = [("edit", edit.as_str()), ("lost", &lost), ("of", &of)];
                     let colour = ui.visuals().error_fg_color;
                     ui.colored_label(colour, strings.format(EditsText::Lost, &args));
-                    if button(ui, EditsText::RePlace, EditsText::RePlaceEdit) {
-                        // An added support and a tip with nowhere to go are put on the model;
+                    if lost_part.is_some() && button(ui, EditsText::RePlace, EditsText::RePlaceEdit)
+                    {
+                        // An added support and the target of a moved tip are put on the model;
                         // every other edit is put anew on a support it names.
                         let on_support = match item.kind.as_str() {
                             "add" => false,
-                            "move_tip" => why == LostWhy::NoSupport,
+                            "move_tip" => lost_part != Some(1),
                             _ => true,
                         };
                         let wanted = RePlace {
@@ -228,7 +238,7 @@ fn row(
                         ask_re_place(ui.ctx(), Some(wanted));
                     }
                     if button(ui, EditsText::Remove, EditsText::RemoveEdit) {
-                        run(cx, "step.remove_item", in_list(), None);
+                        run(cx, "support.remove_lost", target(), None);
                     }
                 }
                 Some(EditState::Moved { by_mm }) => {

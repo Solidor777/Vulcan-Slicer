@@ -76,7 +76,7 @@ pub struct Session {
     island: Option<(ObjectId, usize)>,
     /// Where the islands of one model are, in world millimetres, as the engine gave them to the
     /// command that is running.
-    found_islands: Vec<DVec3>,
+    found_islands: Result<Vec<DVec3>, Message>,
     /// What the running command chose.
     chosen: Mutex<Chosen>,
     /// What the last run that succeeded had to tell.
@@ -113,7 +113,7 @@ impl Session {
             view: ViewState::default(),
             supports: SupportSelection::default(),
             island: None,
-            found_islands: Vec::new(),
+            found_islands: Ok(Vec::new()),
             chosen: Mutex::default(),
             said: Vec::new(),
             keymap,
@@ -206,14 +206,14 @@ impl Session {
         }
     }
 
-    /// Takes in where the islands are that the next command steps through.
-    pub(crate) fn set_found_islands(&mut self, islands: Vec<DVec3>) {
+    /// Takes in where the islands are that the next command steps through, or why none can be told.
+    pub(crate) fn set_found_islands(&mut self, islands: Result<Vec<DVec3>, Message>) {
         self.found_islands = islands;
     }
 
     /// Where those islands are, in world millimetres.
-    pub(crate) fn found_islands(&self) -> &[DVec3] {
-        &self.found_islands
+    pub(crate) fn found_islands(&self) -> Result<&[DVec3], &Message> {
+        self.found_islands.as_deref()
     }
 
     /// Keeps of the chosen supports those whose spot `held` accepts.

@@ -14,7 +14,7 @@ use crate::{
 pub mod ghost;
 mod hand;
 pub mod read;
-mod rules;
+pub(crate) mod rules;
 #[cfg(test)]
 mod tests;
 

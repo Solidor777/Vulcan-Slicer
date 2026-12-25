@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The step that changes the supports under a model by a list of what a person did by hand.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::surface::SurfaceCache;
@@ -13,7 +13,7 @@ use vulcan_graph::step::{
 };
 use vulcan_graph::{
     Bodies, Body, Item, ItemKind, KindId, KindSchema, Message, ParamDef, ParamSchema, ParamType,
-    ParamValues, Value,
+    ParamValues, Supports, Value,
 };
 use vulcan_profile::support::rule_items;
 use vulcan_profile::{Kind, fields};
@@ -21,12 +21,13 @@ use vulcan_support::edit::{self, Refused};
 use vulcan_support::mesher;
 use vulcan_support::placed::{Clearances, ModelParts, Placed};
 use vulcan_support::{
-    EditResult, EditState, Group, LostWhy, Maker, Raft, Shape, SupportSet, SupportType,
+    EditResult, EditState, Group, LostWhy, Maker, NoStand, Raft, Shape, SupportSet, SupportType,
 };
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::supports::{
-    NO_SUPPORT_TYPE, choice, finished, items, model_parts, number, support_type, text,
+    NO_SUPPORT_TYPE, add_types, choice, empty_set, finished, items, model_parts, number,
+    starting_base, support_type, text,
 };
 
 #[cfg(test)]
@@ -43,6 +44,9 @@ pub(crate) const NO_SUPPORT_HERE: &str = "ops.no_support_here";
 
 /// The key of the message for a support that does not fit.
 pub(crate) const NO_ROOM_HERE: &str = "ops.no_room_here";
+
+/// The key of the message for two supports that no brace fits between.
+pub(crate) const NO_BRACE_HERE: &str = "ops.no_brace_here";
 
 /// The key of the message for a foot that does not fit where it is put.
 pub(crate) const FOOT_IN_MODEL: &str = "ops.foot_in_model";
@@ -126,20 +130,30 @@ fn edited(
         .iter()
         .filter(|item| item.on)
         .collect();
-    let Some(supports) = &input.supports else {
-        let warnings = (!edits.is_empty()).then(|| message(NO_SUPPORTS));
-        return Ok(StepOutput {
-            bodies: input.clone(),
-            facts: "no supports".to_owned(),
-            warnings: warnings.into_iter().collect(),
-        });
+    let mut set = match &input.supports {
+        Some(supports) => supports.set.moved(&supports.placement),
+        None if edits.is_empty() => {
+            return Ok(StepOutput {
+                bodies: input.clone(),
+                facts: "no supports".to_owned(),
+                warnings: Vec::new(),
+            });
+        }
+        None => {
+            let mut base = starting_base();
+            // Only an added support asks for the model to be held off the plate.
+            if !edits.iter().any(|item| item.kind.as_str() == "add") {
+                base.lift_mm = 0.0;
+                base.raft = Raft::None;
+            }
+            empty_set(base)
+        }
     };
-    let model = model_parts(input, supports.set.base.lift_mm, surfaces, task)?;
+    let model = model_parts(input, set.base.lift_mm, surfaces, task)?;
     let own: Vec<SupportType> = items(settings, "types")
         .iter()
         .map(|item| support_type(&item.values))
         .collect();
-    let mut set = supports.set.moved(&supports.placement);
     let pass = begin(&mut set, &own);
     let clearances = Clearances::default();
     let placed = Placed::new(&model, &clearances);
@@ -154,10 +168,7 @@ fn edited(
         }
         .apply(item)?
         .map_err(StepError::Failed)?;
-        set.edits.push(EditResult {
-            edit: item.number,
-            state: applied.state(),
-        });
+        set.edits.push(applied.result(item.number));
     }
     finished(input, &model, set, task)
 }
@@ -170,11 +181,7 @@ fn begin(set: &mut SupportSet, own: &[SupportType]) -> u16 {
     set.passes += 1;
     set.rules.clear();
     set.edits.clear();
-    for size in own {
-        if set.types.iter().all(|known| known.name != size.name) {
-            set.types.push(size.clone());
-        }
-    }
+    add_types(set, own.iter().cloned());
     pass
 }
 
@@ -197,23 +204,16 @@ pub fn try_edit(
     surfaces: &SurfaceCache,
     task: &TaskContext,
 ) -> Result<Result<Tried, Message>, Cancelled> {
-    let Some(supports) = &bodies.supports else {
-        return Ok(Err(message(NO_SUPPORTS)));
+    let supports = match &bodies.supports {
+        Some(supports) => supports.clone(),
+        // A support can be added to a model that has none.
+        None if edit.kind.as_str() == "add" => Supports {
+            set: Arc::new(empty_set(starting_base())),
+            placement: DAffine3::IDENTITY,
+        },
+        None => return Ok(Err(message(NO_SUPPORTS))),
     };
-    // The edit is tried in the coordinates the step works in, so that it fares as it will there.
-    let back = supports.placement.inverse();
-    let there = Bodies {
-        bodies: bodies
-            .bodies
-            .iter()
-            .map(|body| Body {
-                placement: back * body.placement,
-                ..body.clone()
-            })
-            .collect(),
-        supports: bodies.supports.clone(),
-        frame: back * bodies.frame,
-    };
+    let there = described(bodies, &supports.placement);
     let model = model_parts(&there, supports.set.base.lift_mm, surfaces, task)?;
     let mut set = (*supports.set).clone();
     let pass = begin(&mut set, types);
@@ -233,7 +233,7 @@ pub fn try_edit(
         Err(why) => return Ok(Err(why)),
     };
     if applied.changed.is_empty()
-        && let Some(&why) = applied.failed.first()
+        && let Some(&(_, why)) = applied.failed.first()
     {
         return Ok(Err(message(why.key(edit.kind.as_str()))));
     }
@@ -247,12 +247,66 @@ pub fn try_edit(
         .trees
         .retain(|tree| tree.points().any(|tip| applied.changed.contains(&tip)));
     shown.drop_unused();
-    shown.base.raft = Raft::None;
-    let tree_mesh = mesher::mesh(&mut shown, &placed, task)?;
+    let tree_mesh = mesher::mesh_without_raft(&mut shown, &placed, task)?;
     Ok(Ok(Tried {
         tree_mesh,
         placement: supports.placement,
     }))
+}
+
+/// `bodies` in the coordinates of the description of their supports, which `placement` takes to
+/// the plate. The step works in those, so an edit tried there fares as it will in the step.
+pub fn described(bodies: &Bodies, placement: &DAffine3) -> Bodies {
+    let back = placement.inverse();
+    Bodies {
+        bodies: bodies
+            .bodies
+            .iter()
+            .map(|body| Body {
+                placement: back * body.placement,
+                ..body.clone()
+            })
+            .collect(),
+        supports: bodies.supports.clone(),
+        frame: back * bodies.frame,
+    }
+}
+
+/// Which of the edits `adds`, taken one after another on the supports of `bodies` with the types of
+/// the step that would hold them in `types`, find room for their support.
+pub fn try_adds(
+    bodies: &Bodies,
+    adds: &[Item],
+    types: &[SupportType],
+    surfaces: &SurfaceCache,
+    task: &TaskContext,
+) -> Result<Result<Vec<bool>, Message>, Cancelled> {
+    let Some(supports) = &bodies.supports else {
+        return Ok(Err(message(NO_SUPPORTS)));
+    };
+    let there = described(bodies, &supports.placement);
+    let model = model_parts(&there, supports.set.base.lift_mm, surfaces, task)?;
+    let mut set = (*supports.set).clone();
+    let pass = begin(&mut set, types);
+    let clearances = Clearances::default();
+    let placed = Placed::new(&model, &clearances);
+    let mut stand = Vec::with_capacity(adds.len());
+    for add in adds {
+        task.check()?;
+        let applied = Hand {
+            set: &mut set,
+            model: &model,
+            placed: &placed,
+            pass,
+            task,
+        }
+        .apply(add)?;
+        match applied {
+            Ok(applied) => stand.push(applied.failed.is_empty()),
+            Err(why) => return Ok(Err(why)),
+        }
+    }
+    Ok(Ok(stand))
 }
 
 /// Why an edit, or a part of it, is not done.
@@ -282,6 +336,9 @@ impl Fault {
             Fault::NoSupport => NO_SUPPORT_HERE,
             Fault::Refused(Refused::NoSurface) => POINT_AT_MODEL,
             Fault::Refused(Refused::NoRoom) if kind == "move_foot" => FOOT_IN_MODEL,
+            Fault::Refused(Refused::NoRoom | Refused::BelowTheTip) if kind == "brace" => {
+                NO_BRACE_HERE
+            }
             Fault::Refused(Refused::NoRoom | Refused::BelowTheTip) => NO_ROOM_HERE,
             Fault::Refused(Refused::TooSteep) => LEANS_TOO_FAR,
             Fault::Refused(Refused::Carries) => STOOD_ON,
@@ -297,8 +354,12 @@ struct Applied {
     off_mm: f64,
     /// How many parts the edit has.
     of: u32,
-    /// Why each part that was not done was not.
-    failed: Vec<Fault>,
+    /// Each part that was not done, by its place in the edit, and why.
+    failed: Vec<(u32, Fault)>,
+    /// The tips each part names, by the place of the part.
+    named: Vec<(u32, usize)>,
+    /// The tips of the supports left with nothing to stand on, and why each found nothing.
+    dropped: Vec<(Spot, LostWhy)>,
 }
 
 impl Applied {
@@ -309,30 +370,52 @@ impl Applied {
             off_mm,
             of: 1,
             failed: Vec::new(),
+            named: Vec::new(),
+            dropped: Vec::new(),
         }
     }
 
     /// An edit of one part that was not done.
     fn not(why: Fault) -> Applied {
+        Applied::not_part(0, why)
+    }
+
+    /// An edit not done because its part `part` was not.
+    fn not_part(part: u32, why: Fault) -> Applied {
         Applied {
             changed: Vec::new(),
             off_mm: 0.0,
             of: 1,
-            failed: vec![why],
+            failed: vec![(part, why)],
+            named: Vec::new(),
+            dropped: Vec::new(),
         }
     }
 
     fn state(&self) -> EditState {
-        match self.failed.first() {
+        let failed = self.failed.first().map(|(_, why)| why.lost());
+        let dropped = self.dropped.first().map(|&(_, why)| why);
+        let gone = self.dropped.len() as u32;
+        match failed.or(dropped) {
             Some(why) => EditState::Lost {
-                lost: self.failed.len() as u32,
-                of: self.of,
-                why: why.lost(),
+                lost: self.failed.len() as u32 + gone,
+                of: self.of + gone,
+                why,
             },
             None if self.off_mm > HELD_MM => EditState::Moved {
                 by_mm: self.off_mm as f32,
             },
             None => EditState::Held,
+        }
+    }
+
+    /// What the set keeps of how the edit `edit` fared.
+    fn result(&self, edit: u32) -> EditResult {
+        EditResult {
+            edit,
+            state: self.state(),
+            lost: self.failed.iter().map(|&(part, _)| part).collect(),
+            dropped: self.dropped.iter().map(|&(spot, _)| spot).collect(),
         }
     }
 }
@@ -407,9 +490,34 @@ impl Hand<'_, '_> {
     }
 
     fn remove(&mut self, spots: &[Spot]) -> Result<Applied, Cancelled> {
-        let applied = self.found(spots);
+        let mut applied = self.found(spots);
+        let tips = self.set.tips.clone();
         // A support that stood on a removed one and finds no stand of its own goes with it.
-        edit::remove(self.set, &applied.changed, self.placed, self.task)?;
+        for gone in edit::remove(self.set, &applied.changed, self.placed, self.task)? {
+            let why = match gone.why {
+                NoStand::NoSurface => LostWhy::NoSurface,
+                NoStand::NoRoom | NoStand::NothingBelow => LostWhy::NoRoom,
+            };
+            let maker = tips.iter().find(|tip| tip.spot == gone.spot);
+            // An edit of this step that added it is the one not done.
+            let added = match maker.map(|tip| tip.maker) {
+                Some(Maker::Hand { pass, edit }) if pass == self.pass => {
+                    self.set.edits.iter_mut().find(|add| add.edit == edit)
+                }
+                _ => None,
+            };
+            match added {
+                Some(add) => {
+                    add.state = EditState::Lost {
+                        lost: 1,
+                        of: 1,
+                        why,
+                    };
+                    add.lost = vec![0];
+                }
+                None => applied.dropped.push((gone.spot, why)),
+            }
+        }
         Ok(applied)
     }
 
@@ -417,10 +525,10 @@ impl Hand<'_, '_> {
         let mut applied = self.found(spots);
         let refused = edit::set_type(self.set, &applied.changed, size, self.placed);
         for (tip, why) in refused {
-            if let Some(at) = applied.changed.iter().position(|&named| named == tip) {
-                applied.changed.remove(at);
-                applied.failed.push(Fault::Refused(why));
-            }
+            applied.changed.retain(|&named| named != tip);
+            let parts = applied.named.iter().filter(|&&(_, named)| named == tip);
+            let why = Fault::Refused(why);
+            applied.failed.extend(parts.map(|&(part, _)| (part, why)));
         }
         applied
     }
@@ -431,11 +539,11 @@ impl Hand<'_, '_> {
             Err(why) => return Applied::not(why),
         };
         let Some(to_off_mm) = self.off_surface(to) else {
-            return Applied::not(Fault::Refused(Refused::NoSurface));
+            return Applied::not_part(1, Fault::Refused(Refused::NoSurface));
         };
         match edit::move_tip(self.set, tip, to, self.model, self.placed) {
             Ok(()) => Applied::done(tip, off_mm.max(to_off_mm)),
-            Err(why) => Applied::not(Fault::Refused(why)),
+            Err(why) => Applied::not_part(1, Fault::Refused(why)),
         }
     }
 
@@ -464,7 +572,8 @@ impl Hand<'_, '_> {
         let second = *applied.changed.last().unwrap_or(&first);
         if let Err(why) = edit::brace(self.set, first, second, self.placed) {
             applied.changed.clear();
-            applied.failed = vec![Fault::Refused(why); 2];
+            let why = Fault::Refused(why);
+            applied.failed = vec![(0, why), (1, why)];
         }
         applied
     }
@@ -477,16 +586,19 @@ impl Hand<'_, '_> {
             off_mm: 0.0,
             of: spots.len() as u32,
             failed: Vec::new(),
+            named: Vec::new(),
+            dropped: Vec::new(),
         };
-        for &spot in spots {
+        for (part, &spot) in (0..).zip(spots) {
             match self.tip(spot) {
                 Ok((tip, off_mm)) => {
+                    applied.named.push((part, tip));
                     applied.off_mm = applied.off_mm.max(off_mm);
                     if !applied.changed.contains(&tip) {
                         applied.changed.push(tip);
                     }
                 }
-                Err(why) => applied.failed.push(why),
+                Err(why) => applied.failed.push((part, why)),
             }
         }
         applied
@@ -494,9 +606,11 @@ impl Hand<'_, '_> {
 
     /// The tip `spot` names and how far off it is, mm.
     fn tip(&self, spot: Spot) -> Result<(usize, f64), Fault> {
-        edit::find_tip(self.set, spot).ok_or_else(|| match self.off_surface(spot) {
-            Some(_) => Fault::NoSupport,
-            None => Fault::Refused(Refused::NoSurface),
+        edit::find_tip(self.set, spot, &self.model.frame).ok_or_else(|| {
+            match self.off_surface(spot) {
+                Some(_) => Fault::NoSupport,
+                None => Fault::Refused(Refused::NoSurface),
+            }
         })
     }
 
@@ -555,8 +669,8 @@ fn point(values: &ParamValues, setting: &str) -> DVec3 {
     }
 }
 
-/// The setting `setting` of a rule, which an added support has as a rule's supports do.
-fn of_rule(setting: &str) -> ParamDef {
+/// The setting `setting` of a rule, which a support added by hand has as a rule's supports do.
+pub fn of_rule(setting: &str) -> ParamDef {
     rule_items()
         .first()
         .and_then(|rule| rule.params.get(&name(setting)))

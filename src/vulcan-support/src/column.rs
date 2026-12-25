@@ -6,6 +6,7 @@
 use glam::{Vec2, Vec3};
 use vulcan_task::{Cancelled, TaskContext};
 
+use crate::SUPPORT;
 use crate::clear::{Beam, MIN_BODY_MM, clear, turns};
 use crate::groups::Shape;
 use crate::mesher::foot_bevel_mm;
@@ -106,6 +107,7 @@ pub fn columns(
     profiles: Profiles<'_>,
     task: &TaskContext,
 ) -> Result<Vec<Column>, Cancelled> {
+    vulcan_prof::scope!(SUPPORT, "stand");
     let chunks = task.map_chunks(points, POINTS_AT_ONCE, |chunk, points| {
         points
             .iter()

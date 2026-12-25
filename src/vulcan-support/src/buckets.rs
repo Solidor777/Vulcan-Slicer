@@ -4,19 +4,7 @@
 
 use std::collections::HashMap;
 
-use glam::{Vec2, Vec3};
-
-/// The cube `cell_mm` across that `at` falls in, of a grid with a corner at the origin.
-pub fn cell_of_point(at: Vec3, cell_mm: f32) -> [i32; 3] {
-    (at / cell_mm).floor().as_ivec3().to_array()
-}
-
-/// The 27 cells of the cube three cells across centred on `cell`, `cell` among them.
-pub fn cells_around([x, y, z]: [i32; 3]) -> impl Iterator<Item = [i32; 3]> {
-    (-1..=1).flat_map(move |dx| {
-        (-1..=1).flat_map(move |dy| (-1..=1).map(move |dz| [x + dx, y + dy, z + dz]))
-    })
-}
+use glam::Vec2;
 
 /// Items kept in square buckets of the plate `cell_mm` across, so a search near a point
 /// asks the buckets around it rather than every item.
@@ -33,16 +21,6 @@ impl<T> Buckets<T> {
             cell_mm,
             cells: HashMap::default(),
         }
-    }
-
-    /// Whether nothing is kept.
-    pub fn is_empty(&self) -> bool {
-        self.cells.is_empty()
-    }
-
-    /// How many items are kept, counted bucket by bucket.
-    pub fn len(&self) -> usize {
-        self.cells.values().map(Vec::len).sum()
     }
 
     /// The bucket `at` falls in, as its column and row.
@@ -66,21 +44,6 @@ impl<T> Buckets<T> {
         }
     }
 
-    /// Keeps of every bucket only what `keep` answers true for.
-    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
-        self.cells.retain(|_, bucket| {
-            bucket.retain(&mut keep);
-            !bucket.is_empty()
-        });
-    }
-
-    /// Everything in the bucket `at` falls in.
-    pub fn at(&self, at: Vec2) -> &[T] {
-        self.cells
-            .get(&packed(self.cell_of(at)))
-            .map_or(&[], Vec::as_slice)
-    }
-
     /// Everything in the nine buckets around the one `at` falls in.
     pub fn around(&self, at: Vec2) -> impl Iterator<Item = &T> {
         let [x, y] = self.cell_of(at);
@@ -90,16 +53,6 @@ impl<T> Buckets<T> {
     /// Everything in the buckets the box `min`..`max` meets.
     pub fn within(&self, min: Vec2, max: Vec2) -> impl Iterator<Item = &T> {
         self.span(self.cell_of(min), self.cell_of(max))
-    }
-
-    /// Gives back what the buckets hold room for and no longer use.
-    pub fn shrink_to_fit(&mut self) {
-        self.cells.shrink_to_fit();
-    }
-
-    /// Every item kept, in no particular order.
-    pub fn iter(&self) -> impl Iterator<Item = &T> {
-        self.cells.values().flatten()
     }
 
     fn span(&self, low: [i32; 2], high: [i32; 2]) -> impl Iterator<Item = &T> {

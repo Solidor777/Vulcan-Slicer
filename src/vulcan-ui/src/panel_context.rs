@@ -11,6 +11,7 @@ use std::sync::{Arc, MutexGuard};
 use eframe::egui_wgpu::RenderState;
 use vulcan_cmd::checks::ModelChecks;
 use vulcan_cmd::engine::Engine;
+use vulcan_cmd::slice::LostEdit;
 use vulcan_cmd::slice::{SeenLayer, SliceInfo};
 use vulcan_cmd::supports::ghost::{Ghost, GhostAsk};
 use vulcan_cmd::{CommandId, JobId, Jobs, MeshFacts, PanelId, Platform, Problem, Session};
@@ -183,6 +184,10 @@ impl<'a> PanelContext<'a> {
     }
 
     /// What the layers of `model` hold; none for a model without a Supports step that is on.
+    pub(crate) fn lost_edits(&self) -> Vec<LostEdit> {
+        self.env.engine.lost_edits()
+    }
+
     pub(crate) fn checks(&self, model: ObjectId) -> Option<Arc<ModelChecks>> {
         self.env.engine.checks(model)
     }

@@ -75,6 +75,31 @@ pub(super) fn versioned(base: Key, version: u32) -> Key {
     blake3::keyed_hash(base.as_bytes(), &version.to_le_bytes())
 }
 
+/// The key of the supports a saving step shows: `plain` is the key of its settings and inputs
+/// without any version, and `versions` tells which versions of the step types made them.
+pub(super) fn result_key(plain: Key, versions: Key) -> Key {
+    blake3::keyed_hash(plain.as_bytes(), versions.as_bytes())
+}
+
+/// What tells the versions of a step and the steps before it: those of its inputs' `versions`
+/// and its `own`.
+pub(super) fn versions_of(inputs: &[Option<Key>], own: Option<u32>) -> Key {
+    let mut hasher = blake3::Hasher::new();
+    for input in inputs {
+        match input {
+            Some(versions) => {
+                add_tag(&mut hasher, 1);
+                hasher.update(versions.as_bytes());
+            }
+            None => add_tag(&mut hasher, 0),
+        }
+    }
+    if let Some(own) = own {
+        hasher.update(&own.to_le_bytes());
+    }
+    hasher.finalize()
+}
+
 /// The key a frozen step's saved result is stored under.
 pub(super) fn kept_key(meshes: &[blake3::Hash], numbers: &[f64]) -> Key {
     let mut hasher = blake3::Hasher::new();

@@ -13,6 +13,7 @@ use parry3d::shape::TriMesh;
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::Mesh;
+use crate::surface::parry;
 
 /// The shells one piece of the parallel loop takes.
 const SHELLS: usize = 64;
@@ -157,9 +158,4 @@ fn around(walls: &TriMesh, wall_shell: &[u32], own: u32, from: Vec3, top: f32) -
         .filter(|(_, axes)| *axes >= 2)
         .map(|(label, _)| label)
         .collect()
-}
-
-/// A point as `parry3d` takes it: its maths types come from another `glam` release.
-fn parry(point: Vec3) -> Vector {
-    Vector::from_array(point.to_array())
 }

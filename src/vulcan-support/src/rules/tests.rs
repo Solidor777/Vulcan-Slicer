@@ -13,53 +13,8 @@ use crate::groups::{Shape, SupportType};
 use crate::mesher;
 use crate::set::{Base, Braces, Raft};
 
-/// Adds a box; with `hollow` its faces look inwards, which cuts it out of a box round it.
-fn add_box(mesh: &mut Mesh, [x0, y0, z0]: [f32; 3], [x1, y1, z1]: [f32; 3], hollow: bool) {
-    let base = mesh.vertices.len() as u32;
-    for z in [z0, z1] {
-        mesh.vertices
-            .extend([[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[x, y]| Vec3::new(x, y, z)));
-    }
-    let faces = [
-        [0, 2, 1],
-        [0, 3, 2],
-        [4, 5, 6],
-        [4, 6, 7],
-        [0, 1, 5],
-        [0, 5, 4],
-        [1, 2, 6],
-        [1, 6, 5],
-        [2, 3, 7],
-        [2, 7, 6],
-        [3, 0, 4],
-        [3, 4, 7],
-    ];
-    mesh.faces.extend(faces.map(|[a, b, c]| {
-        let [b, c] = if hollow { [c, b] } else { [b, c] };
-        [base + a, base + b, base + c]
-    }));
-}
-
-/// Adds a pin that hangs to a point at `point` from a square `half_mm` to each side, `rise_mm`
-/// above it.
-fn add_pin(mesh: &mut Mesh, point: Vec3, half_mm: f32, rise_mm: f32) {
-    let base = mesh.vertices.len() as u32;
-    mesh.vertices.push(point);
-    mesh.vertices.extend(
-        [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
-            .map(|[x, y]| point + Vec3::new(x * half_mm, y * half_mm, rise_mm)),
-    );
-    let faces = [
-        [0, 2, 1],
-        [0, 3, 2],
-        [0, 4, 3],
-        [0, 1, 4],
-        [1, 2, 3],
-        [1, 3, 4],
-    ];
-    mesh.faces
-        .extend(faces.map(|face| face.map(|corner| base + corner)));
-}
+mod shapes;
+use shapes::{add_box, add_pin};
 
 /// A table of 40 x 40 x 3 mm, its underside 10 mm up, on one leg.
 fn table() -> Mesh {
@@ -234,4 +189,80 @@ fn the_same_bytes_with_one_worker_and_eight() {
     let eight = supports(table(), rules(), 8);
     assert!(!one.0.trees.is_empty());
     assert_eq!(one, eight);
+}
+
+#[test]
+fn a_support_on_a_sharp_point_holds_its_island() {
+    // A pin that hangs straight down, and one whose point reaches out to the side.
+    let points = [Vec3::new(5.0, 5.0, 8.0), Vec3::new(15.0, 5.0, 8.0)];
+    for (point, out_mm) in points.into_iter().zip([0.0, 2.0]) {
+        let mut mesh = Mesh::default();
+        add_pin(&mut mesh, point, 0.4, 2.5);
+        mesh.vertices[0].x -= out_mm;
+        let rules = vec![
+            rule(1, Where::Lowest, heavy(), Shape::Vertical, 4.0),
+            rule(2, Where::Islands, light(), Shape::Tree, 4.0),
+        ];
+        let (set, _) = supports(mesh, rules, 2);
+        let tips: Vec<u32> = set.rules.iter().map(|rule| rule.tips).collect();
+        assert_eq!(tips, [1, 0], "a point {out_mm} mm out");
+        assert!(set.rules.iter().all(|rule| rule.unreached.is_empty()));
+    }
+}
+
+#[test]
+fn a_wide_island_is_held_all_over_after_one_support() {
+    // A level underside with one corner a little lower than the rest.
+    let mut mesh = Mesh::default();
+    add_box(&mut mesh, [0.0, 0.0, 10.0], [20.0, 20.0, 12.0], false);
+    mesh.vertices[0].z -= 0.01;
+    let rules = vec![
+        rule(1, Where::Lowest, heavy(), Shape::Vertical, 4.0),
+        rule(2, Where::Islands, medium(), Shape::Tree, 4.0),
+    ];
+    let (set, _) = supports(mesh, rules, 2);
+    assert_eq!(set.rules[0].tips, 1);
+    assert!(set.rules[1].tips > 15, "{}", set.rules[1].tips);
+    // The far corner is held, and the one with a support gets no second.
+    let tips_near = |x: f64, y: f64, within_mm: f64| {
+        set.tips
+            .iter()
+            .filter(|tip| tip.spot.at.truncate().distance(glam::DVec2::new(x, y)) < within_mm)
+            .count()
+    };
+    assert!(tips_near(20.0, 20.0, 1.0) > 0);
+    assert_eq!(tips_near(0.0, 0.0, 2.0), 1);
+}
+
+#[test]
+fn a_spot_without_room_is_listed_beside_a_support_on_its_island() {
+    // A floating strip over a block that leaves no room under its right half.
+    let mut mesh = Mesh::default();
+    add_box(&mut mesh, [0.0, 0.0, 10.0], [20.0, 2.0, 11.0], false);
+    add_box(&mut mesh, [8.0, -1.0, 0.0], [21.0, 3.0, 9.9], false);
+    let rules = vec![rule(1, Where::Islands, medium(), Shape::Tree, 4.0)];
+    let (set, _) = supports(mesh, rules, 2);
+    assert!(set.rules[0].tips > 0);
+    let unreached = &set.rules[0].unreached;
+    assert!(
+        unreached.iter().any(|spot| spot.spot.at.x > 17.0),
+        "{unreached:?}"
+    );
+}
+
+#[test]
+fn a_spot_without_room_leaves_its_neighbours_to_be_tried() {
+    // Two small ledges on a wall. Under the lower one a block leaves no room.
+    let mut mesh = Mesh::default();
+    add_box(&mut mesh, [0.0, 0.0, 0.0], [5.0, 4.5, 20.0], false);
+    add_box(&mut mesh, [4.9, 0.0, 10.0], [6.5, 2.0, 11.0], false);
+    add_box(&mut mesh, [4.9, 0.0, 0.0], [8.0, 2.0, 9.9], false);
+    add_box(&mut mesh, [4.9, 2.5, 10.5], [6.5, 4.5, 11.5], false);
+    let rules = vec![rule(1, OVERHANGS, medium(), Shape::Tree, 4.0)];
+    let (set, _) = supports(mesh, rules, 2);
+    assert!(
+        set.tips.iter().any(|tip| tip.spot.at.y > 2.4),
+        "{:?}",
+        set.rules
+    );
 }

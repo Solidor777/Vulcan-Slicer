@@ -9,6 +9,7 @@ use glam::Vec3;
 use vulcan_geom::Mesh;
 use vulcan_task::{Cancelled, TaskContext};
 
+use crate::SUPPORT;
 use crate::base::braces;
 use crate::placed::Placed;
 use crate::profile::{Profiles, SIDES, SMALL_DIAMETER_MM, SMALL_LENGTH_MM, SupportProfile};
@@ -112,6 +113,25 @@ pub fn mesh(
     placed: &Placed<'_>,
     task: &TaskContext,
 ) -> Result<Mesh, Cancelled> {
+    build(set, placed, true, task)
+}
+
+/// [`mesh`] with no raft under the supports, which stand as they would on it.
+pub fn mesh_without_raft(
+    set: &mut SupportSet,
+    placed: &Placed<'_>,
+    task: &TaskContext,
+) -> Result<Mesh, Cancelled> {
+    build(set, placed, false, task)
+}
+
+fn build(
+    set: &mut SupportSet,
+    placed: &Placed<'_>,
+    with_raft: bool,
+    task: &TaskContext,
+) -> Result<Mesh, Cancelled> {
+    vulcan_prof::scope!(SUPPORT, "mesh");
     let sizes: Vec<SupportProfile> = set
         .groups
         .iter()
@@ -133,7 +153,7 @@ pub fn mesh(
         for (from, to, radius_mm) in braces(set, placed, profiles, task)? {
             sweep(&mut mesh, &brace(from, to, radius_mm));
         }
-        if let Some(slab) = raft(&set.trees, placed, profiles, task)? {
+        if with_raft && let Some(slab) = raft(&set.trees, placed, profiles, task)? {
             append(&mut mesh, &slab);
         }
     }

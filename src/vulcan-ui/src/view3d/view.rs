@@ -31,6 +31,7 @@ use super::slider;
 use super::supports::{self, Sight, SupportDrag, SupportView, Tooling};
 use super::{Request, Shared, SupportTool, Tool, command_id, lock, menu, name};
 use crate::panel_context::right_clicked;
+use crate::support::shown_model;
 use crate::theme;
 use crate::{NavAction, PanelContext, PanelView, Text, WheelAction};
 
@@ -1063,8 +1064,11 @@ impl View3dView {
                 }
             }
             (None, Some(pos)) if rect.contains(pos) => {
+                // The tools of supports work on one model, whose name would cover them.
+                let worked_on = content.support.and_then(|_| shown_model(cx.session()));
                 let under = self
                     .hover
+                    .filter(|&(id, _)| Some(id) != worked_on)
                     .and_then(|(id, _)| models.iter().find(|model| model.id == id));
                 if let Some(model) = under {
                     text(pos + egui::vec2(14.0, 14.0), Align2::LEFT_TOP, &model.name);

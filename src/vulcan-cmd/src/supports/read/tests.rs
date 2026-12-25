@@ -10,10 +10,10 @@ use vulcan_graph::{ParamValues, Value, built_in_name as name};
 
 use crate::control::PendingCall;
 use crate::control::json::request_from_json;
-use crate::supports::ghost::tests::Cube;
+use crate::supports::tests::Bench;
 
 /// What a remote program reads with `read_supports` and `arguments`.
-fn read(cube: &mut Cube, arguments: Json) -> Json {
+fn read(cube: &mut Bench, arguments: Json) -> Json {
     let request = request_from_json("read_supports", &arguments).unwrap();
     let (send, got) = mpsc::channel();
     cube.engine.answer(PendingCall {
@@ -33,10 +33,10 @@ fn read(cube: &mut Cube, arguments: Json) -> Json {
 
 #[test]
 fn the_supports_are_read_over_control() {
-    let mut cube = Cube::new("read");
-    let models = Value::RefList(vec![cube.model]);
+    let mut cube = Bench::new("read");
+    let models = Value::RefList(vec![cube.model()]);
     cube.run("support.add", &[("models", models)]);
-    let model = cube.model.raw();
+    let model = cube.model().raw();
 
     let ruled = read(&mut cube, json!({ "model": model, "with_tips": true }));
     let tips = ruled["tips"].as_array().unwrap();

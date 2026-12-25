@@ -43,6 +43,8 @@ pub enum CheckState {
     },
     /// The findings are those of the model as it is.
     Ready,
+    /// The layers could not be checked: the findings are those of an earlier shape, or none.
+    Failed,
 }
 
 /// A piece of a layer that touches nothing below it.
@@ -100,6 +102,8 @@ struct Held {
     /// What the last check that ended was made from.
     made_from: Option<MadeFrom>,
     found: Arc<Findings>,
+    /// Whether the last check that ended gave no findings.
+    failed: bool,
     /// The findings as they are handed out.
     shown: Arc<ModelChecks>,
 }
@@ -162,6 +166,7 @@ impl Checks {
                 wanted: None,
                 made_from: None,
                 found: Arc::default(),
+                failed: false,
                 shown: Arc::new(ModelChecks {
                     state: CheckState::Checking { progress: 0.0 },
                     islands: Vec::new(),
@@ -191,8 +196,10 @@ impl Checks {
                     if let Some(held) = self.models.get_mut(&running.model) {
                         // A check that failed is not tried again from the same things.
                         held.made_from = Some(running.made_from);
+                        held.failed = true;
                         if let TaskEnd::Done(Some(found)) = end {
                             held.found = Arc::new(found);
+                            held.failed = false;
                         }
                     }
                     self.start(sources);
@@ -259,7 +266,11 @@ impl Checks {
         let mut changed = false;
         for (&model, held) in &mut self.models {
             let state = if held.wanted.is_some() && held.made_from == held.wanted {
-                CheckState::Ready
+                if held.failed {
+                    CheckState::Failed
+                } else {
+                    CheckState::Ready
+                }
             } else {
                 let running = self.running.as_ref().filter(|run| run.model == model);
                 CheckState::Checking {
@@ -305,6 +316,9 @@ impl Checks {
                 continue;
             };
             let title = title(object);
+            if held.shown.state == CheckState::Failed {
+                found.push(problems::unchecked(model, &title));
+            }
             if let Some(first) = held.shown.islands.first() {
                 let count = held.shown.islands.len();
                 found.push(problems::loose_spots(model, &title, count, first.at));

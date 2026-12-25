@@ -9,6 +9,7 @@ use vulcan_geom::surface::SurfaceTree;
 use vulcan_task::{Pool, PoolConfig, Queue, TaskContext, TaskEnd};
 
 use super::*;
+use crate::fixtures::block;
 use crate::groups::{Group, SupportType};
 use crate::placed::{Clearances, ModelParts};
 use crate::set::{Base, Braces, Raft};
@@ -30,31 +31,7 @@ fn on_workers<T: Send + 'static>(
 
 /// A plate 40 mm square with its underside 30 mm up, its faces outward.
 fn plate() -> Mesh {
-    let (low, high) = ([-20.0, -20.0, 30.0], [20.0, 20.0, 32.0]);
-    let corners = (0..8)
-        .map(|at| {
-            let pick = |axis: usize| {
-                if at & (1 << axis) != 0 {
-                    high[axis]
-                } else {
-                    low[axis]
-                }
-            };
-            Vec3::new(pick(0), pick(1), pick(2))
-        })
-        .collect();
-    let faces = [
-        [0, 2, 3, 1],
-        [4, 5, 7, 6],
-        [0, 1, 5, 4],
-        [2, 6, 7, 3],
-        [0, 4, 6, 2],
-        [1, 3, 7, 5],
-    ]
-    .iter()
-    .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]])
-    .collect();
-    Mesh::new(corners, faces)
+    block([-20.0, -20.0, 30.0], [20.0, 20.0, 32.0])
 }
 
 /// How many bands and slices the sphere is cut into.

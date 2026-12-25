@@ -1329,6 +1329,7 @@ fn checks_json(checks: &ModelChecks) -> Json {
     let state = match checks.state {
         CheckState::Checking { progress } => json!({ "checking": { "progress": progress } }),
         CheckState::Ready => json!("ready"),
+        CheckState::Failed => json!("failed"),
     };
     let islands = checks.islands.iter().map(|island| {
         json!({

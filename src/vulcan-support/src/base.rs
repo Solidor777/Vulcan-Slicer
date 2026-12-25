@@ -59,9 +59,11 @@ pub(crate) fn braces(
         pairs
             .iter()
             .flat_map(|&(one, two, from_mm, cross)| {
-                tie(&trees[one], &trees[two], profiles, from_mm, cross)
+                let (one, two) = (&trees[one], &trees[two]);
+                let mut struts = tie(one, two, profiles, from_mm, cross);
+                struts.retain(|strut| strut_clear(placed, [one, two], profiles, strut));
+                struts
             })
-            .filter(|strut| strut_clear(placed, profiles, strut))
             .collect::<Vec<_>>()
     })?;
     Ok(chunks.concat())
@@ -77,19 +79,21 @@ pub(crate) fn hand_pattern(braces: Braces) -> (f32, bool) {
     }
 }
 
-/// Whether the brace keeps its distance from the model.
+/// Whether a brace between two trunks keeps from the model the larger of their distances.
 pub(crate) fn strut_clear(
     placed: &Placed<'_>,
+    trunks: [&SupportTree; 2],
     profiles: Profiles<'_>,
     &(from, to, radius_mm): &Brace,
 ) -> bool {
+    let [one, two] = trunks.map(|trunk| profiles.of(trunk.group()).size.distance_mm);
     let beam = Beam {
         from,
         to,
         from_radius_mm: radius_mm,
         to_radius_mm: radius_mm,
     }
-    .with_clearance(profiles.ground().size.distance_mm);
+    .with_clearance(one.max(two));
     clear(placed, &beam)
 }
 

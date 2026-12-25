@@ -15,7 +15,7 @@ pub mod supports;
 pub use slice::new_project;
 
 /// The English text of each message of this crate, by key. `{name}` stands for an argument.
-pub const TEXTS: [(&str, &str); 18] = [
+pub const TEXTS: [(&str, &str); 19] = [
     (import::MESH_MISSING, "The mesh of {file} is missing."),
     (
         repair::STILL_OPEN,
@@ -66,6 +66,10 @@ pub const TEXTS: [(&str, &str); 18] = [
     (
         edit_supports::NO_ROOM_HERE,
         "There is no room for a support here.",
+    ),
+    (
+        edit_supports::NO_BRACE_HERE,
+        "No brace fits between these two supports.",
     ),
     (
         edit_supports::FOOT_IN_MODEL,

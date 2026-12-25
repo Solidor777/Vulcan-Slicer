@@ -13,7 +13,7 @@ use vulcan_task::PoolConfig;
 use super::*;
 use crate::frames::placement;
 use crate::project::{Snapshot, ViewState, open, save};
-use crate::scene::{PLATE, add_scene_kinds, def, new_document};
+use crate::scene::{self, PLATE, add_scene_kinds, def, new_document};
 use crate::step::{
     Carries, InputDef, PlacementStep, PlacementUse, ShapeStep, StepCall, StepOutput,
 };
@@ -322,11 +322,12 @@ struct Rig {
 }
 
 fn toy_types(probe: &Arc<Probe>) -> StepTypes {
-    toy_types_with(probe, 1)
+    toy_types_with(probe, 1, 1)
 }
 
-/// The toy step types, with the saving one at `saving_version`.
-fn toy_types_with(probe: &Arc<Probe>, saving_version: u32) -> StepTypes {
+/// The toy step types, with the saving one at `saving_version` and the others at
+/// `earlier_version`.
+fn toy_types_with(probe: &Arc<Probe>, saving_version: u32, earlier_version: u32) -> StepTypes {
     let mut types = StepTypes::new();
     for (id, sort, reads) in [
         ("test.source", Sort::Source, PlacementUse::Nothing),
@@ -335,7 +336,9 @@ fn toy_types_with(probe: &Arc<Probe>, saving_version: u32) -> StepTypes {
         ("test.place", Sort::Place, PlacementUse::Nothing),
         ("test.prop", Sort::Prop, PlacementUse::TurnScaleHeight),
     ] {
-        types.add(toy(id, sort, reads, probe));
+        let mut earlier = toy(id, sort, reads, probe);
+        Arc::get_mut(&mut earlier).unwrap().version = earlier_version;
+        types.add(earlier);
     }
     let mut saving = toy(
         "test.save",
@@ -719,12 +722,18 @@ fn a_frozen_step_keeps_its_supports() {
     let (before, kept) = (before.unwrap(), kept.unwrap());
     assert!(Arc::ptr_eq(&before.set, &kept.set));
     assert!(kept.placement.abs_diff_eq(before.placement, 1e-6));
+
+    reopen(&mut rig, 1, 1);
+    let opened = rig.evaluator.bodies(rig.model, None).unwrap();
+    assert_eq!(opened.bodies[1].role, BodyRole::Support);
+    let opened = opened.supports.as_ref().unwrap();
+    assert_eq!(opened.set, kept.set);
+    assert!(opened.placement.abs_diff_eq(kept.placement, 1e-6));
 }
 
-/// A rig whose saving step has its project saved and opened again, by a program whose version of
-/// the step is `version`.
-fn reopened(version: u32) -> Rig {
-    let mut rig = rig(&["test.save"]);
+/// Saves the rig's project and opens it again in a program whose saving step is at `saving` and
+/// whose other steps are at `earlier`.
+fn reopen(rig: &mut Rig, saving: u32, earlier: u32) {
     let path = rig.folder.0.join("a.vulcan");
     let project = Snapshot {
         document: rig.editor.document().clone(),
@@ -734,13 +743,26 @@ fn reopened(version: u32) -> Rig {
     };
     save(&path, &project, &rig.meshes, &mut |_| true).unwrap();
     let meshes = Arc::new(MeshStore::new(rig.folder.0.join("opened")));
+    let types = toy_types_with(&rig.probe, saving, earlier);
+    let mut catalog = Catalog::new();
+    add_scene_kinds(&mut catalog).unwrap();
+    types.add_kinds(&mut catalog).unwrap();
+    rig.catalog = Arc::new(catalog);
     let loaded = open(&path, &rig.catalog, &meshes, &mut |_| true).unwrap();
     let document = loaded.snapshot.document;
     rig.editor = Editor::from_parts(document, History::default(), rig.catalog.clone());
-    rig.evaluator = evaluator(toy_types_with(&rig.probe, version), &meshes);
+    rig.evaluator = evaluator(types, &meshes);
     rig.evaluator.take_saved(loaded.snapshot.results);
+    rig.meshes = meshes;
     rig.probe.made.store(0, Ordering::SeqCst);
     rig.settle();
+}
+
+/// A rig whose saving step has its project saved and opened again, by a program whose version of
+/// the step is `version`.
+fn reopened(version: u32) -> Rig {
+    let mut rig = rig(&["test.save"]);
+    reopen(&mut rig, version, 1);
     rig
 }
 
@@ -750,6 +772,22 @@ impl Rig {
     fn made(&self) -> (usize, bool) {
         let info = self.evaluator.state(self.model, self.steps[1]);
         (self.probe.made.load(Ordering::SeqCst), info.older_version)
+    }
+
+    /// Records the program's versions for the saving step and the steps before it, as working
+    /// it out again does.
+    fn work_out_again(&mut self) {
+        let document = self.editor.document();
+        let changes = scene::current_versions(document, &self.catalog, self.steps[1]);
+        self.editor
+            .edit(&message("test.edit"), None, |edit| {
+                for (step, version) in changes {
+                    edit.set(step, &param("version"), version)?;
+                }
+                Ok::<_, crate::EditError>(())
+            })
+            .unwrap();
+        self.settle();
     }
 }
 
@@ -765,12 +803,51 @@ fn a_project_opens_without_running_the_step() {
 fn a_newer_step_keeps_the_saved_supports_until_asked() {
     let mut rig = reopened(2);
     assert_eq!(rig.made(), (0, true));
-    rig.set(rig.steps[1], "version", Value::Int(2));
-    rig.settle();
+    rig.work_out_again();
     assert_eq!(rig.made(), (1, false));
     rig.editor.undo().unwrap();
     rig.settle();
     assert_eq!(rig.made(), (1, true));
+
+    // Supports made by a version between the one the step names and the program's.
+    rig.set(rig.steps[1], "by", Value::mm(2.0));
+    rig.settle();
+    assert_eq!(rig.made(), (2, false));
+    reopen(&mut rig, 3, 1);
+    assert_eq!(rig.made(), (0, true));
+}
+
+#[test]
+fn a_newer_earlier_step_keeps_the_saved_supports_until_asked() {
+    let mut rig = rig(&["test.save"]);
+    reopen(&mut rig, 1, 2);
+    assert_eq!(rig.made(), (0, true));
+    rig.work_out_again();
+    assert_eq!(rig.made(), (1, false));
+}
+
+#[test]
+fn a_run_that_ends_as_stop_is_pressed_still_shows() {
+    let mut rig = rig(&["test.save", "test.grow"]);
+    let saving = rig.steps[1];
+    // A single worker takes the marker only when the run before it has ended.
+    rig.evaluator.pool = Pool::new(PoolConfig {
+        workers: 1,
+        screen_workers: 0,
+    });
+    rig.set(saving, "by", Value::mm(5.0));
+    rig.update();
+    let after = rig
+        .evaluator
+        .pool
+        .submit(Queue::LivePreview, "test.after", |_| ());
+    after.wait();
+    rig.evaluator.stop(rig.model, saving);
+    while !rig.evaluator.is_settled() {
+        rig.evaluator.pump();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(rig.drawn(), (6.0, true));
 }
 
 #[test]

@@ -227,3 +227,23 @@ fn a_low_point_inside_another_part_asks_for_nothing() {
     let spots: Vec<Vec3> = found.by_ask[0].iter().map(|spot| spot.at).collect();
     assert_eq!(spots, [open]);
 }
+
+#[test]
+fn the_area_of_an_overhang_is_that_of_its_whole_face() {
+    let mut mesh = Mesh::default();
+    add_box(&mut mesh, [0.0, 0.0, 0.0], [5.0, 40.0, 20.0]);
+    // A wedge whose underside, 40 mm wide, leans 45 degrees from the vertical.
+    let section = |y| [[4.5, y, 9.5], [10.0, y, 15.0], [4.5, y, 15.0]];
+    add_prism(&mut mesh, &section(40.0), &section(0.0));
+    let limited = |least_mm2| Ask {
+        area_mm2: [least_mm2, f32::INFINITY],
+        ..ask(overhangs(30.0, 90.0))
+    };
+    let found = finds(mesh, vec![limited(5.0), limited(1000.0)]);
+    let [some, none] = &found.by_ask[..] else {
+        panic!("one list for each ask");
+    };
+    assert!(!some.is_empty());
+    assert!(some.iter().all(|spot| spot.area_mm2 > 150.0), "{some:?}");
+    assert!(none.is_empty(), "{none:?}");
+}

@@ -224,3 +224,26 @@ fn a_move_on_the_plate_checks_nothing_again() {
     ));
     assert!(after.islands[0].at.distance(before.islands[0].at + by) < 1e-9);
 }
+
+#[test]
+fn a_check_that_fails_is_not_shown_as_done() {
+    let mut supported = Supported::hanging_block("failed");
+    supported.checked();
+    let model = supported.model;
+    let pool = Pool::new(PoolConfig {
+        workers: 1,
+        screen_workers: 0,
+    });
+    supported.engine.checks.running = Some(Running {
+        model,
+        made_from: supported.engine.checks.models[&model].wanted.unwrap(),
+        task: pool.submit(Queue::Background, "test", |_| None),
+    });
+    pump_until(&mut supported.engine, |engine| {
+        engine.checks(model).unwrap().state == CheckState::Failed
+    });
+    let told = supported.engine.problems().iter().any(|problem| {
+        problem.model == Some(model) && problem.text.key().to_string() == "problem.unchecked"
+    });
+    assert!(told);
+}

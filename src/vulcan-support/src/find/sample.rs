@@ -2,12 +2,11 @@
 // Copyright (c) Encrust contributors
 //! Where supports go on one piece of a layer.
 
-use std::collections::HashMap;
-
 use glam::Vec2;
 use vulcan_geom::hull::flat_hull;
 
 use super::field::Field;
+use crate::buckets::Buckets;
 
 /// How near a point inside a piece may stand to one already taken, as a share of the
 /// spacing: the radius a support holds over.
@@ -96,7 +95,7 @@ fn ends(piece: &Field, standing: &Field, reach: i32) -> Vec<[i32; 2]> {
 }
 
 /// The cell of `field` nearest the mean of its cells, or `None` for an empty one.
-fn middle_of(field: &Field) -> Option<[i32; 2]> {
+pub(super) fn middle_of(field: &Field) -> Option<[i32; 2]> {
     let (mut sum, mut count) = ([0i64; 2], 0i64);
     for [x, y] in cells_of(field) {
         sum[0] += i64::from(x);
@@ -137,57 +136,29 @@ fn standing_room(piece: &Field, room: &Field, inset: i32) -> (Field, Field) {
     (clear, narrow)
 }
 
-/// The cells taken so far, in buckets one spacing across, so that asking whether a cell
-/// is too close to one of them reads nine buckets rather than the whole list.
-struct Thinning {
-    spacing: i32,
-    buckets: HashMap<[i32; 2], Vec<[i32; 2]>>,
-}
+/// The cells taken so far, in buckets one spacing across, so that asking whether a cell is too
+/// close to one of them reads nine buckets rather than the whole list.
+struct Thinning(Buckets<[i32; 2]>);
 
 impl Thinning {
     fn new(spacing: i32) -> Self {
-        Self {
-            spacing,
-            buckets: HashMap::new(),
-        }
+        Self(Buckets::new(spacing as f32))
     }
 
     /// Takes `point` unless it is inside `reach` of anything already taken, and answers
     /// whether it did. `reach` is no more than the spacing the buckets were made for.
     fn take(&mut self, point: [i32; 2], reach: i32) -> bool {
-        if self.crowded(point, reach) {
-            return false;
-        }
-        self.buckets
-            .entry(self.bucket_of(point))
-            .or_default()
-            .push(point);
-        true
-    }
-
-    fn crowded(&self, point: [i32; 2], reach: i32) -> bool {
-        let home = self.bucket_of(point);
+        let at = Vec2::new(point[0] as f32, point[1] as f32);
         let reach = i64::from(reach) * i64::from(reach);
-        (-1..=1).any(|dy| {
-            (-1..=1).any(|dx| {
-                self.buckets
-                    .get(&[home[0] + dx, home[1] + dy])
-                    .is_some_and(|taken| {
-                        taken.iter().any(|other| {
-                            let dx = i64::from(other[0] - point[0]);
-                            let dy = i64::from(other[1] - point[1]);
-                            dx * dx + dy * dy < reach
-                        })
-                    })
-            })
-        })
-    }
-
-    fn bucket_of(&self, point: [i32; 2]) -> [i32; 2] {
-        [
-            point[0].div_euclid(self.spacing),
-            point[1].div_euclid(self.spacing),
-        ]
+        let crowded = self.0.around(at).any(|other| {
+            let dx = i64::from(other[0] - point[0]);
+            let dy = i64::from(other[1] - point[1]);
+            dx * dx + dy * dy < reach
+        });
+        if !crowded {
+            self.0.insert(at, point);
+        }
+        !crowded
     }
 }
 

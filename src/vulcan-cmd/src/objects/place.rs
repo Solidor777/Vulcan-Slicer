@@ -14,6 +14,8 @@ use vulcan_graph::{
     Document, KindId, ObjectId, ParamDef, ParamType, ParamValues, Transaction, Unit, Value,
 };
 
+use vulcan_ops::supports::starting_base;
+
 use super::object::{BAD_CENTRE, UNEVEN_GROUP, refusal};
 use super::{is_kind, name, setting};
 use crate::{CommandContext, CommandError, Session, Shapes};
@@ -37,20 +39,21 @@ fn is_on(document: &Document, step: ObjectId) -> bool {
         .is_some_and(|object| object.value(&name("on")) != Some(&Value::Bool(false)))
 }
 
-/// Whether `step` is a Supports step.
-fn is_supports(document: &Document, step: ObjectId) -> bool {
-    document
-        .object(step)
-        .is_some_and(|object| is_kind(object, SUPPORTS))
+/// Whether `step` is neither off nor frozen, so that a change to its settings changes what it
+/// makes.
+pub(crate) fn is_live(document: &Document, step: ObjectId) -> bool {
+    document.object(step).is_some_and(|object| {
+        object.value(&name("on")) != Some(&Value::Bool(false))
+            && object.value(&name("frozen")) != Some(&Value::Bool(true))
+    })
 }
 
 /// Whether `step` is a Place that is neither off nor frozen.
 fn is_live_place(document: &Document, step: ObjectId) -> bool {
-    document.object(step).is_some_and(|object| {
-        is_kind(object, PLACE)
-            && object.value(&name("on")) != Some(&Value::Bool(false))
-            && object.value(&name("frozen")) != Some(&Value::Bool(true))
-    })
+    let place = document
+        .object(step)
+        .is_some_and(|object| is_kind(object, PLACE));
+    place && is_live(document, step)
 }
 
 /// The Place step of `model` to change: the shown step, else the selected step, if it is a Place;
@@ -60,22 +63,22 @@ fn is_live_place(document: &Document, step: ObjectId) -> bool {
 ///
 /// For a model with copies it is the Place that the copies share, which takes the height, the tilt
 /// and the scales; the position and the turn about the vertical go to the model's own Place. A
-/// model with a Supports step that is on is split the same way, and its shared Place is always
-/// before its first Supports step, whichever step is shown or selected, so that the supports do not
+/// model that stands on supports is split the same way, and its shared Place is always before the
+/// first step that makes them, whichever step is shown or selected, so that the supports do not
 /// lean with the model.
 pub fn place_target(session: &Session, model: ObjectId) -> PlaceTarget {
     split_target(session, model).map_or_else(|| chain_target(session, model), |(_, shared)| shared)
 }
 
-/// Whether `model` has a Supports step that is on.
+/// Whether `model` has a step that is on and stands it on supports.
 fn is_supported(document: &Document, model: ObjectId) -> bool {
     scene::steps_of(document, model)
         .iter()
-        .any(|&step| is_supports(document, step) && is_on(document, step))
+        .any(|&step| scene::stands_on_supports(document, step) && is_on(document, step))
 }
 
 /// The own Place of a model with copies or supports and its shared Place, when a move, turn or
-/// scale is split between the two. A model with a Supports step that is on is split also without
+/// scale is split between the two. A model that stands on supports is split also without
 /// a live own Place: the own Place is then `None`, and a new one at the end takes what is its.
 /// Without such a step, it is not split when a step other than these two is shown, or another
 /// Place is selected: then that choice is followed.
@@ -84,7 +87,9 @@ fn split_target(session: &Session, model: ObjectId) -> Option<(Option<ObjectId>,
     let own = copies::own_place(document, model).filter(|&own| is_live_place(document, own));
     let steps = scene::steps_of(document, model);
     if is_supported(document, model)
-        && let Some(first) = steps.iter().position(|&step| is_supports(document, step))
+        && let Some(first) = steps
+            .iter()
+            .position(|&step| scene::stands_on_supports(document, step))
     {
         let before = &steps[..first];
         let shared = before
@@ -363,18 +368,23 @@ fn holds_frame(document: &Document, step: ObjectId) -> bool {
             .is_some_and(|object| object.value(&name("frozen")) == Some(&Value::Bool(true)))
 }
 
-/// How far, in millimetres, the supports of `model` raise it as it is drawn. The first Supports
-/// step that is on sets it; the frames of the model leave it out.
+/// How far, in millimetres, the supports of `model` raise it as it is drawn. The first step
+/// that is on and makes supports sets it; the frames of the model leave it out.
 pub(super) fn lift_mm(session: &Session, model: ObjectId) -> f64 {
     let document = session.editor().document();
     let shown = session.shown().get(&model);
     let mut lift_mm = 0.0;
     for step in scene::steps_of(document, model) {
         if let Some(object) = document.object(step)
-            && is_kind(object, SUPPORTS)
+            && scene::stands_on_supports(document, step)
             && is_on(document, step)
         {
-            lift_mm = number(object.values(), "lift", 0.0);
+            // Hand edits alone lift the model as a new Supports step does.
+            lift_mm = if is_kind(object, SUPPORTS) {
+                number(object.values(), "lift", 0.0)
+            } else {
+                f64::from(starting_base().lift_mm)
+            };
             break;
         }
         if shown == Some(&step) {

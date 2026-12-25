@@ -6,28 +6,29 @@
 
 use std::sync::Arc;
 
-use glam::{DVec3, Vec3};
+use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_geom::{Spot, placed_bounds};
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::copies;
 use vulcan_graph::scene::{self, EDIT_SUPPORTS, MODEL, SUPPORTS};
 use vulcan_graph::{
-    Bodies, Body, ChoiceOption, Document, Item, KindId, Message, ObjectId, ParamDef, ParamType,
+    Bodies, ChoiceOption, Document, Item, KindId, Message, ObjectId, ParamDef, ParamType,
     ParamValues, QualifiedName, Unit, Value,
 };
-use vulcan_ops::edit_supports::try_edit;
+use vulcan_ops::edit_supports::{described, of_rule, try_adds, try_edit};
 use vulcan_ops::supports::{model_parts, support_type};
 use vulcan_profile::Kind;
-use vulcan_profile::support::rule_items;
 use vulcan_support::edit::find_tip;
 use vulcan_support::placed::{Clearances, Placed};
-use vulcan_support::{Maker, Shape, SupportSet, SupportType};
+use vulcan_support::{EditResult, Maker, Shape, SupportSet, SupportType};
 use vulcan_task::{Queue, TaskContext};
 
 use super::rules::{is_kind, items, known_types, layer_mm, named, push_type};
+use crate::checks::CheckState;
 use crate::command::{command_id, schema, setting};
 use crate::engine::Engine;
+use crate::objects::is_live;
 use crate::profiles::{SharedLibrary, found, lock, refusal};
 use crate::steps::register_messages;
 use crate::{
@@ -45,8 +46,12 @@ const SELECT_FIRST: &str = "support.select_first";
 const TWO: &str = "support.two";
 const NO_MATCH: &str = "support.no_match";
 const NO_ISLANDS: &str = "support.no_islands";
+const NO_ROOM_ACROSS: &str = "support.no_room_across";
+const NO_SUPPORTS_CHECKED: &str = "support.no_supports_checked";
+const NOT_CHECKED: &str = "support.not_checked";
+const CHECK_FAILED: &str = "support.check_failed";
 
-const TEXTS: [(&str, &str); 4] = [
+const TEXTS: [(&str, &str); 8] = [
     (SELECT_FIRST, "Select a support first."),
     (TWO, "Select two supports to brace them."),
     (
@@ -54,6 +59,16 @@ const TEXTS: [(&str, &str); 4] = [
         "{lost} of {of} have no matching place on the other side.",
     ),
     (NO_ISLANDS, "The model has no islands."),
+    (
+        NO_ROOM_ACROSS,
+        "{lost} of {of} have no room on the other side.",
+    ),
+    (
+        NO_SUPPORTS_CHECKED,
+        "Add supports to have the model checked for islands.",
+    ),
+    (NOT_CHECKED, "The layers are not checked yet."),
+    (CHECK_FAILED, "The layers could not be checked."),
 ];
 
 /// What the edit commands share.
@@ -203,6 +218,17 @@ pub(super) fn register(
     let confirm = CommandDef::new(command_id("support.confirm"), "Confirm support", confirm);
     registrar.command(confirm.with_params(schema(vec![step(), item()])).internal())?;
 
+    let remove_lost = CommandDef::new(
+        command_id("support.remove_lost"),
+        "Remove lost edit",
+        remove_lost,
+    );
+    registrar.command(
+        remove_lost
+            .with_params(schema(vec![step(), item()]))
+            .internal(),
+    )?;
+
     let islands = [
         ("support.next_island", "Next island", "N", true),
         (
@@ -268,15 +294,6 @@ fn spot(id: &str, label: &str, help: &str) -> ParamDef {
 /// The `spot` setting that names a support.
 fn tip() -> ParamDef {
     spot("spot", "Support", "A tip of the support.")
-}
-
-/// The setting `id` of a rule, which a support added by hand has as a rule's supports do.
-fn of_rule(id: &str) -> ParamDef {
-    rule_items()
-        .first()
-        .and_then(|rule| rule.params.get(&name(id)))
-        .expect("every kind of rule says what it puts at its spots")
-        .clone()
 }
 
 fn message(key: &str) -> Message {
@@ -363,35 +380,46 @@ fn edit_setting(session: &Session, setting: &str) -> ParamType {
         .clone()
 }
 
-/// The Edit supports step that takes the next edit of `model`: its last one, unless a Supports step
-/// follows it.
+/// The Edit supports step that takes the next edit of `model`: its last one that is neither off
+/// nor frozen, unless a Supports step follows it.
 fn open_step(document: &Document, model: ObjectId) -> Option<ObjectId> {
     scene::steps_of(document, model)
         .into_iter()
         .rev()
         .take_while(|&step| !is_kind(document, step, SUPPORTS))
-        .find(|&step| is_kind(document, step, EDIT_SUPPORTS))
+        .find(|&step| is_kind(document, step, EDIT_SUPPORTS) && is_live(document, step))
 }
 
-/// The type called `wanted` as a new edit of `model` finds it, and whether the step that takes the
-/// edit has to be given a copy of it.
+/// The type called `wanted` as a new edit of `model` finds it, for the step that takes the edit to
+/// keep, so that the edit has its type whatever becomes of the steps before it.
 fn type_for(
     document: &Document,
     model: ObjectId,
     wanted: &str,
     library: &SharedLibrary,
-) -> Result<(ParamValues, bool), CommandError> {
+) -> Result<ParamValues, CommandError> {
     let chain = scene::steps_of(document, model);
     let end = open_step(document, model)
         .and_then(|open| chain.iter().position(|&step| step == open))
         .map_or(chain.len(), |at| at + 1);
     let known = known_types(document, &chain[..end]);
     if let Some(item) = named(&known, wanted) {
-        return Ok((item.values.clone(), false));
+        return Ok(item.values.clone());
     }
     let mut values = found(&lock(library), Kind::SupportType, wanted)?.values;
     values.insert(name("name"), Value::Text(wanted.to_owned()));
-    Ok((values, true))
+    Ok(values)
+}
+
+/// The types that an edit of `model` is tried with: those of the step that takes it, then
+/// `copied`.
+fn tried_types(document: &Document, model: ObjectId, copied: &[ParamValues]) -> Vec<SupportType> {
+    let own = open_step(document, model).map_or(&[][..], |step| items(document, step, "types"));
+    own.iter()
+        .map(|item| &item.values)
+        .chain(copied)
+        .map(support_type)
+        .collect()
 }
 
 /// Records the edits `new`, each a kind with its values, for `model` in one history entry, with the
@@ -466,9 +494,7 @@ fn record(
     if params.contains_key(&name("spots")) {
         let spots = spots_of(session, params, model);
         if kind == "brace" {
-            let [first, second] = spots[..] else {
-                return Err(CommandError::Failed(message(TWO)));
-            };
+            let [first, second] = brace_ends(start, model, spots)?;
             given.insert(name("first"), spot_value(first));
             given.insert(name("second"), spot_value(second));
             given.remove(&name("spots"));
@@ -481,31 +507,16 @@ fn record(
 
     let mut copied = Vec::new();
     if let Some(Value::Text(wanted)) = given.get(&name("type")) {
-        let (values, missing) = type_for(document, model, wanted, &shared.library)?;
-        if missing {
-            copied.push(values);
-        }
+        copied.push(type_for(document, model, wanted, &shared.library)?);
     }
     let item = edits_ty
         .new_item(&name(kind), &given, &[])
         .map_err(CommandError::Params)?;
-    let own = open_step(document, model).map_or(&[][..], |step| items(document, step, "types"));
-    let types: Vec<SupportType> = own
-        .iter()
-        .map(|item| &item.values)
-        .chain(&copied)
-        .map(support_type)
-        .collect();
-    let supported = scene::steps_of(document, model)
-        .into_iter()
-        .any(|step| is_kind(document, step, SUPPORTS));
-    // A first added support has no supports to be tried on: the steps that hold it make them.
-    let tried = if supported || kind != "add" {
-        let bodies = start.shapes.bodies(model, None);
-        Some(bodies.map_err(CommandError::Failed)?)
-    } else {
-        None
-    };
+    let types = tried_types(document, model, &copied);
+    let bodies = start
+        .shapes
+        .bodies(model, None)
+        .map_err(CommandError::Failed)?;
     let surfaces = Arc::clone(&shared.surfaces);
     Ok(JobWork {
         kind: JobKind::Edit,
@@ -513,18 +524,47 @@ fn record(
         parts: Vec::new(),
         work: Box::new(move |_, task| {
             vulcan_prof::scope!(crate::CMD, "support.try");
-            if let Some(bodies) = tried {
-                try_edit(&bodies, &item, &types, &surfaces, task)
-                    // A cancelled job's error is dropped with it.
-                    .map_err(|_| refusal("Stopped.".to_owned()))?
-                    .map_err(CommandError::Failed)?;
-            }
+            try_edit(&bodies, &item, &types, &surfaces, task)
+                // A cancelled job's error is dropped with it.
+                .map_err(|_| refusal("Stopped.".to_owned()))?
+                .map_err(CommandError::Failed)?;
             let finish: JobFinish = Box::new(move |context| {
                 push_edits(context, model, vec![(kind, item.values)], copied)
             });
             Ok(finish)
         }),
     })
+}
+
+/// The two tips a brace ties: `spots` when they are two, else one tip of each of the two trunks
+/// that carry them, since a choice of a whole trunk holds all its tips.
+fn brace_ends(
+    start: &JobStart<'_>,
+    model: ObjectId,
+    spots: Vec<Spot>,
+) -> Result<[Spot; 2], CommandError> {
+    if let [first, second] = spots[..] {
+        return Ok([first, second]);
+    }
+    let two = || CommandError::Failed(message(TWO));
+    let bodies = start
+        .shapes
+        .bodies(model, None)
+        .map_err(CommandError::Failed)?;
+    let set = &bodies.supports.as_ref().ok_or_else(two)?.set;
+    let mut ends: Vec<(usize, Spot)> = Vec::new();
+    for spot in spots {
+        let tree = find_tip(set, spot, &bodies.frame).and_then(|(tip, _)| set.tree_of(tip));
+        if let Some(tree) = tree
+            && ends.iter().all(|&(held, _)| held != tree)
+        {
+            ends.push((tree, spot));
+        }
+    }
+    match ends[..] {
+        [(_, first), (_, second)] => Ok([first, second]),
+        _ => Err(two()),
+    }
 }
 
 /// A support to mirror, as the edit that adds its twin needs it.
@@ -536,8 +576,8 @@ struct Twin {
 }
 
 /// What the support of the tip `spot` names is built to.
-fn twin_of(set: &SupportSet, spot: Spot) -> Option<Twin> {
-    let (tip, _) = find_tip(set, spot)?;
+fn twin_of(set: &SupportSet, spot: Spot, frame: &DAffine3) -> Option<Twin> {
+    let (tip, _) = find_tip(set, spot, frame)?;
     let tree = &set.trees[set.tree_of(tip)?];
     let node = tree
         .nodes()
@@ -567,19 +607,7 @@ fn mirrored(
     let Some(supports) = &bodies.supports else {
         return Ok(vec![None; spots.len()]);
     };
-    let back = supports.placement.inverse();
-    let there = Bodies {
-        bodies: bodies
-            .bodies
-            .iter()
-            .map(|body| Body {
-                placement: back * body.placement,
-                ..body.clone()
-            })
-            .collect(),
-        supports: bodies.supports.clone(),
-        frame: back * bodies.frame,
-    };
+    let there = described(bodies, &supports.placement);
     let model = model_parts(&there, supports.set.base.lift_mm, surfaces, task)?;
     let Some(bounds) = model
         .parts
@@ -633,7 +661,7 @@ fn mirror(
     let of = given.len();
     let twins: Vec<Twin> = given
         .into_iter()
-        .filter_map(|spot| twin_of(&supports.set, spot))
+        .filter_map(|spot| twin_of(&supports.set, spot, &bodies.frame))
         .collect();
     let mut types = Vec::with_capacity(twins.len());
     for twin in &twins {
@@ -643,6 +671,8 @@ fn mirror(
         params.get(&name("across")),
         Some(Value::Choice(across)) if across == "front_back"
     );
+    let tried = tried_types(document, model, &types);
+    let edits_ty = edit_setting(session, "edits");
     let surfaces = Arc::clone(surfaces);
     Ok(JobWork {
         kind: JobKind::Edit,
@@ -656,13 +686,12 @@ fn mirror(
                 .map_err(|_| refusal("Stopped.".to_owned()))?;
             let mut adds = Vec::new();
             let mut copied = Vec::new();
-            for ((twin, place), (values, missing)) in twins.into_iter().zip(places).zip(types) {
+            let mut items: Vec<Item> = Vec::new();
+            for ((twin, place), values) in twins.into_iter().zip(places).zip(types) {
                 let Some(place) = place else {
                     continue;
                 };
-                if missing {
-                    copied.push(values);
-                }
+                copied.push(values);
                 let shape = match twin.shape {
                     Shape::Vertical => "vertical",
                     Shape::Angled => "angled",
@@ -672,25 +701,36 @@ fn mirror(
                     value: f64::from(twin.lean_deg).to_radians(),
                     unit: Unit::Radian,
                 };
-                adds.push((
-                    "add",
-                    ParamValues::from([
-                        (name("spot"), spot_value(place)),
-                        (name("type"), Value::Text(twin.size)),
-                        (name("shape"), Value::Choice(shape.to_owned())),
-                        (name("lean"), lean),
-                    ]),
-                ));
+                let values = ParamValues::from([
+                    (name("spot"), spot_value(place)),
+                    (name("type"), Value::Text(twin.size)),
+                    (name("shape"), Value::Choice(shape.to_owned())),
+                    (name("lean"), lean),
+                ]);
+                let item = edits_ty
+                    .new_item(&name("add"), &values, &items)
+                    .map_err(CommandError::Params)?;
+                items.push(item);
+                adds.push(("add", values));
             }
-            let lost = of - adds.len();
+            let stand = try_adds(&bodies, &items, &tried, &surfaces, task)
+                // A cancelled job's error is dropped with it.
+                .map_err(|_| refusal("Stopped.".to_owned()))?
+                .map_err(CommandError::Failed)?;
+            let unmatched = of - adds.len();
+            let mut stand = stand.into_iter();
+            adds.retain(|_| stand.next() == Some(true));
+            let crowded = of - unmatched - adds.len();
             let finish: JobFinish = Box::new(move |context| {
-                if lost > 0 {
-                    let count = |count: usize| Value::Int(count as i64);
-                    context.say(
-                        message(NO_MATCH)
-                            .with_arg(name("lost"), count(lost))
-                            .with_arg(name("of"), count(of)),
-                    );
+                let count = |count: usize| Value::Int(count as i64);
+                for (key, lost) in [(NO_MATCH, unmatched), (NO_ROOM_ACROSS, crowded)] {
+                    if lost > 0 {
+                        context.say(
+                            message(key)
+                                .with_arg(name("lost"), count(lost))
+                                .with_arg(name("of"), count(of)),
+                        );
+                    }
                 }
                 if adds.is_empty() {
                     return Ok(());
@@ -713,6 +753,8 @@ struct Target {
     before: Option<SupportSet>,
     /// The supports the step gives.
     after: Option<SupportSet>,
+    /// Takes imported coordinates to the plate, in millimetres.
+    frame: DAffine3,
 }
 
 impl Target {
@@ -756,19 +798,27 @@ impl Target {
             at,
             before,
             after: supports(step)?,
+            frame: context.shapes().frame_before(model, step),
         })
     }
 
     /// The spot of the tip that `spot` names among the supports that come in.
     fn named_before(&self, spot: Spot) -> Option<Spot> {
-        tip_spot(self.before.as_ref()?, spot)
+        tip_spot(self.before.as_ref()?, spot, &self.frame)
+    }
+
+    /// How the step's result says the edit fared.
+    fn result(&self) -> Option<&EditResult> {
+        let number = self.edits[self.at].number;
+        let results = &self.after.as_ref()?.edits;
+        results.iter().find(|result| result.edit == number)
     }
 
     /// The spot of the tip that `spot` names, among the supports that come in or, for one that an
     /// earlier edit of the step made, among those the step gives.
     fn found(&self, spot: Spot) -> Spot {
         self.named_before(spot)
-            .or_else(|| tip_spot(self.after.as_ref()?, spot))
+            .or_else(|| tip_spot(self.after.as_ref()?, spot, &self.frame))
             .unwrap_or(spot)
     }
 
@@ -783,8 +833,8 @@ impl Target {
     }
 }
 
-fn tip_spot(set: &SupportSet, spot: Spot) -> Option<Spot> {
-    let (tip, _) = find_tip(set, spot)?;
+fn tip_spot(set: &SupportSet, spot: Spot, frame: &DAffine3) -> Option<Spot> {
+    let (tip, _) = find_tip(set, spot, frame)?;
     Some(set.tips[tip].spot)
 }
 
@@ -815,7 +865,10 @@ fn confirm(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
                         let tip = set.tips.iter().find(|tip| tip.maker == maker)?;
                         Some(tip.spot)
                     }),
-                    ("move_tip", "to") => target.after.as_ref().and_then(|set| tip_spot(set, spot)),
+                    ("move_tip", "to") => target
+                        .after
+                        .as_ref()
+                        .and_then(|set| tip_spot(set, spot, &target.frame)),
                     _ => Some(target.found(spot)),
                 };
                 *value = spot_value(found.unwrap_or(spot));
@@ -832,33 +885,61 @@ fn re_place(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<()
     let Some(new) = params.get(&name("spot")).and_then(spot_of) else {
         return Ok(());
     };
+    // The first part of the edit that was not done.
+    let part = target
+        .result()
+        .and_then(|result| result.lost.first().copied());
     let item = &target.edits[target.at];
     let mut values = item.values.clone();
-    let held = |setting: &str| values.get(&name(setting)).and_then(spot_of);
-    let lost = |spot: Spot| target.named_before(spot).is_none();
     let setting = match item.kind.as_str() {
         "add" | "move_foot" => "spot",
-        "move_tip" if held("spot").is_some_and(lost) => "spot",
-        "move_tip" => "to",
-        "brace" if held("first").is_some_and(lost) => "first",
-        "brace" if held("second").is_some_and(lost) => "second",
+        "move_tip" if part == Some(1) => "to",
+        "move_tip" => "spot",
+        "brace" if part == Some(1) => "second",
         "brace" => "first",
         _ => "spots",
     };
     if setting == "spots" {
-        if let Some(Value::List(spots)) = values.get_mut(&name("spots")) {
-            let at = spots
-                .iter()
-                .position(|value| spot_of(value).is_some_and(lost))
-                .unwrap_or(0);
-            if let Some(value) = spots.get_mut(at) {
-                *value = spot_value(new);
-            }
+        if let Some(Value::List(spots)) = values.get_mut(&name("spots"))
+            && let Some(value) = part.and_then(|part| spots.get_mut(part as usize))
+        {
+            *value = spot_value(new);
         }
     } else {
         values.insert(name(setting), spot_value(new));
     }
     target.store(context, values)
+}
+
+/// Takes out of an edit the parts that were not done, and the edit where none of it is left.
+fn remove_lost(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let mut target = Target::of(context, params)?;
+    let Some(result) = target.result().cloned() else {
+        return Ok(());
+    };
+    let item = &mut target.edits[target.at];
+    let removal = item.kind.as_str() == "remove";
+    let left = match item.values.get_mut(&name("spots")) {
+        Some(Value::List(spots)) => {
+            let mut parts = 0..;
+            spots.retain(|_| {
+                parts
+                    .next()
+                    .is_some_and(|part| !result.lost.contains(&part))
+            });
+            // What the removal took along is then removed by name.
+            if removal {
+                spots.extend(result.dropped.iter().copied().map(spot_value));
+            }
+            !spots.is_empty()
+        }
+        // An edit of one support, or of a brace's two ends, is done whole or not at all.
+        _ => false,
+    };
+    if !left {
+        target.edits.remove(target.at);
+    }
+    context.edit(|edit| Ok(edit.set(target.step, &name("edits"), Value::Items(target.edits))?))
 }
 
 /// Looks at the island after, or before, the one gone to last.
@@ -869,7 +950,9 @@ fn go_to_island(
 ) -> Result<(), CommandError> {
     let session = context.session();
     let model = needed_model(session, params)?;
-    let islands = session.found_islands();
+    let islands = session
+        .found_islands()
+        .map_err(|why| CommandError::Failed(why.clone()))?;
     let count = islands.len();
     if count == 0 {
         return Err(CommandError::Failed(message(NO_ISLANDS)));
@@ -893,10 +976,19 @@ impl Engine {
         if !command.to_string().ends_with("_island") {
             return;
         }
-        let islands = model_of(&self.session, settings)
-            .and_then(|model| self.checks(model))
-            .map(|checks| checks.islands.iter().map(|island| island.at).collect())
-            .unwrap_or_default();
+        let checks = model_of(&self.session, settings).and_then(|model| self.checks(model));
+        let islands = match checks {
+            None => Err(message(NO_SUPPORTS_CHECKED)),
+            // Islands found before are stepped through while the layers are checked anew.
+            Some(checks) if !checks.islands.is_empty() => {
+                Ok(checks.islands.iter().map(|island| island.at).collect())
+            }
+            Some(checks) => match checks.state {
+                CheckState::Ready => Ok(Vec::new()),
+                CheckState::Checking { .. } => Err(message(NOT_CHECKED)),
+                CheckState::Failed => Err(message(CHECK_FAILED)),
+            },
+        };
         self.session.set_found_islands(islands);
     }
 
@@ -915,7 +1007,11 @@ impl Engine {
             bodies
                 .supports
                 .as_ref()
-                .is_some_and(|supports| find_tip(&supports.set, spot).is_some())
+                // A tip near the spot of one that was removed is another support.
+                .is_some_and(|supports| {
+                    let found = find_tip(&supports.set, spot, &bodies.frame);
+                    found.is_some_and(|(tip, _)| supports.set.tips[tip].spot == spot)
+                })
         });
     }
 }

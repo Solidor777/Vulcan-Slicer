@@ -303,15 +303,18 @@ struct Look {
 }
 
 /// A hand edit of a model on a plate that was not done in full.
-struct LostEdit {
-    model: ObjectId,
-    /// The Edit supports step that holds it, and its number there.
-    step: ObjectId,
-    item: u32,
+#[derive(Clone, Copy, Debug)]
+pub struct LostEdit {
+    /// The model.
+    pub model: ObjectId,
+    /// The Edit supports step that holds the edit.
+    pub step: ObjectId,
+    /// The edit's number in that step.
+    pub item: u32,
     /// How many of its parts were not done.
-    parts: u32,
+    pub parts: u32,
     /// Where it was to be done, in world millimetres.
-    at: Option<DVec3>,
+    pub at: Option<DVec3>,
 }
 
 /// The hand edits of `models` that lost their place.
@@ -342,25 +345,25 @@ fn lost_edits<'a>(
                 let EditState::Lost { lost: parts, .. } = result.state else {
                     continue;
                 };
-                let spot = edits
-                    .iter()
-                    .find(|item| item.number == result.edit)
-                    .and_then(|item| {
+                // A support the edit took along shows where; else the edit's own first spot does.
+                let taken = result.dropped.first().map(|spot| spot.at);
+                let spot = taken.or_else(|| {
+                    let item = edits.iter().find(|item| item.number == result.edit)?;
+                    let value =
                         ["spot", "first", "spots"].iter().find_map(|&setting| {
                             match item.values.get(&name(setting))? {
                                 Value::List(spots) => spots.first(),
                                 spot => Some(spot),
                             }
-                        })
-                    });
+                        })?;
+                    match value {
+                        &Value::Spot { at, .. } => Some(at),
+                        _ => None,
+                    }
+                });
                 // A spot comes to the plate by the model's frame and then the lift.
                 let lift = DVec3::Z * f64::from(supports.set.base.lift_mm);
-                let at = match spot {
-                    Some(&Value::Spot { at, .. }) => {
-                        Some(evaluator.frames().end(model).transform_point3(at) + lift)
-                    }
-                    _ => None,
-                };
+                let at = spot.map(|at| evaluator.frames().end(model).transform_point3(at) + lift);
                 lost.push(LostEdit {
                     model,
                     step,
@@ -819,6 +822,13 @@ impl Slices {
 }
 
 impl Engine {
+    /// The hand edits of the models on the plates that lost their place.
+    pub fn lost_edits(&self) -> Vec<LostEdit> {
+        let slices = lock(&self.slices);
+        let plates = slices.plates.values();
+        plates.flat_map(|held| held.lost.iter().copied()).collect()
+    }
+
     /// What is known about the slice of `plate`.
     pub fn slice(&self, plate: ObjectId) -> SliceInfo {
         lock(&self.slices).info(plate)

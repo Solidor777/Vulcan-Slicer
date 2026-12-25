@@ -469,6 +469,13 @@ impl Dock {
         tile_of(self.tree(), &panel.to_string())
     }
 
+    /// Makes `panel` the open tab of its group in the current layout.
+    pub(crate) fn show_panel(&mut self, panel: &PanelId) {
+        if let Some(tile) = self.pane_tile(panel) {
+            self.bring_forward(tile);
+        }
+    }
+
     /// Makes the pane `tile` the open tab of each tab group it sits in.
     fn bring_forward(&mut self, tile: TileId) {
         self.trees[self.workspace.index()].make_active(|id, _| id == tile);

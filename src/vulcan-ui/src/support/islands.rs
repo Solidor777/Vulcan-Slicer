@@ -23,15 +23,16 @@ mod tests;
 
 define_texts! {
     enum IslandsText {
-        OneSpot => "support.one_island" = "1 spot holds nothing up.",
+        OneSpot => "support.one_island" = "1 spot has nothing under it.",
         /// Placeholder: `count`.
-        Spots => "support.islands_count" = "{count} spots hold nothing up.",
+        Spots => "support.islands_count" = "{count} spots have nothing under them.",
         /// Placeholders: `layer`, `area`.
         Row => "support.island_row" = "Layer {layer}, {area} mm²",
         GoTo => "support.island_go_to" = "Go to",
         Held => "support.every_layer_held" = "Every layer is held.",
         /// Placeholder: `percent`.
         Checking => "support.checking" = "Checking layers, {percent}%",
+        Unchecked => "support.unchecked" = "The layers could not be checked.",
         MakeFirst => "support.make_first" = "The supports have to be made first.",
         /// Placeholders: `name`, `count`.
         Title => "support.islands_title" = "{name} ({count})",
@@ -97,7 +98,7 @@ fn islands(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
         .collect();
     let checking = match checks.state {
         CheckState::Checking { progress } => Some(progress),
-        CheckState::Ready => None,
+        CheckState::Ready | CheckState::Failed => None,
     };
     if let Some(progress) = checking {
         // A step that failed or was stopped gives no layers to check.
@@ -114,6 +115,8 @@ fn islands(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
             ui.label(strings.format(IslandsText::Checking, &[("percent", &percent)]));
             ui.ctx().request_repaint_after(REFRESH);
         }
+    } else if checks.state == CheckState::Failed {
+        ui.label(strings.text(IslandsText::Unchecked));
     } else if checks.islands.is_empty() && unreached.is_empty() {
         ui.label(strings.text(IslandsText::Held));
     }

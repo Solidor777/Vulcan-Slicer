@@ -6,7 +6,7 @@
 //! into holes with union-find, and a hole air cannot reach from below is carried up the layers.
 //! Chosen because it needs only the runs of one layer and of the layer under it.
 
-use super::pieces::{Cured, Span};
+use super::pieces::{Cured, Roots, Span};
 
 /// What a full vacuum pulls on a square millimetre, newtons: one atmosphere.
 const VACUUM_N_PER_MM2: f64 = 0.101;
@@ -169,30 +169,30 @@ impl Holes {
         let lit = RowStarts::of(spans.iter().map(|span| span.row), rows.clone());
         let dark = RowStarts::of(gaps.iter().map(|gap| gap.row), rows);
         let outside = gaps.len();
-        let mut parent: Vec<usize> = (0..=outside).collect();
+        let mut roots = Roots::new(outside + 1);
         for (index, gap) in gaps.iter().enumerate() {
             for next in [gap.row.checked_sub(1), gap.row.checked_add(1)] {
                 let Some(next) = next.filter(|next| *next < height) else {
-                    join(&mut parent, index, outside);
+                    roots.union(index, outside);
                     continue;
                 };
                 let lit = lit.row(next);
                 if lit.is_empty() {
-                    join(&mut parent, index, outside);
+                    roots.union(index, outside);
                     continue;
                 }
                 // Past the row's first or last lit pixel is open air.
                 if gap.x0 < spans[lit.start].x0 || gap.x1 > spans[lit.end - 1].x1 {
-                    join(&mut parent, index, outside);
+                    roots.union(index, outside);
                 }
                 for other in dark.row(next) {
                     if gaps[other].x0 < gap.x1 && gap.x0 < gaps[other].x1 {
-                        join(&mut parent, index, other);
+                        roots.union(index, other);
                     }
                 }
             }
         }
-        numbered(&gaps, &mut parent, outside)
+        numbered(&gaps, &mut roots, outside)
     }
 }
 
@@ -246,13 +246,13 @@ impl RowStarts {
 
 /// The gaps not joined to the outside, each with the number of the hole it is part of,
 /// and what each hole holds.
-fn numbered(gaps: &[Gap], parent: &mut [usize], outside: usize) -> Holes {
-    let outside_root = find(parent, outside);
+fn numbered(gaps: &[Gap], roots: &mut Roots, outside: usize) -> Holes {
+    let outside_root = roots.root(outside);
     let mut numbered = vec![u32::MAX; outside + 1];
     let mut holes: Vec<Hole> = Vec::new();
     let mut kept = Vec::new();
     for (index, gap) in gaps.iter().enumerate() {
-        let root = find(parent, index);
+        let root = roots.root(index);
         if root == outside_root {
             continue;
         }
@@ -271,21 +271,4 @@ fn numbered(gaps: &[Gap], parent: &mut [usize], outside: usize) -> Holes {
         });
     }
     Holes { gaps: kept, holes }
-}
-
-/// The root of `node`, halving the path to it.
-fn find(parent: &mut [usize], mut node: usize) -> usize {
-    while parent[node] != node {
-        parent[node] = parent[parent[node]];
-        node = parent[node];
-    }
-    node
-}
-
-/// Unites the trees of `a` and `b`.
-fn join(parent: &mut [usize], a: usize, b: usize) {
-    let (a, b) = (find(parent, a), find(parent, b));
-    if a != b {
-        parent[a.max(b)] = a.min(b);
-    }
 }

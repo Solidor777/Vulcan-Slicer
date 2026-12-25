@@ -39,12 +39,13 @@ const REMOVE: &str = "problem.remove";
 const LOOSE_SPOT: &str = "problem.loose_spot";
 const LOOSE_SPOTS: &str = "problem.loose_spots";
 const CUP: &str = "problem.cup";
+const UNCHECKED: &str = "problem.unchecked";
 const REPAIR: &str = "problem.repair";
 pub(crate) const ARRANGE: &str = "problem.arrange";
 const DROP: &str = "problem.drop";
 const SHOW: &str = "problem.show";
 
-const TEXTS: [(&str, &str); 26] = [
+const TEXTS: [(&str, &str); 27] = [
     (OPEN_EDGE, "{name} is not closed: 1 open edge."),
     (OPEN_EDGES, "{name} is not closed: {count} open edges."),
     (LEFT, "{name} sticks out {distance} mm on the left."),
@@ -63,8 +64,15 @@ const TEXTS: [(&str, &str); 26] = [
         PEEL,
         "Layer {layer} pulls with about {force} N, over the limit of {limit} N. Not calibrated for your printer.",
     ),
-    (LOOSE_SPOT, "{name}: 1 spot holds nothing up."),
-    (LOOSE_SPOTS, "{name}: {count} spots hold nothing up."),
+    (LOOSE_SPOT, "{name}: 1 spot has nothing under it."),
+    (
+        UNCHECKED,
+        "{name}: its layers could not be checked for islands and cups.",
+    ),
+    (
+        LOOSE_SPOTS,
+        "{name}: {count} spots have nothing under them.",
+    ),
     (
         CUP,
         "{name}: a hollow closed at layer {layer} pulls with about {force} N. Not calibrated for your printer.",
@@ -288,6 +296,16 @@ pub(crate) fn loose_spots(model: ObjectId, name_of: &str, count: usize, at: DVec
     }
 }
 
+/// The problem of a model whose layers could not be checked.
+pub(crate) fn unchecked(model: ObjectId, name_of: &str) -> Problem {
+    Problem {
+        text: named(UNCHECKED, name_of),
+        model: Some(model),
+        step: None,
+        fixes: Vec::new(),
+    }
+}
+
 /// The problem of a model with a suction cup that pulls with `force_n` newtons on layer `layer`,
 /// counted from 0.
 pub(crate) fn cup_pulls(model: ObjectId, name_of: &str, layer: u32, force_n: f64) -> Problem {
@@ -320,10 +338,9 @@ pub(crate) fn lost_support(
     };
     let params = ParamValues::from([
         (name("step"), Value::Ref(Some(step))),
-        (name("setting"), Value::Text("edits".to_owned())),
         (name("item"), Value::Int(i64::from(item))),
     ]);
-    let remove = run(REMOVE, "step.remove_item", params);
+    let remove = run(REMOVE, "support.remove_lost", params);
     Problem {
         text: named(key, name_of).with_arg(name("count"), Value::Int(i64::from(count))),
         model: Some(model),

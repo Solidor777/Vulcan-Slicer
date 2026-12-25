@@ -550,6 +550,13 @@ fn a_supported_wedge_laid_flat_rests_at_the_lift() {
         .map(|bounds| bounds.min.z)
         .fold(f64::MAX, f64::min);
     assert!((lowest - f64::from(lift)).abs() < 1e-4, "{lowest} {lift}");
+
+    // Raised by hand and dropped, it stands on its supports again as it did.
+    let rested = scene.end(model).translation;
+    scene.move_by(model, DVec3::new(0.0, 0.0, 6.0));
+    scene.run("object.drop", &[("objects", Value::RefList(vec![model]))]);
+    let dropped = scene.end(model).translation;
+    assert!(dropped.abs_diff_eq(rested, 1e-4), "{dropped} {rested}");
     scene.close();
 }
 

@@ -79,7 +79,6 @@ impl Mod for StepMod {
         for command in commands() {
             registrar.command(command)?;
         }
-        super::items::register(registrar)?;
         Ok(())
     }
 }
@@ -507,15 +506,21 @@ fn unfreeze(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<()
     store(context, step, "frozen", Value::Bool(false))
 }
 
-/// Has the step's record name the version of its type that the program has, so that its result is
-/// that version's.
+/// Has the records of the step and of the steps before it name the versions of their types that
+/// the program has, so that its result is those versions'.
 fn update(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
     let step = target(context, params)?;
-    let version = kind_of(context, step)
-        .and_then(|kind| kind.params.get(&name("version")))
-        .and_then(|def| def.default.clone())
-        .ok_or_else(|| refused("step.not_a_step"))?;
-    store(context, step, "version", version)
+    let editor = context.session().editor();
+    let versions = scene::current_versions(editor.document(), editor.catalog(), step);
+    if versions.is_empty() {
+        return Err(refused("step.not_a_step"));
+    }
+    context.edit(|tx| {
+        for (step, version) in versions {
+            tx.set(step, &name("version"), version)?;
+        }
+        Ok(())
+    })
 }
 
 fn stop(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {

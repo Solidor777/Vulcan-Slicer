@@ -15,13 +15,13 @@ use crate::{CommandContext, CommandError};
 
 pub(super) const NO_DIRECTION: &str = "object.direction_empty";
 
-/// The height of the lowest point of `node` and everything that moves with it after `by`, over the
-/// bodies whose role `counts`, or `None` when there is nothing to measure.
+/// How high the lowest model under `node` hangs, after `by`, over the height it comes to rest at:
+/// the plate, or where its supports lift it to. `None` when there is nothing to measure. Supports
+/// are made again for a moved model, so where they stand now says nothing.
 fn lowest(
     context: &CommandContext<'_>,
     node: ObjectId,
     by: DAffine3,
-    counts: impl Fn(BodyRole) -> bool,
 ) -> Result<Option<f64>, CommandError> {
     let session = context.session();
     let mut lowest: Option<f64> = None;
@@ -30,12 +30,13 @@ fn lowest(
             .shapes()
             .bodies(model, session.shown().get(&model).copied())
             .map_err(CommandError::Failed)?;
+        let rest_mm = place::lift_mm(session, model);
         lowest = bodies
             .bodies
             .iter()
-            .filter(|body| counts(body.role))
+            .filter(|body| body.role == BodyRole::Part)
             .filter_map(|body| context.shapes().bounds(&body.mesh, &(by * body.placement)))
-            .map(|bounds| bounds.min.z)
+            .map(|bounds| bounds.min.z - rest_mm)
             .chain(lowest)
             .reduce(f64::min);
     }
@@ -101,15 +102,11 @@ pub(super) fn lay_flat(
     let about = DAffine3::from_translation(centre)
         * DAffine3::from_mat3(turn)
         * DAffine3::from_translation(-centre);
-    // Supports are made again for the turned model, so where they stand now says nothing.
-    let parts = |role| role == BodyRole::Part;
-    let rise = lowest(context, model, about, parts)?.map_or(0.0, |height| {
-        place::lift_mm(context.session(), model) - height
-    });
+    let height = lowest(context, model, about)?.unwrap_or(0.0);
     let motion = Motion {
         turn,
         centre: Some(centre),
-        shift: DVec3::new(0.0, 0.0, rise),
+        shift: DVec3::new(0.0, 0.0, -height),
     };
     place::transform(
         context,
@@ -118,8 +115,8 @@ pub(super) fn lay_flat(
     )
 }
 
-/// Sets the height of each chosen node so that its lowest point is on the plate. A group moves as
-/// one piece.
+/// Sets the height of each chosen node so that its lowest point is on the plate, or at the height
+/// its supports lift it to. A group moves as one piece.
 pub(super) fn drop_to_plate(
     context: &mut CommandContext<'_>,
     params: &ParamValues,
@@ -128,7 +125,7 @@ pub(super) fn drop_to_plate(
     let top = topmost(context.session().editor().document(), &nodes);
     let mut motions = BTreeMap::new();
     for &node in &top {
-        if let Some(height) = lowest(context, node, DAffine3::IDENTITY, |_| true)? {
+        if let Some(height) = lowest(context, node, DAffine3::IDENTITY)? {
             let motion = Motion {
                 turn: DMat3::IDENTITY,
                 centre: None,

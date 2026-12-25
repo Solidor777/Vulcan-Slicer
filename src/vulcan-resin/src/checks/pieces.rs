@@ -223,19 +223,19 @@ fn overlapping(spans: &[Raw], above: Range<usize>, here: Range<usize>, roots: &m
     }
 }
 
-/// Union-find over span indices.
-struct Roots {
+/// Union-find over the indices of a list.
+pub(super) struct Roots {
     parent: Vec<usize>,
 }
 
 impl Roots {
-    fn new(count: usize) -> Self {
+    pub(super) fn new(count: usize) -> Self {
         Self {
             parent: (0..count).collect(),
         }
     }
 
-    fn root(&mut self, mut index: usize) -> usize {
+    pub(super) fn root(&mut self, mut index: usize) -> usize {
         while self.parent[index] != index {
             self.parent[index] = self.parent[self.parent[index]];
             index = self.parent[index];
@@ -243,7 +243,7 @@ impl Roots {
         index
     }
 
-    fn union(&mut self, a: usize, b: usize) {
+    pub(super) fn union(&mut self, a: usize, b: usize) {
         let (a, b) = (self.root(a), self.root(b));
         self.parent[a.max(b)] = a.min(b);
     }

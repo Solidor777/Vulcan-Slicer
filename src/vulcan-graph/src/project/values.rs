@@ -7,7 +7,27 @@
 use glam::DVec3;
 use serde_json::{Map, Value as Json, json};
 
-use crate::{Item, ObjectId, ParamName, ParamValues, Unit, Value};
+use crate::{Item, Message, ObjectId, ParamName, ParamValues, QualifiedName, Unit, Value};
+
+/// The JSON form of a message, `{"key": "...", "args": {"<name>": VALUE}}`.
+pub(super) fn message_to_json(message: &Message) -> Json {
+    json!({
+        "key": message.key().to_string(),
+        "args": map_to_json(message.args()),
+    })
+}
+
+/// Reads a message.
+pub(super) fn message_from_json(json: &Json) -> Option<Message> {
+    let key = QualifiedName::parse(json["key"].as_str()?).ok()?;
+    let args = map_from_json(&json["args"])?;
+    Some(
+        args.into_iter()
+            .fold(Message::new(key), |message, (name, value)| {
+                message.with_arg(name, value)
+            }),
+    )
+}
 
 /// The pretty-printed bytes of a JSON entry.
 pub(super) fn bytes(json: &Json) -> Vec<u8> {

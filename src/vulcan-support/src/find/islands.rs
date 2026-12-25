@@ -2,10 +2,11 @@
 // Copyright (c) Encrust contributors
 //! The pieces of a layer that stand on nothing, read on a grid finer than any printer's pixel.
 
-use glam::{Vec2, Vec3};
+use glam::Vec3;
 
 use super::detect::REFERENCE_RISE_MM;
-use super::field::{Field, Grid};
+use super::field::{Field, Grid, Span};
+use super::sample::middle_of;
 
 /// The least piece standing on nothing that is an island, mm2; anything smaller reads as not
 /// there.
@@ -14,6 +15,43 @@ const DUST_MM2: f32 = 0.005;
 /// How far inside an island a tip stands to hold it, mm; an island too thin for that is held by a
 /// tip anywhere on it.
 const SEAT_MM: f32 = 0.06;
+
+/// A tip this near the place of an island's support holds it, mm.
+const AT_MM: f32 = 0.1;
+
+/// How far from the first cells of an island its low point may lie, in cells: the cells of a
+/// leaning point begin a little past the point.
+const LOW_REACH: i32 = 5;
+
+/// An area that stands on nothing together with what is under it of pieces too small to be
+/// islands.
+pub(super) struct Trace {
+    cells: Field,
+    /// The height of the lowest cut that shows any of it, millimetres.
+    start_mm: f32,
+}
+
+impl Trace {
+    /// The trace of `piece` of the cut at `plane_mm`, over the traces of the specks under it.
+    pub fn of(piece: &Field, plane_mm: f32, under: &[Trace]) -> Self {
+        let mut trace = Self {
+            cells: piece.clone(),
+            start_mm: plane_mm,
+        };
+        for below in under.iter().filter(|below| below.cells.adjoins(piece)) {
+            trace.cells = trace.cells.with(&below.cells);
+            trace.start_mm = trace.start_mm.min(below.start_mm);
+        }
+        trace
+    }
+
+    /// Whether `at` is within [`LOW_REACH`] cells of the trace.
+    fn reaches(&self, grid: Grid, at: Vec3) -> bool {
+        let [x, y] = grid.cell_of(at.truncate());
+        let cell = Field::of_spans(vec![(y, Span { x0: x, x1: x + 1 })]);
+        cell.uncarried_by(&self.cells, LOW_REACH).is_empty()
+    }
+}
 
 /// A part of the model that begins in the air at some layer.
 #[derive(Debug, Clone)]
@@ -31,9 +69,11 @@ pub struct Island {
 }
 
 impl Island {
-    /// The island `piece` of the cut at `plane_mm`; `lows` are the model's low points.
+    /// The island `piece` of the cut at `plane_mm`, traced down to where it starts; `lows` are
+    /// the model's low points.
     pub(super) fn new(
         piece: &Field,
+        trace: &Trace,
         grid: Grid,
         plane_mm: f32,
         layer_mm: f32,
@@ -47,14 +87,14 @@ impl Island {
         };
         let lowest = lows
             .iter()
-            .filter(|low| (plane_mm - REFERENCE_RISE_MM..=plane_mm).contains(&low.z))
-            .filter(|low| {
-                let [x, y] = grid.cell_of(low.truncate());
-                seat.contains(x, y)
-            })
+            .filter(|low| (trace.start_mm - REFERENCE_RISE_MM..=plane_mm).contains(&low.z))
+            .filter(|low| trace.reaches(grid, **low))
             .min_by(|a, b| a.z.total_cmp(&b.z))
             .copied();
-        let at = lowest.unwrap_or_else(|| middle(&seat, grid).extend(plane_mm - 0.5 * layer_mm));
+        let at = lowest.unwrap_or_else(|| {
+            let [x, y] = middle_of(&seat).unwrap_or_default();
+            grid.centre_mm(x, y).extend(plane_mm - 0.5 * layer_mm)
+        });
         Self {
             at,
             area_mm2: grid.area_mm2(piece.cell_count()),
@@ -65,36 +105,16 @@ impl Island {
         }
     }
 
-    /// Whether a tip stands on the island itself: on its seat, no higher than the cut that first
-    /// shows it and no more than two layers under that.
+    /// Whether a tip stands on the island itself: at the place its support goes, or on its seat,
+    /// no higher than the cut that first shows it and no more than two layers under that.
     pub fn held_by(&self, tip: Vec3) -> bool {
+        if tip.distance(self.at) <= AT_MM {
+            return true;
+        }
         let [x, y] = self.grid.cell_of(tip.truncate());
         let bottom_mm = self.plane_mm - 2.0 * self.layer_mm;
         (bottom_mm - 1e-4..=self.plane_mm + 1e-4).contains(&tip.z) && self.seat.contains(x, y)
     }
-}
-
-/// The middle of the cell of `seat` nearest the mean of its cells, in plate millimetres.
-fn middle(seat: &Field, grid: Grid) -> Vec2 {
-    let cells = || {
-        seat.rows().flat_map(move |(y, spans)| {
-            spans
-                .iter()
-                .flat_map(move |span| (span.x0..span.x1).map(move |x| grid.centre_mm(x, y)))
-        })
-    };
-    let (mut sum, mut count) = (Vec2::ZERO, 0u32);
-    for cell in cells() {
-        sum += cell;
-        count += 1;
-    }
-    let mean = sum / count.max(1) as f32;
-    cells()
-        .min_by(|a, b| {
-            a.distance_squared(mean)
-                .total_cmp(&b.distance_squared(mean))
-        })
-        .unwrap_or(mean)
 }
 
 /// The pieces of `field` that touch nothing of `below`, corner to corner included.
@@ -110,16 +130,10 @@ pub(super) fn standing_on_nothing(field: &Field, below: &Field) -> Vec<Field> {
     pieces
 }
 
-/// Takes the pieces too small to be islands out of `pieces` and returns them together: nothing
-/// stands on them, since a printed stack may never cure them at all.
-pub(super) fn take_dust(pieces: &mut Vec<Field>, grid: Grid) -> Field {
-    let mut dust = Field::default();
-    pieces.retain(|piece| {
-        let kept = grid.area_mm2(piece.cell_count()) >= DUST_MM2;
-        if !kept {
-            dust = dust.with(piece);
-        }
-        kept
-    });
-    dust
+/// Takes the pieces too small to be islands out of `pieces` and returns them: nothing stands on
+/// them, since a printed stack may never cure them at all.
+pub(super) fn take_dust(pieces: &mut Vec<Field>, grid: Grid) -> Vec<Field> {
+    pieces
+        .extract_if(.., |piece| grid.area_mm2(piece.cell_count()) < DUST_MM2)
+        .collect()
 }

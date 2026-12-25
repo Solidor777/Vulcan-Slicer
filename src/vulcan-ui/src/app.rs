@@ -18,8 +18,7 @@ use vulcan_cmd::control::server::{RemoteServer, RemoteServerError};
 use vulcan_cmd::control::{ControlHandle, PendingCall, control_channel};
 use vulcan_cmd::engine::{Engine, EngineConfig, EngineError, Ran};
 use vulcan_cmd::{
-    Action, CommandError, CommandId, FixAct, JobId, JobState, Key, Keymap, Mod, PanelId, Platform,
-    Problem,
+    Action, CommandError, CommandId, JobId, JobState, Key, Keymap, Mod, PanelId, Platform,
 };
 use vulcan_graph::{
     ChoiceOption, Message, ObjectId, ParamDef, ParamName, ParamType, ParamValues, Value,
@@ -97,6 +96,10 @@ define_texts! {
         SelectHint => "shell.select_hint" = "Click a model to select it.",
         HandleHint => "shell.handle_hint" = "Drag a handle. Ctrl: snap. Esc: cancel.",
         FaceHint => "shell.face_hint" = "Click a flat area to put it on the plate.",
+        SelectSupportHint => "shell.select_support_hint"
+            = "Click a support to select it. Drag its tip or foot to move it.",
+        AddSupportHint => "shell.add_support_hint" = "Click the model to add a support there.",
+        BraceHint => "shell.brace_hint" = "Click two supports to brace them. Esc: stop.",
         ClearTitle => "shell.clear_title" = "Clear history",
         /// Placeholders: `size`.
         ClearAsk => "shell.clear_ask" = "This removes every earlier state for good and frees {size} of disk space. The project stays as it is now.",
@@ -127,6 +130,8 @@ const CMD_TOOL: &str = "view.tool";
 const CMD_CLEAR_HISTORY: &str = "history.clear";
 const CMD_SLICE: &str = "slice.run";
 const CMD_SAVE_PRINT: &str = "slice.save";
+/// The panel that lists the hand edits.
+const EDITS_PANEL: &str = "support.edits";
 /// The panel that draws the 3D view.
 const VIEW_PANEL: &str = "view.view3d";
 
@@ -1044,13 +1049,23 @@ impl ShellApp {
                 None => {}
             }
         }
-        // The tools act in the 3D view of the Prepare and Support workspaces.
-        let hint = match (self.dock.workspace(), self.view.tool()) {
-            (Workspace::Prepare | Workspace::Support, "select") => Some(ShellText::SelectHint),
-            (Workspace::Prepare | Workspace::Support, "lay_on_face") => Some(ShellText::FaceHint),
-            (Workspace::Prepare | Workspace::Support, _) => Some(ShellText::HandleHint),
-            (Workspace::Preview, _) => Some(ShellText::PreviewHint),
-            (Workspace::Graph, _) => None,
+        // The 3D view has the model's tools in Prepare and those of supports in Support.
+        // While an item waits for its new place, what a click does is said beside the item.
+        let re_placing = crate::support::asked_re_place(ui.ctx()).is_some();
+        let hint = match self.dock.workspace() {
+            Workspace::Support if re_placing => None,
+            Workspace::Prepare => Some(match self.view.tool() {
+                "select" => ShellText::SelectHint,
+                "lay_on_face" => ShellText::FaceHint,
+                _ => ShellText::HandleHint,
+            }),
+            Workspace::Support => Some(match self.view.support_tool() {
+                "add" => ShellText::AddSupportHint,
+                "brace" => ShellText::BraceHint,
+                _ => ShellText::SelectSupportHint,
+            }),
+            Workspace::Preview => Some(ShellText::PreviewHint),
+            Workspace::Graph => None,
         };
         let supports = (self.dock.workspace() == Workspace::Support)
             .then(|| supports_line(env))
@@ -1176,26 +1191,16 @@ impl ShellApp {
         }
     }
 
-    /// Goes to the Support workspace with the first step selected that has a lost hand edit, so
-    /// that the settings list its edits.
+    /// Goes to the Hand edits of the Support workspace, with the first step selected that has a
+    /// lost hand edit.
     fn show_lost_edits(&mut self) {
         self.dock.show_workspace(Workspace::Support);
-        // Only the problem of a lost hand edit offers to remove an item of a step's list.
-        let lost = self.core.engine.problems().into_iter().find(|problem| {
-            problem.fixes.iter().any(|fix| {
-                matches!(&fix.act, FixAct::Run { command, .. }
-                    if command.to_string() == "step.remove_item")
-            })
-        });
-        if let Some(Problem {
-            model: Some(model),
-            step,
-            ..
-        }) = lost
-        {
+        self.dock
+            .show_panel(&PanelId::parse(EDITS_PANEL).expect("a built-in panel id is valid"));
+        if let Some(lost) = self.core.engine.lost_edits().first() {
             let settings = ParamValues::from([
-                (built_in_name("objects"), Value::RefList(vec![model])),
-                (built_in_name("step"), Value::Ref(step)),
+                (built_in_name("objects"), Value::RefList(vec![lost.model])),
+                (built_in_name("step"), Value::Ref(Some(lost.step))),
             ]);
             self.run(shell_mod::command_id("select.set"), settings, None);
         }
@@ -1716,10 +1721,10 @@ fn default_slots() -> [Slots; 4] {
         left: Vec::new(),
         centre: vec![panel(VIEW_PANEL)],
         bottom: support_bottom,
-        right: vec![
-            vec![panel("support.rules")],
-            vec![panel(shell_mod::PANEL_PROPERTIES)],
-        ],
+        right: vec![vec![
+            panel("support.rules"),
+            panel(shell_mod::PANEL_PROPERTIES),
+        ]],
         shares: [0.0, 0.74, 0.26],
     };
     let preview = Slots {

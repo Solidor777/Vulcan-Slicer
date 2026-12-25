@@ -183,7 +183,7 @@ fn triangle(mesh: &Mesh, face: u32) -> Triangle {
 }
 
 /// A point as `parry3d` takes it: its maths types come from another `glam` release.
-fn parry(point: Vec3) -> Vector {
+pub(crate) fn parry(point: Vec3) -> Vector {
     Vector::from_array(point.to_array())
 }
 

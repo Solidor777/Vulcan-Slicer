@@ -247,9 +247,7 @@ impl Checks {
             let to_imported = drawn_at.inverse();
             let meshes = Arc::clone(meshes);
             let task = pool.submit(Queue::Background, "engine.checks", move |task| {
-                let parts = parts
-                    .into_iter()
-                    .map(|(mesh, placement, _)| (mesh, placement));
+                let parts = parts.into_iter().map(|part| (part.mesh, part.placement));
                 check(parts.collect(), &meshes, made_from, to_imported, task)
             });
             self.running = Some(Running {

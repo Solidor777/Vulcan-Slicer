@@ -86,7 +86,9 @@ fn model(mesh: Arc<Mesh>, placed: DAffine3) -> Bodies {
             mesh,
             placement: placed,
             role: BodyRole::Part,
+            skin: None,
         }],
+        spare: Vec::new(),
         supports: None,
         frame: placed,
     }

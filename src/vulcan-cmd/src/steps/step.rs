@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The settings all steps share, which `step.set` leaves to the commands made for them.
-const SHARED: [&str; 11] = [
+const SHARED: [&str; 13] = [
     "label",
     "colour",
     "on",
@@ -30,6 +30,8 @@ const SHARED: [&str; 11] = [
     "kept_frames",
     "kept_key",
     "kept_roles",
+    "kept_skins",
+    "kept_spare",
 ];
 
 const TEXTS: [(&str, &str); 12] = [

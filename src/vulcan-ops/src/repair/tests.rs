@@ -17,6 +17,7 @@ fn repair_after_supports_leaves_them_alone() {
         mesh: Arc::new(mesh),
         placement: DAffine3::IDENTITY,
         role,
+        skin: None,
     };
     let part = body(Mesh::new(corners.clone(), faces), BodyRole::Part);
     // One open triangle: a repair would refuse or change it.
@@ -40,6 +41,7 @@ fn repair_after_supports_leaves_them_alone() {
     });
     let input = Arc::new(Bodies {
         bodies: vec![part, support.clone()],
+        spare: Vec::new(),
         supports: Some(Supports {
             set,
             placement: DAffine3::IDENTITY,

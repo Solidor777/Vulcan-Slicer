@@ -8,11 +8,15 @@ use vulcan_graph::step::{
     Carries, InputDef, PlacementUse, ShapeStep, StepCall, StepError, StepOutput, StepType, Work,
 };
 use vulcan_graph::{
-    Bodies, Body, BodyRole, KindId, KindSchema, Message, ParamDef, ParamSchema, ParamType, Value,
+    Bodies, Body, BodyRole, KindId, KindSchema, Message, ParamDef, ParamSchema, ParamType,
+    ParamValues, Value,
 };
 
 /// The key of the message for a mesh that cannot be read.
 pub(crate) const MESH_MISSING: &str = "ops.mesh_missing";
+
+/// The English text of each message of this module, by key.
+pub(crate) const TEXTS: [(&str, &str); 1] = [(MESH_MISSING, "The mesh of {file} is missing.")];
 
 /// The Import step.
 pub(crate) struct Import {
@@ -105,7 +109,7 @@ impl StepType for Import {
 }
 
 impl ShapeStep for Import {
-    fn reads(&self) -> PlacementUse {
+    fn reads(&self, _: &ParamValues) -> PlacementUse {
         PlacementUse::Nothing
     }
 
@@ -138,12 +142,15 @@ impl ShapeStep for Import {
                     mesh,
                     placement: DAffine3::IDENTITY,
                     role: BodyRole::Part,
+                    skin: None,
                 }],
+                spare: Vec::new(),
                 supports: None,
                 frame: DAffine3::IDENTITY,
             },
             facts,
             warnings: Vec::new(),
+            places: Vec::new(),
         })
     }
 }

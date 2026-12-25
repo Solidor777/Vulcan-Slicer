@@ -17,8 +17,8 @@ use vulcan_graph::scene::{self, GROUP, MODEL, PLATE};
 use vulcan_graph::step::{StepType, StepTypes};
 use vulcan_graph::working_folder::{self, CrashedRun, FolderError, WorkingFolder};
 use vulcan_graph::{
-    Bodies, BodyRole, Catalog, Document, EntryId, GestureId, KindId, Message, ObjectId, ParamName,
-    ParamValues, Supports, Value,
+    Bodies, BodyPart, BodyRole, Catalog, Document, EntryId, GestureId, KindId, Message, ObjectId,
+    ParamName, ParamValues, Supports, Value,
 };
 use vulcan_io::MeshStore;
 use vulcan_profile::{Kind, Library};
@@ -594,8 +594,8 @@ impl Engine {
             // Supports are built by the program, so their surfaces are nothing to report.
             let facts = parts
                 .iter()
-                .filter(|(.., role)| *role == BodyRole::Part)
-                .map(|(source, ..)| self.facts.of(&self.pool, source).facts())
+                .filter(|part| part.role == BodyRole::Part)
+                .map(|part| self.facts.of(&self.pool, &part.mesh).facts())
                 .collect::<Option<Vec<_>>>()?;
             let edges = facts.iter().map(|facts| facts.open_edges).sum();
             if edges > 0 {
@@ -619,8 +619,8 @@ impl Engine {
                 self.facts.of(&self.pool, &source);
             }
             let last = self.evaluator.parts(model, None).unwrap_or_default();
-            for (source, ..) in &last {
-                self.facts.of(&self.pool, source);
+            for part in &last {
+                self.facts.of(&self.pool, &part.mesh);
             }
         }
     }
@@ -1159,11 +1159,7 @@ impl Shapes for EngineShapes<'_> {
         self.evaluator.bodies(model, step)
     }
 
-    fn parts(
-        &self,
-        model: ObjectId,
-        step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message> {
+    fn parts(&self, model: ObjectId, step: Option<ObjectId>) -> Result<Vec<BodyPart>, Message> {
         self.check_steps(model, step)?;
         self.evaluator.parts(model, step)
     }
@@ -1226,6 +1222,8 @@ impl Mod for OpsMod {
     }
 
     fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
-        register_messages(registrar, &vulcan_ops::TEXTS)
+        vulcan_ops::TEXTS
+            .iter()
+            .try_for_each(|texts| register_messages(registrar, texts))
     }
 }

@@ -14,9 +14,9 @@ pub use crate::clearances::Clearances;
 /// The parts of one model, each already raised by the lift.
 #[derive(Debug)]
 pub struct ModelParts {
-    /// Each part's mesh, the tree over its triangles, and where it stands: from the mesh's
-    /// coordinates to those of the description.
-    pub parts: Vec<(Arc<Mesh>, Arc<SurfaceTree>, DAffine3)>,
+    /// Each part's mesh, the tree over its triangles, where it stands (from the mesh's
+    /// coordinates to those of the description), and whether tips may stand on it.
+    pub parts: Vec<(Arc<Mesh>, Arc<SurfaceTree>, DAffine3, bool)>,
     /// From imported coordinates to those of the description, the lift included.
     pub frame: DAffine3,
 }
@@ -51,14 +51,14 @@ impl<'a> Placed<'a> {
             inverses: model
                 .parts
                 .iter()
-                .map(|(_, _, placement)| placement.inverse())
+                .map(|(_, _, placement, _)| placement.inverse())
                 .collect(),
             clearances,
         }
     }
 
-    /// The point of the surface nearest to `near`, at most `reach_mm` away, in the coordinates of
-    /// the description; `face` is the triangle of the part it is on. With `facing`, only faces
+    /// The point of the surface tips may stand on that is nearest to `near`, at most `reach_mm`
+    /// away, in the coordinates of the description; `face` is the triangle of the part it is on. With `facing`, only faces
     /// whose normal is within 30 degrees of it are looked at; with `origin`, only faces with that
     /// number. Under an uneven scale the point is
     /// the nearest in the mesh's own coordinates.
@@ -69,11 +69,42 @@ impl<'a> Placed<'a> {
         reach_mm: f32,
         origin: Option<u32>,
     ) -> Option<SurfaceHit> {
+        let tipped = (0..self.parts()).filter(|&part| self.takes_tips(part));
+        self.nearest_of(tipped, near, facing, reach_mm, origin)
+    }
+
+    /// Whether the surface nearest to `at`, of all parts, is one tips may stand on.
+    pub(crate) fn may_tip(&self, at: Vec3) -> bool {
+        if (0..self.parts()).all(|part| self.takes_tips(part)) {
+            return true;
+        }
+        let distance = |tips: bool| {
+            let parts = (0..self.parts()).filter(|&part| self.takes_tips(part) == tips);
+            self.nearest_of(parts, at, None, f32::INFINITY, None)
+                .map_or(f64::INFINITY, |hit| hit.distance_mm)
+        };
+        distance(true) <= distance(false)
+    }
+
+    /// Whether tips may stand on part `part`.
+    fn takes_tips(&self, part: usize) -> bool {
+        self.model.parts[part].3
+    }
+
+    /// [`Self::surface_at`] of the parts `parts` alone.
+    fn nearest_of(
+        &self,
+        parts: impl Iterator<Item = usize>,
+        near: Vec3,
+        facing: Option<Vec3>,
+        reach_mm: f32,
+        origin: Option<u32>,
+    ) -> Option<SurfaceHit> {
         let near = near.as_dvec3();
         let reach_mm = f64::from(reach_mm);
-        (0..self.parts())
+        parts
             .filter_map(|part| {
-                let (mesh, tree, placement) = &self.model.parts[part];
+                let (mesh, tree, placement, _) = &self.model.parts[part];
                 let inverse = self.inverses[part];
                 let found = tree.nearest(
                     mesh,
@@ -119,7 +150,7 @@ impl<'a> Placed<'a> {
         direction: Vec3,
         max_mm: f32,
     ) -> Option<Hit> {
-        let (mesh, tree, _) = &self.model.parts[part];
+        let (mesh, tree, ..) = &self.model.parts[part];
         let inverse = self.inverses[part];
         let along = inverse.transform_vector3(direction.as_dvec3());
         // A millimetre of the ray is this long in the mesh's coordinates.
@@ -181,7 +212,7 @@ impl<'a> Placed<'a> {
 
     /// Puts into `found` the faces of part `part` that can come within `radius_mm` of `centre`.
     fn faces_near(&self, part: usize, centre: Vec3, radius_mm: f32, found: &mut Vec<u32>) {
-        let (mesh, tree, _) = &self.model.parts[part];
+        let (mesh, tree, ..) = &self.model.parts[part];
         let inverse = self.inverses[part];
         tree.faces_within(
             mesh,
@@ -193,7 +224,7 @@ impl<'a> Placed<'a> {
 
     /// The corners of triangle `face` of part `part` where it stands.
     fn corners(&self, part: usize, face: u32) -> [Vec3; 3] {
-        let (mesh, _, placement) = &self.model.parts[part];
+        let (mesh, _, placement, _) = &self.model.parts[part];
         mesh.corners(face as usize)
             .map(|corner| placement.transform_point3(corner.as_dvec3()).as_vec3())
     }
@@ -204,7 +235,7 @@ impl<'a> Placed<'a> {
         model
             .parts
             .iter()
-            .map(|(mesh, _, placement)| (mesh.as_ref(), *placement))
+            .map(|(mesh, _, placement, _)| (mesh.as_ref(), *placement))
     }
 }
 

@@ -108,7 +108,7 @@ pub(super) fn models(session: &Session, evaluator: &Evaluator) -> Vec<Model> {
             let supports = drawn.as_ref().and_then(|d| d.bodies.supports.clone());
             let mut bodies = drawn.map_or_else(Vec::new, |d| d.bodies.bodies.clone());
             bodies.sort_by_key(|body| body.role == BodyRole::Support);
-            let own = bodies.partition_point(|body| body.role == BodyRole::Part);
+            let own = bodies.partition_point(|body| body.role != BodyRole::Support);
             Model {
                 id: object.id(),
                 name: text(object, "name").to_owned(),

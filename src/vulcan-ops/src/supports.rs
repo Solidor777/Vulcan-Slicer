@@ -8,7 +8,8 @@ use vulcan_geom::Mesh;
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::step::{
-    Carries, InputDef, PlacementUse, ShapeStep, StepCall, StepError, StepOutput, StepType, Work,
+    Carries, InputDef, InputFrom, PlacementUse, ShapeStep, StepCall, StepError, StepOutput,
+    StepType, Work,
 };
 use vulcan_graph::{
     Bodies, Body, BodyRole, ChoiceOption, Item, KindId, KindSchema, Message, ParamDef, ParamSchema,
@@ -26,6 +27,39 @@ use crate::import::grouped;
 
 #[cfg(test)]
 mod tests;
+
+/// The English text of each message of this module, by key.
+pub(crate) const TEXTS: [(&str, &str); 8] = [
+    (NO_SUPPORT_TYPE, "There is no support type named {name}."),
+    (
+        RAFT_LEFT_OUT,
+        "The raft is left out, because the model rises less than the raft is thick.",
+    ),
+    (
+        UNSUPPORTED[0].1,
+        "1 spot could not be supported: no room for a tip.",
+    ),
+    (
+        UNSUPPORTED[0].2,
+        "{count} spots could not be supported: no room for a tip.",
+    ),
+    (
+        UNSUPPORTED[1].1,
+        "1 spot could not be supported: there is nothing below to stand on.",
+    ),
+    (
+        UNSUPPORTED[1].2,
+        "{count} spots could not be supported: there is nothing below to stand on.",
+    ),
+    (
+        UNSUPPORTED[2].1,
+        "1 spot could not be supported: the surface is not there.",
+    ),
+    (
+        UNSUPPORTED[2].2,
+        "{count} spots could not be supported: the surface is not there.",
+    ),
+];
 
 /// The key of the message for a rule whose support type is nowhere.
 pub(crate) const NO_SUPPORT_TYPE: &str = "ops.no_support_type";
@@ -56,6 +90,7 @@ static INPUTS: LazyLock<[InputDef; 1]> = LazyLock::new(|| {
         label: "Input".to_owned(),
         needed: true,
         carries: Carries::Bodies,
+        from: InputFrom::Step,
     }]
 });
 
@@ -89,7 +124,7 @@ impl StepType for SupportsStep {
 }
 
 impl ShapeStep for SupportsStep {
-    fn reads(&self) -> PlacementUse {
+    fn reads(&self, _: &ParamValues) -> PlacementUse {
         PlacementUse::TurnScaleHeight
     }
 
@@ -150,7 +185,8 @@ pub(crate) fn add_types(set: &mut SupportSet, own: impl IntoIterator<Item = Supp
     }
 }
 
-/// The bodies of `bodies` with the role Part, as supports meet them, raised by `lift_mm`.
+/// The bodies of `bodies` that are not supports, as supports meet them, raised by `lift_mm`; tips
+/// may stand on the parts among them.
 /// Bodies that carry supports have been raised already and stay where they are; the frame, which
 /// never holds the lift, is raised in both cases.
 pub fn model_parts(
@@ -168,10 +204,11 @@ pub fn model_parts(
     let parts = bodies
         .bodies
         .iter()
-        .filter(|body| body.role == BodyRole::Part)
+        .filter(|body| body.role != BodyRole::Support)
         .map(|body| {
             let tree = surfaces.of(&body.mesh, task)?;
-            Ok((Arc::clone(&body.mesh), tree, raise * body.placement))
+            let tips = body.role == BodyRole::Part;
+            Ok((Arc::clone(&body.mesh), tree, raise * body.placement, tips))
         })
         .collect::<Result<_, Cancelled>>()?;
     Ok(ModelParts {
@@ -202,9 +239,9 @@ pub fn support_type(values: &ParamValues) -> SupportType {
     }
 }
 
-/// The result of the step: the parts of `model`, the supports of `set` meshed as one body, which
-/// is there also when there are none, and what a person should know about them. `input` gives the
-/// frame.
+/// The result of the step: the bodies of `input` where `model` has them, the supports of `set`
+/// meshed as one body, which is there also when there are none, and what a person should know about
+/// them. `model` is that of [`model_parts`] of `input`, which also gives the frame.
 pub fn finished(
     input: &Bodies,
     model: &ModelParts,
@@ -216,13 +253,14 @@ pub fn finished(
     let mesh = mesher::mesh(&mut set, &Placed::new(model, &clearances), task)?;
     let facts = facts(set.tips.len(), &mesh);
     let warnings = warnings(&set);
-    let mut bodies: Vec<Body> = model
-        .parts
+    let mut bodies: Vec<Body> = input
+        .bodies
         .iter()
-        .map(|(mesh, _, placement)| Body {
-            mesh: Arc::clone(mesh),
+        .filter(|body| body.role != BodyRole::Support)
+        .zip(&model.parts)
+        .map(|(body, (_, _, placement, _))| Body {
             placement: *placement,
-            role: BodyRole::Part,
+            ..body.clone()
         })
         .collect();
     // The description's coordinates are the ones the step works in.
@@ -230,11 +268,13 @@ pub fn finished(
         mesh: Arc::new(mesh),
         placement: DAffine3::IDENTITY,
         role: BodyRole::Support,
+        skin: None,
     });
     task.set_progress(1.0);
     Ok(StepOutput {
         bodies: Bodies {
             bodies,
+            spare: Vec::new(),
             supports: Some(Supports {
                 set: Arc::new(set),
                 placement: DAffine3::IDENTITY,
@@ -243,6 +283,7 @@ pub fn finished(
         },
         facts,
         warnings,
+        places: Vec::new(),
     })
 }
 

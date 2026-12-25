@@ -85,7 +85,7 @@ fn supports(mesh: Mesh, rules: Vec<Rule>, workers: usize) -> (SupportSet, MeshHa
         let tree = Arc::new(SurfaceTree::new(&mesh, context)?);
         let lift = DAffine3::from_translation(DVec3::new(0.0, 0.0, 5.0));
         let model = ModelParts {
-            parts: vec![(mesh, tree, lift)],
+            parts: vec![(mesh, tree, lift, true)],
             frame: lift,
         };
         let start = SupportSet {

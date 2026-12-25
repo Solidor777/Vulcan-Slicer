@@ -3,7 +3,7 @@
 
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::{self, SLICE};
-use vulcan_graph::step::{Carries, InputDef, StepType, Work};
+use vulcan_graph::step::{Carries, InputDef, InputFrom, StepType, Work};
 use vulcan_graph::{
     Catalog, Document, KindId, KindSchema, ParamGroup, ParamSchema, ParamValues, QualifiedName,
     Value,
@@ -49,6 +49,7 @@ impl Slice {
                 label: "Input".to_owned(),
                 needed: false,
                 carries: Carries::Plate,
+                from: InputFrom::Step,
             }],
         }
     }

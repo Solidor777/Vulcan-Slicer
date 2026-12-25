@@ -105,7 +105,7 @@ fn grown(
         .map(|group| SupportProfile::of(&group, &base));
     let tree = SurfaceTree::new(&model, task).expect("not cancelled");
     let model = ModelParts {
-        parts: vec![(Arc::new(model), Arc::new(tree), DAffine3::IDENTITY)],
+        parts: vec![(Arc::new(model), Arc::new(tree), DAffine3::IDENTITY, true)],
         frame: DAffine3::IDENTITY,
     };
     let clearances = Clearances::default();

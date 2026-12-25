@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 use vulcan_geom::repair::{RepairError, RepairSettings, Repaired, repair};
 use vulcan_graph::built_in_name as name;
+use vulcan_graph::scene::REPAIR;
 use vulcan_graph::step::{
-    Carries, InputDef, PlacementUse, ShapeStep, StepCall, StepError, StepOutput, StepType, Work,
+    Carries, InputDef, InputFrom, PlacementUse, ShapeStep, StepCall, StepError, StepOutput,
+    StepType, Work,
 };
 use vulcan_graph::{
     Bodies, Body, BodyRole, KindId, KindSchema, Message, ParamDef, ParamSchema, ParamType,
@@ -16,6 +18,18 @@ use vulcan_graph::{
 use vulcan_task::TaskContext;
 
 use crate::import::grouped;
+
+/// The English text of each message of this module, by key.
+pub(crate) const TEXTS: [(&str, &str); 2] = [
+    (
+        STILL_OPEN,
+        "Could not close this model: {count} open edges are left. The model was not changed.",
+    ),
+    (
+        STILL_OPEN_ONE,
+        "Could not close this model: 1 open edge is left. The model was not changed.",
+    ),
+];
 
 /// The key of the message for a mesh that cannot be closed.
 pub(crate) const STILL_OPEN: &str = "ops.still_open";
@@ -69,7 +83,7 @@ impl Repair {
         .expect("the Repair schema is valid");
         Repair {
             schema: KindSchema {
-                id: KindId::parse("step.repair").expect("a built-in kind id is valid"),
+                id: KindId::parse(REPAIR).expect("a built-in kind id is valid"),
                 label: "Repair".to_owned(),
                 params,
             },
@@ -78,6 +92,7 @@ impl Repair {
                 label: "Input".to_owned(),
                 needed: true,
                 carries: Carries::Bodies,
+                from: InputFrom::Step,
             }],
         }
     }
@@ -106,7 +121,7 @@ impl StepType for Repair {
 }
 
 impl ShapeStep for Repair {
-    fn reads(&self) -> PlacementUse {
+    fn reads(&self, _: &ParamValues) -> PlacementUse {
         PlacementUse::Nothing
     }
 
@@ -118,7 +133,8 @@ impl ShapeStep for Repair {
     }
 }
 
-/// What the step makes of `input` with `settings`: the parts repaired, the supports as they are.
+/// What the step makes of `input` with `settings`: the parts repaired, the other bodies as they
+/// are.
 fn mend(
     input: &Bodies,
     settings: &ParamValues,
@@ -135,8 +151,9 @@ fn mend(
     let mut done = Vec::new();
     let mut marks = Vec::new();
     for body in &input.bodies {
-        // Supports are built by the step that describes them and are not mended.
-        if body.role == BodyRole::Support {
+        // Cavities and infill are made closed, and supports are built by the step that
+        // describes them.
+        if body.role != BodyRole::Part {
             bodies.push(body.clone());
             continue;
         }
@@ -146,6 +163,7 @@ fn mend(
                     mesh: Arc::new(std::mem::take(&mut repaired.mesh)),
                     placement: body.placement,
                     role: body.role,
+                    skin: body.skin.clone(),
                 });
                 done.push(repaired);
             }
@@ -167,11 +185,13 @@ fn mend(
     Ok(StepOutput {
         bodies: Bodies {
             bodies,
+            spare: Vec::new(),
             supports: input.supports.clone(),
             frame: input.frame,
         },
         facts: facts(&done),
         warnings: Vec::new(),
+        places: Vec::new(),
     })
 }
 

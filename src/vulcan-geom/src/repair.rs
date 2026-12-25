@@ -19,6 +19,7 @@ use vulcan_task::{Cancelled, TaskContext};
 
 use crate::Mesh;
 use crate::weld::join_equal_corners;
+pub use orient::Shells;
 use topology::{EdgeUse, edge_groups, edge_uses};
 
 #[cfg(test)]

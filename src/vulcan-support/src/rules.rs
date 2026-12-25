@@ -109,7 +109,7 @@ pub fn run(
     let solids: Vec<Solid<'_>> = model
         .parts
         .iter()
-        .map(|(mesh, _, placement)| Solid {
+        .map(|(mesh, _, placement, _)| Solid {
             mesh,
             to_plate: *placement,
         })
@@ -158,7 +158,12 @@ pub fn run(
         task.check()?;
         let built = sizes(&start);
         let profiles = Profiles::new(&built).expect("every rule has a group");
-        let mut untried: Vec<Candidate> = found.clone();
+        // A spot on a surface that takes no tip gets no support and is not listed.
+        let mut untried: Vec<Candidate> = found
+            .iter()
+            .filter(|candidate| placed.may_tip(candidate.at))
+            .copied()
+            .collect();
         let (mut tips, mut lost) = (0, Vec::new());
         // Each round tries the spots no tip and no other spot of the round holds, until none is
         // left that was only kept out by a spot that then failed.

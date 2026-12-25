@@ -26,7 +26,9 @@ pub(super) fn snap(matrix: DAffine3) -> DAffine3 {
 /// one that puts it back. `frame` is the frame of the first input.
 pub(super) fn correction(reads: PlacementUse, frame: DAffine3) -> (DAffine3, DAffine3) {
     match reads {
-        PlacementUse::Nothing => (frame.inverse(), frame),
+        PlacementUse::Nothing | PlacementUse::Size | PlacementUse::SizeAndUp => {
+            (frame.inverse(), frame)
+        }
         PlacementUse::TurnScaleHeight => {
             let sideways = DVec3::new(frame.translation.x, frame.translation.y, 0.0);
             (
@@ -38,14 +40,38 @@ pub(super) fn correction(reads: PlacementUse, frame: DAffine3) -> (DAffine3, DAf
     }
 }
 
+/// `vector` rounded to the grid matrices are rounded to.
+fn snap_vector(vector: DVec3) -> DVec3 {
+    (vector * GRID).round() / GRID + DVec3::ZERO
+}
+
+/// The size and the way up that a step which reads `reads` is given, for a model whose end frame
+/// is `end`: see [`StepCall`](crate::step::StepCall). Both are rounded as matrices are.
+pub(super) fn measures(reads: PlacementUse, end: DAffine3) -> (DVec3, DVec3) {
+    let columns = [end.matrix3.x_axis, end.matrix3.y_axis, end.matrix3.z_axis];
+    let size = DVec3::from_array(columns.map(|column| column.length()));
+    // The frame turns and scales along the imported axes, so the part of the plate's upward
+    // direction along each of them is that of the turned axis.
+    let up = DVec3::from_array(columns.map(|column| column.normalize().z)).normalize();
+    match reads {
+        PlacementUse::Size => (snap_vector(size), DVec3::Z),
+        PlacementUse::SizeAndUp => (snap_vector(size), snap_vector(up)),
+        PlacementUse::Nothing | PlacementUse::TurnScaleHeight | PlacementUse::Everything => {
+            (DVec3::ONE, DVec3::Z)
+        }
+    }
+}
+
 /// The key of a shape step's settings and inputs, to which [`versioned`] adds the step's version.
 /// `frame` is its first input's frame without the undeclared placement, and each input is its key
-/// and its frame relative to the first.
+/// and its frame relative to the first. `measures` holds the size and the way up where the step
+/// reads them.
 pub(super) fn base_key(
     step: &dyn StepType,
     object: &Object,
     frame: DAffine3,
     inputs: &[Option<(Key, DAffine3)>],
+    measures: &[DVec3],
 ) -> Key {
     let mut hasher = blake3::Hasher::new();
     add_text(&mut hasher, &step.schema().id.to_string());
@@ -66,6 +92,9 @@ pub(super) fn base_key(
         }
     }
     add_matrix(&mut hasher, frame);
+    for measure in measures {
+        add_numbers(&mut hasher, &measure.to_array());
+    }
     hasher.finalize()
 }
 

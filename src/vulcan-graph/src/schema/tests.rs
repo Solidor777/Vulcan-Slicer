@@ -505,7 +505,7 @@ fn list_params_check_each_item_and_the_length() {
     ));
 }
 
-/// An item type that is a list, a reference or text is refused when the schema is built.
+/// An item type that is a list or a reference is refused when the schema is built.
 #[test]
 fn list_definitions_refuse_nested_or_reference_items() {
     let items = [
@@ -517,10 +517,6 @@ fn list_definitions_refuse_nested_or_reference_items() {
         ParamType::Ref {
             kinds: vec![],
             optional: true,
-        },
-        ParamType::Text {
-            multiline: false,
-            max_chars: 4,
         },
     ];
     for item in items {

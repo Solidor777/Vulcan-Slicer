@@ -278,6 +278,19 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-support/src/tree.rs` | Encrust, `crates/core-supports/src/tree.rs`, `Landing` from `column.rs`, `PadCut` from `pad.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-geom/src/buckets.rs` | Encrust, `crates/core-geometry/src/buckets.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-resin/src/checks/pockets.rs` | Encrust, `crates/core-supports/src/trapped.rs`, 47b062e8, translated (the rule for joining and closing) | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/build.rs` | Encrust, `crates/core-volume/src/build.rs`, commit 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/csg.rs` | Encrust, `crates/core-volume/src/csg.rs`, commit 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/extract.rs` | Encrust, `crates/core-volume/src/extract.rs`, commit 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/grid.rs` | Encrust, `crates/core-volume/src/grid.rs`, commit 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/sdf.rs` | Encrust, `crates/core-volume/src/sdf.rs`, commit 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/shells.rs` | Encrust, `crates/core-volume/src/shells.rs`, commit 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/sign.rs` | Encrust, `crates/core-volume/src/sign.rs`, commit 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/sweep.rs` | Encrust, `crates/core-volume/src/sweep.rs`, commit 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/shells/buried.rs` | Encrust, `crates/core-volume/src/shells/buried.rs`, commit 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/sweep/settle.rs` | Encrust, `crates/core-volume/src/sweep/settle.rs`, commit 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/sweep/values.rs` | Encrust, `crates/core-volume/src/sweep/values.rs`, commit 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/winding.rs` | Encrust, `crates/core-geometry/src/winding.rs`, commit 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-shape/src/distance/scatter.rs` | Encrust, `crates/core-volume/src/scatter.rs`, `crates/core-geometry/src/closest.rs`, commit 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/find/field.rs` | Encrust, `crates/core-supports/src/field.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/find/parts.rs` | Encrust, `crates/core-supports/src/field/parts.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/find/detect.rs` | Encrust, `crates/core-supports/src/detect.rs`, 47b062e8, changed | AGPL-3.0-only |

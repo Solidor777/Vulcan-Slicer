@@ -54,7 +54,7 @@ fn under_a_plate(work: impl FnOnce(Scene<'_, '_>, &TaskContext) + Send + 'static
                 .into_iter()
                 .map(|mesh| {
                     let tree = SurfaceTree::new(&mesh, task).expect("not cancelled");
-                    (Arc::new(mesh), Arc::new(tree), DAffine3::IDENTITY)
+                    (Arc::new(mesh), Arc::new(tree), DAffine3::IDENTITY, true)
                 })
                 .collect();
             let model = ModelParts {

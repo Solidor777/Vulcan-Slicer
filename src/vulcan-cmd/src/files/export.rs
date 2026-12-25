@@ -7,7 +7,7 @@ use std::sync::Arc;
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::eval::{MeshSource, visible};
 use vulcan_graph::scene::{self, GROUP, MODEL};
-use vulcan_graph::{ObjectId, ParamValues, Value};
+use vulcan_graph::{BodyPart, ObjectId, ParamValues, Value};
 use vulcan_io::{Format, WriteModel, write_models};
 use vulcan_task::Queue;
 
@@ -129,8 +129,11 @@ pub(super) fn export(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWo
         work: Box::new(move |_, task| {
             let mut models = Vec::new();
             for (mut model, parts) in written {
-                for (source, placement, _) in parts {
-                    let mesh = match source {
+                for BodyPart {
+                    mesh, placement, ..
+                } in parts
+                {
+                    let mesh = match mesh {
                         MeshSource::Held(mesh) => mesh,
                         MeshSource::Stored(hash) => meshes.get(hash).map_err(failure)?,
                     };

@@ -106,7 +106,7 @@ fn supported(
         .into_iter()
         .map(|mesh| {
             let tree = SurfaceTree::new(&mesh, task).expect("not cancelled");
-            (Arc::new(mesh), Arc::new(tree), DAffine3::IDENTITY)
+            (Arc::new(mesh), Arc::new(tree), DAffine3::IDENTITY, true)
         })
         .collect();
     let model = ModelParts {

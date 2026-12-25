@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glam::{DAffine3, DVec3, Vec3};
+use vulcan_geom::skin::Skin;
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_geom::{Mesh, MeshHash};
 use vulcan_io::{MeshIoError, MeshStore};
@@ -18,11 +19,15 @@ use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
 use crate::frames::Frames;
 use crate::scene::{self, MODEL, param, target};
-use crate::step::{ShapeStep, StepError, StepType, StepTypes, Work};
-use crate::{Bodies, BodyRole, Document, Message, ObjectId, ParamValues, Supports, Value};
-use key::{Key, base_key, correction, result_key, snap, versioned, versions_of};
-use run::{EVAL, moved, moved_supports, read_back, run_step};
-use store::{Store, Stored};
+use crate::step::{
+    InputFrom, PlaceFound, PlacementUse, ShapeStep, StepError, StepType, StepTypes, Work,
+};
+use crate::{
+    Bodies, Body, BodyPart, BodyRole, Document, Message, ObjectId, ParamValues, Supports, Value,
+};
+use key::{Key, base_key, correction, measures, result_key, snap, versioned, versions_of};
+use run::{EVAL, Given, moved, moved_supports, read_back, run_step};
+use store::{Store, Stored, StoredBody};
 
 mod key;
 mod run;
@@ -39,7 +44,7 @@ pub fn default_memory_limit() -> Option<u64> {
 }
 
 /// The English text of each message of this module, by key.
-pub const TEXTS: [(&str, &str); 5] = [
+pub const TEXTS: [(&str, &str); 6] = [
     (CRASHED, "This step stopped unexpectedly."),
     (NO_RESULT, "This step has no result yet."),
     (INPUT_MISSING, "This step needs an input."),
@@ -48,6 +53,7 @@ pub const TEXTS: [(&str, &str); 5] = [
         "The kept result of this step cannot be read.",
     ),
     (STOPPED, "You stopped this step."),
+    (MODEL_GONE, "The model it cuts with is gone."),
 ];
 
 const CRASHED: &str = "graph.step_crashed";
@@ -55,6 +61,7 @@ const NO_RESULT: &str = "graph.no_result";
 const INPUT_MISSING: &str = "graph.input_missing";
 const KEPT_UNREADABLE: &str = "graph.kept_unreadable";
 const STOPPED: &str = "graph.stopped";
+const MODEL_GONE: &str = "graph.model_gone";
 
 fn message(key: &str) -> Message {
     Message::parse(key).expect("a built-in message key is valid")
@@ -120,6 +127,8 @@ pub struct StepInfo {
     pub facts: String,
     /// What the person should know about the result.
     pub warnings: Vec<Message>,
+    /// How the places the settings name on the surface fared.
+    pub places: Vec<PlaceFound>,
     /// How long the run that made the result took.
     pub time: Option<Duration>,
     /// Whether the step is frozen and what comes before it has changed since.
@@ -220,6 +229,8 @@ struct Job {
     inputs: Vec<Option<(Key, DAffine3)>>,
     /// The saved supports the step builds its bodies from.
     saved: Option<Arc<SavedSupports>>,
+    /// The size and the way up the step is given.
+    measures: (DVec3, DVec3),
 }
 
 /// Whether the model or group `id` is drawn: neither it nor a model or group it is attached to is
@@ -477,6 +488,7 @@ impl Evaluator {
             state: StepState::Unknown,
             facts: String::new(),
             warnings: Vec::new(),
+            places: Vec::new(),
             time: None,
             kept_is_old: false,
             marks: Arc::default(),
@@ -493,6 +505,7 @@ impl Evaluator {
         {
             info.facts.clone_from(&stored.facts);
             info.warnings.clone_from(&stored.warnings);
+            info.places.clone_from(&stored.places);
             info.time = stored.time;
         }
         info.state = self.node_state(node);
@@ -517,28 +530,28 @@ impl Evaluator {
         Ok(Arc::new(moved(matrix, &held)))
     }
 
-    /// The mesh, placement and role of each of the [`bodies`](Evaluator::bodies), without reading
-    /// a mesh.
-    pub fn parts(
-        &self,
-        model: ObjectId,
-        step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message> {
+    /// Each of the [`bodies`](Evaluator::bodies), without reading a mesh.
+    pub fn parts(&self, model: ObjectId, step: Option<ObjectId>) -> Result<Vec<BodyPart>, Message> {
         let (stored, matrix) = self.result(model, step)?;
         Ok(match &stored.held {
             Some(held) => held
                 .bodies
                 .iter()
-                .map(|body| {
-                    let mesh = MeshSource::Held(Arc::clone(&body.mesh));
-                    (mesh, matrix * body.placement, body.role)
+                .map(|body| BodyPart {
+                    mesh: MeshSource::Held(Arc::clone(&body.mesh)),
+                    placement: matrix * body.placement,
+                    role: body.role,
+                    skin: body.skin.clone(),
                 })
                 .collect(),
             None => stored
                 .parts
                 .iter()
-                .map(|&(hash, placement, role)| {
-                    (MeshSource::Stored(hash), matrix * placement, role)
+                .map(|part| BodyPart {
+                    mesh: MeshSource::Stored(part.hash),
+                    placement: matrix * part.placement,
+                    role: part.role,
+                    skin: part.skin.clone(),
                 })
                 .collect(),
         })
@@ -607,12 +620,14 @@ impl Evaluator {
         // The stored result names its meshes, so none of them is hashed here.
         match &stored.held {
             Some(held) => {
-                for (body, &(hash, ..)) in held.bodies.iter().zip(&stored.parts) {
-                    self.meshes.add(hash, Arc::clone(&body.mesh));
+                let bodies = held.bodies.iter().chain(&held.spare);
+                for (body, part) in bodies.zip(stored.parts.iter().chain(&stored.spare)) {
+                    self.meshes.add(part.hash, Arc::clone(&body.mesh));
                 }
             }
             None => {
-                if !stored.parts.iter().all(|&(hash, ..)| self.meshes.has(hash)) {
+                let mut all = stored.parts.iter().chain(&stored.spare);
+                if !all.all(|part| self.meshes.has(part.hash)) {
                     return Err(none());
                 }
             }
@@ -621,20 +636,28 @@ impl Evaluator {
         let mut meshes = Vec::new();
         let mut numbers = Vec::new();
         let mut roles = Vec::new();
+        let mut skins = Vec::new();
         let mut keep = |matrix: DAffine3| {
             numbers.extend((to_parent * matrix).to_cols_array().map(Value::number));
         };
         keep(matrix * stored.frame);
-        for &(hash, placement, role) in &stored.parts {
-            meshes.push(Value::Mesh(hash));
-            roles.push(Value::Choice(role.id().to_owned()));
-            keep(matrix * placement);
+        for part in stored.parts.iter().chain(&stored.spare) {
+            meshes.push(Value::Mesh(part.hash));
+            roles.push(Value::Choice(part.role.id().to_owned()));
+            let skin = part.skin.as_deref().map_or_else(String::new, |skin| {
+                serde_json::to_string(skin).expect("a skin is plain data")
+            });
+            skins.push(Value::Text(skin));
+            keep(matrix * part.placement);
         }
+        let spare = stored.spare.len() as i64;
         Ok(ParamValues::from([
             (param("kept_meshes"), Value::List(meshes)),
             (param("kept_frames"), Value::List(numbers)),
             (param("kept_key"), Value::Text(key.to_hex().to_string())),
             (param("kept_roles"), Value::List(roles)),
+            (param("kept_skins"), Value::List(skins)),
+            (param("kept_spare"), Value::Int(spare)),
         ]))
     }
 
@@ -679,19 +702,40 @@ impl Evaluator {
         // Each link of the step: `None` when it is not set, `Some(None)` when it has no result.
         let mut inputs = Vec::new();
         for (index, input) in step_type.inputs().iter().enumerate() {
-            let Some(from) = target(document, step, &input.name) else {
+            let Some(mut from) = target(document, step, &input.name) else {
                 if input.needed {
                     node.problem = Some(StepState::Failed(message(INPUT_MISSING)));
                 }
                 inputs.push(None);
                 continue;
             };
+            // For a model input, takes the model's result to where this step sees the model.
+            let mut brought = None;
+            if input.from == InputFrom::Model {
+                let other = from;
+                let end = self
+                    .chains
+                    .contains_key(&other)
+                    .then(|| scene::shape_end(document, other))
+                    .flatten();
+                let Some(end) = end else {
+                    node.problem = Some(StepState::Failed(message(MODEL_GONE)));
+                    inputs.push(None);
+                    continue;
+                };
+                // Copies share their steps, so the first model that holds this one says where
+                // the other stands, and they share the result.
+                let first = owners[&step];
+                let between = self.frames.end(first).inverse() * self.frames.end(other);
+                brought = Some((other, between));
+                from = end;
+            }
             // The first input is the step before it in the same model; a later one belongs to the
             // model that holds it.
-            let owner = if index == 0 {
-                Some(model)
-            } else {
-                owners.get(&from).copied()
+            let owner = match brought {
+                Some((other, _)) => Some(other),
+                None if index == 0 => Some(model),
+                None => owners.get(&from).copied(),
             };
             let Some(owner) = owner else {
                 node.inputs.push((model, from));
@@ -701,13 +745,17 @@ impl Evaluator {
             self.add_node(document, owners, (owner, from));
             node.inputs.push((owner, from));
             let source = &self.nodes[&(owner, from)];
+            // Takes the source's result, as it stands on the plate, to where this step takes it.
+            let onto = brought.map_or(DAffine3::IDENTITY, |(_, between)| {
+                frame * between * source.frame.inverse()
+            });
             let keys = source.key.zip(source.plain).zip(source.slot);
-            inputs.push(Some(keys.map(|((key, plain), slot)| Source {
+            inputs.push(Some(keys.map(|((key, plain), (slot, to_plate))| Source {
                 key,
                 plain,
                 lineage: source.lineage,
-                slot,
-                frame: source.frame,
+                slot: (slot, onto * to_plate),
+                frame: onto * source.frame,
             })));
         }
         let blocked = node.problem.is_some() || inputs.contains(&Some(None));
@@ -750,8 +798,16 @@ impl Evaluator {
                     node.owns = true;
                     if !blocked {
                         let lineage = node.lineage;
-                        let (keyed, to_plate) =
-                            self.add_job(&step_type, shape, object, frame, &inputs, lineage);
+                        let reads = shape.reads(object.values());
+                        let end = self.frames.end(model);
+                        let (keyed, to_plate) = self.add_job(
+                            &step_type,
+                            shape,
+                            object,
+                            (reads, frame, end),
+                            &inputs,
+                            lineage,
+                        );
                         node.keyed = Some(keyed);
                         node.key = Some(keyed.key);
                         // Saved supports of other versions are another result to the steps after.
@@ -774,17 +830,24 @@ impl Evaluator {
         step: &Arc<dyn StepType>,
         shape: &dyn ShapeStep,
         object: &crate::Object,
-        frame: DAffine3,
+        (reads, frame, end): (PlacementUse, DAffine3, DAffine3),
         inputs: &[Option<Source>],
         lineage: Lineage,
     ) -> (Keyed, DAffine3) {
-        let (take_off, put_back) = correction(shape.reads(), frame);
+        let (take_off, put_back) = correction(reads, frame);
+        let (size, up) = measures(reads, end);
+        let keyed_measures: &[DVec3] = match reads {
+            PlacementUse::Size => &[size],
+            PlacementUse::SizeAndUp => &[size, up],
+            _ => &[],
+        };
         let base = |key_of: fn(&Source) -> Key| {
             let relative: Vec<Option<(Key, DAffine3)>> = inputs
                 .iter()
                 .map(|input| input.map(|input| (key_of(&input), frame.inverse() * input.frame)))
                 .collect();
-            base_key(&**step, object, snap(take_off * frame), &relative)
+            let placed = snap(take_off * frame);
+            base_key(&**step, object, placed, &relative, keyed_measures)
         };
         let plain = base(|input| input.plain);
         let saves = shape.saves();
@@ -812,6 +875,7 @@ impl Evaluator {
                 .map(|input| input.map(|Source { slot, .. }| (slot.0, take_off * slot.1)))
                 .collect(),
             saved,
+            measures: (size, up),
         });
         (keyed, put_back)
     }
@@ -861,10 +925,30 @@ impl Evaluator {
                 _ => None,
             })
             .collect();
-        let roles = list("kept_roles").iter().map(|item| match item {
-            Value::Choice(id) if id == BodyRole::Support.id() => BodyRole::Support,
-            _ => BodyRole::Part,
-        });
+        let roles: Option<Vec<BodyRole>> = list("kept_roles")
+            .iter()
+            .map(|item| match item {
+                Value::Choice(id) => BodyRole::from_id(id),
+                _ => None,
+            })
+            .collect();
+        let Some(roles) = roles else {
+            return;
+        };
+        let skins = list("kept_skins")
+            .iter()
+            .map(|item| match item {
+                Value::Text(text) if !text.is_empty() => {
+                    serde_json::from_str::<Skin>(text).ok().map(Arc::new)
+                }
+                _ => None,
+            })
+            // A result kept without the list has no skins.
+            .chain(std::iter::repeat_with(|| None));
+        let spare = match object.value(&param("kept_spare")) {
+            Some(Value::Int(count)) => usize::try_from(*count).unwrap_or(0),
+            _ => 0,
+        };
         let kept_key = match object.value(&param("kept_key")) {
             Some(Value::Text(text)) => blake3::Hash::from_hex(text).ok(),
             _ => None,
@@ -875,22 +959,29 @@ impl Evaluator {
             blake3::keyed_hash(kept.as_bytes(), slot.as_bytes())
         });
         if self.store.get(&slot).is_none() {
-            let parts: Vec<_> = meshes
+            let mut parts: Vec<StoredBody> = meshes
                 .iter()
                 .zip(matrices)
                 .zip(roles)
-                .map(|((&hash, placement), role)| (hash, placement, role))
+                .zip(skins)
+                .map(|(((&hash, placement), role), skin)| StoredBody {
+                    hash,
+                    placement,
+                    role,
+                    skin,
+                })
                 .collect();
+            let spare = parts.split_off(parts.len().saturating_sub(spare));
             // The mesh of the supports stands where their description does.
             let support_at = parts
                 .iter()
-                .find(|(.., role)| *role == BodyRole::Support)
-                .map(|&(_, placement, _)| placement);
+                .find(|part| part.role == BodyRole::Support)
+                .map(|part| part.placement);
             let from_file = kept_key.and_then(|key| {
                 // Entries of one kept result hold the same description.
                 self.saved.values().find(|result| result.is_kept_as(key))
             });
-            let mut kept = Stored::dropped(frame, parts);
+            let mut kept = Stored::dropped(frame, parts, spare);
             // The description stands to the kept frame as it stood to the frame of the result
             // that was kept.
             kept.supports = kept_key
@@ -910,6 +1001,7 @@ impl Evaluator {
             if let Some(made) = made.and_then(|(key, _)| self.store.get(&key)) {
                 kept.facts.clone_from(&made.facts);
                 kept.warnings.clone_from(&made.warnings);
+                kept.places.clone_from(&made.places);
                 kept.time = made.time;
             } else if let Some(result) = from_file {
                 kept.facts.clone_from(&result.facts);
@@ -1143,11 +1235,14 @@ impl Evaluator {
                 let step = Arc::clone(&job.step);
                 let settings = job.settings.clone();
                 let saved = job.saved.clone();
+                let measures = job.measures;
                 self.pool.submit(queue, "eval.step", move |context| {
                     let saved = saved.as_deref();
-                    run_step(
-                        &*step, &settings, &inputs, &meshes, &surfaces, saved, context,
-                    )
+                    let given = Given {
+                        inputs: &inputs,
+                        measures,
+                    };
+                    run_step(&*step, &settings, given, &meshes, &surfaces, saved, context)
                 })
             }
         };
@@ -1196,10 +1291,14 @@ fn same(a: &Bodies, b: &Bodies) -> bool {
         (Some(a), Some(b)) => Arc::ptr_eq(&a.set, &b.set) && a.placement == b.placement,
         (a, b) => a.is_none() && b.is_none(),
     };
-    supports
-        && a.frame == b.frame
-        && a.bodies.len() == b.bodies.len()
-        && a.bodies.iter().zip(&b.bodies).all(|(a, b)| {
-            Arc::ptr_eq(&a.mesh, &b.mesh) && a.placement == b.placement && a.role == b.role
-        })
+    let bodies = |a: &[Body], b: &[Body]| {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(a, b)| {
+                Arc::ptr_eq(&a.mesh, &b.mesh)
+                    && a.placement == b.placement
+                    && a.role == b.role
+                    && a.skin.as_ref().map(Arc::as_ptr) == b.skin.as_ref().map(Arc::as_ptr)
+            })
+    };
+    supports && a.frame == b.frame && bodies(&a.bodies, &b.bodies) && bodies(&a.spare, &b.spare)
 }

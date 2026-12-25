@@ -16,10 +16,13 @@ use vulcan_geom::Mesh;
 use vulcan_geom::weld::join_equal_corners;
 use vulcan_task::TaskContext;
 
-use crate::{FaceFrom, ShapeError};
+use crate::{FaceFrom, Piece, ShapeError};
 
+mod shells;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+pub use shells::{crosses, sort_shells};
 
 vulcan_prof::group!(SHAPE, "shape");
 
@@ -28,7 +31,7 @@ const CANCEL_CHECK: Duration = Duration::from_millis(10);
 
 /// An input body, under the id the library labels its triangles with.
 #[derive(Debug, Clone, Copy)]
-struct Source {
+pub(crate) struct Source {
     id: u32,
     tag: u32,
     body: u32,
@@ -36,7 +39,7 @@ struct Source {
 
 /// A closed solid whose faces know where they came from.
 pub struct Solid {
-    manifold: Manifold,
+    pub(crate) manifold: Manifold,
     /// The input bodies the solid is made of.
     sources: Vec<Source>,
     /// The surface as `mesh` returns it, made with the solid because that takes a task.
@@ -51,19 +54,76 @@ impl Solid {
         vulcan_prof::scope!(SHAPE, "shape.solid");
         task.check()?;
         let id = reserve_ids(1);
-        let corners: Vec<f32> = mesh.vertices.iter().flat_map(|v| v.to_array()).collect();
-        let indices = mesh.faces.as_flattened();
         let faces: Vec<u32> = (0..mesh.faces.len() as u32).collect();
-        let (run_starts, run_ids) = ([0, indices.len() as u32], [id]);
-        let options = MeshGLOptions::new()
-            .runs(&run_starts, &run_ids)
-            .face_id(&faces);
-        let input = MeshGL::new_with_options(&corners, 3, indices, options)
-            .map_err(refusal)?
-            .merge(0.0);
-        let manifold = Manifold::from_meshgl(&input).map_err(refusal)?;
+        let run_starts = [0, 3 * mesh.faces.len() as u32];
+        let manifold = closed_manifold(mesh, &run_starts, &[id], &faces)?;
         let source = Source { id, tag, body: 0 };
         Solid::new(manifold, vec![source], task)
+    }
+
+    /// The solid of the bodies of one model: its parts, cavities and infill, each mesh closed and
+    /// with its corners joined. Their shells are sorted by how they lie, not by body: a shell that
+    /// faces inwards is a cavity of the smallest outward shell around it, a body that is inside
+    /// out as a whole is turned, and what overlaps counts once. [`FaceFrom::body`] is the index in
+    /// `bodies`.
+    pub fn of(tag: u32, bodies: &[&Mesh], task: &TaskContext) -> Result<Solid, ShapeError> {
+        vulcan_prof::scope!(SHAPE, "shape.solid");
+        task.check()?;
+        let mut all = Mesh::default();
+        // For each body, the first of its faces in `all`.
+        let mut starts = Vec::with_capacity(bodies.len());
+        for body in bodies {
+            let base = all.vertices.len() as u32;
+            starts.push(all.faces.len() as u32);
+            all.vertices.extend_from_slice(&body.vertices);
+            let moved = body
+                .faces
+                .iter()
+                .map(|face| face.map(|corner| base + corner));
+            all.faces.extend(moved);
+        }
+        let first_id = reserve_ids(bodies.len() as u32);
+        let sources: Vec<Source> = (0..bodies.len() as u32)
+            .map(|body| Source {
+                id: first_id + body,
+                tag,
+                body,
+            })
+            .collect();
+        let body_of = |face: u32| starts.partition_point(|&start| start <= face) - 1;
+
+        let groups = shells::groups(&mut all, task)?;
+        let mut number = vec![u32::MAX; all.vertices.len()];
+        let mut parts = Vec::with_capacity(groups.len());
+        for group in groups {
+            task.check()?;
+            // The faces rise, so those of one body lie together and make one run.
+            let (mut run_starts, mut run_ids) = (vec![0], Vec::new());
+            for run in group.chunk_by(|&a, &b| body_of(a) == body_of(b)) {
+                run_ids.push(sources[body_of(run[0])].id);
+                run_starts.push(run_starts[run_ids.len() - 1] + 3 * run.len() as u32);
+            }
+            let faces: Vec<u32> = group
+                .iter()
+                .map(|&face| face - starts[body_of(face)])
+                .collect();
+            let mesh = shells::cut_out(&all, &group, &mut number);
+            parts.push(closed_manifold(&mesh, &run_starts, &run_ids, &faces)?);
+        }
+        let manifold = match parts.pop() {
+            Some(only) if parts.is_empty() => only,
+            last => {
+                parts.extend(last);
+                evaluate(Manifold::batch_boolean(&parts, OpType::Add), task)?
+            }
+        };
+        Solid::new(manifold, sources, task)
+    }
+
+    /// The solid's part and its cavities, as [`sort_shells`] splits them.
+    pub fn pieces(&self, task: &TaskContext) -> Result<Vec<Piece>, ShapeError> {
+        let (mesh, from) = self.mesh();
+        Ok(sort_shells(mesh, from, task)?)
     }
 
     /// What lies in either solid.
@@ -104,22 +164,13 @@ impl Solid {
     ) -> Result<Solid, ShapeError> {
         vulcan_prof::scope!(SHAPE, "shape.boolean");
         task.check()?;
-        let context = ExecutionContext::new();
-        // The library works the result out when its status is asked for, and stops through the
-        // context of the result.
-        let result = self
-            .manifold
-            .boolean(&other.manifold, operation)
-            .with_context(&context);
-        let status = cancelling(task, &context, || result.status());
-        task.check()?;
-        status.map_err(refusal)?;
+        let result = evaluate(self.manifold.boolean(&other.manifold, operation), task)?;
         let sources = [self.sources.as_slice(), &other.sources].concat();
         Solid::new(result, sources, task)
     }
 
     /// Reads the surface out of `manifold`, with corners rounded to `f32` and equal ones joined.
-    fn new(
+    pub(crate) fn new(
         manifold: Manifold,
         sources: Vec<Source>,
         task: &TaskContext,
@@ -176,8 +227,42 @@ impl Solid {
     }
 }
 
+/// The library's solid of a closed mesh, whose triangles come in runs: each starts at the corner
+/// index `run_starts` gives, the last entry being the end, and carries the id in `run_ids`.
+/// `faces` is the number each triangle is known by within its run's body.
+fn closed_manifold(
+    mesh: &Mesh,
+    run_starts: &[u32],
+    run_ids: &[u32],
+    faces: &[u32],
+) -> Result<Manifold, ShapeError> {
+    let corners: Vec<f32> = mesh.vertices.iter().flat_map(|v| v.to_array()).collect();
+    let options = MeshGLOptions::new()
+        .runs(run_starts, run_ids)
+        .face_id(faces);
+    let input = MeshGL::new_with_options(&corners, 3, mesh.faces.as_flattened(), options)
+        .map_err(refusal)?
+        .merge(0.0);
+    Manifold::from_meshgl(&input).map_err(refusal)
+}
+
+/// Works out a boolean, which the library does when its status is asked for, and stops through
+/// the context of the result.
+fn evaluate(result: Manifold, task: &TaskContext) -> Result<Manifold, ShapeError> {
+    let context = ExecutionContext::new();
+    let result = result.with_context(&context);
+    let status = cancelling(task, &context, || result.status());
+    task.check()?;
+    status.map_err(refusal)?;
+    Ok(result)
+}
+
 /// Runs `call`, and cancels `context` as soon as `task` is cancelled while it runs.
-fn cancelling<T>(task: &TaskContext, context: &ExecutionContext, call: impl FnOnce() -> T) -> T {
+pub(crate) fn cancelling<T>(
+    task: &TaskContext,
+    context: &ExecutionContext,
+    call: impl FnOnce() -> T,
+) -> T {
     std::thread::scope(|scope| {
         let (done, finished) = mpsc::channel::<()>();
         scope.spawn(move || {
@@ -194,7 +279,7 @@ fn cancelling<T>(task: &TaskContext, context: &ExecutionContext, call: impl FnOn
     })
 }
 
-fn refusal(error: CsgError) -> ShapeError {
+pub(crate) fn refusal(error: CsgError) -> ShapeError {
     match error {
         // The type of the status code is not exported, so it is told apart by its name.
         CsgError::ManifoldStatus(code) if format!("{code:?}") == "NotManifold" => {

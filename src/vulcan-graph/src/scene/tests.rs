@@ -5,7 +5,7 @@ use glam::DAffine3;
 
 use super::*;
 use crate::History;
-use crate::step::{Carries, InputDef, PlacementStep, StepType, StepTypes, Work};
+use crate::step::{Carries, InputDef, InputFrom, PlacementStep, StepType, StepTypes, Work};
 
 /// A step that changes nothing, with or without an input.
 struct Still {
@@ -50,6 +50,7 @@ fn moving_a_shared_step_leaves_the_other_models_chain_whole() {
         label: "Input".to_owned(),
         needed: true,
         carries: Carries::Bodies,
+        from: InputFrom::Step,
     };
     types.add(Arc::new(Still {
         schema: KindSchema {
@@ -122,6 +123,7 @@ fn a_parent_loop_and_a_step_loop_are_refused() {
             label: "Input".to_owned(),
             needed: true,
             carries: Carries::Bodies,
+            from: InputFrom::Step,
         };
         types.add(Arc::new(Still {
             schema: KindSchema {
@@ -197,6 +199,7 @@ fn a_link_that_carries_layers_is_refused_by_a_bodies_input() {
             label: "Input".to_owned(),
             needed: true,
             carries: Carries::Bodies,
+            from: InputFrom::Step,
         };
         types.add(Arc::new(Still {
             schema: KindSchema {

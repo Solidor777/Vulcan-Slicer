@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use glam::{DVec3, Vec3};
-use vulcan_geom::{Mesh, Spot};
+use vulcan_geom::skin::{Pattern, Skin, SkinSettings};
+use vulcan_geom::{FaceSet, Mesh, Spot};
 use vulcan_support::{
     Base, Braces, Group, Landing, Maker, Raft, Shape, SupportSet, SupportTree, SupportType, Tip,
     TreeNode,
@@ -15,7 +17,7 @@ use crate::frames::placement;
 use crate::project::{Snapshot, ViewState, open, save};
 use crate::scene::{self, PLATE, add_scene_kinds, def, new_document};
 use crate::step::{
-    Carries, InputDef, PlacementStep, PlacementUse, ShapeStep, StepCall, StepOutput,
+    Carries, InputDef, InputFrom, PlacementStep, PlacementUse, ShapeStep, StepCall, StepOutput,
 };
 use crate::{
     Body, Catalog, Editor, History, KindId, KindSchema, Object, ParamName, ParamSchema, ParamType,
@@ -52,6 +54,8 @@ struct Probe {
     /// How many times a saving step made its supports.
     made: AtomicUsize,
     open: AtomicBool,
+    /// The size a measuring step was last given.
+    size: Mutex<DVec3>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -66,6 +70,12 @@ enum Sort {
     Prop,
     /// Grows and adds a support body, and keeps the description.
     Save,
+    /// Adds the bodies of the model `with` to those of its input.
+    Join,
+    /// Notes the size it is given.
+    Measure,
+    /// Gives a skin, a cavity, infill and a spare piece.
+    Pieces,
 }
 
 /// The description of one tree with one tip.
@@ -152,19 +162,23 @@ impl StepType for Toy {
     fn work(&self) -> Work<'_> {
         match self.sort {
             Sort::Place => Work::Placement(self),
-            Sort::Source | Sort::Grow | Sort::Prop | Sort::Save => Work::Shape(self),
+            _ => Work::Shape(self),
         }
     }
 }
 
 impl PlacementStep for Toy {
     fn matrix(&self, settings: &ParamValues, frame: DAffine3) -> DAffine3 {
-        placement(settings, DVec3::ONE, frame)
+        let by = match settings.get(&param("scale_by")) {
+            Some(Value::Number { value, .. }) => *value,
+            _ => 1.0,
+        };
+        placement(settings, DVec3::splat(by), frame)
     }
 }
 
 impl ShapeStep for Toy {
-    fn reads(&self) -> PlacementUse {
+    fn reads(&self, _: &ParamValues) -> PlacementUse {
         self.reads
     }
 
@@ -184,16 +198,39 @@ impl ShapeStep for Toy {
                     mesh: call.meshes.get(*hash).unwrap(),
                     placement: DAffine3::IDENTITY,
                     role: BodyRole::Part,
+                    skin: None,
                 }],
+                spare: Vec::new(),
                 supports: None,
                 frame: DAffine3::IDENTITY,
             }
+        } else if self.sort == Sort::Join {
+            let mut bodies = Bodies::clone(call.inputs[0].as_ref().unwrap());
+            let other = call.inputs[1].as_ref().unwrap();
+            bodies.bodies.extend(other.bodies.iter().cloned());
+            bodies
+        } else if self.sort == Sort::Measure {
+            *self.probe.size.lock().unwrap() = call.size;
+            Bodies::clone(call.inputs[0].as_ref().unwrap())
+        } else if self.sort == Sort::Pieces {
+            let mut bodies = Bodies::clone(call.inputs[0].as_ref().unwrap());
+            let part = bodies.bodies[0].clone();
+            bodies.bodies[0].skin = Some(Arc::new(one_skin()));
+            for role in [BodyRole::Cavity, BodyRole::Infill] {
+                bodies.bodies.push(Body {
+                    role,
+                    ..part.clone()
+                });
+            }
+            bodies.spare = vec![part];
+            bodies
         } else if self.sort == Sort::Prop {
             let mut bodies = Bodies::clone(call.inputs[0].as_ref().unwrap());
             bodies.bodies.push(Body {
                 mesh: Arc::clone(&bodies.bodies[0].mesh),
                 placement: DAffine3::IDENTITY,
                 role: BodyRole::Support,
+                skin: None,
             });
             bodies.supports = Some(Supports {
                 set: Arc::new(one_tree()),
@@ -234,6 +271,7 @@ impl ShapeStep for Toy {
                     mesh: Arc::clone(&bodies.bodies[0].mesh),
                     placement: DAffine3::IDENTITY,
                     role: BodyRole::Support,
+                    skin: None,
                 });
                 bodies.supports = Some(Supports {
                     set,
@@ -247,6 +285,7 @@ impl ShapeStep for Toy {
             bodies,
             facts: format!("top {top}"),
             warnings: Vec::new(),
+            places: Vec::new(),
         })
     }
 }
@@ -264,7 +303,7 @@ fn toy(id: &str, sort: Sort, reads: PlacementUse, probe: &Arc<Probe>) -> Arc<Toy
         def(name, name, ty, Some(zero), "Where.")
     };
     let defs = match sort {
-        Sort::Prop => Vec::new(),
+        Sort::Prop | Sort::Join | Sort::Measure | Sort::Pieces => Vec::new(),
         Sort::Source => vec![def("mesh", "Mesh", ParamType::Mesh, None, "The mesh.")],
         Sort::Grow | Sort::Save => vec![
             def(
@@ -285,6 +324,17 @@ fn toy(id: &str, sort: Sort, reads: PlacementUse, probe: &Arc<Probe>) -> Arc<Toy
         Sort::Place => vec![
             point("move", ParamType::Point3),
             point("turn", ParamType::Rotation),
+            def(
+                "scale_by",
+                "Scale",
+                ParamType::Number {
+                    unit: crate::Unit::Dimensionless,
+                    min: 0.1,
+                    max: 10.0,
+                },
+                Some(Value::number(1.0)),
+                "The factor along every axis.",
+            ),
         ],
     };
     let input = InputDef {
@@ -292,6 +342,13 @@ fn toy(id: &str, sort: Sort, reads: PlacementUse, probe: &Arc<Probe>) -> Arc<Toy
         label: "Input".to_owned(),
         needed: true,
         carries: Carries::Bodies,
+        from: InputFrom::Step,
+    };
+    let with = InputDef {
+        name: ParamName::new("with").unwrap(),
+        label: "With".to_owned(),
+        from: InputFrom::Model,
+        ..input.clone()
     };
     Arc::new(Toy {
         sort,
@@ -304,6 +361,7 @@ fn toy(id: &str, sort: Sort, reads: PlacementUse, probe: &Arc<Probe>) -> Arc<Toy
         inputs: (sort != Sort::Source)
             .then_some(input)
             .into_iter()
+            .chain((sort == Sort::Join).then_some(with))
             .collect(),
         version: 1,
         probe: Arc::clone(probe),
@@ -336,6 +394,9 @@ fn toy_types_with(probe: &Arc<Probe>, saving_version: u32, earlier_version: u32)
         ("test.lean", Sort::Grow, PlacementUse::TurnScaleHeight),
         ("test.place", Sort::Place, PlacementUse::Nothing),
         ("test.prop", Sort::Prop, PlacementUse::TurnScaleHeight),
+        (scene::BOOLEAN, Sort::Join, PlacementUse::Nothing),
+        ("test.measure", Sort::Measure, PlacementUse::Size),
+        ("test.pieces", Sort::Pieces, PlacementUse::Nothing),
     ] {
         let mut earlier = toy(id, sort, reads, probe);
         Arc::get_mut(&mut earlier).unwrap().version = earlier_version;
@@ -425,6 +486,46 @@ impl Rig {
         }
     }
 
+    /// Another model on the same plate, of the same mesh followed by steps of `kinds`.
+    fn add_model(&mut self, kinds: &[&str]) -> (ObjectId, Vec<ObjectId>) {
+        let document = self.editor.document();
+        let value = |id, name| document.object(id).unwrap().value(&param(name)).cloned();
+        let mesh = value(self.steps[0], "mesh").unwrap();
+        let plate = value(self.model, "plate").unwrap();
+        let added = self
+            .editor
+            .edit(&message("test.edit"), None, |edit| {
+                let values = ParamValues::from([(param("mesh"), mesh)]);
+                let source = KindId::parse("test.source").unwrap();
+                let mut steps = vec![edit.insert(&source, values)?];
+                for kind in kinds {
+                    let before = Value::Ref(steps.last().copied());
+                    let values = ParamValues::from([(param("input"), before)]);
+                    steps.push(edit.insert(&KindId::parse(kind).unwrap(), values)?);
+                }
+                let values = ParamValues::from([
+                    (param("plate"), plate),
+                    (param("last"), Value::Ref(steps.last().copied())),
+                ]);
+                let model = edit.insert(&KindId::parse(MODEL).unwrap(), values)?;
+                Ok::<_, crate::EditError>((model, steps))
+            })
+            .unwrap();
+        self.settle();
+        added
+    }
+
+    /// Where the first corner of each body of what is drawn stands along X, and whether it is
+    /// current.
+    fn across(&self) -> (Vec<f64>, bool) {
+        let drawn = self.evaluator.drawn(self.model).unwrap();
+        let corners = drawn.bodies.bodies.iter().map(|body| {
+            let first = body.mesh.vertices[0].as_dvec3();
+            body.placement.transform_point3(first).x
+        });
+        (corners.collect(), drawn.current)
+    }
+
     fn freeze(&mut self, step: ObjectId) {
         for (name, value) in self.evaluator.kept(self.model, step).unwrap() {
             self.set(step, name.as_str(), value);
@@ -459,6 +560,31 @@ impl Rig {
             .placement
             .transform_point3(body.mesh.vertices[0].as_dvec3());
         (corner.z, drawn.current)
+    }
+}
+
+/// Any skin.
+fn one_skin() -> Skin {
+    Skin {
+        settings: SkinSettings {
+            pattern: Pattern::Classic,
+            depth_mm: 0.3,
+            point_mm: 0.8,
+            feature_mm: 2.0,
+            detail: 4,
+            roughness: 0.5,
+            wave_mm: 3.0,
+            shift: 0.5,
+            every_mm: 10.0,
+            first_layer: false,
+            seed: 7,
+        },
+        size: DVec3::ONE,
+        middle: Vec3::ZERO,
+        half_width_mm: 1.0,
+        faces: FaceSet::all(1),
+        paint: None,
+        calm: Vec::new(),
     }
 }
 
@@ -676,7 +802,7 @@ fn the_key_of_a_step_does_not_change_between_builds() {
     let object = Object::new(ObjectId::from_raw(1).unwrap(), kind, values);
     let input = (blake3::hash(b"input"), DAffine3::IDENTITY);
     let frame = DAffine3::from_translation(DVec3::new(0.0, 0.0, 4.0));
-    let base = base_key(&*step, &object, frame, &[Some(input), None]);
+    let base = base_key(&*step, &object, frame, &[Some(input), None], &[]);
     let key = versioned(base, step.version());
     assert_eq!(
         key.to_hex().as_str(),
@@ -866,4 +992,96 @@ fn stop_keeps_the_last_good_result() {
     rig.set(step, "by", Value::mm(7.0));
     rig.settle();
     assert_eq!(rig.drawn(), (7.0, true));
+}
+
+/// A move along X, for the setting `move` of a Place.
+fn along_x(x: f64) -> Value {
+    Value::Point3(DVec3::new(x, 0.0, 0.0))
+}
+
+#[test]
+fn a_moved_or_changed_model_runs_the_step_that_reads_it() {
+    let mut rig = rig(&["test.place", scene::BOOLEAN]);
+    let (peg, peg_steps) = rig.add_model(&["test.place"]);
+    let [_, own, join] = rig.steps[..] else {
+        unreachable!()
+    };
+    rig.set(own, "move", along_x(10.0));
+    rig.set(peg_steps[1], "move", along_x(14.0));
+    rig.set(join, "with", Value::Ref(Some(peg)));
+    rig.settle();
+    assert_eq!(rig.across(), (vec![10.0, 14.0], true));
+    rig.runs();
+
+    rig.set(peg_steps[1], "move", along_x(17.0));
+    assert_eq!(rig.runs(), 1);
+    assert_eq!(rig.across(), (vec![10.0, 17.0], true));
+
+    rig.set(own, "move", along_x(20.0));
+    rig.set(peg_steps[1], "move", along_x(27.0));
+    assert_eq!(rig.runs(), 0);
+    assert_eq!(rig.across(), (vec![20.0, 27.0], true));
+
+    let grow = KindId::parse("test.grow").unwrap();
+    rig.editor
+        .edit(&message("test.edit"), None, |edit| {
+            let before = Value::Ref(peg_steps.last().copied());
+            let values = ParamValues::from([(param("input"), before)]);
+            let added = edit.insert(&grow, values)?;
+            edit.set(peg, &param("last"), Value::Ref(Some(added)))
+        })
+        .unwrap();
+    // The added step, and the one that reads the model.
+    assert_eq!(rig.runs(), 2);
+    let joined = rig.evaluator.bodies(rig.model, None).unwrap();
+    assert_eq!(joined.bodies[1].mesh.vertices[0].z, 1.0);
+}
+
+#[test]
+fn a_deleted_model_marks_the_step_and_undo_mends_it() {
+    let mut rig = rig(&[scene::BOOLEAN]);
+    let (peg, _) = rig.add_model(&[]);
+    rig.set(rig.steps[1], "with", Value::Ref(Some(peg)));
+    rig.settle();
+    assert_eq!(rig.across(), (vec![0.0, 0.0], true));
+
+    rig.editor
+        .edit(&message("test.edit"), None, |edit| edit.remove(peg))
+        .unwrap();
+    rig.settle();
+    assert_eq!(rig.state(1), StepState::Failed(message(MODEL_GONE)));
+    assert_eq!(rig.across(), (vec![0.0, 0.0], false));
+
+    rig.editor.undo().unwrap();
+    rig.settle();
+    assert_eq!(rig.state(1), StepState::Ready);
+    assert_eq!(rig.across(), (vec![0.0, 0.0], true));
+}
+
+#[test]
+fn a_later_scale_counts_and_a_later_turn_does_not() {
+    let mut rig = rig(&["test.measure", "test.place"]);
+    rig.runs();
+    let after = rig.steps[2];
+    rig.set(after, "scale_by", Value::number(2.0));
+    assert_eq!(rig.runs(), 1);
+    assert_eq!(*rig.probe.size.lock().unwrap(), DVec3::splat(2.0));
+    rig.set(after, "turn", Value::Rotation(DVec3::new(0.3, 0.7, 1.1)));
+    assert_eq!(rig.runs(), 0);
+}
+
+#[test]
+fn a_frozen_step_keeps_roles_skin_and_spare_pieces() {
+    let mut rig = rig(&["test.pieces"]);
+    rig.freeze(rig.steps[1]);
+    // A new evaluator has only what the step's settings keep.
+    rig.evaluator = evaluator(toy_types(&rig.probe), &rig.meshes);
+    rig.settle();
+    let kept = rig.evaluator.bodies(rig.model, None).unwrap();
+    let roles: Vec<BodyRole> = kept.bodies.iter().map(|body| body.role).collect();
+    assert_eq!(roles, [BodyRole::Part, BodyRole::Cavity, BodyRole::Infill]);
+    assert_eq!(kept.bodies[0].skin.as_deref(), Some(&one_skin()));
+    assert_eq!(kept.bodies[1].skin, None);
+    let spare: Vec<BodyRole> = kept.spare.iter().map(|body| body.role).collect();
+    assert_eq!(spare, [BodyRole::Part]);
 }

@@ -131,11 +131,13 @@ impl Shown {
                     mesh: mesh_of(source, &self.meshes).ok()?,
                     placement: *placement,
                     role: BodyRole::Part,
+                    skin: None,
                 })
             })
             .collect::<Option<_>>()?;
         Some(Bodies {
             bodies,
+            spare: Vec::new(),
             supports: self.supports.clone(),
             frame: self.frame,
         })
@@ -258,8 +260,8 @@ impl Engine {
         Ok(Shown {
             parts: parts
                 .into_iter()
-                .filter(|(.., role)| *role == BodyRole::Part)
-                .map(|(source, placement, _)| (source, placement))
+                .filter(|part| part.role == BodyRole::Part)
+                .map(|part| (part.mesh, part.placement))
                 .collect(),
             supports: self.evaluator().supports(model, None)?,
             frame: self.evaluator().frames().end(model),
@@ -497,6 +499,9 @@ fn unsupported(
             surfaces: &shown.surfaces,
             context: task,
             saved: None,
+            // A Supports step reads neither.
+            size: DVec3::ONE,
+            up: DVec3::Z,
         })?
         .bodies;
     for body in &mut made.bodies {

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use glam::DVec3;
 
 use crate::copies::{own_place, set_of};
-use crate::step::{Carries, StepType, StepTypes};
+use crate::step::{Carries, InputFrom, StepType, StepTypes};
 use crate::{
     Catalog, CatalogError, Document, EditError, Editor, KindId, KindSchema, Message, Object,
     ObjectId, ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Transaction, Unit, Value,
@@ -35,6 +35,20 @@ pub const SLICE: &str = "step.slice";
 pub const SUPPORTS: &str = "step.supports";
 /// The kind of the step that changes supports by hand.
 pub const EDIT_SUPPORTS: &str = "step.edit_supports";
+/// The kind of the step that makes a model hollow.
+pub const HOLLOW: &str = "step.hollow";
+/// The kind of the step that drills drain holes.
+pub const HOLES: &str = "step.holes";
+/// The kind of the step that joins, subtracts or intersects another model.
+pub const BOOLEAN: &str = "step.boolean";
+/// The kind of the step that cuts a model at a plane.
+pub const CUT: &str = "step.cut";
+/// The kind of the step that takes the spare pieces as the model.
+pub const OTHER_PIECE: &str = "step.other_piece";
+/// The kind of the step that closes a broken mesh.
+pub const REPAIR: &str = "step.repair";
+/// The kind of the step that gives a model a skin.
+pub const SKIN: &str = "step.skin";
 
 /// The English text of each message of this module, by key. `{name}` stands for an argument.
 pub const TEXTS: [(&str, &str); 4] = [
@@ -331,6 +345,11 @@ pub fn current_versions(
         let Some(object) = document.object(id) else {
             continue;
         };
+        // A model that a step reads counts with the steps whose result is read.
+        if *object.kind() == kind(MODEL) {
+            left.extend(shape_end(document, id));
+            continue;
+        }
         // Only steps have a version, so links to anything else end here.
         let current = catalog
             .kind(object.kind())
@@ -376,6 +395,87 @@ pub fn follows_supports(document: &Document, model: ObjectId, step: ObjectId) ->
                     .and_then(|object| object.value(&param("on")))
                     != Some(&Value::Bool(false))
         })
+}
+
+/// The last step of `model` before the first one that stands it on supports or edits supports;
+/// without such a step, its last step. `None` when there is no such step.
+pub fn shape_end(document: &Document, model: ObjectId) -> Option<ObjectId> {
+    let supports = |&step: &ObjectId| {
+        let edits = document
+            .object(step)
+            .is_some_and(|object| *object.kind() == kind(EDIT_SUPPORTS));
+        edits || stands_on_supports(document, step)
+    };
+    steps_of(document, model)
+        .into_iter()
+        .take_while(|step| !supports(step))
+        .last()
+}
+
+/// The models that the model inputs of `step` name.
+fn read_models(document: &Document, types: &StepTypes, step: ObjectId) -> Vec<ObjectId> {
+    let Some(object) = document.object(step) else {
+        return Vec::new();
+    };
+    let Some(step_type) = types.get(object.kind()) else {
+        return Vec::new();
+    };
+    step_type
+        .inputs()
+        .iter()
+        .filter(|input| input.from == InputFrom::Model)
+        .filter_map(|input| target(document, step, &input.name))
+        .filter(|&model| {
+            document
+                .object(model)
+                .is_some_and(|object| *object.kind() == kind(MODEL))
+        })
+        .collect()
+}
+
+/// The models that a Boolean that is on, in a model that exists, names.
+pub fn tools(document: &Document, types: &StepTypes) -> BTreeSet<ObjectId> {
+    let on = |step: &ObjectId| {
+        document.object(*step).is_some_and(|object| {
+            *object.kind() == kind(BOOLEAN)
+                && object.value(&param("on")) != Some(&Value::Bool(false))
+        })
+    };
+    document
+        .objects_of_kind(&kind(MODEL))
+        .flat_map(|model| steps_of(document, model.id()))
+        .filter(on)
+        .flat_map(|step| read_models(document, types, step))
+        .collect()
+}
+
+/// Refuses a step of `model` that would read `other` when `other` is `model`, or reads it directly
+/// or through others. A linked copy of `model` counts as `model`, since they share their steps.
+pub fn check_reads(
+    document: &Document,
+    types: &StepTypes,
+    model: ObjectId,
+    other: ObjectId,
+) -> Result<(), Message> {
+    let own = set_of(document, model);
+    let mut waiting = vec![other];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = waiting.pop() {
+        if own.contains(&id) {
+            return Err(refusal(LOOP));
+        }
+        if !seen.insert(id) {
+            continue;
+        }
+        let end = shape_end(document, id);
+        let steps = steps_of(document, id);
+        let read = steps
+            .iter()
+            .take_while(|&&step| Some(step) != end)
+            .chain(end.iter());
+        waiting.extend(read.flat_map(|&step| read_models(document, types, step)));
+    }
+    Ok(())
 }
 
 /// The models and groups directly under `parent`; with `None`, those without a parent.
@@ -677,6 +777,17 @@ pub fn check_connect(
             let Some(taken) = taken else {
                 return Err(refusal(IMPORT_FIRST));
             };
+            if taken.from == InputFrom::Model {
+                let models = kind(MODEL);
+                let holders = document
+                    .objects_of_kind(&models)
+                    .map(|model| model.id())
+                    .filter(|&model| steps_of(document, model).contains(&to));
+                for model in holders {
+                    check_reads(document, types, model, from)?;
+                }
+                return Ok(());
+            }
             Some((object, ty, taken.carries))
         }
         None => None,

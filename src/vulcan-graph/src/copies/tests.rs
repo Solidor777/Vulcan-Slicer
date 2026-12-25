@@ -14,8 +14,8 @@ use crate::eval::Evaluator;
 use crate::frames::{Frames, placement};
 use crate::scene::{add_scene_kinds, def, insert_step, new_document, remove_step};
 use crate::step::{
-    Carries, InputDef, PlacementStep, PlacementUse, ShapeStep, StepCall, StepError, StepOutput,
-    StepType, StepTypes, Work,
+    Carries, InputDef, InputFrom, PlacementStep, PlacementUse, ShapeStep, StepCall, StepError,
+    StepOutput, StepType, StepTypes, Work,
 };
 use crate::{
     Bodies, Body, BodyRole, Catalog, Editor, History, KindId, KindSchema, Message, ParamName,
@@ -68,7 +68,7 @@ impl PlacementStep for Toy {
 }
 
 impl ShapeStep for Toy {
-    fn reads(&self) -> PlacementUse {
+    fn reads(&self, _: &ParamValues) -> PlacementUse {
         PlacementUse::Nothing
     }
 
@@ -80,15 +80,18 @@ impl ShapeStep for Toy {
             mesh: call.meshes.get(*hash).unwrap(),
             placement: DAffine3::IDENTITY,
             role: BodyRole::Part,
+            skin: None,
         };
         Ok(StepOutput {
             bodies: Bodies {
                 bodies: vec![body],
+                spare: Vec::new(),
                 supports: None,
                 frame: DAffine3::IDENTITY,
             },
             facts: String::new(),
             warnings: Vec::new(),
+            places: Vec::new(),
         })
     }
 }
@@ -136,6 +139,7 @@ fn types() -> StepTypes {
         label: "Input".to_owned(),
         needed: true,
         carries: Carries::Bodies,
+        from: InputFrom::Step,
     };
     let mesh = def("mesh", "Mesh", ParamType::Mesh, None, "The mesh.");
     let mut types = StepTypes::new();

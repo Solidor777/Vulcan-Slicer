@@ -613,7 +613,7 @@ fn mirrored(
     let Some(bounds) = model
         .parts
         .iter()
-        .filter_map(|(mesh, _, placement)| placed_bounds(mesh, placement))
+        .filter_map(|(mesh, _, placement, _)| placed_bounds(mesh, placement))
         .reduce(vulcan_geom::Box3::union)
     else {
         return Ok(vec![None; spots.len()]);

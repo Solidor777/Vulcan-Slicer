@@ -4,6 +4,8 @@
 use vulcan_geom::Mesh;
 use vulcan_task::Cancelled;
 
+pub mod distance;
+pub mod larger;
 pub mod solid;
 
 /// Why a shape could not be changed.

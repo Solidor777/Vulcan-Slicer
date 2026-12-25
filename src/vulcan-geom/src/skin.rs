@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The description of a skin: the texture that pushes the surface of a model sideways.
 
+use std::f32::consts::TAU;
+
 use glam::{DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::FaceSet;
 use crate::paint::Painted;
+
+mod noise;
+#[cfg(test)]
+mod tests;
+
+/// How far beyond the radius of a calm place the skin is full again, mm.
+const FADE_MM: f32 = 0.5;
 
 /// What a skin looks like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,4 +87,75 @@ pub struct Skin {
     pub paint: Option<Painted>,
     /// The places the skin fades out round.
     pub calm: Vec<Calm>,
+}
+
+impl SkinSettings {
+    /// How far the point `at` is pushed, in millimetres outwards, never beyond `depth_mm` either
+    /// way. `at` and `middle`, the middle of the model's box, are sized; `half_width_mm` is half
+    /// the longer side of that box across the upright axis.
+    pub fn push_mm(&self, at: Vec3, middle: Vec3, half_width_mm: f32) -> f32 {
+        let value = match self.pattern {
+            Pattern::Classic => noise::classic(self, at),
+            Pattern::Perlin => noise::perlin(self, at),
+            Pattern::Billow => noise::billow(self, at),
+            Pattern::Ridged => noise::ridged(self, at),
+            Pattern::Cells => noise::cells(self, at),
+            Pattern::Ripple => self.ripple(at - middle, half_width_mm),
+        };
+        value.clamp(-1.0, 1.0) * self.depth_mm
+    }
+
+    /// How close points must stand to show the pattern, mm.
+    pub fn step_mm(&self) -> f32 {
+        let step = match self.pattern {
+            Pattern::Classic => self.point_mm / 2.0,
+            Pattern::Perlin | Pattern::Billow | Pattern::Ridged => {
+                self.feature_mm / 2_f32.powi(self.detail as i32 - 1) / 4.0
+            }
+            Pattern::Cells => self.feature_mm / 4.0,
+            Pattern::Ripple => self.wave_mm / 16.0,
+        };
+        step.clamp(0.05, 1.0)
+    }
+
+    /// A sine of the angle round the upright axis, from -1 to 1, a whole number of waves on the
+    /// way round at `half_width_mm`. The waves shift by `shift` of a wave for each full
+    /// `every_mm` of height. `from_middle` is measured from the middle of the model's box.
+    fn ripple(&self, from_middle: Vec3, half_width_mm: f32) -> f32 {
+        let waves = (TAU * half_width_mm / self.wave_mm).round().max(1.0);
+        let band = (from_middle.z / self.every_mm).floor();
+        // Only the part of a wave counts, which keeps the sine precise far up.
+        let shifted = (self.shift * band).fract();
+        (waves * from_middle.y.atan2(from_middle.x) + TAU * shifted).sin()
+    }
+}
+
+impl Skin {
+    /// How far the point `at` on face `face`, which faces `facing`, is pushed, in millimetres
+    /// outwards; `at` and `facing` are sized. Zero on a face that has no skin and outside the
+    /// painted area, and fading out towards a calm place.
+    pub fn push_mm(&self, face: u32, at: Vec3, facing: Vec3) -> f32 {
+        let painted = |paint: &Painted| paint.covers(face, at, facing);
+        if !self.faces.contains(face) || !self.paint.as_ref().is_none_or(painted) {
+            return 0.0;
+        }
+        let share = self.calm.iter().fold(1.0_f32, |share, calm| {
+            share.min(((at.distance(calm.at) - calm.radius_mm) / FADE_MM).clamp(0.0, 1.0))
+        });
+        share * self.settings.push_mm(at, self.middle, self.half_width_mm)
+    }
+
+    /// The skin of another mesh: `from` has for each of its faces the face of this mesh that it
+    /// comes from, or `None`.
+    pub fn carried(&self, from: &[Option<u32>]) -> Skin {
+        Skin {
+            faces: self.faces.carried(from),
+            paint: self.paint.as_ref().map(|paint| paint.carried(from)),
+            calm: self.calm.clone(),
+            settings: self.settings.clone(),
+            size: self.size,
+            middle: self.middle,
+            half_width_mm: self.half_width_mm,
+        }
+    }
 }

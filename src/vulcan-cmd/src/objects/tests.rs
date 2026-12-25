@@ -6,13 +6,12 @@ use std::time::{Duration, Instant};
 
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::{Box3, Mesh, MeshHash};
-use vulcan_graph::eval::MeshSource;
 use vulcan_graph::eval::ShapeKey;
 use vulcan_graph::frames::Frames;
 use vulcan_graph::scene::{self, MODEL, PLACE};
 use vulcan_graph::step::StepTypes;
 use vulcan_graph::{
-    Bodies, BodyRole, Catalog, Editor, History, KindId, Message, ObjectId, ParamValues,
+    Bodies, BodyPart, BodyRole, Catalog, Editor, History, KindId, Message, ObjectId, ParamValues,
     QualifiedName, Supports, Value, copies,
 };
 use vulcan_io::{MeshStore, write_stl};
@@ -56,11 +55,7 @@ impl Shapes for Stand<'_> {
     fn bodies(&self, _model: ObjectId, _step: Option<ObjectId>) -> Result<Arc<Bodies>, Message> {
         unimplemented!("no command here reads bodies")
     }
-    fn parts(
-        &self,
-        _model: ObjectId,
-        _step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message> {
+    fn parts(&self, _model: ObjectId, _step: Option<ObjectId>) -> Result<Vec<BodyPart>, Message> {
         unimplemented!("no command here reads parts")
     }
     fn supports(

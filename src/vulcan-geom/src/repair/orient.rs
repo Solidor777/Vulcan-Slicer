@@ -11,6 +11,39 @@ mod nesting;
 use super::topology::{Components, EdgeUse, agree, edge_groups, edge_uses};
 use crate::Mesh;
 
+/// The shells of a mesh, the faces joined across shared edges, and which way each faces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shells {
+    /// For each face, the number of its shell, counted in the order of the shells' first faces.
+    pub of_face: Vec<u32>,
+    /// For each shell, whether no edge of it is used an odd number of times.
+    pub closed: Vec<bool>,
+    /// For each shell, six times its signed volume in mm³: negative for a closed shell that faces
+    /// inwards.
+    pub six_volume: Vec<f32>,
+}
+
+impl Shells {
+    /// The shells of `mesh`, whose corners must be joined.
+    pub fn of(mesh: &Mesh, task: &TaskContext) -> Result<Shells, Cancelled> {
+        let uses = edge_uses(mesh, task)?;
+        let (links, open) = links(mesh.faces.len(), &uses, task)?;
+        let joins = links.iter().map(|link| link.faces);
+        let (of_face, shells) = Components::joined(mesh.faces.len(), joins, task)?.labels();
+        Ok(Shells {
+            closed: closed_shells(&of_face, shells, &open),
+            six_volume: six_volumes(mesh, &of_face, shells),
+            of_face,
+        })
+    }
+
+    /// For each shell, the smallest closed shell wholly around it, or `None`; an open shell
+    /// neither holds nor is held. `mesh` is the mesh the shells are of.
+    pub fn holders(&self, mesh: &Mesh, task: &TaskContext) -> Result<Vec<Option<u32>>, Cancelled> {
+        nesting::holders(mesh, &self.of_face, &self.closed, &self.six_volume, task)
+    }
+}
+
 /// Makes every face wind the same way and turns closed shells outwards, a cavity's inwards, and
 /// returns how many shells were turned inside out as a whole. The corners of the mesh must be
 /// joined. The winding spreads from face to face across shared edges, which needs no rays and
@@ -243,27 +276,9 @@ fn shells_to_invert(
     touches_open_edge: &[bool],
     task: &TaskContext,
 ) -> Result<Vec<bool>, Cancelled> {
-    let mut open = vec![false; shells];
-    for (face, is_open) in touches_open_edge.iter().enumerate() {
-        if *is_open {
-            open[shell[face] as usize] = true;
-        }
-    }
+    let volume = six_volumes(mesh, shell, shells);
 
-    // Six times each signed volume, by the divergence theorem. In f64 about a corner of the
-    // shell: f32 terms far from the origin cancel to noise, which outweighs a small shell's
-    // volume and reads it as inside out.
-    let mut origin = vec![None; shells];
-    let mut sum = vec![0.0_f64; shells];
-    for (index, &s) in shell.iter().enumerate() {
-        let corners = mesh.corners(index).map(|corner| corner.as_dvec3());
-        let from = *origin[s as usize].get_or_insert(corners[0]);
-        let [a, b, c] = corners.map(|corner| corner - from);
-        sum[s as usize] += a.dot(b.cross(c));
-    }
-    let volume: Vec<f32> = sum.into_iter().map(|sum| sum as f32).collect();
-
-    let closed: Vec<bool> = open.iter().map(|open| !open).collect();
+    let closed = closed_shells(shell, shells, touches_open_edge);
     // With every closed shell wound outwards, nesting turns none of them.
     if !(0..shells).any(|s| closed[s] && volume[s] < 0.0) {
         return Ok(vec![false; shells]);
@@ -280,4 +295,30 @@ fn shells_to_invert(
         };
     }
     Ok(invert)
+}
+
+/// For each shell, whether none of its faces is marked in `touches_open_edge`.
+fn closed_shells(shell: &[u32], shells: usize, touches_open_edge: &[bool]) -> Vec<bool> {
+    let mut closed = vec![true; shells];
+    for (face, is_open) in touches_open_edge.iter().enumerate() {
+        if *is_open {
+            closed[shell[face] as usize] = false;
+        }
+    }
+    closed
+}
+
+/// Six times each shell's signed volume, by the divergence theorem. In f64 about a corner of the
+/// shell: f32 terms far from the origin cancel to noise, which outweighs a small shell's volume
+/// and reads it as inside out.
+fn six_volumes(mesh: &Mesh, shell: &[u32], shells: usize) -> Vec<f32> {
+    let mut origin = vec![None; shells];
+    let mut sum = vec![0.0_f64; shells];
+    for (index, &s) in shell.iter().enumerate() {
+        let corners = mesh.corners(index).map(|corner| corner.as_dvec3());
+        let from = *origin[s as usize].get_or_insert(corners[0]);
+        let [a, b, c] = corners.map(|corner| corner - from);
+        sum[s as usize] += a.dot(b.cross(c));
+    }
+    sum.into_iter().map(|sum| sum as f32).collect()
 }

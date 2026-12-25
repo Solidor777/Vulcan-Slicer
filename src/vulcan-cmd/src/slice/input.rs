@@ -11,7 +11,8 @@ use vulcan_geom::{Box3, Mesh, MeshHash};
 use vulcan_graph::eval::{Evaluator, MeshSource, ShapeKey, StepState, visible};
 use vulcan_graph::scene::{self, MODEL};
 use vulcan_graph::{
-    BodyRole, Document, KindId, Message, ObjectId, ParamName, Value, built_in_name as name,
+    BodyPart, BodyRole, Document, KindId, Message, ObjectId, ParamName, Value,
+    built_in_name as name,
 };
 use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_profile::MachineValues;
@@ -301,7 +302,13 @@ fn find(
         let mut unreadable = false;
         if let Some(parts) = &parts {
             let colour = model_colour(&text("colour"));
-            for (mesh, placement, role) in parts {
+            for BodyPart {
+                mesh,
+                placement,
+                role,
+                ..
+            } in parts
+            {
                 let (hash, facts) = match facts(mesh) {
                     Lookup::Known(hash, facts) => (hash, facts),
                     Lookup::Working => {
@@ -322,7 +329,7 @@ fn find(
                     hash,
                     placement: *placement,
                     colour: match role {
-                        BodyRole::Part => colour,
+                        BodyRole::Part | BodyRole::Cavity | BodyRole::Infill => colour,
                         BodyRole::Support => SUPPORT_COLOUR,
                     },
                 });

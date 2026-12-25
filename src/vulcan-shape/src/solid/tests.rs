@@ -3,9 +3,11 @@
 
 use std::sync::mpsc;
 
+use vulcan_geom::Box3;
 use vulcan_task::{Pool, PoolConfig, Queue};
 
 use super::*;
+use crate::PieceKind;
 
 fn pool() -> Pool {
     Pool::new(PoolConfig {
@@ -15,7 +17,7 @@ fn pool() -> Pool {
 }
 
 /// Runs `work` as a task and returns what it gave.
-fn run<T: Send + 'static>(work: impl FnOnce(&TaskContext) -> T + Send + 'static) -> T {
+pub(crate) fn run<T: Send + 'static>(work: impl FnOnce(&TaskContext) -> T + Send + 'static) -> T {
     let (sender, receiver) = mpsc::channel();
     let task = pool().submit(Queue::Background, "solid", move |context| {
         sender.send(work(context)).expect("the test waits");
@@ -26,7 +28,7 @@ fn run<T: Send + 'static>(work: impl FnOnce(&TaskContext) -> T + Send + 'static)
 }
 
 /// The box with the given centre and half edges, which form a right-handed set.
-fn cuboid(centre: Vec3, [u, v, w]: [Vec3; 3]) -> Mesh {
+pub(crate) fn cuboid(centre: Vec3, [u, v, w]: [Vec3; 3]) -> Mesh {
     let corners = (0..8)
         .map(|i| {
             let side = |bit: u32| if i >> bit & 1 == 1 { 1.0 } else { -1.0 };
@@ -159,4 +161,101 @@ fn a_cancelled_boolean_stops() {
     task.cancel();
     go.send(()).expect("the task waits");
     assert_eq!(result.recv(), Ok(Err(ShapeError::Cancelled)));
+}
+
+/// The boxes' corners and triangles in one mesh.
+fn together(meshes: &[Mesh]) -> Mesh {
+    let mut all = Mesh::default();
+    for mesh in meshes {
+        let base = all.vertices.len() as u32;
+        all.vertices.extend_from_slice(&mesh.vertices);
+        let moved = mesh
+            .faces
+            .iter()
+            .map(|face| face.map(|corner| base + corner));
+        all.faces.extend(moved);
+    }
+    all
+}
+
+/// The box with the given centre and half edge lengths along the axes.
+fn upright(centre: Vec3, half: Vec3) -> Mesh {
+    cuboid(
+        centre,
+        [Vec3::X * half.x, Vec3::Y * half.y, Vec3::Z * half.z],
+    )
+}
+
+fn inside_out(mut mesh: Mesh) -> Mesh {
+    for face in &mut mesh.faces {
+        face.swap(1, 2);
+    }
+    mesh
+}
+
+#[test]
+fn two_overlapping_boxes_minus_a_peg_is_the_true_volume() {
+    let boxes = together(&[
+        upright(Vec3::splat(5.0), Vec3::splat(5.0)),
+        upright(Vec3::new(10.0, 5.0, 5.0), Vec3::splat(5.0)),
+    ]);
+    let peg = upright(Vec3::new(7.5, 5.0, 5.0), Vec3::new(1.0, 1.0, 10.0));
+    let volume = run(move |task| {
+        let boxes = Solid::of(0, &[&boxes], task).expect("closed");
+        let peg = Solid::of(1, &[&peg], task).expect("closed");
+        boxes.subtract(&peg, task).expect("a solid").volume_mm3()
+    });
+    assert!((volume - (1500.0 - 40.0)).abs() < 1e-2, "{volume}");
+}
+
+#[test]
+fn an_inside_out_box_is_turned() {
+    let turned = inside_out(upright(Vec3::ZERO, Vec3::splat(5.0)));
+    let volume = run(move |task| {
+        let solid = Solid::of(0, &[&turned], task).expect("closed");
+        solid.volume_mm3()
+    });
+    assert!((volume - 1000.0).abs() < 1e-3, "{volume}");
+}
+
+#[test]
+fn a_hollow_that_is_opened_is_part() {
+    let part = upright(Vec3::ZERO, Vec3::splat(10.0));
+    let hollow = inside_out(upright(Vec3::ZERO, Vec3::splat(8.0)));
+    let peg = upright(Vec3::new(9.0, 0.0, 0.0), Vec3::new(3.0, 1.0, 1.0));
+    let (closed, opened) = run(move |task| {
+        let solid = Solid::of(0, &[&part, &hollow], task).expect("closed");
+        let peg = Solid::of(1, &[&peg], task).expect("closed");
+        let holed = solid.subtract(&peg, task).expect("a solid");
+        (
+            solid.pieces(task).expect("sorted"),
+            holed.pieces(task).expect("sorted"),
+        )
+    });
+    let kinds: Vec<PieceKind> = closed.iter().map(|piece| piece.kind).collect();
+    assert_eq!(kinds, [PieceKind::Part, PieceKind::Cavity]);
+    for (body, piece) in closed.iter().enumerate() {
+        let mut from = piece.from.iter().map(|from| from.expect("an input face"));
+        assert!(from.all(|from| from.body == body as u32));
+    }
+    let kinds: Vec<PieceKind> = opened.iter().map(|piece| piece.kind).collect();
+    assert_eq!(kinds, [PieceKind::Part]);
+}
+
+#[test]
+fn a_box_crossing_itself_is_seen_only_where_it_does() {
+    // One top corner is pushed down through the floor.
+    let mut crossed = upright(Vec3::ZERO, Vec3::splat(5.0));
+    crossed.vertices[7] = Vec3::new(1.0, 2.0, -9.0);
+    let around = |min: [f64; 3], max: [f64; 3]| Box3 {
+        min: min.into(),
+        max: max.into(),
+    };
+    let floor = around([-6.0, -6.0, -6.0], [6.0, 6.0, -4.0]);
+    // The top face reaches both this corner and, elsewhere, the crossing.
+    let top = around([-6.0, -6.0, 4.0], [-4.0, -4.0, 6.0]);
+    let seen = run(move |task| {
+        [floor, top].map(|near| crosses(&crossed, &near, task).expect("not cancelled"))
+    });
+    assert_eq!(seen, [true, false]);
 }

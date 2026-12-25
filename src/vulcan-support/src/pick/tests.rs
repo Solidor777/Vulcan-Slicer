@@ -69,7 +69,7 @@ fn picking_takes_the_nearer_of_two_trunks() {
         tree_ends: Vec::new(),
     };
 
-    let hit = grab(&set, Vec3::new(0.0, -50.0, 9.0), Vec3::Y, |_| 0.2).expect("a hit");
+    let hit = grab(&set, Vec3::new(0.0, -50.0, 9.0), Vec3::Y, |_| 0.2, |_| -1.0).expect("a hit");
 
     assert_eq!((hit.tree, hit.part), (1, Part::Trunk));
 }

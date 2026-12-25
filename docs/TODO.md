@@ -22,6 +22,22 @@ Remove an entry when it is done.
 - **Copies are exported as separate meshes,** so a 3MF file does not keep that they are copies.
 - **A profile brought back by a failed move to the recycle bin** shows again at the next start.
 
+## Resin supports
+
+- **A change by hand to a support that a rule placed is lost when the model is tilted,** even a little, because the rules then choose other spots. It is listed as lost, with a button to give it a new place. Supports added by hand stay.
+- **Tip strength by height is not built:** every tip of a type is as strong at the bottom of a tall model as at its top.
+- **Sizes, spacing, peel force and suction limits are not calibrated.** Test prints settle them.
+- **A few trunks stand nearer to the model than their own radius** (3 of 816 on one test model, 23 of 4,479 on the large job). None crosses the model.
+- **Our supports have not been compared with another slicer's.** No file at hand holds supports made by the same rules. What is shown is that a supported model and its exported copy give the same number of layers and the same resin.
+- **Supports made by hand are not checked for islands and cups** when the Supports step is off or deleted.
+- **After a check that failed, the islands of the earlier shape stay in the list,** below the line that says the check failed.
+- **Supports after a frozen step can be marked as made by an older version** though nothing they depend on changed. They stay as they are until "Work it out again" is pressed.
+- **Two identical supported models can end up with the same supports** when only one of them was worked out again after an update.
+
+## Outside control
+
+- **An error about a setting names its type, not the word to write:** it says `ref_list` where the call needs `{"refs": [5]}`. `list_commands` shows the right form for every setting.
+
 ## Not proven
 
 - Dropping files from the file manager onto the window. The code path is the same as for Import, but no real drop has been tried.

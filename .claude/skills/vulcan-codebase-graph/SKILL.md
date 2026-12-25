@@ -1,6 +1,6 @@
 ---
 name: vulcan-codebase-graph
-description: Use before reading, planning, writing or reviewing code under src/vulcan-graph/, src/vulcan-ops/, src/vulcan-io/, src/vulcan-geom/, src/vulcan-task/, src/vulcan-resin/ or src/vulcan-profile/, or any work on Vulcan Slicer steps, records, history, evaluation, linked copies, meshes and their repair, outlines, arranging, model file formats, layers, print files, machine and resin profiles, the project file or the worker pool. Says what lives where, the rules that bite and how to add a step.
+description: Use before reading, planning, writing or reviewing code under src/vulcan-graph/, src/vulcan-ops/, src/vulcan-io/, src/vulcan-geom/, src/vulcan-task/, src/vulcan-resin/, src/vulcan-support/ or src/vulcan-profile/, or any work on Vulcan Slicer steps, supports, records, history, evaluation, linked copies, meshes and their repair, outlines, arranging, model file formats, layers, print files, machine and resin profiles, the project file or the worker pool. Says what lives where, the rules that bite and how to add a step.
 ---
 
 # Vulcan codebase: graph, steps, meshes, layers, profiles and workers
@@ -12,10 +12,11 @@ None of these crates uses egui. Load `vulcan-codebase-cmd` for the commands that
 | Crate | Holds |
 |---|---|
 | `vulcan-graph` | Records and history (`Document`, `Object`, `Editor`, `Transaction`, `History`), schemas (`Catalog`, `KindSchema`, `ParamSchema`, `ParamDef`, `Value`, `Unit`, `Message`), and the modules `scene`, `step`, `copies`, `frames`, `eval`, `project`, `working_folder`, `layout`, `history_list` |
-| `vulcan-ops` | The step types (Import, Place, Repair, Slice), `register`, `new_project` and the message texts `TEXTS` |
+| `vulcan-ops` | The step types (Import, Place, Repair, Supports, Edit supports, Slice), `register`, `new_project` and the message texts `TEXTS` |
 | `vulcan-io` | STL, OBJ, PLY, 3MF, AMF and FBX (`Format`, `read_models`, `write_models`), `read_stl`, `write_stl`, the mesh files (`MeshStore`), `write_beside`, `recycle` |
 | `vulcan-geom` | `Mesh`, `MeshHash`, `Box3`, `weld`, `repair` (`repair`, `open_edges`, `flaws`), `hull` (`convex_hull`, `flat_areas`), `outlines` (`CutPlan`), `arrange` (`Footprint`, `arrange`), camera types in `view` |
-| `vulcan-resin` | `raster` (rings to `LayerRuns` pixels), `print` (`PrintSettings`, layer packing, `write_pp1m`, the reader `PrintFile`), `estimate` (time, resin), `compare` (two print files, pixel by pixel) |
+| `vulcan-resin` | `raster` (rings to `LayerRuns` pixels), `print` (`PrintSettings`, layer packing, `write_pp1m`, the reader `PrintFile`), `estimate` (time, resin), `compare` (two print files, pixel by pixel), `checks` (loose islands, suction cups, peel force, read from drawn layers) |
+| `vulcan-support` | `SupportSet` (the description of all supports of a body: tips, trees, braces, results of rules and edits), `find` (spots that want support), `rules` (`run`), `branch` (trees), `column` (heads, landings), `edit` (changes by hand), `mesher`, `pick`, `placed` (the model the supports meet) |
 | `vulcan-profile` | `Profile`, `Library` (saved and built-in), `fields` (the settings of a machine or resin), `photon_p1_max`, `MachineValues` |
 | `vulcan-task` | `Pool`, `Queue`, `Task`, `TaskContext`, parallel loops over fixed chunks |
 
@@ -23,7 +24,7 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
 
 ## Model
 
-- Everything in a project is a record (`Object`) of a kind, holding named `Value`s. Kind ids are in `scene`: `MODEL`, `GROUP`, `PLATE`, `FOLD`, `IMPORT`, `PLACE`, `SLICE`.
+- Everything in a project is a record (`Object`) of a kind, holding named `Value`s. Kind ids are in `scene`: `MODEL`, `GROUP`, `PLATE`, `FOLD`, `IMPORT`, `PLACE`, `SLICE`, `SUPPORTS`, `EDIT_SUPPORTS`.
 - A model names its last step. Each step names the one before it in its `input` setting. Read a chain with `scene::steps_of`; change it with `scene::insert_step` and `scene::remove_step`; ask `check_move_step`, `check_connect` or `check_parent` before a move or a link.
 - Linked copies are models that name the first of their set in `copy_of` and share their steps, all but a last Place of their own (`copies`: `add_copies`, `separate`, and `hand_over` before the first model is removed).
 - The plate of a new project (`new_project`) has a Slice step. It is `Work::OnCommand`: the evaluator leaves it alone and `slice.run` does its work. Its settings are the resin fields of `vulcan_profile::fields`.
@@ -31,6 +32,9 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
 - `Evaluator` takes the document and the shown steps (`update`), runs shape steps on the pool, and takes results in on `pump`. Read them with `drawn`, `state`, `bodies`, `frames`.
 - `Evaluator::parts` names a mesh that is not in memory (`MeshSource::Stored`) without reading it. `shape_key` tells one shape of a model from another, whatever its placement.
 - `Bodies` is what flows between steps: meshes, each with a placement and a `BodyRole`, plus the frame from imported coordinates to the plate.
+- `Bodies::supports` carries the `SupportSet` beside the meshes, in coordinates of its own with a placement. Edit supports changes the description and meshes it again; it never edits the support mesh.
+- A step that `saves` (Supports, Edit supports) has its result written with the project (`SavedSupports`). A project made by an older version keeps those supports, marked, until `step.update`.
+- A tilt goes to the Place before the supports (`copies`, `stands_on_supports`), so the rules run again on the tilted model.
 - A project file is a ZIP written by `project::save` and read by `project::open`. `write_small_files` and `read_small_files` do the same for the working folder of a run (`WorkingFolder`).
 
 ## Rules that bite
@@ -39,7 +43,9 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
 - A result's key hashes the step type's id, `StepType::version`, the type's own settings, the input keys and the part of the placement that `ShapeStep::reads` declares. Anything a result depends on must be one of these. Raise `version` when the same settings would give another result.
 - A shape step is given only the placement it declares in `PlacementUse`. The rest is applied to its result afterwards.
 - The key has its own byte encoding, and a test holds a literal hash. Do not hash `Debug` text.
-- Records refer to each other by `ObjectId`, never by position. A setting that lies on a surface is stored as an anchor, never as a triangle number; no step holds such a setting yet.
+- Records refer to each other by `ObjectId`, never by position. A setting that lies on a surface is stored as an anchor, never as a triangle number. `Value::Spot` (a place and the way its surface looks) is that anchor; an edit whose spot no longer fits is reported in `EditResult` as lost, never dropped.
+- A list a person edits (rules, support types, hand edits) is a `ParamType::Items`: each `Item` has a number that stays its own, a kind with a schema, and an on switch.
+- A foot on the model needs the surface under its whole end (`stands_whole`), and a landing past an edge is refused. Every new way to land a support goes through `landing_within` or asks this too.
 - Every physical value states its unit: lengths millimetres (`f64`, mesh corners `f32`), angles radians. `ParamType::Number` carries a `Unit`. The world is Z up and the plate lies on z = 0.
 - A kind the program does not know is kept on load. A known kind is checked against its schema, so once a release has written projects, a setting added to a known kind also needs `VERSION` and `OLDEST_READER` raised in the project manifest, or an older program reports the file as damaged instead of newer.
 - A file is deleted only into the recycle bin with `vulcan_io::recycle`, in tests too. The one exception, which the owner approved: the layer files of slices, in `WorkingFolder::slices`, are deleted for good. Never call the `trash` crate directly: on Windows its use from threads that end kills the process.

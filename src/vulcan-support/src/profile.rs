@@ -77,6 +77,16 @@ impl SupportProfile {
         self.size.tip_mm / 2.0
     }
 
+    /// Radius of the end of a foot on the model under `tips` tips, mm: a tip's, or a small
+    /// pillar's where one tip alone may be built as one.
+    pub(crate) fn foot_end_radius_mm(&self, tips: usize) -> f32 {
+        if tips == 1 && self.size.small_pillars {
+            self.contact_radius_mm().max(SMALL_DIAMETER_MM / 2.0)
+        } else {
+            self.contact_radius_mm()
+        }
+    }
+
     /// Radius of the trunk, mm.
     pub fn pillar_radius_mm(&self) -> f32 {
         self.size.trunk_mm / 2.0

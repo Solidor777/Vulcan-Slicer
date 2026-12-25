@@ -69,7 +69,7 @@ impl Engine {
             .pool()
             .submit(Queue::LivePreview, "engine.find_spot", move |task| {
                 let bodies = shown.load()?;
-                let hit = shown.hit(&bodies, from, direction, task).ok()?;
+                let hit = shown.hit(&bodies, from, direction, None, task).ok()?;
                 Some(hit.map(|(_, spot)| spot))
             }))
     }

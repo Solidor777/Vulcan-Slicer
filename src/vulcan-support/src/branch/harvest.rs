@@ -7,7 +7,7 @@ use super::small::small_pillar;
 use super::{Forest, Front};
 use crate::column::{
     LAST_RESORT_SLOPE_DEG, MAX_LANDING_SLOPE_DEG, MIN_PILLAR_HEIGHT_MM, PLATE_Z_MM,
-    SURFACE_EPSILON_MM, landing, landing_within,
+    SURFACE_EPSILON_MM, landing, landing_within, stands_whole,
 };
 use crate::mesher::is_small;
 use crate::placed::Placed;
@@ -216,9 +216,11 @@ impl Forest<'_> {
     /// One strut from `tip` straight down onto a face of the model looking up at it, as a
     /// one-node tree built to `group`, if one is in reach.
     fn bridge(&self, tip: TreeNode, group: u16, placed: &Placed<'_>) -> Option<SupportTree> {
-        if !self.profiles.of(group).on_model {
+        let profile = self.profiles.of(group);
+        if !profile.on_model {
             return None;
         }
+        let end_mm = profile.foot_end_radius_mm(1).min(tip.radius_mm);
         // From just under the contact: one placed by hand sits on the face itself.
         let under = placed
             .raycast(tip.position - Vec3::Z * SURFACE_EPSILON_MM, -Vec3::Z)
@@ -226,7 +228,8 @@ impl Forest<'_> {
             // the model, and a strut to it is built in the solid and pokes out.
             .filter(|hit| hit.normal.z > 0.0)
             .filter(|hit| hit.point.z > PLATE_Z_MM)
-            .filter(|hit| (MIN_PILLAR_HEIGHT_MM..=BRIDGE_MAX_MM).contains(&hit.distance))?;
+            .filter(|hit| (MIN_PILLAR_HEIGHT_MM..=BRIDGE_MAX_MM).contains(&hit.distance))
+            .filter(|hit| stands_whole(placed, hit.point, hit.normal, end_mm))?;
         let node = TreeNode {
             parent: None,
             ..tip

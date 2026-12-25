@@ -12,17 +12,6 @@ Rules for every milestone:
 - We walk through its design together, then a task-by-task plan is written for that milestone only.
 - Copied code gets its `docs/PROVENANCE.md` line in the same commit.
 
-## Milestone 3: Resin supports
-
-- Standard resin supports with light, medium and heavy presets, rafts and bracing.
-- Tree supports for resin. The code we would copy already makes both kinds.
-- Automatic supports by rules: any number, your own conditions and support types, saved as profiles.
-- Manual editing: add, delete, drag tip or base, resize, brace, box select, mirror.
-- Live island list with "next" and "previous".
-- Print checks: islands, suction cups, peel force. Limits start as "not calibrated" for your printer.
-
-**Done when:** a rule list of at least five rules supports the test models with no unheld islands, and editing an earlier step keeps the hand edits.
-
 ## Milestone 4: Changing the shape
 
 - Hollowing, with infill inside the cavity.

@@ -231,6 +231,7 @@ fn row(
                             _ => true,
                         };
                         let wanted = RePlace {
+                            project: cx.session().project(),
                             step,
                             item: item.number,
                             on_support,

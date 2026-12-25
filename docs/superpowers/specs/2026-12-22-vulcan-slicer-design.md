@@ -289,7 +289,8 @@ Start from `seamwright-prof`. Its rule against scopes inside tasks is dropped, b
 | `vulcan-graph` | Steps, evaluator, stored results, edit history, project file |
 | `vulcan-profile` | Machine, resin, filament and print profiles |
 | `vulcan-ops` | Shared operations |
-| `vulcan-resin` | Resin supports, layer images, checks, print files |
+| `vulcan-support` | Resin supports: finding spots, rules, trees, braces, rafts, changes by hand |
+| `vulcan-resin` | Layer images, checks, print files |
 | `vulcan-fdm` | Walls, infill lines, FDM supports, paths, G-code |
 | `vulcan-io` | Mesh formats |
 | `vulcan-cmd` | Command registry, jobs, control interface |

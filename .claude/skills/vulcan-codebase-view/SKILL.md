@@ -21,6 +21,7 @@ Load `3d-engine-development:realtime-rendering-3d` for rendering techniques. Loa
 | `view3d/picture.rs` | The renderer, block building on workers, the egui texture |
 | `view3d/scene.rs`, `drag.rs`, `bars.rs`, `menu.rs` | What is read from the project, handle drags, tool rail and number bar, right-click menu |
 | `view3d/section.rs`, `slider.rs`, `lay.rs` | `view.section`, `view.layer` and the cut's handle; the layer slider; Lay on face (flat areas of the hull) |
+| `view3d/supports.rs`, `supports/` | Picking, adding, dragging and bracing supports, their highlights, the marks on islands, the ghost, the bar of the Support workspace |
 | `vulcan-ui/src/pictures.rs` | `ViewPictures`: the preview pictures of print files, drawn on a device of its own |
 
 `vulcan-render` has no egui and reads no records: it takes meshes, matrices and cameras.
@@ -38,6 +39,7 @@ Load `3d-engine-development:realtime-rendering-3d` for rendering techniques. Loa
 - The number bar's fields are `param_field` editors, as in the Settings panel.
 - `PanelContext::gpu` is `None` without a graphics card; the view must still work as a panel.
 - The view changes a project only through commands, such as `select.set`, `object.move`, `object.turn`, `object.scale` and `object.lay_flat`. A drag is one `GestureId`; Escape cancels it. The camera is stored with `camera.set`, which makes no history entry.
+- What a click or a release would do to a support is asked of `vulcan_cmd::supports` (the ghost) and worked out on a worker. The view shows the newest answer and never waits for one.
 - Shaders and wgpu calls must run on Vulkan, Metal and DirectX 12; Linux CI uses a software Vulkan driver.
 
 ## Change the view

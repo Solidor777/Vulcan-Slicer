@@ -81,15 +81,30 @@ impl UiMod for SupportUiMod {
     }
 }
 
-/// An item of a Supports or Edit supports step that the next click in the view puts anew.
+/// An edit of an Edit supports step that the next click in the view puts anew.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RePlace {
+    /// The project the step is in, as `Session::project` numbers it.
+    pub project: u64,
     /// The step that holds the item.
     pub step: ObjectId,
     /// The item's number.
     pub item: u32,
     /// Whether the click has to hit a support rather than the model.
     pub on_support: bool,
+}
+
+impl RePlace {
+    /// Whether the edit is still there: its project is the open one and its step still lists it.
+    pub(crate) fn stands(&self, session: &Session) -> bool {
+        let document = session.editor().document();
+        let held = document
+            .object(self.step)
+            .and_then(|step| step.value(&built_in_name("edits")));
+        session.project() == self.project
+            && matches!(held, Some(Value::Items(edits))
+                if edits.iter().any(|edit| edit.number == self.item))
+    }
 }
 
 /// The id under which the window keeps the item to put anew.

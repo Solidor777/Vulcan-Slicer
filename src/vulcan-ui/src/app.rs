@@ -314,6 +314,8 @@ pub struct ShellApp {
     /// The settings of a save of a print file and the number of hand edits it would leave out,
     /// while the question about them is open.
     lost_save: Option<(ParamValues, i64)>,
+    /// Whether the last frame ended in the Support workspace.
+    in_support: bool,
     /// The bytes the question whether to clear the history names, while it is open.
     clearing: Option<u64>,
     dialogs: Option<Box<dyn FileDialogs>>,
@@ -437,6 +439,7 @@ impl ShellApp {
             start_files: config.files,
             clearing: None,
             lost_save: None,
+            in_support: false,
             dialogs: config.file_dialogs,
             control,
             driver: Driver::new(queue),
@@ -502,6 +505,7 @@ impl ShellApp {
             self.apply(effect);
         }
         self.take_requests();
+        self.keep_re_place(&ctx);
         let preview = self.dock.workspace() == Workspace::Preview;
         self.view.set_in_preview(preview);
         self.view
@@ -512,6 +516,30 @@ impl ShellApp {
         if self.quitting {
             ctx.request_repaint();
         }
+    }
+
+    /// Takes a request to put a hand edit anew to the Support workspace, where the click that
+    /// answers it counts. The request ends when its edit or project is gone, and when the person
+    /// leaves that workspace.
+    fn keep_re_place(&mut self, ctx: &egui::Context) {
+        let in_support = self.dock.workspace() == Workspace::Support;
+        let left = std::mem::replace(&mut self.in_support, in_support) && !in_support;
+        let Some(wanted) = crate::support::asked_re_place(ctx) else {
+            return;
+        };
+        if left || !wanted.stands(self.core.engine.session()) {
+            crate::support::ask_re_place(ctx, None);
+        } else if !in_support {
+            self.dock.show_workspace(Workspace::Support);
+            // The list says where to click, so it is in sight too.
+            self.dock
+                .show_panel(&PanelId::parse(EDITS_PANEL).expect("a built-in panel id is valid"));
+            self.in_support = true;
+        } else {
+            return;
+        }
+        // What the request says and where it shows are drawn again.
+        ctx.request_repaint();
     }
 
     /// The open project, the selection and the registry.
@@ -1174,7 +1202,16 @@ impl ShellApp {
         ]
         .map(|text| strings.text(text));
         let title = strings.text(ShellText::LostTitle);
+        // Saving leaves the lost edits out of the print, so Enter answers as Cancel does unless
+        // a button has the keyboard.
+        let enter = ctx.memory(|memory| memory.focused().is_none())
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let answer = show_dialog(ctx, "lost_edits_dialog", title, &[line], &buttons, Some(2));
+        let answer = if enter {
+            DialogAnswer::Button(2)
+        } else {
+            answer
+        };
         match answer {
             DialogAnswer::Open => {}
             DialogAnswer::Button(0) => {

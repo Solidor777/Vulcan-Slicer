@@ -16,7 +16,7 @@ use vulcan_geom::view::{CameraPose, Projection, ViewCamera};
 use vulcan_graph::{ObjectId, Unit, scene};
 use vulcan_render::navigate::{orbit, pan, side_camera, zoom};
 use vulcan_render::screen::ScreenRect;
-use vulcan_render::{Camera, Gizmo, GizmoDrawing, GizmoMode, GizmoSnap};
+use vulcan_render::{Camera, CutPlane, Gizmo, GizmoDrawing, GizmoMode, GizmoSnap};
 
 use super::bars::{
     NumberDrag, View3dText, empty_view, how_many, number_bar, step_bar, step_marks, tool_rail,
@@ -106,6 +106,8 @@ pub(super) struct View3dView {
     side: ViewCamera,
     /// The free camera while a side camera is looked through.
     free: Camera,
+    /// The cross-section of the picture.
+    plane: Option<CutPlane>,
     /// The camera of a project that holds none: the plate filling most of the view.
     home: Camera,
     picture: Option<Picture>,
@@ -261,6 +263,7 @@ impl View3dView {
             camera: Camera::fixed(),
             side: ViewCamera::Free,
             free: Camera::fixed(),
+            plane: None,
             home: Camera::fixed(),
             picture: None,
             bounds: Bounds::default(),
@@ -677,6 +680,7 @@ impl View3dView {
                             let sight = Sight {
                                 camera: self.camera,
                                 rect,
+                                cut: self.plane,
                             };
                             self.support.boxed(cx, sight, models, area, add);
                         } else {
@@ -692,6 +696,7 @@ impl View3dView {
                         let sight = Sight {
                             camera: self.camera,
                             rect,
+                            cut: self.plane,
                         };
                         self.support.release(sight, drag, pos);
                     }
@@ -786,6 +791,7 @@ impl View3dView {
         Sight {
             camera: self.camera,
             rect,
+            cut: self.plane,
         }
     }
 
@@ -927,8 +933,9 @@ impl View3dView {
         let handle = cut.and_then(|cut| section::Handle::new(cut, &around, &self.camera, rect));
         let (faces, facing) = self.faces(cx, tool, models, rect);
         let over = Overlay { handle, faces };
-        self.interact(ui, cx, &response, gizmo, content, &over);
         let plane = cut.map(|cut| cut.plane());
+        self.plane = plane;
+        self.interact(ui, cx, &response, gizmo, content, &over);
         {
             let mut shared = lock(&self.shared);
             shared.around = around;
@@ -1035,6 +1042,11 @@ impl View3dView {
             ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
         let pointer = ui.input(|input| input.pointer.hover_pos());
+        let refused = self.support.refusal(pointer);
+        if let (Some(why), Some(pos)) = (refused, pointer) {
+            let why = cx.strings().message(why);
+            text(pos + egui::vec2(14.0, 14.0), Align2::LEFT_TOP, &why);
+        }
         match (&self.drag, pointer) {
             (Some(Drag::Handle(drag)), Some(pos)) if !drag.readout.is_empty() => {
                 text(
@@ -1165,7 +1177,7 @@ impl PanelView for View3dView {
                     // In a narrow panel the bar takes a second row rather than lose a control.
                     ui.horizontal_wrapped(|ui| {
                         if let Some(tooling) = &tooling {
-                            let next = supports::bar(ui, cx, &models, tooling);
+                            let next = self.support.bar(ui, cx, &models, tooling);
                             let mut shared = lock(&self.shared);
                             shared.add_type = next.type_name;
                             shared.add_shape = next.shape;

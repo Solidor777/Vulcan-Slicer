@@ -31,6 +31,15 @@ use crate::slice::mesh_of;
 #[cfg(test)]
 pub(super) mod tests;
 
+/// A cross-section that the models are seen through, in world millimetres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CutAway {
+    /// Points to the side that is cut away; need not be a unit vector.
+    pub normal: DVec3,
+    /// A point of the plane.
+    pub at: DVec3,
+}
+
 /// What a ghost is asked for. The pointer is a ray in world coordinates, millimetres.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GhostAsk {
@@ -46,6 +55,8 @@ pub enum GhostAsk {
         shape: Shape,
         /// How far an angled trunk leans from the vertical, radians.
         lean: f64,
+        /// The cross-section the pointer looks through, if there is one.
+        cut: Option<CutAway>,
     },
     /// The support of the tip at `spot` with that tip where the ray meets the model.
     MoveTip {
@@ -55,6 +66,8 @@ pub enum GhostAsk {
         from: DVec3,
         /// Which way it goes.
         direction: DVec3,
+        /// The cross-section the pointer looks through, if there is one.
+        cut: Option<CutAway>,
     },
     /// The support of the tip at `spot` with its foot at `to`.
     MoveFoot {
@@ -129,15 +142,29 @@ impl Shown {
     }
 
     /// Where the ray first meets `bodies`, the parts of this model: the point in world
-    /// millimetres and the spot it is.
+    /// millimetres and the spot it is. Through a cross-section `cut` only what is left of the
+    /// parts is met, and nothing where the face of the cut is in the way.
     pub(super) fn hit(
         &self,
         bodies: &Bodies,
         from: DVec3,
         direction: DVec3,
+        cut: Option<CutAway>,
         task: &TaskContext,
     ) -> Result<Option<(DVec3, Spot)>, Cancelled> {
         let direction = direction.normalize();
+        let beyond = |at: DVec3| cut.map_or(-1.0, |cut| (at - cut.at).dot(cut.normal));
+        // A ray that starts in what is cut away is followed from where it leaves it.
+        let into = cut.map_or(0.0, |cut| direction.dot(cut.normal));
+        let opened = beyond(from) > 0.0;
+        if opened && into >= 0.0 {
+            return Ok(None);
+        }
+        let from = if opened {
+            from + direction * (-beyond(from) / into)
+        } else {
+            from
+        };
         let mut nearest: Option<(f64, DVec3)> = None;
         for body in &bodies.bodies {
             let tree = self.surfaces.of(&body.mesh, task)?;
@@ -160,6 +187,11 @@ impl Shown {
                 nearest = Some((distance, normal.normalize_or_zero()));
             }
         }
+        // Past the plane nothing is left. A surface met from behind just after the ray leaves
+        // what is cut away lies behind the face of the cut.
+        let nearest = nearest.filter(|&(distance, normal)| {
+            beyond(from + direction * distance) <= 0.0 && !(opened && normal.dot(direction) > 0.0)
+        });
         Ok(nearest.map(|(distance, normal)| {
             let at = from + direction * distance;
             let frame = self.to_shown();
@@ -363,8 +395,9 @@ fn work(
             type_name,
             shape,
             lean,
+            cut,
         } => {
-            let Some((_, spot)) = shown.hit(&bodies, *from, *direction, task)? else {
+            let Some((_, spot)) = shown.hit(&bodies, *from, *direction, *cut, task)? else {
                 return failed(ask, None, point_at_model());
             };
             let shape = match shape {
@@ -386,8 +419,9 @@ fn work(
             spot,
             from,
             direction,
+            cut,
         } => {
-            let Some((_, to)) = shown.hit(&bodies, *from, *direction, task)? else {
+            let Some((_, to)) = shown.hit(&bodies, *from, *direction, *cut, task)? else {
                 return failed(ask, None, point_at_model());
             };
             item(

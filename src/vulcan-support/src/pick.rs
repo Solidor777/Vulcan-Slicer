@@ -76,12 +76,15 @@ struct Met {
 }
 
 /// The part of a support the ray from `from` along `direction` takes. `slack_mm` gives how far
-/// the ray may pass a part and still take it, at a distance along the ray.
+/// the ray may pass a part and still take it, at a distance along the ray. `beyond_mm` gives how
+/// far a point lies into what is cut away from the view, above 0 there; it has to change evenly
+/// along any line. What is cut away of a support is not met.
 pub fn grab(
     set: &SupportSet,
     from: Vec3,
     direction: Vec3,
     slack_mm: impl Fn(f32) -> f32,
+    beyond_mm: impl Fn(Vec3) -> f32,
 ) -> Option<Grab> {
     let sizes = sizes(set);
     let profiles = Profiles::new(&sizes)?;
@@ -92,6 +95,7 @@ pub fn grab(
         .filter_map(|(tree, support)| {
             let met: Vec<Met> = aims(support, profiles.of(support.group()))
                 .into_iter()
+                .filter_map(|aim| shown(aim, &beyond_mm))
                 .filter_map(|aim| meet(aim, from, direction, &slack_mm))
                 .collect();
             // The support is told by what is drawn of it, its part then by the wider aim.
@@ -240,6 +244,25 @@ fn aims(tree: &SupportTree, profile: &SupportProfile) -> Vec<Aim> {
         (pad_mm, pad_mm),
     ));
     aims
+}
+
+/// What the view shows of `aim`; `None` when all of it is cut away.
+fn shown(mut aim: Aim, beyond_mm: &impl Fn(Vec3) -> f32) -> Option<Aim> {
+    let (from, to) = (beyond_mm(aim.from), beyond_mm(aim.to));
+    if from > 0.0 && to > 0.0 {
+        return None;
+    }
+    if from > 0.0 || to > 0.0 {
+        let share = from / (from - to);
+        let at = aim.from.lerp(aim.to, share);
+        let drawn = aim.drawn_mm.0 + (aim.drawn_mm.1 - aim.drawn_mm.0) * share;
+        if from > 0.0 {
+            (aim.from, aim.drawn_mm.0) = (at, drawn);
+        } else {
+            (aim.to, aim.drawn_mm.1) = (at, drawn);
+        }
+    }
+    Some(aim)
 }
 
 /// How the ray passes `aim`; `None` past the slack.

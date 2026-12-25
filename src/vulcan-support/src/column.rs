@@ -290,6 +290,10 @@ pub(crate) fn landing_within(
             // The whole beam meets the face it lands on, clearance and all, so the reach
             // that stops being asked about is measured on the beam's own width.
             let lean = lean_of(hit.normal, steepest_deg).ok_or(NoStand::NothingBelow)?;
+            let end_mm = profile.foot_end_radius_mm(tips).min(radius_mm);
+            if !stands_whole(placed, hit.point, hit.normal, end_mm) {
+                return Err(NoStand::NothingBelow);
+            }
             let touch_mm = (radius_mm + profile.size.distance_mm) * lean;
             (
                 Landing::on_part(hit.point),
@@ -332,6 +336,23 @@ pub(crate) fn landing_within(
     } else {
         Err(NoStand::NoRoom)
     }
+}
+
+/// How many places round the end of a foot are asked for the face under it: every 45 degrees.
+const RIM_LOOKS: usize = 8;
+
+/// Whether the face at `base`, looking along `normal`, carries the whole end of a foot of
+/// `radius_mm`. Past an edge the end would start in the air beside the model, loose until the
+/// layers over it reach the face.
+pub(crate) fn stands_whole(placed: &Placed<'_>, base: Vec3, normal: Vec3, radius_mm: f32) -> bool {
+    let (across, along) = normal.any_orthonormal_pair();
+    turns(RIM_LOOKS).all(|turn| {
+        let rim = base + (across * turn.x + along * turn.y) * radius_mm;
+        // As far under the face as over it, so a face that curves away still counts.
+        placed
+            .raycast_within(rim + normal * radius_mm, -normal, 2.0 * radius_mm)
+            .is_some()
+    })
 }
 
 /// A head ending on the plate at `neck`, sunk into it with no foot.

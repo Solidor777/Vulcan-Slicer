@@ -60,6 +60,7 @@ impl Bench {
             type_name: "Medium".to_owned(),
             shape: Shape::Tree,
             lean: 45.0_f64.to_radians(),
+            cut: None,
         };
         self.engine.ask_ghost(self.model(), Some(ask.clone()));
         self.pump_until(|engine| engine.ghost().is_some_and(|ghost| ghost.ask == ask));

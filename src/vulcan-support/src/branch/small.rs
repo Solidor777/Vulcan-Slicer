@@ -5,6 +5,7 @@
 use crate::clear::turns;
 use crate::column::{
     LAST_RESORT_SLOPE_DEG, MAX_LEAN_PER_DROP, PLATE_Z_MM, SURFACE_EPSILON_MM, face_normal,
+    stands_whole,
 };
 use crate::groups::Shape;
 use crate::mesher::{airy, ground_normal, is_small, longest_run_mm, run_mm, sound};
@@ -212,7 +213,8 @@ fn landing_along(placed: &Placed<'_>, from: Vec3, direction: Vec3) -> Option<Vec
     let stands = hit.distance <= longest_run_mm()
         && hit.normal.dot(-direction) > 0.0
         && hit.normal.z >= steepest_cos
-        && hit.point.z > PLATE_Z_MM;
+        && hit.point.z > PLATE_Z_MM
+        && stands_whole(placed, hit.point, hit.normal, SMALL_DIAMETER_MM / 2.0);
     stands.then_some(hit.point)
 }
 

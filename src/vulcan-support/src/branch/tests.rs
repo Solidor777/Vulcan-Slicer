@@ -189,3 +189,34 @@ fn the_same_trees_with_one_worker_and_eight() {
     );
     assert_eq!(one, eight);
 }
+
+/// A foot whose end hangs past the edge of what it stands on prints in the air until it reaches
+/// the face, so it stands further in or somewhere else.
+#[test]
+fn no_foot_hangs_past_the_edge_of_a_ledge() {
+    // The ledge ends 0.1 mm past the contact, less than half a tip; a long drop, then a short one.
+    for ledge_mm in [15.0, 27.0] {
+        let made = on_workers(3, move |task| {
+            let mut model = plate();
+            let ledge = block([-20.0, -20.0, ledge_mm - 5.0], [0.1, 20.0, ledge_mm]);
+            let first = model.vertices.len() as u32;
+            model.vertices.extend(ledge.vertices);
+            let faces = ledge.faces.into_iter();
+            model
+                .faces
+                .extend(faces.map(|face| face.map(|corner| corner + first)));
+            grown(model, &[point(0.0, 0.0, 0)], &[], task)
+        });
+
+        assert_eq!(made.failed, [], "over a ledge at {ledge_mm} mm");
+        let [tree] = &made.trees[..] else {
+            panic!("one tree, not {}", made.trees.len());
+        };
+        let foot = tree.landing();
+        assert!(
+            !foot.on_model || foot.base.x < -0.1,
+            "over a ledge at {ledge_mm} mm it stands at {}",
+            foot.base
+        );
+    }
+}

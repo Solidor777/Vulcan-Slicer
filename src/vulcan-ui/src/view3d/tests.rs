@@ -123,7 +123,11 @@ fn view_of_layers() -> (PanelBench, View3dUiMod) {
     ];
     bench.run("step.set", &height);
     ui_mod.set_in_preview(true);
-    bench.wait_for_steps();
+    // The number of layers follows from the hull, which a worker works out beside the steps.
+    let plate = first(&bench, scene::PLATE);
+    bench.wait_until("the layers are counted", |engine| {
+        engine.slice(plate).layers > 0
+    });
     (bench, ui_mod)
 }
 
@@ -243,7 +247,8 @@ fn dragging_a_number_moves_several_models_by_what_the_field_shows() {
     let ids = Value::RefList(models.to_vec());
     bench.run("select.set", &[("objects", ids)]);
     lock(&ui_mod.shared).tool = Tool::Move;
-    bench.harness.run();
+    // The centre of several models follows from their results.
+    bench.wait_for_steps();
     let at = |bench: &PanelBench| models.map(|model| placed(bench, model, DVec3::ZERO));
     let before = at(&bench);
 
@@ -321,7 +326,8 @@ fn dragging_a_turn_number_turns_several_models_about_the_centre_they_had() {
         &[("objects", Value::RefList(models.to_vec()))],
     );
     lock(&ui_mod.shared).tool = Tool::Turn;
-    bench.harness.run();
+    // The centre of several models follows from their results.
+    bench.wait_for_steps();
     let corners = [
         DVec3::ZERO,
         DVec3::X * 10.0,

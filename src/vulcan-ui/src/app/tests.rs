@@ -491,6 +491,22 @@ impl Window {
     }
 }
 
+/// Draws frames until the graph shows the node `name`: a worker finds the places of the nodes.
+fn wait_for_node(window: &mut Window, name: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let named = |window: &Window| {
+        let harness = &window.harness;
+        harness
+            .query_by_role_and_label(egui::Role::Button, name)
+            .is_some()
+    };
+    while !named(window) {
+        assert!(Instant::now() < deadline, "{name} is not drawn");
+        std::thread::sleep(Duration::from_millis(5));
+        window.harness.step();
+    }
+}
+
 /// The graph node, or the list row, named `name`.
 fn node<'a>(window: &'a Window, name: &'a str) -> egui_kittest::Node<'a> {
     window
@@ -534,10 +550,12 @@ fn a_right_click_among_marked_nodes_acts_on_that_node_and_deletes_every_marked_o
     }
     let graph = Value::Choice("graph".to_owned());
     window.run("workspace.show", &[("workspace", graph)]);
+    wait_for_node(&mut window, "solid");
     node(&window, "solid").click_secondary();
     window.frames();
     window.harness.get_by_label("Open").click();
     window.frames();
+    wait_for_node(&mut window, "first");
 
     node(&window, "first").click();
     window.frames();

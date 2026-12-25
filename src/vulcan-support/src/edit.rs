@@ -43,9 +43,11 @@ const SPOT_FACING_DEG: f64 = 30.0;
 pub enum Refused {
     /// The model has no surface at the spot.
     NoSurface,
-    /// The support would run into the model, leave another support in the air or find nothing
-    /// to stand on; for a brace, the model is in its way or both tips are on one support.
+    /// The support would run into the model or find nothing to stand on; for a brace, the model is
+    /// in its way or both tips are on one support.
     NoRoom,
+    /// Another support stands on the one that is changed and would be left in the air.
+    Carries,
     /// A strut or a head would lean further than it may.
     TooSteep,
     /// Too little height is left under the tip for what has to fit there.
@@ -126,14 +128,13 @@ pub fn remove(
 }
 
 /// Builds the supports of `tips` to `size`: a tree all of whose tips are named is built to it
-/// whole, else only the heads of those named. Answers the tips with no room for it, which are
-/// left as they were.
+/// whole, else only the heads of those named. Answers the tips left as they were, each with why.
 pub fn set_type(
     set: &mut SupportSet,
     tips: &[usize],
     size: &SupportType,
     placed: &Placed<'_>,
-) -> Vec<usize> {
+) -> Vec<(usize, Refused)> {
     let mut refused = Vec::new();
     for index in 0..set.trees.len() {
         let tree = &set.trees[index];
@@ -160,13 +161,16 @@ pub fn set_type(
             Some(built_heads(tree, &named, group, profiles))
         };
         let stands = built.filter(|built| sound(built, profiles, placed));
-        let done = stands.is_some_and(|built| put(set, index, built, profiles).is_ok());
-        if !done {
-            refused.extend(named);
+        let done = match stands {
+            Some(built) => put(set, index, built, profiles),
+            None => Err(Refused::NoRoom),
+        };
+        if let Err(why) = done {
+            refused.extend(named.into_iter().map(|tip| (tip, why)));
         }
     }
     set.drop_unused();
-    refused.sort_unstable();
+    refused.sort_unstable_by_key(|(tip, _)| *tip);
     refused
 }
 
@@ -242,7 +246,7 @@ fn put(
     let left = riders::lost(&set.trees, profiles);
     if left.iter().any(|rider| !before.contains(rider)) {
         set.trees[index] = was;
-        return Err(Refused::NoRoom);
+        return Err(Refused::Carries);
     }
     Ok(())
 }

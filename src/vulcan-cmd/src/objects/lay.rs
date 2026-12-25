@@ -70,7 +70,8 @@ pub(super) fn lay_flat_settings() -> Vec<ParamDef> {
     ]
 }
 
-/// Turns the direction down by the smallest turn that does so and drops the model to the plate.
+/// Turns the direction down by the smallest turn that does so and drops the model to the plate,
+/// or to the height its supports lift it to.
 pub(super) fn lay_flat(
     context: &mut CommandContext<'_>,
     params: &ParamValues,
@@ -102,11 +103,13 @@ pub(super) fn lay_flat(
         * DAffine3::from_translation(-centre);
     // Supports are made again for the turned model, so where they stand now says nothing.
     let parts = |role| role == BodyRole::Part;
-    let height = lowest(context, model, about, parts)?.unwrap_or(0.0);
+    let rise = lowest(context, model, about, parts)?.map_or(0.0, |height| {
+        place::lift_mm(context.session(), model) - height
+    });
     let motion = Motion {
         turn,
         centre: Some(centre),
-        shift: DVec3::new(0.0, 0.0, -height),
+        shift: DVec3::new(0.0, 0.0, rise),
     };
     place::transform(
         context,

@@ -13,6 +13,7 @@ use crate::PanelContext;
 use crate::properties::slice_step;
 use crate::recovery_ui::{DialogAnswer, show_dialog};
 use crate::shell_mod::command_id;
+use crate::support::cards::sentence;
 
 /// The width of the list of profiles, in logical pixels.
 const LIST_WIDTH: f32 = 190.0;
@@ -28,6 +29,7 @@ type Key = (Kind, String);
 enum NameFor {
     Machine,
     Resin,
+    SupportType,
     /// A resin that the plate is given once it is made.
     PlateResin,
     /// A copy of the profile shown, with its changes.
@@ -210,10 +212,23 @@ impl ProfilesWindow {
         saved: &Profile,
         leave: &mut Option<Leave>,
     ) {
+        let buttons = ui.spacing().interact_size.y * 4.0;
+        egui::ScrollArea::vertical()
+            .id_salt("profile_list")
+            .max_height((ui.available_height() - buttons).max(buttons))
+            .show(ui, |ui| Self::names(ui, cx, saved, leave));
+        ui.separator();
+        self.list_buttons(ui, cx, saved, leave);
+    }
+
+    /// The names of the profiles of every kind.
+    fn names(ui: &mut Ui, cx: &PanelContext<'_>, saved: &Profile, leave: &mut Option<Leave>) {
         let strings = cx.strings();
         for (kind, heading) in [
             (Kind::Machine, ProfileText::Machines),
             (Kind::Resin, ProfileText::Resins),
+            (Kind::SupportType, ProfileText::SupportTypes),
+            (Kind::SupportRules, ProfileText::RuleLists),
         ] {
             ui.weak(strings.text(heading));
             for profile in cx.library().all(kind) {
@@ -231,13 +246,24 @@ impl ProfilesWindow {
                 }
             }
         }
-        ui.separator();
+    }
+
+    /// What can be done with the profile shown, beside changing its settings.
+    fn list_buttons(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut PanelContext<'_>,
+        saved: &Profile,
+        leave: &mut Option<Leave>,
+    ) {
+        let strings = cx.strings();
         let built_in = cx.library().is_built_in(saved.kind, &saved.name);
         ui.horizontal_wrapped(|ui| {
             ui.menu_button(strings.text(ProfileText::New), |ui| {
                 for (text, what) in [
                     (ProfileText::NewMachine, NameFor::Machine),
                     (ProfileText::NewResin, NameFor::Resin),
+                    (ProfileText::NewSupportType, NameFor::SupportType),
                 ] {
                     if ui.button(strings.text(text)).clicked() {
                         *leave = Some(Leave::Name(what));
@@ -302,6 +328,16 @@ impl ProfilesWindow {
                 ui.label(strings.format(ProfileText::ToCheck, &[("count", &count)]));
             }
         });
+        // A rule list is read here and changed on a model's cards, so it is only copied.
+        if saved.kind == Kind::SupportRules {
+            ui.separator();
+            rule_sentences(ui, cx, saved);
+            ui.separator();
+            if ui.button(strings.text(ProfileText::Copy)).clicked() {
+                self.name(NameFor::Copy);
+            }
+            return;
+        }
         ui.horizontal(|ui| {
             let find = strings.text(ProfileText::Find);
             let field = TextEdit::singleline(&mut self.find)
@@ -352,6 +388,7 @@ impl ProfilesWindow {
         let kind = match naming.what {
             NameFor::Machine => Kind::Machine,
             NameFor::Resin | NameFor::PlateResin => Kind::Resin,
+            NameFor::SupportType => Kind::SupportType,
             NameFor::Copy | NameFor::Rename => saved.kind,
         };
         let own = naming.what == NameFor::Rename && naming.name == saved.name;
@@ -408,7 +445,7 @@ impl ProfilesWindow {
         let settings = vec![("kind", kind_value(kind)), ("name", text)];
         run(cx, "profile.new", settings);
         let values = match what {
-            NameFor::Machine | NameFor::Rename => None,
+            NameFor::Machine | NameFor::SupportType | NameFor::Rename => None,
             NameFor::Resin | NameFor::PlateResin => {
                 // A new resin is for the machine of the plate.
                 let document = cx.session().editor().document();
@@ -539,6 +576,24 @@ impl ProfilesWindow {
                 self.wanted = Some((Kind::Resin, name));
             }
         }
+    }
+}
+
+/// The rules of a list, a sentence each.
+fn rule_sentences(ui: &mut Ui, cx: &PanelContext<'_>, list: &Profile) {
+    let strings = cx.strings();
+    let Some(Value::Items(rules)) = list.values.get(&built_in_name("rules")) else {
+        return;
+    };
+    for (index, rule) in rules.iter().enumerate() {
+        let number = (index + 1).to_string();
+        let sentence = sentence(strings, rule);
+        let key = if rule.on {
+            ProfileText::ListRule
+        } else {
+            ProfileText::ListRuleOff
+        };
+        ui.label(strings.format(key, &[("number", &number), ("sentence", &sentence)]));
     }
 }
 

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Mesh;
+use vulcan_graph::scene::EDIT_SUPPORTS;
 use vulcan_graph::scene::{self, MODEL, PLATE, SLICE};
 use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
 use vulcan_io::write_stl;
@@ -12,6 +13,7 @@ use vulcan_profile::{Kind, Profile};
 use vulcan_task::PoolConfig;
 
 use super::{SliceInfo, SliceState, lock};
+use crate::CommandError;
 use crate::engine::{Engine, EngineConfig, Ran};
 use crate::fixtures::cmd;
 use crate::mesh_facts::Lookup;
@@ -547,4 +549,63 @@ fn a_wide_layer_is_reported_with_its_force() {
         panic!("{problem:?}");
     };
     assert_eq!(fix.act, FixAct::ShowLayer(peel.layer));
+}
+
+#[test]
+fn saving_with_a_lost_edit_asks_first() {
+    let folder = Folder::new("lost");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    let spot = Value::Spot {
+        at: DVec3::new(5.0, 5.0, 0.0),
+        facing: -DVec3::Z,
+    };
+    let model = Value::Ref(Some(plate.model));
+    let ran = plate.run(
+        "support.place",
+        &[("model", model.clone()), ("spot", spot.clone())],
+    );
+    plate.finish(ran);
+    let spots = Value::List(vec![spot]);
+    let ran = plate.run("support.remove", &[("model", model), ("spots", spots)]);
+    plate.finish(ran);
+    // Without the edit that added the support, the edit that removes it has nothing to remove.
+    let step = first(&plate.engine, EDIT_SUPPORTS);
+    plate.run(
+        "step.switch_item",
+        &[
+            ("step", Value::Ref(Some(step))),
+            ("setting", Value::Text("edits".to_owned())),
+            ("item", Value::Int(1)),
+            ("on", Value::Bool(false)),
+        ],
+    );
+    plate.settle();
+    plate.slice();
+    let problems = plate.engine.problems();
+    let lost = problems
+        .iter()
+        .find(|problem| plate.text(&problem.text).contains("lost"))
+        .expect("the lost edit is a problem");
+    assert_eq!(plate.text(&lost.text), "box: 1 support lost its place.");
+    let labels: Vec<String> = lost
+        .fixes
+        .iter()
+        .map(|fix| plate.text(&fix.label))
+        .collect();
+    assert_eq!(labels, ["Go to", "Remove"]);
+
+    let file = folder.0.join("kit.pp1m");
+    let mut given = vec![("path", Value::Path(file.clone()))];
+    let refused = plate
+        .engine
+        .run(&cmd("slice.save"), &settings(&given), None);
+    let Err(CommandError::Failed(why)) = refused else {
+        panic!("the save was not refused: {refused:?}");
+    };
+    assert_eq!(plate.text(&why), "1 hand edit lost its place. Save anyway?");
+    assert!(!file.exists());
+    given.push(("lost_edits", Value::Int(1)));
+    let ran = plate.run("slice.save", &given);
+    assert_eq!(plate.finish(ran), Some(JobState::Done));
+    assert!(file.exists());
 }

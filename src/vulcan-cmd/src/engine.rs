@@ -24,8 +24,9 @@ use vulcan_io::MeshStore;
 use vulcan_profile::{Kind, Library};
 use vulcan_task::{Pool, PoolConfig, Queue, Task, TaskEnd};
 
-use crate::answers::{LayerCall, Waiting};
+use crate::answers::{Waiting, WorkerCall};
 use crate::camera::CameraMod;
+use crate::checks::{Checks, Sources};
 use crate::command::plain;
 use crate::files::{self, FileMod, Runs, SharedRuns, StepFilesMod};
 use crate::mesh_facts::{FactStore, MeshFacts};
@@ -36,6 +37,8 @@ use crate::profiles::{self, ProfileMod, SharedLibrary};
 use crate::session::Request;
 use crate::slice::{self, PlatePictures, SharedSlices, SliceMod, Slices};
 use crate::steps::{GraphMod, register_kind, register_messages};
+use crate::supports::SupportMod;
+use crate::supports::ghost::Ghosts;
 use crate::{
     CommandError, CommandId, JobId, JobKind, JobState, Jobs, Keymap, Mod, Problem, Registrar,
     Registry, RegistryError, Session, Shapes,
@@ -124,13 +127,17 @@ pub struct Engine {
     evaluator: Evaluator,
     jobs: Jobs,
     pub(crate) pool: Pool,
-    meshes: Arc<MeshStore>,
+    pub(crate) meshes: Arc<MeshStore>,
     folder: WorkingFolder,
     pub(crate) slices: SharedSlices,
     pub(crate) library: SharedLibrary,
     facts: FactStore,
-    /// The calls that wait for the picture of a layer.
-    pub(crate) layer_calls: Vec<LayerCall>,
+    /// The islands and cups of the supported models.
+    pub(crate) checks: Checks,
+    /// The support that the pointer would make.
+    pub(crate) ghosts: Ghosts,
+    /// The calls that wait for work on a worker.
+    pub(crate) worker_calls: Vec<WorkerCall>,
     crashed: Vec<CrashedRun>,
     runs: SharedRuns,
     /// What went wrong in the jobs of the open project, by the command that started each.
@@ -191,7 +198,10 @@ impl Engine {
         let slice = SliceMod {
             slices: Arc::clone(&slices),
         };
-        let built_in: [&dyn Mod; 14] = [
+        let support = SupportMod {
+            library: Arc::clone(&library),
+        };
+        let built_in: [&dyn Mod; 15] = [
             &SceneMod,
             &OpsMod,
             &ObjectMod,
@@ -205,6 +215,7 @@ impl Engine {
             &slice,
             &profile,
             &plate,
+            &support,
             &ProblemMod,
         ];
         let given = config.mods.iter().map(|given| &**given);
@@ -240,7 +251,9 @@ impl Engine {
             slices,
             library,
             facts,
-            layer_calls: Vec::new(),
+            checks: Checks::default(),
+            ghosts: Ghosts::default(),
+            worker_calls: Vec::new(),
             crashed,
             runs,
             job_problems: Vec::new(),
@@ -268,6 +281,7 @@ impl Engine {
         settings: &ParamValues,
         gesture: Option<GestureId>,
     ) -> Result<Ran, CommandError> {
+        self.hand_over_islands(command, settings);
         let shapes = EngineShapes {
             evaluator: &self.evaluator,
             models: &self.models,
@@ -411,14 +425,27 @@ impl Engine {
             changed = true;
             self.want_facts();
             self.refresh_slices();
+            self.refresh_checks();
+            self.follow_supports();
         }
         if self.facts.take_ended() {
             changed = true;
             self.refresh_slices();
         }
         changed |= slice::lock(&self.slices).poll(&self.jobs, &self.pool);
+        {
+            changed |= self.checks.poll(&Sources {
+                document: self.session.editor().document(),
+                evaluator: &self.evaluator,
+                pool: &self.pool,
+                meshes: &self.meshes,
+            });
+        }
+        {
+            changed |= self.poll_ghost();
+        }
         changed |= self.autosave();
-        self.answer_layer_calls();
+        self.answer_worker_calls();
         self.answer_waits();
         changed
     }
@@ -523,6 +550,10 @@ impl Engine {
         problems.extend(self.broken_meshes());
         problems.extend(self.foreign_resins());
         problems.extend(slice::lock(&self.slices).problems());
+        problems.extend(
+            self.checks
+                .problems(self.session.editor().document(), &self.evaluator),
+        );
         problems.extend(problems::unread_profiles(&self.library()));
         problems.extend(self.job_problems.iter().map(|(_, problem)| problem.clone()));
         let autosave = self.autosave_problem.clone();
@@ -814,6 +845,8 @@ impl Engine {
             self.job_problems.clear();
             self.evaluator.reset();
             self.facts.clear();
+            self.checks.clear();
+            self.ghosts.clear();
             for job in slice::lock(&self.slices).clear() {
                 self.jobs.cancel(job);
             }
@@ -838,6 +871,18 @@ impl Engine {
         self.seen = seen;
         self.want_facts();
         self.refresh_slices();
+        self.refresh_checks();
+        self.follow_supports();
+    }
+
+    /// Has the checks take in the document and the results of the steps.
+    fn refresh_checks(&mut self) {
+        self.checks.refresh(&Sources {
+            document: self.session.editor().document(),
+            evaluator: &self.evaluator,
+            pool: &self.pool,
+            meshes: &self.meshes,
+        });
     }
 
     /// Has the slices read what their plates hold now, and cancels the runs of those that have

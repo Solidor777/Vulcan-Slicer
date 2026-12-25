@@ -323,7 +323,6 @@ impl ShellApp {
         let view = View3dUiMod::default();
         let mut mods: Vec<Box<dyn Mod>> = vec![Box::new(ListsUiMod), Box::new(view.clone())];
         mods.push(Box::new(PreviewUiMod));
-        mods.push(Box::new(SupportUiMod));
         mods.extend(shell_mod::window_mods(&bus));
         #[cfg(feature = "profile")]
         mods.push(Box::new(crate::ProfilerUiMod));

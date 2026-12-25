@@ -51,7 +51,7 @@ pub(super) struct Body {
 }
 
 /// The mesh of `source`, read from `meshes` when it is not in memory: slow, so on a worker.
-pub(super) fn mesh_of(source: &MeshSource, meshes: &MeshStore) -> Result<Arc<Mesh>, MeshIoError> {
+pub(crate) fn mesh_of(source: &MeshSource, meshes: &MeshStore) -> Result<Arc<Mesh>, MeshIoError> {
     match source {
         MeshSource::Held(mesh) => Ok(Arc::clone(mesh)),
         &MeshSource::Stored(hash) => meshes.get(hash),

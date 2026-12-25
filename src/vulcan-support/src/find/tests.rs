@@ -204,3 +204,12 @@ fn limits_on_height_and_area_hold() {
     assert!(islands.is_empty());
     assert!(lowest.is_empty());
 }
+
+#[test]
+fn a_flat_bottom_between_two_layers_is_found() {
+    let mut mesh = Mesh::default();
+    add_box(&mut mesh, [0.0, 0.0, 5.32], [10.0, 10.0, 15.32]);
+    let found = finds(mesh, vec![ask(Where::Islands)]);
+    assert_eq!(found.islands.len(), 1);
+    assert!(found.by_ask[0].len() > 4, "{:?}", found.by_ask[0]);
+}

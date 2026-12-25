@@ -12,6 +12,8 @@ use crate::{
     JobFinish, JobStart, JobWork, KeyLimit, Keymap, KeymapConflict, Platform, Registry, Selection,
     Shapes,
 };
+use glam::DVec3;
+use vulcan_geom::Spot;
 use vulcan_geom::view::{CameraPose, ViewCamera};
 use vulcan_graph::eval::SavedSupports;
 use vulcan_graph::project::{LoadWarning, ViewState};
@@ -27,6 +29,22 @@ pub(crate) enum Request {
     Stop(ObjectId, ObjectId),
     /// Run a stopped step of a model again.
     RunAgain(ObjectId, ObjectId),
+}
+
+/// The supports chosen under one model, each by the spot of one of its tips.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SupportSelection {
+    /// The model they stand under.
+    pub model: Option<ObjectId>,
+    /// The spots of the chosen tips, in the model's imported coordinates.
+    pub spots: Vec<Spot>,
+}
+
+/// What a command chose among the supports and islands, held until it has succeeded.
+#[derive(Debug, Default)]
+struct Chosen {
+    supports: Option<SupportSelection>,
+    island: Option<(ObjectId, usize)>,
 }
 
 /// One open project and what is done with it.
@@ -52,6 +70,15 @@ pub struct Session {
     selected_step: Option<ObjectId>,
     /// The camera poses, shown steps and open folds.
     view: ViewState,
+    /// The chosen supports.
+    supports: SupportSelection,
+    /// The island gone to last, as its model and its number from the lowest.
+    island: Option<(ObjectId, usize)>,
+    /// Where the islands of one model are, in world millimetres, as the engine gave them to the
+    /// command that is running.
+    found_islands: Vec<DVec3>,
+    /// What the running command chose.
+    chosen: Mutex<Chosen>,
     /// What the last run that succeeded had to tell.
     said: Vec<Message>,
     /// The key bindings.
@@ -84,6 +111,10 @@ impl Session {
             selection: Selection::new(),
             selected_step: None,
             view: ViewState::default(),
+            supports: SupportSelection::default(),
+            island: None,
+            found_islands: Vec::new(),
+            chosen: Mutex::default(),
             said: Vec::new(),
             keymap,
             keymap_conflicts,
@@ -133,7 +164,61 @@ impl Session {
         self.selection = Selection::new();
         self.selected_step = None;
         self.view = view;
+        self.supports = SupportSelection::default();
+        self.island = None;
         self.prune();
+    }
+
+    /// The chosen supports.
+    pub fn supports(&self) -> &SupportSelection {
+        &self.supports
+    }
+
+    /// The island gone to last, as its model and its number from the lowest.
+    pub fn island(&self) -> Option<(ObjectId, usize)> {
+        self.island
+    }
+
+    /// Chooses the supports `supports` once the running command has succeeded.
+    pub(crate) fn choose_supports(&self, supports: SupportSelection) {
+        let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        chosen.supports = Some(supports);
+    }
+
+    /// Makes `island` the one gone to once the running command has succeeded.
+    pub(crate) fn choose_island(&self, island: (ObjectId, usize)) {
+        let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        chosen.island = Some(island);
+    }
+
+    /// Takes what the command that ran chose, and applies it when the command `succeeded`.
+    fn take_chosen(&mut self, succeeded: bool) {
+        let chosen = self
+            .chosen
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        let chosen = std::mem::take(chosen);
+        if succeeded {
+            if let Some(supports) = chosen.supports {
+                self.supports = supports;
+            }
+            self.island = chosen.island.or(self.island);
+        }
+    }
+
+    /// Takes in where the islands are that the next command steps through.
+    pub(crate) fn set_found_islands(&mut self, islands: Vec<DVec3>) {
+        self.found_islands = islands;
+    }
+
+    /// Where those islands are, in world millimetres.
+    pub(crate) fn found_islands(&self) -> &[DVec3] {
+        &self.found_islands
+    }
+
+    /// Keeps of the chosen supports those whose spot `held` accepts.
+    pub(crate) fn keep_supports(&mut self, held: impl Fn(Spot) -> bool) {
+        self.supports.spots.retain(|&spot| held(spot));
     }
 
     /// The file path of the project, if it has one.
@@ -422,6 +507,10 @@ impl Session {
             .shown
             .retain(|&model, &mut step| exists(model) && exists(step));
         self.view.open_folds.retain(|&fold| exists(fold));
+        if self.supports.model.is_some_and(|model| !exists(model)) {
+            self.supports = SupportSelection::default();
+        }
+        self.island = self.island.filter(|&(model, _)| exists(model));
     }
 }
 
@@ -435,6 +524,7 @@ fn apply<'a>(
     if result.is_ok() {
         session.take_changes(changes);
     }
+    session.take_chosen(result.is_ok());
     session.prune();
     result
 }

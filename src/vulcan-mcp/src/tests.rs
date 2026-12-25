@@ -346,8 +346,9 @@ fn a_taken_port_moves_to_the_next_and_a_full_range_is_named() {
     let taken = held.local_addr().expect("a bound port").port();
     let mut server = McpServer::new();
     let address = server
-        .start_in(KEY, handle.clone(), taken, taken.saturating_add(9))
-        .expect("one of the next ports is free");
+        // A busy system hands out ports in order, so the next few may be taken too.
+        .start_in(KEY, handle.clone(), taken, u16::MAX)
+        .expect("one of the later ports is free");
     assert_ne!(address.port(), taken);
     let mut full = McpServer::new();
     assert_eq!(

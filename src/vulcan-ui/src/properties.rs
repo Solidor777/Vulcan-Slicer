@@ -7,7 +7,7 @@
 use egui::emath::round_to_decimals;
 use vulcan_cmd::CommandId;
 use vulcan_cmd::plate::picked_resin;
-use vulcan_graph::scene::{self, PLATE, SLICE};
+use vulcan_graph::scene::{self, PLATE, SLICE, SUPPORTS};
 use vulcan_graph::{
     Document, GestureId, KindId, Object, ObjectId, ParamDef, ParamName, ParamType, ParamValues,
     Unit, Value,
@@ -18,11 +18,12 @@ use crate::editors::{
     show_field_with, take_cancelled_gestures,
 };
 use crate::icons::ICON_FAMILY;
-use crate::lists::kind_is;
+use crate::lists::{is_kind, kind_is, model_of};
 use crate::panel_context::{follow_focus, scrolled_rows};
 use crate::property_heading::rows_by_property;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
+use crate::support::rule_cards;
 use crate::theme::{self, PANEL_MARGIN};
 use crate::units::{DECIMALS, display_number, suffix, to_display};
 use crate::{Icon, PanelContext, PanelView, Strings, Text};
@@ -36,6 +37,37 @@ define_texts! {
         /// Placeholder: `name`.
         ResetToResin => "properties.reset_to_resin" = "Reset {name} to the resin's value",
     }
+}
+
+define_texts! {
+    enum SupportsText {
+        FirstSets => "properties.first_supports_sets"
+            = "Lift, raft and braces are set by the first Supports step.",
+    }
+}
+
+/// The settings of a Supports step that only the first one of a model decides.
+const OF_FIRST_SUPPORTS: [&str; 6] = [
+    "lift",
+    "raft",
+    "raft_thickness",
+    "braces",
+    "brace_from",
+    "on_model",
+];
+
+/// Whether a Supports step that is on stands before `step` in the chain of `model`.
+fn supports_before(document: &Document, model: ObjectId, step: ObjectId) -> bool {
+    scene::steps_of(document, model)
+        .into_iter()
+        .take_while(|&earlier| earlier != step)
+        .any(|earlier| {
+            is_kind(document, earlier, SUPPORTS)
+                && document
+                    .object(earlier)
+                    .and_then(|object| object.value(&vulcan_graph::built_in_name("on")))
+                    != Some(&Value::Bool(false))
+        })
 }
 
 /// The plate of the project and its Slice step.
@@ -283,12 +315,25 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
     };
     ui.heading(title);
     let is_step = first.kind().to_string().starts_with("step.");
+    // A Supports step shows its rules as cards above its other settings.
+    let supports = match existing[..] {
+        [step] if kind_is(first, SUPPORTS) => model_of(document, step).map(|model| (model, step)),
+        _ => None,
+    };
+    let later = supports.is_some_and(|(model, step)| supports_before(document, model, step));
+    if let Some((model, step)) = supports {
+        rule_cards(ui, cx, model, step);
+    }
     let shown: Vec<&ParamDef> = common_params(&objects, catalog)
         .into_iter()
         .filter(|def| {
             let name = def.name.as_str();
             // A step's colour has its own command; an object's is set here.
-            is_editable(&def.ty) && !HIDDEN.contains(&name) && !(is_step && name == "colour")
+            is_editable(&def.ty)
+                && !HIDDEN.contains(&name)
+                && !(is_step && name == "colour")
+                && !(supports.is_some() && name == "rule_list")
+                && !(later && OF_FIRST_SUPPORTS.contains(&name))
         })
         .collect();
     let properties = kind
@@ -393,6 +438,9 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
                 }
             });
         }
+    }
+    if later {
+        ui.label(strings.text(SupportsText::FirstSets));
     }
     if resin.is_some() && ui.button(strings.text(SliceText::SaveToResin)).clicked() {
         cx.invoke(command_id("profile.save_from_project"));

@@ -39,6 +39,14 @@ define_texts! {
         ImportResin => "profiles.import_resin" = "Import a resin",
         NewResin => "profiles.new_resin" = "New resin",
         NewMachine => "profiles.new_machine" = "New machine",
+        NewSupportType => "profiles.new_support_type" = "New support type",
+        SupportTypes => "profiles.support_types" = "Support types",
+        RuleLists => "profiles.rule_lists" = "Rule lists",
+        Copy => "profiles.copy" = "Copy",
+        /// Placeholders: `number`, `sentence`.
+        ListRule => "profiles.list_rule" = "{number}. {sentence}",
+        /// Placeholders: `number`, `sentence`.
+        ListRuleOff => "profiles.list_rule_off" = "{number}. {sentence} (off)",
         Open => "profiles.open" = "Profiles...",
         /// Placeholder: `count`.
         Changes => "profiles.changes" = "*{count}",

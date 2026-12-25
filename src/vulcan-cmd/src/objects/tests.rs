@@ -526,6 +526,75 @@ fn a_tilted_wedge_laid_flat_rests_at_0() {
 }
 
 #[test]
+fn a_supported_wedge_laid_flat_rests_at_the_lift() {
+    let mut scene = Scene::new("lay-supported", 1);
+    let model = scene.models()[0];
+    let target = ("model", Value::Ref(Some(model)));
+    let kind = Value::Text(scene::SUPPORTS.to_owned());
+    scene.run("step.add", &[target, ("kind", kind)]);
+    scene.turn_by(model, DVec3::new(0.3, 0.5, 0.2));
+
+    let object = ("object", Value::Ref(Some(model)));
+    scene.run(
+        "object.lay_flat",
+        &[object, ("direction", Value::Point3(SLOPE))],
+    );
+
+    let bodies = scene.engine.evaluator().bodies(model, None).unwrap();
+    let lift = bodies.supports.as_ref().unwrap().set.base.lift_mm;
+    let lowest = bodies
+        .bodies
+        .iter()
+        .filter(|body| body.role == BodyRole::Part)
+        .filter_map(|body| vulcan_geom::placed_bounds(&body.mesh, &body.placement))
+        .map(|bounds| bounds.min.z)
+        .fold(f64::MAX, f64::min);
+    assert!((lowest - f64::from(lift)).abs() < 1e-4, "{lowest} {lift}");
+    scene.close();
+}
+
+#[test]
+fn a_supported_model_turns_and_scales_about_the_point_given() {
+    let mut scene = Scene::new("turn-supported", 1);
+    let model = scene.models()[0];
+    let target = ("model", Value::Ref(Some(model)));
+    let kind = Value::Text(scene::SUPPORTS.to_owned());
+    scene.run("step.add", &[target, ("kind", kind)]);
+    let middle = |scene: &Scene| {
+        let bodies = scene.engine.evaluator().bodies(model, None).unwrap();
+        let part = bodies
+            .bodies
+            .iter()
+            .find(|body| body.role == BodyRole::Part);
+        let part = part.unwrap();
+        vulcan_geom::placed_bounds(&part.mesh, &part.placement)
+            .unwrap()
+            .centre()
+    };
+    let before = middle(&scene);
+    let centre = Value::List(before.to_array().map(Value::mm).to_vec());
+    let objects = ("objects", Value::RefList(vec![model]));
+    let by = Value::Rotation(DVec3::new(std::f64::consts::PI, 0.0, 0.0));
+
+    scene.run(
+        "object.turn",
+        &[objects.clone(), ("by", by), ("centre", centre.clone())],
+    );
+    let turned = middle(&scene);
+    assert!(turned.abs_diff_eq(before, 1e-4), "{turned} {before}");
+
+    let twice = |axis| (axis, Value::number(2.0));
+    let factors = ["x", "y", "z"].map(twice);
+    scene.run(
+        "object.scale",
+        &[&[objects, ("centre", centre)], &factors[..]].concat(),
+    );
+    let scaled = middle(&scene);
+    assert!(scaled.abs_diff_eq(before, 1e-4), "{scaled} {before}");
+    scene.close();
+}
+
+#[test]
 fn a_tilt_after_copying_reaches_every_copy() {
     let mut scene = Scene::new("copies", 1);
     let first = scene.models()[0];

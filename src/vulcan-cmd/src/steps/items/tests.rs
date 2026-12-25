@@ -156,5 +156,8 @@ fn items_are_changed_by_number_and_undone() {
     assert_eq!(list(&engine), first);
 
     drop(engine);
-    vulcan_io::recycle(&folder).unwrap();
+    // The workers finish their queued work after the engine is gone, so a file may still be open.
+    if let Err(error) = vulcan_io::recycle(&folder) {
+        eprintln!("{} stays: {error}", folder.display());
+    }
 }

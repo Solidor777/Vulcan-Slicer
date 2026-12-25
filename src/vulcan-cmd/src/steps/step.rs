@@ -213,11 +213,16 @@ fn commands() -> Vec<CommandDef> {
             ]))
             .internal(),
         key_command("step.toggle_shown", "Show step or final", "P", toggle_shown),
+        // Internal: each is a button beside the result it acts on.
         on_step(command("step.update", "Work it out again", update))
-            .with_params(schema(vec![step()])),
-        on_step(command("step.stop", "Stop step", stop)).with_params(schema(vec![step()])),
+            .with_params(schema(vec![step()]))
+            .internal(),
+        on_step(command("step.stop", "Stop step", stop))
+            .with_params(schema(vec![step()]))
+            .internal(),
         on_step(command("step.run_again", "Run step again", run_again))
-            .with_params(schema(vec![step()])),
+            .with_params(schema(vec![step()]))
+            .internal(),
         on_step(command("step.rename", "Rename step", rename))
             .with_params(schema(vec![step(), text("name", "Name", "Its new name.")])),
         on_step(command("step.set_colour", "Colour step", set_colour)).with_params(schema(vec![

@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use glam::DVec3;
 use vulcan_graph::{
     Message, Object, ObjectId, ParamValues, QualifiedName, Value, built_in_name as name,
 };
@@ -32,12 +33,18 @@ const GAP: &str = "problem.gap";
 const GAPS: &str = "problem.gaps";
 const PEEL: &str = "problem.peel";
 const GO_TO: &str = "problem.go_to";
+const LOST_SUPPORT: &str = "problem.lost_support";
+const LOST_SUPPORTS: &str = "problem.lost_supports";
+const REMOVE: &str = "problem.remove";
+const LOOSE_SPOT: &str = "problem.loose_spot";
+const LOOSE_SPOTS: &str = "problem.loose_spots";
+const CUP: &str = "problem.cup";
 const REPAIR: &str = "problem.repair";
 pub(crate) const ARRANGE: &str = "problem.arrange";
 const DROP: &str = "problem.drop";
 const SHOW: &str = "problem.show";
 
-const TEXTS: [(&str, &str); 20] = [
+const TEXTS: [(&str, &str); 26] = [
     (OPEN_EDGE, "{name} is not closed: 1 open edge."),
     (OPEN_EDGES, "{name} is not closed: {count} open edges."),
     (LEFT, "{name} sticks out {distance} mm on the left."),
@@ -56,7 +63,16 @@ const TEXTS: [(&str, &str); 20] = [
         PEEL,
         "Layer {layer} pulls with about {force} N, over the limit of {limit} N. Not calibrated for your printer.",
     ),
+    (LOOSE_SPOT, "{name}: 1 spot holds nothing up."),
+    (LOOSE_SPOTS, "{name}: {count} spots hold nothing up."),
+    (
+        CUP,
+        "{name}: a hollow closed at layer {layer} pulls with about {force} N. Not calibrated for your printer.",
+    ),
     (GO_TO, "Go to"),
+    (LOST_SUPPORT, "{name}: 1 support lost its place."),
+    (LOST_SUPPORTS, "{name}: {count} supports lost their place."),
+    (REMOVE, "Remove"),
     (REPAIR, "Repair"),
     (ARRANGE, "Arrange"),
     (DROP, "Drop to plate"),
@@ -252,6 +268,83 @@ pub(crate) fn peels_hard(layer: u32, force_n: f64, limit_n: f64) -> Problem {
         model: None,
         step: None,
         fixes: vec![button(GO_TO, FixAct::ShowLayer(layer))],
+    }
+}
+
+/// The button that turns the camera to `at`, a point of the plate in world millimetres.
+fn go_to(at: DVec3) -> Fix {
+    let params = ParamValues::from([(name("at"), Value::Point3(at))]);
+    run(GO_TO, "camera.go_to", params)
+}
+
+/// The problem of a model with `count` pieces of layers that nothing holds, the first at `at`.
+pub(crate) fn loose_spots(model: ObjectId, name_of: &str, count: usize, at: DVec3) -> Problem {
+    let key = if count == 1 { LOOSE_SPOT } else { LOOSE_SPOTS };
+    Problem {
+        text: named(key, name_of).with_arg(name("count"), Value::Int(count as i64)),
+        model: Some(model),
+        step: None,
+        fixes: vec![go_to(at)],
+    }
+}
+
+/// The problem of a model with a suction cup that pulls with `force_n` newtons on layer `layer`,
+/// counted from 0.
+pub(crate) fn cup_pulls(model: ObjectId, name_of: &str, layer: u32, force_n: f64) -> Problem {
+    // Layers are counted from 1 for a person.
+    let text = named(CUP, name_of)
+        .with_arg(name("layer"), Value::Int(i64::from(layer) + 1))
+        .with_arg(name("force"), Value::Text(format!("{force_n:.0}")));
+    Problem {
+        text,
+        model: Some(model),
+        step: None,
+        fixes: Vec::new(),
+    }
+}
+
+/// The problem of the hand edit `item` of the Edit supports step `step`, which left `count`
+/// supports of `model` undone, to be done at `at` in world millimetres.
+pub(crate) fn lost_support(
+    model: ObjectId,
+    name_of: &str,
+    step: ObjectId,
+    item: u32,
+    count: u32,
+    at: Option<DVec3>,
+) -> Problem {
+    let key = if count == 1 {
+        LOST_SUPPORT
+    } else {
+        LOST_SUPPORTS
+    };
+    let params = ParamValues::from([
+        (name("step"), Value::Ref(Some(step))),
+        (name("setting"), Value::Text("edits".to_owned())),
+        (name("item"), Value::Int(i64::from(item))),
+    ]);
+    let remove = run(REMOVE, "step.remove_item", params);
+    Problem {
+        text: named(key, name_of).with_arg(name("count"), Value::Int(i64::from(count))),
+        model: Some(model),
+        step: Some(step),
+        fixes: at.map(go_to).into_iter().chain([remove]).collect(),
+    }
+}
+
+/// The problem of the spots that the Supports step `step` could not support, as `warning` says
+/// it, the first of them at `at`.
+pub(crate) fn unreached_spots(
+    model: ObjectId,
+    step: ObjectId,
+    warning: Message,
+    at: DVec3,
+) -> Problem {
+    Problem {
+        text: warning,
+        model: Some(model),
+        step: Some(step),
+        fixes: vec![go_to(at)],
     }
 }
 

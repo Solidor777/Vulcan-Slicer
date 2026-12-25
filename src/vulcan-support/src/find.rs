@@ -264,7 +264,8 @@ impl Climb<'_> {
     fn lets(&self, ask: &Ask, z: f32, area_mm2: f32) -> bool {
         let within = |value: f32, [least, most]: [f32; 2]| value >= least && value <= most;
         z > PLATE_CONTACT_MM
-            && within(z - self.bottom_mm, ask.height_mm)
+            // The bottom of the lowest layer may lie under the model by less than a layer.
+            && within((z - self.bottom_mm).max(0.0), ask.height_mm)
             && (ask.place == Where::Lowest || within(area_mm2, ask.area_mm2))
     }
 

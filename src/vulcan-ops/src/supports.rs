@@ -108,7 +108,7 @@ impl ShapeStep for SupportsStep {
 
 /// What the step makes of `input` with `settings`; with `saved`, the supports are those and no
 /// rule is run.
-fn support(
+pub(crate) fn support(
     input: &Bodies,
     settings: &ParamValues,
     saved: Option<&SupportSet>,
@@ -371,28 +371,28 @@ fn rule(item: &Item, types: &[SupportType]) -> Result<Rule, StepError> {
     })
 }
 
-fn number(values: &ParamValues, setting: &str) -> f64 {
+pub(crate) fn number(values: &ParamValues, setting: &str) -> f64 {
     match values.get(&name(setting)) {
         Some(Value::Number { value, .. }) => *value,
         _ => unreachable!("`{setting}` is a number that is always held"),
     }
 }
 
-fn choice<'a>(values: &'a ParamValues, setting: &str) -> &'a str {
+pub(crate) fn choice<'a>(values: &'a ParamValues, setting: &str) -> &'a str {
     match values.get(&name(setting)) {
         Some(Value::Choice(id)) => id,
         _ => unreachable!("`{setting}` is a choice that is always held"),
     }
 }
 
-fn text<'a>(values: &'a ParamValues, setting: &str) -> &'a str {
+pub(crate) fn text<'a>(values: &'a ParamValues, setting: &str) -> &'a str {
     match values.get(&name(setting)) {
         Some(Value::Text(text)) => text,
         _ => unreachable!("`{setting}` is a text that is always held"),
     }
 }
 
-fn items<'a>(values: &'a ParamValues, setting: &str) -> &'a [Item] {
+pub(crate) fn items<'a>(values: &'a ParamValues, setting: &str) -> &'a [Item] {
     match values.get(&name(setting)) {
         Some(Value::Items(items)) => items,
         _ => unreachable!("`{setting}` is a list that is always held"),

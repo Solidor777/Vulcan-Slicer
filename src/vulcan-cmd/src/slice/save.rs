@@ -9,7 +9,7 @@ use vulcan_resin::print::{PREVIEW_SIZES, Picture, PrintError, write_pp1m};
 use vulcan_task::Queue;
 
 use super::input::mesh_of;
-use super::{NO_SLICE, SharedSlices, lock, plate_in};
+use super::{LOST_EDIT, LOST_EDITS, NO_SLICE, SharedSlices, lock, plate_in};
 use crate::command::plain;
 use crate::problems::message;
 use crate::{CommandError, JobFinish, JobKind, JobWork};
@@ -25,6 +25,15 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
     let plate_slice = held.plates.get(&plate).ok_or_else(none)?;
     if let Some(refusal) = plate_slice.cannot_save(plate) {
         return Err(CommandError::Failed(refusal.why));
+    }
+    let lost = plate_slice.lost.len() as i64;
+    if lost > 0 && params.get(&name("lost_edits")) != Some(&Value::Int(lost)) {
+        let why = if lost == 1 {
+            message(LOST_EDIT)
+        } else {
+            message(LOST_EDITS).with_arg(name("count"), Value::Int(lost))
+        };
+        return Err(CommandError::Failed(why));
     }
     let made = Arc::clone(plate_slice.current().ok_or_else(none)?);
     let settings = plate_slice.now.print.clone().ok_or_else(none)?;

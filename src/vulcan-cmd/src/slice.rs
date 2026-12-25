@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use glam::{DAffine3, DVec3};
 use vulcan_geom::Mesh;
 use vulcan_graph::eval::Evaluator;
-use vulcan_graph::scene::PLATE;
+use vulcan_graph::scene::{self, EDIT_SUPPORTS, PLATE};
 use vulcan_graph::{
     Document, KindId, Message, ObjectId, ParamDef, ParamType, ParamValues, Value,
     built_in_name as name,
@@ -26,13 +26,15 @@ use vulcan_io::MeshStore;
 use vulcan_resin::estimate::{print_time_s, resin_ml};
 use vulcan_resin::print::{Layers, layer_png};
 use vulcan_resin::raster::LayerRuns;
+use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
+pub(crate) use self::input::mesh_of;
 use self::input::{Facts, Input, Prepared, Unplanned};
 use self::run::Looked;
 use crate::control::Picture;
 use crate::engine::Engine;
-use crate::problems::{gaps_closed, message, named, peels_hard, run_on, strayed};
+use crate::problems::{gaps_closed, lost_support, message, named, peels_hard, run_on, strayed};
 use crate::profiles::{command_id, schema};
 use crate::steps::register_messages;
 use crate::{
@@ -55,6 +57,8 @@ const UNREADABLE: &str = "slice.unreadable";
 const LAYER_RANGE: &str = "slice.layer_range";
 const MISSING: &str = "slice.missing";
 const NO_SLICE: &str = "slice.no_slice";
+const LOST_EDIT: &str = "slice.lost_edit";
+const LOST_EDITS: &str = "slice.lost_edits";
 const OUT_OF_DATE: &str = "slice.out_of_date";
 const PENDING: &str = "slice.pending";
 const STILL_RUNNING: &str = "slice.still_running";
@@ -72,7 +76,7 @@ const AGAIN: &str = "slice.again";
 const START: &str = "slice.start";
 const SHOW: &str = "slice.show";
 
-const TEXTS: [(&str, &str); 26] = [
+const TEXTS: [(&str, &str); 28] = [
     (NOTHING, "Nothing to slice. Add a model in Prepare."),
     (NO_RESIN, "Choose a resin first."),
     (NO_LAYER_HEIGHT, "{resin} has no layer height."),
@@ -86,6 +90,11 @@ const TEXTS: [(&str, &str); 26] = [
     ),
     (MISSING, "{resin} has no {setting}."),
     (NO_SLICE, "There is no slice yet."),
+    (LOST_EDIT, "1 hand edit lost its place. Save anyway?"),
+    (
+        LOST_EDITS,
+        "{count} hand edits lost their place. Save anyway?",
+    ),
     (OUT_OF_DATE, "The slice is out of date."),
     (STILL_RUNNING, "The plate is still being sliced."),
     (PENDING, "{name} is still being worked out"),
@@ -293,6 +302,78 @@ struct Look {
     seen: Option<(Arc<Prepared>, Arc<SeenLayer>)>,
 }
 
+/// A hand edit of a model on a plate that was not done in full.
+struct LostEdit {
+    model: ObjectId,
+    /// The Edit supports step that holds it, and its number there.
+    step: ObjectId,
+    item: u32,
+    /// How many of its parts were not done.
+    parts: u32,
+    /// Where it was to be done, in world millimetres.
+    at: Option<DVec3>,
+}
+
+/// The hand edits of `models` that lost their place.
+fn lost_edits<'a>(
+    document: &Document,
+    evaluator: &Evaluator,
+    models: impl Iterator<Item = &'a ObjectId>,
+) -> Vec<LostEdit> {
+    let mut lost = Vec::new();
+    for &model in models {
+        for step in scene::steps_of(document, model) {
+            let Some(object) = document.object(step) else {
+                continue;
+            };
+            if object.kind().to_string() != EDIT_SUPPORTS
+                || object.value(&name("on")) == Some(&Value::Bool(false))
+            {
+                continue;
+            }
+            let Ok(Some(supports)) = evaluator.supports(model, Some(step)) else {
+                continue;
+            };
+            let edits = match object.value(&name("edits")) {
+                Some(Value::Items(edits)) => edits.as_slice(),
+                _ => &[],
+            };
+            for result in &supports.set.edits {
+                let EditState::Lost { lost: parts, .. } = result.state else {
+                    continue;
+                };
+                let spot = edits
+                    .iter()
+                    .find(|item| item.number == result.edit)
+                    .and_then(|item| {
+                        ["spot", "first", "spots"].iter().find_map(|&setting| {
+                            match item.values.get(&name(setting))? {
+                                Value::List(spots) => spots.first(),
+                                spot => Some(spot),
+                            }
+                        })
+                    });
+                // A spot comes to the plate by the model's frame and then the lift.
+                let lift = DVec3::Z * f64::from(supports.set.base.lift_mm);
+                let at = match spot {
+                    Some(&Value::Spot { at, .. }) => {
+                        Some(evaluator.frames().end(model).transform_point3(at) + lift)
+                    }
+                    _ => None,
+                };
+                lost.push(LostEdit {
+                    model,
+                    step,
+                    item: result.edit,
+                    parts,
+                    at,
+                });
+            }
+        }
+    }
+    lost
+}
+
 /// What is held for one plate.
 struct PlateSlice {
     /// What the plate holds now.
@@ -306,6 +387,8 @@ struct PlateSlice {
     look: Look,
     /// The last name of each model seen on the plate, for what is said of one that has left.
     names: BTreeMap<ObjectId, String>,
+    /// The hand edits of the models on the plate that lost their place.
+    lost: Vec<LostEdit>,
 }
 
 /// The slices of the open project.
@@ -337,6 +420,7 @@ impl PlateSlice {
             run: None,
             stopped: None,
             look: Look::default(),
+            lost: Vec::new(),
         }
     }
 
@@ -568,6 +652,7 @@ impl Slices {
                 }
                 None => PlateSlice::new(now),
             };
+            held.lost = lost_edits(document, evaluator, held.now.names.keys());
             let why = held
                 .run
                 .as_ref()
@@ -660,6 +745,12 @@ impl Slices {
         for (&plate, held) in &self.plates {
             for (model, name_of, stray) in &held.now.strays {
                 problems.push(strayed(plate, *model, name_of, *stray));
+            }
+            for lost in &held.lost {
+                let name_of = held.names.get(&lost.model).map_or("", String::as_str);
+                problems.push(lost_support(
+                    lost.model, name_of, lost.step, lost.item, lost.parts, lost.at,
+                ));
             }
             let Some(made) = held.current() else {
                 continue;
@@ -801,13 +892,25 @@ impl Mod for SliceMod {
             default: None,
             help: "The file. An existing file is overwritten.".to_owned(),
         };
+        let lost_edits = ParamDef {
+            name: name("lost_edits"),
+            label: "Lost hand edits".to_owned(),
+            ty: ParamType::Int {
+                min: 0,
+                max: i64::MAX,
+            },
+            default: Some(Value::Int(0)),
+            help: "How many hand edits of the plate may be left out of the file, as they lost \
+                   their place."
+                .to_owned(),
+        };
         let slices = Arc::clone(&self.slices);
         let command = CommandDef::job(command_id(SAVE), "Save print file", move |_, params| {
             save::start(&slices, params)
         });
         registrar.command(
             command
-                .with_params(schema(vec![plate(), path]))
+                .with_params(schema(vec![plate(), path, lost_edits]))
                 .with_shortcut(chord("Mod+Shift+E")),
         )
     }

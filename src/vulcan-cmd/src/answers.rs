@@ -22,11 +22,36 @@ use crate::slice::{self, SliceState};
 use crate::steps::step_kinds;
 use crate::{CommandBody, CommandId, JobId, JobState, Selection};
 
-/// A call that waits for the picture of a layer.
-pub(crate) struct LayerCall {
-    task: Task<Option<Picture>>,
+/// A call that waits for work on a worker.
+pub(crate) struct WorkerCall {
+    /// The reply, once the work has ended.
+    poll: Box<dyn FnMut() -> Option<ControlReply> + Send>,
     /// Receives the reply.
     on_reply: Box<dyn FnOnce(ControlReply) + Send>,
+}
+
+impl WorkerCall {
+    /// A call answered with what `task` gives, as `answer` words it, and refused with `failed`
+    /// when it gives nothing.
+    fn new<T: Send + 'static>(
+        mut task: Task<Option<T>>,
+        answer: fn(T) -> ControlAnswer,
+        failed: &'static str,
+        on_reply: Box<dyn FnOnce(ControlReply) + Send>,
+    ) -> WorkerCall {
+        let poll = move || {
+            Some(match task.try_take()? {
+                TaskEnd::Done(Some(made)) => Ok(answer(made)),
+                TaskEnd::Done(None) | TaskEnd::Cancelled | TaskEnd::Panicked(_) => {
+                    Err(refused(failed.to_owned()))
+                }
+            })
+        };
+        WorkerCall {
+            poll: Box::new(poll),
+            on_reply,
+        }
+    }
 }
 
 /// A call that waits for a state.
@@ -77,10 +102,42 @@ impl Engine {
                 longest_side,
             } => match self.draw_layer(plate, layer, longest_side) {
                 Ok(task) => {
-                    self.layer_calls.push(LayerCall { task, on_reply });
+                    let failed = "The layer could not be drawn.";
+                    let call = WorkerCall::new(task, ControlAnswer::Picture, failed, on_reply);
+                    self.worker_calls.push(call);
                     return None;
                 }
                 Err(error) => Err(error),
+            },
+            ControlRequest::ReadChecks { model } => self
+                .checks(model)
+                .map(|checks| ControlAnswer::Checks((*checks).clone()))
+                .ok_or_else(|| refused(format!("The model {model} has no supports to check."))),
+            ControlRequest::FindSpot {
+                model,
+                from,
+                direction,
+            } => match self.find_spot(model, from, direction) {
+                Ok(task) => {
+                    let failed = "The model could not be read.";
+                    let call = WorkerCall::new(task, ControlAnswer::Spot, failed, on_reply);
+                    self.worker_calls.push(call);
+                    return None;
+                }
+                Err(why) => Err(refused(why)),
+            },
+            ControlRequest::ReadSupports {
+                model,
+                step,
+                with_tips,
+            } => match self.read_supports(model, step, with_tips) {
+                Ok(task) => {
+                    let failed = "The supports could not be read.";
+                    let call = WorkerCall::new(task, ControlAnswer::Supports, failed, on_reply);
+                    self.worker_calls.push(call);
+                    return None;
+                }
+                Err(why) => Err(refused(why)),
             },
             ControlRequest::Wait { until, limit_s } => {
                 self.start_wait(until, limit_s, on_reply);
@@ -253,20 +310,13 @@ impl Engine {
             .map_err(|why| refused(self.session().registry().text(&why)))
     }
 
-    /// Replies to the calls whose layer is drawn.
-    pub(crate) fn answer_layer_calls(&mut self) {
-        for mut call in std::mem::take(&mut self.layer_calls) {
-            let Some(end) = call.task.try_take() else {
-                self.layer_calls.push(call);
-                continue;
-            };
-            let reply = match end {
-                TaskEnd::Done(Some(picture)) => Ok(ControlAnswer::Picture(picture)),
-                TaskEnd::Done(None) | TaskEnd::Cancelled | TaskEnd::Panicked(_) => {
-                    Err(refused("The layer could not be drawn.".to_owned()))
-                }
-            };
-            (call.on_reply)(reply);
+    /// Replies to the calls whose work has ended.
+    pub(crate) fn answer_worker_calls(&mut self) {
+        for mut call in std::mem::take(&mut self.worker_calls) {
+            match (call.poll)() {
+                Some(reply) => (call.on_reply)(reply),
+                None => self.worker_calls.push(call),
+            }
         }
     }
 

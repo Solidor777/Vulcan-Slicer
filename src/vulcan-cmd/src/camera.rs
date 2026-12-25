@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The command that stores where a camera of the views stands. It changes what the project file
-//! keeps about the views and is not an edit: it makes no history entry.
+//! The commands that store where a camera of the views stands. They change what the project file
+//! keeps about the views and are not edits: they make no history entry.
 
 use std::f64::consts::FRAC_PI_4;
 
@@ -15,7 +15,7 @@ use crate::{
     RegistryError, Value,
 };
 
-/// Registers `camera.set`.
+/// Registers `camera.set` and `camera.go_to`.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CameraMod;
 
@@ -29,8 +29,47 @@ impl Mod for CameraMod {
         let command = CommandDef::new(id, "Set camera", set)
             .with_params(schema())
             .internal();
+        registrar.command(command)?;
+        let id = CommandId::parse("camera.go_to").expect("a built-in command id is valid");
+        let at = def(
+            "at",
+            "Point",
+            ParamType::Point3,
+            None,
+            "The point to look at, in world millimetres.",
+        );
+        let params = ParamSchema::new(vec![at])
+            .expect("the settings of going to a point are valid")
+            .grouped_as_options();
+        let command = CommandDef::new(id, "Go to point", go_to)
+            .with_params(params)
+            .internal();
         registrar.command(command)
     }
+}
+
+/// How far from the point gone to the camera stands, millimetres.
+const GO_TO_MM: f64 = 40.0;
+
+/// Turns the active camera to look at a point from close by, along the direction it looks now.
+pub(crate) fn go_to(
+    context: &mut CommandContext<'_>,
+    params: &ParamValues,
+) -> Result<(), CommandError> {
+    let Some(&Value::Point3(at)) = params.get(&name("at")) else {
+        return Ok(());
+    };
+    let mut view = context.session().view_state().clone();
+    let camera = view.active;
+    // A camera that was never stored looks as a new free camera does.
+    let pose = view
+        .cameras
+        .entry(camera)
+        .or_insert_with(CameraPose::free_default);
+    pose.eye = at - (pose.target - pose.eye).normalize() * GO_TO_MM;
+    pose.target = at;
+    context.set_view_state(view);
+    Ok(())
 }
 
 fn choice<'a>(ids: impl IntoIterator<Item = &'a str>) -> ParamType {

@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
-use glam::DAffine3;
+use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::{Box3, Mesh};
+use vulcan_graph::eval::MeshSource;
+use vulcan_graph::eval::{Evaluator, ShapeKey, StepState};
 use vulcan_graph::project::ViewState;
 use vulcan_graph::scene::{self, IMPORT, MODEL, PLACE, PLATE};
+use vulcan_graph::step::StepTypes;
 use vulcan_graph::{Bodies, Catalog, Editor, KindId, Message, ObjectId, ParamValues, Value};
 use vulcan_io::MeshStore;
+use vulcan_task::{Pool, PoolConfig};
 
 use super::{GraphMod, StepMod, name, register_kind};
 use crate::fixtures::cmd;
@@ -53,7 +59,17 @@ impl Shapes for NoShapes {
     fn kept(&self, _model: ObjectId, _step: ObjectId) -> Result<ParamValues, Message> {
         Ok(ParamValues::new())
     }
+    fn shape_key(&self, _model: ObjectId) -> Option<ShapeKey> {
+        None
+    }
     fn bodies(&self, _model: ObjectId, _step: Option<ObjectId>) -> Result<Arc<Bodies>, Message> {
+        Err(Message::parse("step.no_step").unwrap())
+    }
+    fn parts(
+        &self,
+        _model: ObjectId,
+        _step: Option<ObjectId>,
+    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
         Err(Message::parse("step.no_step").unwrap())
     }
 }
@@ -338,4 +354,143 @@ fn a_fold_stays_in_one_piece_and_goes_with_its_last_step() {
     for step in [third, fourth] {
         assert_eq!(fold_of(&session, step), Some(Value::Ref(None)));
     }
+}
+
+/// A 10 mm cube without one triangle of its top.
+fn open_cube() -> Arc<Mesh> {
+    let corner = |i: u32| {
+        let side = |bit: u32| if i & bit == 0 { 0.0 } else { 10.0 };
+        Vec3::new(side(1), side(2), side(4))
+    };
+    let faces = [
+        [0, 2, 3],
+        [0, 3, 1],
+        [4, 5, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 6, 7],
+        [2, 7, 3],
+        [0, 4, 6],
+        [0, 6, 2],
+        [1, 3, 7],
+        [1, 7, 5],
+    ];
+    Arc::new(Mesh::new((0..8).map(corner).collect(), faces.to_vec()))
+}
+
+/// The project of `session()` with the open cube as its mesh and a Repair after the Place, and an
+/// evaluator that has settled on it.
+struct Repairing {
+    session: Session,
+    evaluator: Evaluator,
+    model: ObjectId,
+    place: ObjectId,
+    repair: ObjectId,
+}
+
+impl Repairing {
+    fn new() -> Repairing {
+        let (mut session, model, [import, place]) = session();
+        let meshes = Arc::new(MeshStore::new(
+            std::env::temp_dir().join("vulcan-steps-test"),
+        ));
+        let mesh = open_cube();
+        let hash = mesh.hash();
+        meshes.add(hash, mesh);
+        run(
+            &mut session,
+            "step.set",
+            &[
+                ("step", Value::Ref(Some(import))),
+                ("name", Value::Text("mesh".to_owned())),
+                ("value", Value::Mesh(hash)),
+            ],
+        );
+        run(
+            &mut session,
+            "step.add",
+            &[
+                ("kind", Value::Text("step.repair".to_owned())),
+                ("after", Value::Ref(Some(place))),
+            ],
+        );
+        let repair = session.selected_step().unwrap();
+        let mut types = StepTypes::new();
+        vulcan_ops::register(&mut types);
+        let pool = Pool::new(PoolConfig {
+            workers: 2,
+            screen_workers: 0,
+        });
+        let evaluator = Evaluator::new(pool, Arc::new(types), meshes, u64::MAX);
+        let mut repairing = Repairing {
+            session,
+            evaluator,
+            model,
+            place,
+            repair,
+        };
+        repairing.settle();
+        repairing
+    }
+
+    fn settle(&mut self) {
+        self.evaluator
+            .update(self.session.editor().document(), &BTreeMap::new());
+        while !self.evaluator.is_settled() {
+            self.evaluator.pump();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn set(&mut self, step: ObjectId, setting: &str, value: Value) {
+        run(
+            &mut self.session,
+            "step.set",
+            &[
+                ("step", Value::Ref(Some(step))),
+                ("name", Value::Text(setting.to_owned())),
+                ("value", value),
+            ],
+        );
+        self.settle();
+    }
+
+    fn mesh(&self) -> Arc<Mesh> {
+        let bodies = self.evaluator.bodies(self.model, None).unwrap();
+        Arc::clone(&bodies.bodies[0].mesh)
+    }
+}
+
+#[test]
+fn repair_fills_a_hole_and_says_so() {
+    let repairing = Repairing::new();
+    let info = repairing.evaluator.state(repairing.model, repairing.repair);
+    assert_eq!(info.state, StepState::Ready);
+    assert_eq!(info.facts, "1 hole filled");
+    assert_eq!(repairing.mesh().faces.len(), 12);
+}
+
+#[test]
+fn a_model_that_stays_open_fails_with_its_edges() {
+    let mut repairing = Repairing::new();
+    let good = repairing.mesh();
+    repairing.set(repairing.repair, "fill_holes", Value::Bool(false));
+    let info = repairing.evaluator.state(repairing.model, repairing.repair);
+    let StepState::Failed(why) = info.state else {
+        panic!("the step did not fail: {:?}", info.state);
+    };
+    assert_eq!(why.key().to_string(), "ops.still_open");
+    assert_eq!(why.args().get(&name("count")), Some(&Value::Int(3)));
+    assert_eq!(info.marks.len(), 3);
+    let drawn = repairing.evaluator.drawn(repairing.model).unwrap();
+    assert!(Arc::ptr_eq(&drawn.bodies.bodies[0].mesh, &good));
+}
+
+#[test]
+fn moving_a_model_does_not_repair_it_again() {
+    let mut repairing = Repairing::new();
+    let before = repairing.mesh();
+    let sideways = Value::Point3(DVec3::new(20.0, 0.0, 0.0));
+    repairing.set(repairing.place, "move", sideways);
+    assert!(Arc::ptr_eq(&repairing.mesh(), &before));
 }

@@ -361,6 +361,37 @@ impl History {
         Ok(true)
     }
 
+    /// Replaces each value that `change` gives another one for, in every entry. Returns whether
+    /// there was one.
+    pub(crate) fn rewrite(
+        &mut self,
+        change: &impl Fn(&ParamName, &Value) -> Option<Value>,
+    ) -> bool {
+        let mut changed = false;
+        let mut apply = |name: &ParamName, value: &mut Value| {
+            if let Some(new) = change(name, value) {
+                *value = new;
+                changed = true;
+            }
+        };
+        for op in self.entries.values_mut().flat_map(|entry| &mut entry.ops) {
+            match op {
+                Op::Insert(object) | Op::Remove(object) => {
+                    let mut values = object.values().clone();
+                    for (name, value) in &mut values {
+                        apply(name, value);
+                        object.replace_value(name, value.clone());
+                    }
+                }
+                Op::Set { name, old, new, .. } => {
+                    apply(name, old);
+                    apply(name, new);
+                }
+            }
+        }
+        changed
+    }
+
     /// Drops every entry. Later entries keep counting from the last number.
     pub(crate) fn clear(&mut self) {
         self.entries.clear();

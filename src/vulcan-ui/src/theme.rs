@@ -85,7 +85,11 @@ pub(crate) fn shell_visuals(dark: bool) -> Visuals {
 
 /// Installs the spacing, the visuals of both looks in `ctx` and makes `choice` the look in use.
 pub(crate) fn apply_theme(ctx: &egui::Context, choice: ThemeChoice) {
-    ctx.all_styles_mut(|style| style.spacing.button_padding = BUTTON_PADDING);
+    ctx.all_styles_mut(|style| {
+        style.spacing.button_padding = BUTTON_PADDING;
+        // A scroll bar has its own room beside the content, so it lies over no control.
+        style.spacing.scroll = egui::style::ScrollStyle::solid();
+    });
     ctx.set_visuals_of(Theme::Dark, shell_visuals(true));
     ctx.set_visuals_of(Theme::Light, shell_visuals(false));
     ctx.set_theme(match choice {

@@ -5,7 +5,7 @@ use glam::{DAffine3, DVec3};
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::frames::placement;
 use vulcan_graph::scene::PLACE;
-use vulcan_graph::step::{InputDef, PlacementStep, StepType, Work};
+use vulcan_graph::step::{Carries, InputDef, PlacementStep, StepType, Work};
 use vulcan_graph::{
     KindId, KindSchema, ParamDef, ParamSchema, ParamType, ParamValues, Unit, Value,
 };
@@ -80,6 +80,7 @@ impl Place {
                 name: name("input"),
                 label: "Input".to_owned(),
                 needed: true,
+                carries: Carries::Bodies,
             }],
         }
     }
@@ -96,6 +97,10 @@ impl StepType for Place {
 
     fn inputs(&self) -> &[InputDef] {
         &self.inputs
+    }
+
+    fn makes(&self) -> Carries {
+        Carries::Bodies
     }
 
     fn work(&self) -> Work<'_> {

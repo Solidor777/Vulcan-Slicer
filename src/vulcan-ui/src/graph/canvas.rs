@@ -9,7 +9,7 @@ use vulcan_graph::ObjectId;
 use vulcan_graph::layout::{self, LayoutNode};
 use vulcan_task::{Queue, Task, TaskEnd};
 
-use super::level::{Level, Node, Status, Wire};
+use super::level::{Level, Node, Shape, Status, Wire};
 use super::{GraphText, GraphView, draw, input, set_fold_open};
 use crate::{PanelContext, Text};
 
@@ -290,12 +290,14 @@ pub(super) fn show(
         let Some(&rect) = frame.rects.get(&node.id) else {
             continue;
         };
-        let selected = match view.model {
-            Some(_) => node
-                .members
+        // A node that stands for a model or plate is selected as that record.
+        let steps = view.model.is_some() && node.shape != Shape::OnPlate;
+        let selected = if steps {
+            node.members
                 .iter()
-                .any(|&id| selected_step == Some(id) || view.canvas.marked.contains(&id)),
-            None => cx.session().selection().contains(node.id),
+                .any(|&id| selected_step == Some(id) || view.canvas.marked.contains(&id))
+        } else {
+            cx.session().selection().contains(node.id)
         };
         let since = view.canvas.running_since.get(&node.id);
         let busy = since.is_some_and(|since| time - since >= BUSY_AFTER);

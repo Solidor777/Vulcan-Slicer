@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The graph panel and the commands of the graph: wires, node positions and folds.
 
+use std::sync::LazyLock;
+
 use vulcan_graph::scene::{self, FOLD, GROUP, MODEL};
+use vulcan_graph::step::StepTypes;
 use vulcan_graph::{
-    Catalog, KindId, Message, ObjectId, ParamType, ParamValues, QualifiedName, Unit, Value,
+    Catalog, Document, KindId, Message, ObjectId, ParamName, ParamType, ParamValues, QualifiedName,
+    Unit, Value,
 };
 
 use super::{
@@ -31,9 +35,29 @@ const TEXTS: [(&str, &str); 7] = [
     ("graph.cut_off", "Steps no longer part of {model}: {count}."),
 ];
 
+/// The built-in step types, which say what a wire carries.
+static STEP_TYPES: LazyLock<StepTypes> = LazyLock::new(|| {
+    let mut types = StepTypes::new();
+    vulcan_ops::register(&mut types);
+    types
+});
+
 /// Registers the fold kind and the commands that work on the graph.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GraphMod;
+
+impl GraphMod {
+    /// Whether the result of step `from` may feed `input` of step `to`, both of built-in step
+    /// types.
+    pub fn check_connect(
+        document: &Document,
+        from: ObjectId,
+        to: ObjectId,
+        input: &ParamName,
+    ) -> Result<(), Message> {
+        scene::check_connect(document, &STEP_TYPES, from, to, input)
+    }
+}
 
 impl Mod for GraphMod {
     fn namespace(&self) -> &str {
@@ -183,8 +207,7 @@ fn connect(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
     let input = vulcan_graph::ParamName::new(text_of(params, "input"))
         .map_err(|_| refused("graph.steps_only"))?;
     let editor = context.session().editor();
-    scene::check_connect(editor.document(), editor.catalog(), from, to, &input)
-        .map_err(CommandError::Failed)?;
+    GraphMod::check_connect(editor.document(), from, to, &input).map_err(CommandError::Failed)?;
     let document = editor.document();
     let model_kind = KindId::parse(MODEL).expect("a built-in kind id is valid");
     let chains: Vec<(ObjectId, Vec<ObjectId>)> = document

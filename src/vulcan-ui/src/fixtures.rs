@@ -156,9 +156,8 @@ impl BenchState {
                 } => {
                     self.engine_mut().run(&command, &params, gesture).unwrap();
                 }
-                PanelEffect::Invoke(command) => {
-                    let none = ParamValues::new();
-                    self.engine_mut().run(&command, &none, None).unwrap();
+                PanelEffect::Invoke(command, given) => {
+                    self.engine_mut().run(&command, &given, None).unwrap();
                 }
                 PanelEffect::CancelGesture(gesture) => {
                     self.engine_mut().cancel_gesture(gesture);
@@ -181,6 +180,11 @@ pub(crate) struct PanelBench {
 
 impl PanelBench {
     pub(crate) fn new(view: Box<dyn PanelView>) -> PanelBench {
+        PanelBench::with_mods(view, Vec::new())
+    }
+
+    /// A bench whose engine also has the commands of `mods`.
+    pub(crate) fn with_mods(view: Box<dyn PanelView>, mods: Vec<Box<dyn Mod>>) -> PanelBench {
         let folder = scratch_dir();
         let engine = Engine::new(EngineConfig {
             data: folder.join("data"),
@@ -189,8 +193,9 @@ impl PanelBench {
                 screen_workers: 0,
             },
             memory_limit_bytes: None,
-            mods: Vec::new(),
+            mods,
             steps: Vec::new(),
+            pictures: None,
         })
         .unwrap();
         let strings = Strings::new(Arc::clone(engine.session().registry()));
@@ -225,7 +230,7 @@ impl PanelBench {
             .state_mut()
             .engine_mut()
             .run(&id, &settings, None);
-        self.harness.run();
+        self.draw();
         ran.unwrap()
     }
 
@@ -244,7 +249,7 @@ impl PanelBench {
         text.push_str("endsolid t\n");
         std::fs::write(&path, text).unwrap();
         let paths = Value::List(vec![Value::Path(path)]);
-        let Ran::Job(id) = self.run("file.import_stl", &[("paths", paths)]) else {
+        let Ran::Job(id) = self.run("file.import", &[("paths", paths)]) else {
             panic!("an import is a job");
         };
         self.wait_until("the import ends", |engine| {
@@ -263,8 +268,13 @@ impl PanelBench {
         });
     }
 
+    /// Draws until nothing moves, or a few frames when a step at work keeps its spinner turning.
+    pub(crate) fn draw(&mut self) {
+        self.harness.run_ok();
+    }
+
     /// Pumps the engine until `done`, which `what` names, and draws the result.
-    fn wait_until(&mut self, what: &str, done: impl Fn(&Engine) -> bool) {
+    pub(crate) fn wait_until(&mut self, what: &str, done: impl Fn(&Engine) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             self.harness.state_mut().engine_mut().pump();
@@ -274,7 +284,7 @@ impl PanelBench {
             assert!(Instant::now() < deadline, "waited too long until {what}");
             std::thread::sleep(Duration::from_millis(5));
         }
-        self.harness.run();
+        self.draw();
     }
 }
 

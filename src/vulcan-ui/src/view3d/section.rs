@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The cross-section and the layer shown: the commands that write them into the view state, the
+//! plane that cuts the picture and the handle that drags it.
+
+use std::sync::{Arc, Mutex};
+
+use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, Ui};
+use glam::{DVec2, DVec3};
+use vulcan_cmd::slice::SliceInfo;
+use vulcan_cmd::{CommandDef, KeyChord, ParamValues, Registrar, RegistryError, Value};
+use vulcan_geom::Box3;
+use vulcan_graph::project::{Section, SectionAxis};
+use vulcan_graph::{ChoiceOption, ParamDef, ParamSchema, ParamType, Unit};
+use vulcan_render::{Camera, CutPlane};
+
+use super::bars::View3dText;
+use super::{Shared, chosen, command_id, lock, name};
+use crate::PanelContext;
+
+/// The choice that leaves a setting as it is.
+const KEEP: &str = "keep";
+
+/// Every axis with its choice id.
+pub(super) const AXES: [(SectionAxis, &str); 3] = [
+    (SectionAxis::Layers, "layers"),
+    (SectionAxis::X, "x"),
+    (SectionAxis::Y, "y"),
+];
+
+/// The radius of the round grip of the handle, and how near the pointer must be, in points.
+const GRIP: f32 = 7.0;
+const REACH: f32 = 12.0;
+
+/// Half the length of the line through the grip, which shows where it can go, in points.
+const STEM: f32 = 22.0;
+
+/// How far beside the models the handle stands, millimetres.
+const BESIDE_MM: f64 = 5.0;
+
+fn param(id: &str, label: &str, ty: ParamType, default: Value) -> ParamDef {
+    ParamDef {
+        name: name(id),
+        label: label.to_owned(),
+        help: String::new(),
+        ty,
+        default: Some(default),
+    }
+}
+
+fn options(ids: &[(&str, &str)]) -> ParamType {
+    let options = ids
+        .iter()
+        .map(|&(id, label)| ChoiceOption {
+            id: id.to_owned(),
+            label: label.to_owned(),
+        })
+        .collect();
+    ParamType::Choice { options }
+}
+
+fn choice(id: &str) -> Value {
+    Value::Choice(id.to_owned())
+}
+
+fn schema(defs: Vec<ParamDef>) -> ParamSchema {
+    ParamSchema::new(defs)
+        .expect("the view settings are valid")
+        .grouped_as_options()
+}
+
+/// The layer that `step` leads to from `layer`; `number` when it asks for no step. Layers count
+/// from 0, the lowest, and the view keeps them below the number of layers.
+fn stepped(layer: u32, step: &str, number: u32) -> u32 {
+    match step {
+        "up" => layer.saturating_add(1),
+        "down" => layer.saturating_sub(1),
+        "up_ten" => layer.saturating_add(10),
+        "down_ten" => layer.saturating_sub(10),
+        _ => number,
+    }
+}
+
+/// The section that the settings of `view.section` make of `held`. With nothing given it turns
+/// the section on or off. A section that gets no position stands through `middle`.
+fn changed(held: Option<Section>, params: &ParamValues, middle: DVec3) -> Option<Section> {
+    let on = chosen(params, "on");
+    let axis = AXES
+        .into_iter()
+        .find(|(_, id)| *id == chosen(params, "axis"))
+        .map(|(axis, _)| axis);
+    let position = match params.get(&name("position")) {
+        Some(Value::List(numbers)) => match numbers.first() {
+            Some(&Value::Number { value, .. }) => Some(value),
+            _ => None,
+        },
+        _ => None,
+    };
+    let bare = on == KEEP && axis.is_none() && position.is_none();
+    if on == "off" || (bare && held.is_some()) {
+        return None;
+    }
+    let axis = axis
+        .or(held.map(|held| held.axis))
+        .unwrap_or(SectionAxis::Layers);
+    let at_mm = position
+        .or(held.filter(|held| held.axis == axis).map(|held| held.at_mm))
+        .unwrap_or(match axis {
+            SectionAxis::Layers => middle.z,
+            SectionAxis::X => middle.x,
+            SectionAxis::Y => middle.y,
+        });
+    Some(Section { axis, at_mm })
+}
+
+/// Registers `view.layer` and `view.section`.
+pub(super) fn register(
+    registrar: &mut Registrar<'_>,
+    shared: &Arc<Mutex<Shared>>,
+) -> Result<(), RegistryError> {
+    let chord = |text| KeyChord::parse(text).expect("a built-in shortcut is valid");
+    let steps = options(&[
+        ("none", "None"),
+        ("up", "Next"),
+        ("down", "Previous"),
+        ("up_ten", "10 up"),
+        ("down_ten", "10 down"),
+    ]);
+    let number = ParamType::Int {
+        min: 0,
+        max: u32::MAX.into(),
+    };
+    let chosen_in = Arc::clone(shared);
+    let mut layer = CommandDef::new(command_id("view.layer"), "Layer", move |context, params| {
+        lock(&chosen_in).topped = Some(context.session().project());
+        let mut view = context.session().view_state().clone();
+        let number = match params.get(&name("layer")) {
+            Some(&Value::Int(number)) => u32::try_from(number).unwrap_or(u32::MAX),
+            _ => 0,
+        };
+        view.layer = stepped(view.layer, chosen(params, "step"), number);
+        context.set_view_state(view);
+        Ok(())
+    })
+    .with_params(schema(vec![
+        param("step", "Step", steps, choice("none")),
+        param("layer", "Layer", number, Value::Int(0)),
+    ]));
+    for (option, key) in [
+        ("up", "PageUp"),
+        ("down", "PageDown"),
+        ("up_ten", "Shift+PageUp"),
+        ("down_ten", "Shift+PageDown"),
+    ] {
+        layer = layer.with_choice_shortcut(option, chord(key));
+    }
+    registrar.command(layer)?;
+
+    let shared = Arc::clone(shared);
+    let on = options(&[(KEEP, "Keep"), ("on", "On"), ("off", "Off")]);
+    let axis = options(&[(KEEP, "Keep"), ("layers", "Layers"), ("x", "X"), ("y", "Y")]);
+    let millimetres = ParamType::Number {
+        unit: Unit::Millimetre,
+        min: f64::MIN,
+        max: f64::MAX,
+    };
+    let position = ParamType::List {
+        item: Box::new(millimetres),
+        min_len: 0,
+        max_len: 1,
+    };
+    let id = command_id("view.section");
+    let section = CommandDef::new(id, "Cross-section", move |context, params| {
+        let mut shared = lock(&shared);
+        let middle = shared.around.centre();
+        if shared.preview {
+            shared.preview_section = changed(shared.preview_section, params, middle);
+        } else {
+            let mut view = context.session().view_state().clone();
+            view.section = changed(view.section, params, middle);
+            context.set_view_state(view);
+        }
+        Ok(())
+    })
+    .with_params(schema(vec![
+        param("on", "On", on, choice(KEEP)),
+        param("axis", "Along", axis, choice(KEEP)),
+        param("position", "Position", position, Value::List(Vec::new())),
+    ]));
+    registrar.command(section.with_shortcut(chord("X")))
+}
+
+/// Writes `section` into the view state through `view.section`.
+pub(super) fn set(cx: &mut PanelContext<'_>, section: Option<Section>) {
+    let mut values = ParamValues::new();
+    if let Some(section) = section {
+        let axis = AXES.into_iter().find(|(axis, _)| *axis == section.axis);
+        let position = Value::Number {
+            value: section.at_mm,
+            unit: Unit::Millimetre,
+        };
+        values.insert(name("on"), choice("on"));
+        values.insert(name("axis"), choice(axis.map_or(KEEP, |(_, id)| id)));
+        values.insert(name("position"), Value::List(vec![position]));
+    } else {
+        values.insert(name("on"), choice("off"));
+    }
+    cx.run_command(command_id("view.section"), values, None);
+}
+
+/// Shows layer `layer` through `view.layer`.
+pub(super) fn show_layer(cx: &mut PanelContext<'_>, layer: u32) {
+    let values = ParamValues::from([(name("layer"), Value::Int(layer.into()))]);
+    cx.run_command(command_id("view.layer"), values, None);
+}
+
+/// The section of the workspace that shows the view. Prepare's is part of the project; Preview's
+/// stays in the window, so that what Preview cuts never reaches Prepare or a saved project.
+pub(super) fn shown(cx: &PanelContext<'_>, shared: &Shared) -> Option<Section> {
+    if shared.preview {
+        shared.preview_section
+    } else {
+        cx.session().view_state().section
+    }
+}
+
+/// The switch of the cross-section and, while there is one, the buttons that choose which way
+/// it cuts.
+pub(super) fn axis_choice(ui: &mut Ui, cx: &mut PanelContext<'_>, held: Option<Section>) {
+    ui.separator();
+    let label = cx.strings().text(View3dText::Section);
+    if ui.selectable_label(held.is_some(), label).clicked() {
+        cx.run_command(command_id("view.section"), ParamValues::new(), None);
+    }
+    let Some(held) = held else {
+        return;
+    };
+    for (axis, id) in AXES {
+        let label = match axis {
+            SectionAxis::Layers => View3dText::Layers,
+            SectionAxis::X => View3dText::AxisX,
+            SectionAxis::Y => View3dText::AxisY,
+        };
+        let label = cx.strings().text(label);
+        if ui.selectable_label(held.axis == axis, label).clicked() {
+            let values = ParamValues::from([(name("axis"), choice(id))]);
+            cx.run_command(command_id("view.section"), values, None);
+        }
+    }
+}
+
+/// The height of the middle of layer `layer`, millimetres.
+fn middle_of(layer: u32, layer_mm: f64) -> f64 {
+    (f64::from(layer) + 0.5) * layer_mm
+}
+
+/// Where the section cuts now. In Preview a cut along the layers is at the layer shown.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Cut {
+    pub(super) section: Section,
+    /// The height of one layer, millimetres, while the section follows the layer shown.
+    follows: Option<f64>,
+    /// The number of layers.
+    layers: u32,
+}
+
+impl Cut {
+    /// The cut of `section`; `None` in Preview along the layers while they have no height, where
+    /// there is no layer to cut at.
+    pub(super) fn new(
+        section: Section,
+        layer: u32,
+        preview: bool,
+        slice: &SliceInfo,
+    ) -> Option<Cut> {
+        let layered = preview && section.axis == SectionAxis::Layers;
+        if layered && slice.layer_mm <= 0.0 {
+            return None;
+        }
+        let follows = layered.then_some(slice.layer_mm);
+        let at_mm = follows.map_or(section.at_mm, |layer_mm| middle_of(layer, layer_mm));
+        Some(Cut {
+            section: Section { at_mm, ..section },
+            follows,
+            layers: slice.layers,
+        })
+    }
+
+    /// The plane that cuts the picture. What lies above the layers, beyond the position along X
+    /// and before it along Y is cut away, which faces the cut to the front.
+    pub(super) fn plane(&self) -> CutPlane {
+        let at = self.section.at_mm;
+        let (normal, at) = match self.section.axis {
+            SectionAxis::Layers => (DVec3::Z, DVec3::Z * at),
+            SectionAxis::X => (DVec3::X, DVec3::X * at),
+            SectionAxis::Y => (DVec3::NEG_Y, DVec3::Y * at),
+        };
+        CutPlane { normal, at }
+    }
+
+    fn along(&self) -> DVec3 {
+        match self.section.axis {
+            SectionAxis::Layers => DVec3::Z,
+            SectionAxis::X => DVec3::X,
+            SectionAxis::Y => DVec3::Y,
+        }
+    }
+
+    /// Where the handle stands: beside the box `around` the models, at the cut.
+    fn handle(&self, around: &Box3) -> DVec3 {
+        let (centre, at) = (around.centre(), self.section.at_mm);
+        let above = around.max.z + BESIDE_MM;
+        match self.section.axis {
+            SectionAxis::Layers => DVec3::new(around.max.x + BESIDE_MM, centre.y, at),
+            SectionAxis::X => DVec3::new(at, centre.y, above),
+            SectionAxis::Y => DVec3::new(centre.x, at, above),
+        }
+    }
+}
+
+/// A drag of the handle.
+pub(super) struct SectionDrag {
+    cut: Cut,
+    from: Pos2,
+    /// How far the handle moves on the screen for a millimetre of the cut, in points.
+    per_mm: DVec2,
+}
+
+/// The handle of a cut on the screen.
+pub(super) struct Handle {
+    cut: Cut,
+    at: Pos2,
+    per_mm: DVec2,
+}
+
+impl Handle {
+    pub(super) fn new(cut: Cut, around: &Box3, camera: &Camera, rect: Rect) -> Option<Handle> {
+        let viewport = DVec2::new(rect.width().into(), rect.height().into());
+        let point = cut.handle(around);
+        let at = camera.project(point, viewport)?;
+        let per_mm = camera.project(point + cut.along(), viewport)? - at;
+        let at = rect.min + eframe::egui::vec2(at.x as f32, at.y as f32);
+        Some(Handle { cut, at, per_mm })
+    }
+
+    /// The drag a press at `pos` starts, when it is on the grip.
+    pub(super) fn press(&self, pos: Pos2) -> Option<SectionDrag> {
+        (self.at.distance(pos) <= REACH).then_some(SectionDrag {
+            cut: self.cut,
+            from: pos,
+            per_mm: self.per_mm,
+        })
+    }
+
+    pub(super) fn paint(&self, painter: &Painter) {
+        let along = self.per_mm.normalize_or_zero();
+        let stem = eframe::egui::vec2(along.x as f32, along.y as f32) * STEM;
+        let line = Stroke::new(2.0, Color32::WHITE);
+        painter.line_segment([self.at - stem, self.at + stem], line);
+        painter.circle(self.at, GRIP, Color32::from_rgb(204, 204, 153), line);
+    }
+}
+
+impl SectionDrag {
+    /// Moves the cut to where the pointer at `to` has dragged it.
+    pub(super) fn step(&self, to: Pos2, cx: &mut PanelContext<'_>) {
+        let length = self.per_mm.length_squared();
+        // Seen end on, the axis has no direction on the screen.
+        if length < 1e-6 {
+            return;
+        }
+        let moved = to - self.from;
+        let moved = DVec2::new(moved.x.into(), moved.y.into());
+        let at_mm = self.cut.section.at_mm + moved.dot(self.per_mm) / length;
+        match self.cut.follows {
+            Some(layer_mm) => {
+                let top = f64::from(self.cut.layers.saturating_sub(1));
+                let layer = (at_mm / layer_mm - 0.5).round().clamp(0.0, top);
+                show_layer(cx, layer as u32);
+            }
+            None => set(
+                cx,
+                Some(Section {
+                    at_mm,
+                    ..self.cut.section
+                }),
+            ),
+        }
+    }
+
+    /// Puts the cut back where the drag found it.
+    pub(super) fn cancel(self, cx: &mut PanelContext<'_>) {
+        match self.cut.follows {
+            Some(layer_mm) => {
+                let layer = (self.cut.section.at_mm / layer_mm - 0.5).round();
+                show_layer(cx, layer.max(0.0) as u32);
+            }
+            None => set(cx, Some(self.cut.section)),
+        }
+    }
+}

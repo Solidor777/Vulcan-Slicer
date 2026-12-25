@@ -17,19 +17,27 @@ use vulcan_graph::{
     KindId, Message, Object, ObjectId, ParamDef, ParamName, ParamSchema, ParamType, ParamValues,
     Value,
 };
+use vulcan_profile::Profile;
 
 use super::{
     CommandInfo, ControlAnswer, ControlError, ControlInfo, ControlRequest, FindPlace, FoundState,
     KeysAction, MouseAction, MouseButton, ObjectChanges, ObjectFilter, Place, ProjectState,
     ResultInfo, StepKindInfo, Texts, ToolInfo, WaitUntil,
 };
-use crate::{CommandId, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem};
+use crate::slice::{Refusal, SliceInfo, SliceState};
+use crate::{CommandId, Fix, FixAct, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem};
 
 /// The wait limit used when a call gives none, in seconds.
 const DEFAULT_LIMIT_S: f64 = 30.0;
 
 /// The longest wait limit a call may give, in seconds.
 const MAX_LIMIT_S: f64 = 600.0;
+
+/// The longer side of a layer picture when a call gives none, in dots.
+const DEFAULT_PICTURE_SIDE: u32 = 1024;
+
+/// The longest side a layer picture may have, in dots.
+const MAX_PICTURE_SIDE: u32 = 4096;
 
 /// One function a remote program can call.
 #[derive(Debug, Clone, PartialEq)]
@@ -254,6 +262,32 @@ pub fn functions() -> Vec<FunctionDef> {
                     "step": { "type": "integer", "minimum": 1 },
                 },
                 "required": ["model"],
+            }),
+        },
+        FunctionDef {
+            name: "read_profiles",
+            description: "Reads the saved and built-in profiles of machines and resins, each as its profile file.",
+            input_schema: nothing(),
+        },
+        FunctionDef {
+            name: "read_slice",
+            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds, resin in ml, weight in g, and why it cannot be sliced or saved.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "plate": { "type": "integer", "minimum": 1 } },
+            }),
+        },
+        FunctionDef {
+            name: "read_layer",
+            description: "Draws one layer of a plate as a grey PNG picture, from the slice when there is one. Layers are counted from 0; a layer above the top gives the top one.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "plate": { "type": "integer", "minimum": 1 },
+                    "layer": { "type": "integer", "minimum": 0 },
+                    "longest_side": { "type": "integer", "minimum": 1, "maximum": MAX_PICTURE_SIDE, "default": DEFAULT_PICTURE_SIDE },
+                },
+                "required": ["layer"],
             }),
         },
     ]
@@ -575,6 +609,30 @@ pub fn request_from_json(function: &str, arguments: &Json) -> Result<ControlRequ
         "list_tools" => ControlRequest::ListTools,
         "list_controls" => ControlRequest::ListControls,
         "list_jobs" => ControlRequest::ListJobs,
+        "read_profiles" => ControlRequest::ReadProfiles,
+        "read_slice" => ControlRequest::ReadSlice {
+            plate: plate(&mut args)?,
+        },
+        "read_layer" => {
+            let layer = args
+                .take("layer")
+                .and_then(|json| json.as_u64())
+                .and_then(|layer| u32::try_from(layer).ok())
+                .ok_or_else(|| args.bad("layer", "needs a whole number"))?;
+            let longest_side = match args.take("longest_side") {
+                None => DEFAULT_PICTURE_SIDE,
+                Some(json) => json
+                    .as_u64()
+                    .and_then(|side| u32::try_from(side).ok())
+                    .filter(|side| (1..=MAX_PICTURE_SIDE).contains(side))
+                    .ok_or_else(|| args.bad("longest_side", "must be from 1 to 4096"))?,
+            };
+            ControlRequest::ReadLayer {
+                plate: plate(&mut args)?,
+                layer,
+                longest_side,
+            }
+        }
         "read_history" => ControlRequest::ReadHistory,
         "cancel_job" => ControlRequest::CancelJob {
             job: args
@@ -657,6 +715,13 @@ pub fn request_from_json(function: &str, arguments: &Json) -> Result<ControlRequ
     };
     args.finish()?;
     Ok(request)
+}
+
+/// Reads the plate a call names, if it names one.
+fn plate(args: &mut Args<'_>) -> Result<Option<ObjectId>, ControlError> {
+    args.take("plate")
+        .map(|json| object_id(args.function, "plate", &json))
+        .transpose()
 }
 
 /// Reads an object filter: "all", {"kind": id} or {"ids": [...]}.
@@ -902,7 +967,76 @@ fn problem_json(problem: &Problem, texts: &Texts) -> Json {
         "text": message_json(&problem.text, texts),
         "model": problem.model.map(ObjectId::raw),
         "step": problem.step.map(ObjectId::raw),
+        "fixes": problem.fixes.iter().map(|fix| fix_json(fix, texts)).collect::<Vec<_>>(),
     })
+}
+
+/// A fix as JSON: its button's words and what pressing it does.
+fn fix_json(fix: &Fix, texts: &Texts) -> Json {
+    let mut out = match &fix.act {
+        FixAct::Run { command, params } => {
+            let params: Map<String, Json> = params
+                .iter()
+                .map(|(name, value)| (name.to_string(), value_to_json(value)))
+                .collect();
+            json!({ "run": { "command": command.to_string(), "params": params } })
+        }
+        FixAct::Select { model, step } => {
+            json!({ "select": { "model": model.raw(), "step": step.map(ObjectId::raw) } })
+        }
+        FixAct::FillIn { setting } => json!({ "fill_in": setting.as_str() }),
+        FixAct::ShowLayer(layer) => json!({ "show_layer": layer }),
+    };
+    out["label"] = message_json(&fix.label, texts);
+    out
+}
+
+/// The slice of a plate as JSON. Layers are counted from 0, and a range ends past its last one.
+fn slice_json(slice: &SliceInfo, texts: &Texts) -> Json {
+    let state = match &slice.state {
+        SliceState::Nothing => json!("nothing"),
+        SliceState::Running => json!("running"),
+        SliceState::Stopped { why } => {
+            json!({ "stopped": why.as_ref().map(|why| message_json(why, texts)) })
+        }
+        SliceState::Ready => json!("ready"),
+        SliceState::OutOfDate { why } => json!({ "out_of_date": message_json(why, texts) }),
+    };
+    let refusal = |refusal: &Refusal| {
+        json!({
+            "why": message_json(&refusal.why, texts),
+            "fix": refusal.fix.as_ref().map(|fix| fix_json(fix, texts)),
+        })
+    };
+    json!({
+        "state": state,
+        "layers": slice.layers,
+        "layer_mm": slice.layer_mm,
+        "done": slice.done.iter().map(|done| [done.start, done.end]).collect::<Vec<_>>(),
+        "job": slice.job.map(|job| job.raw()),
+        "beside": slice.beside,
+        "cannot_slice": slice.cannot_slice.as_ref().map(refusal),
+        "cannot_save": slice.cannot_save.as_ref().map(refusal),
+        "numbers": slice.numbers.map(|numbers| json!({
+            "time_s": numbers.time_s,
+            "resin_ml": numbers.resin_ml,
+            "weight_g": numbers.weight_g,
+        })),
+        "gaps": slice
+            .gaps
+            .iter()
+            .map(|gaps| json!({
+                "model": gaps.model.raw(),
+                "count": gaps.count,
+                "layers": [gaps.layers.start, gaps.layers.end],
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// A profile as JSON, in the form of its file.
+fn profile_json(profile: &Profile) -> Json {
+    serde_json::from_str(&profile.to_text()).expect("a profile's text is JSON")
 }
 
 /// A job as JSON.
@@ -924,6 +1058,11 @@ fn job_json(job: &JobInfo, texts: &Texts) -> Json {
             })
         })
         .collect();
+    let said: Vec<Json> = job
+        .said
+        .iter()
+        .map(|text| message_json(text, texts))
+        .collect();
     json!({
         "job": job.id.raw(),
         "command": job.command.to_string(),
@@ -931,6 +1070,7 @@ fn job_json(job: &JobInfo, texts: &Texts) -> Json {
         "progress": job.progress,
         "parts": parts,
         "state": state,
+        "said": said,
     })
 }
 
@@ -1025,6 +1165,11 @@ impl ControlAnswer {
                 json!({ "rows": rows.collect::<Vec<_>>() })
             }
             ControlAnswer::Result(result) => result_json(result),
+            ControlAnswer::Profiles { machines, resins } => json!({
+                "machines": machines.iter().map(profile_json).collect::<Vec<_>>(),
+                "resins": resins.iter().map(profile_json).collect::<Vec<_>>(),
+            }),
+            ControlAnswer::Slice(slice, texts) => slice_json(slice, texts),
         }
     }
 }

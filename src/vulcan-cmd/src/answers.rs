@@ -6,18 +6,28 @@ use std::time::{Duration, Instant};
 use vulcan_geom::{Box3, placed_bounds};
 use vulcan_graph::eval::StepState;
 use vulcan_graph::history_list::{HistoryRow, history_rows};
-use vulcan_graph::scene::{self, MODEL};
+use vulcan_graph::scene::{self, MODEL, PLATE};
 use vulcan_graph::{Message, ObjectId, ParamValues};
+use vulcan_profile::Kind;
+use vulcan_task::{Task, TaskEnd};
 
 use crate::control::{
     CommandInfo, CommandRan, ControlAnswer, ControlError, ControlReply, ControlRequest,
-    CrashedProject, ObjectFilter, PendingCall, ProjectInfo, ProjectState, ResultInfo, Texts,
-    WaitUntil, object_changes,
+    CrashedProject, ObjectFilter, PendingCall, Picture, ProjectInfo, ProjectState, ResultInfo,
+    Texts, WaitUntil, object_changes,
 };
 use crate::engine::{Engine, Ran};
 use crate::engine::{project_name, unknown_step};
+use crate::slice::{self, SliceState};
 use crate::steps::step_kinds;
 use crate::{CommandBody, CommandId, JobId, JobState, Selection};
+
+/// A call that waits for the picture of a layer.
+pub(crate) struct LayerCall {
+    task: Task<Option<Picture>>,
+    /// Receives the reply.
+    on_reply: Box<dyn FnOnce(ControlReply) + Send>,
+}
 
 /// A call that waits for a state.
 pub(crate) struct Waiting {
@@ -59,6 +69,19 @@ impl Engine {
             }
             ControlRequest::ReadHistory => Ok(self.history_list()),
             ControlRequest::ReadResult { model, step } => self.result_info(model, step),
+            ControlRequest::ReadProfiles => Ok(self.profile_list()),
+            ControlRequest::ReadSlice { plate } => self.slice_answer(plate),
+            ControlRequest::ReadLayer {
+                plate,
+                layer,
+                longest_side,
+            } => match self.draw_layer(plate, layer, longest_side) {
+                Ok(task) => {
+                    self.layer_calls.push(LayerCall { task, on_reply });
+                    return None;
+                }
+                Err(error) => Err(error),
+            },
             ControlRequest::Wait { until, limit_s } => {
                 self.start_wait(until, limit_s, on_reply);
                 return None;
@@ -160,7 +183,10 @@ impl Engine {
             })
             .collect();
         let problems = self.problems();
-        let texts = self.texts(problems.iter().map(|problem| &problem.text));
+        let texts = self.texts(problems.iter().flat_map(|problem| {
+            let labels = problem.fixes.iter().map(|fix| &fix.label);
+            std::iter::once(&problem.text).chain(labels)
+        }));
         ProjectState {
             project: ProjectInfo {
                 name: project_name(session.path()),
@@ -174,6 +200,73 @@ impl Engine {
             crashed,
             problems,
             texts,
+        }
+    }
+
+    /// Every saved and built-in profile.
+    fn profile_list(&self) -> ControlAnswer {
+        let library = self.library();
+        ControlAnswer::Profiles {
+            machines: library.all(Kind::Machine).to_vec(),
+            resins: library.all(Kind::Resin).to_vec(),
+        }
+    }
+
+    /// The plate a call names, or else the first one.
+    fn plate_named(&self, plate: Option<ObjectId>) -> Result<ObjectId, ControlError> {
+        let document = self.session().editor().document();
+        let is_plate = |object: &&vulcan_graph::Object| object.kind().to_string() == PLATE;
+        match plate {
+            Some(id) => document.object(id).filter(is_plate),
+            None => document.objects().find(is_plate),
+        }
+        .map(vulcan_graph::Object::id)
+        .ok_or_else(|| refused("There is no such plate.".to_owned()))
+    }
+
+    fn slice_answer(&self, plate: Option<ObjectId>) -> ControlReply {
+        let info = self.slice(self.plate_named(plate)?);
+        let state = match &info.state {
+            SliceState::Stopped { why } => why.as_ref(),
+            SliceState::OutOfDate { why } => Some(why),
+            SliceState::Nothing | SliceState::Running | SliceState::Ready => None,
+        };
+        let refusals = [&info.cannot_slice, &info.cannot_save];
+        let refusals = refusals.into_iter().flatten().flat_map(|refusal| {
+            let label = refusal.fix.as_ref().map(|fix| &fix.label);
+            std::iter::once(&refusal.why).chain(label)
+        });
+        let texts = self.texts(state.into_iter().chain(refusals));
+        Ok(ControlAnswer::Slice(Box::new(info), texts))
+    }
+
+    /// Starts to draw the picture of a layer for a call.
+    fn draw_layer(
+        &self,
+        plate: Option<ObjectId>,
+        layer: u32,
+        longest_side: u32,
+    ) -> Result<Task<Option<Picture>>, ControlError> {
+        let plate = self.plate_named(plate)?;
+        slice::lock(&self.slices)
+            .draw_picture(self.pool(), plate, layer, longest_side)
+            .map_err(|why| refused(self.session().registry().text(&why)))
+    }
+
+    /// Replies to the calls whose layer is drawn.
+    pub(crate) fn answer_layer_calls(&mut self) {
+        for mut call in std::mem::take(&mut self.layer_calls) {
+            let Some(end) = call.task.try_take() else {
+                self.layer_calls.push(call);
+                continue;
+            };
+            let reply = match end {
+                TaskEnd::Done(Some(picture)) => Ok(ControlAnswer::Picture(picture)),
+                TaskEnd::Done(None) | TaskEnd::Cancelled | TaskEnd::Panicked(_) => {
+                    Err(refused("The layer could not be drawn.".to_owned()))
+                }
+            };
+            (call.on_reply)(reply);
         }
     }
 
@@ -201,7 +294,10 @@ impl Engine {
                 _ => None,
             };
             let parts = job.parts.iter().filter_map(|part| part.error.as_ref());
-            std::iter::once(&job.label).chain(failed).chain(parts)
+            std::iter::once(&job.label)
+                .chain(failed)
+                .chain(parts)
+                .chain(&job.said)
         }));
         ControlAnswer::Jobs(jobs, texts)
     }
@@ -294,7 +390,7 @@ impl Engine {
             let reached = match wait.until {
                 // A wait that needs a window never gets here.
                 WaitUntil::InputDrawn => true,
-                WaitUntil::StepsReady => self.evaluator().is_settled(),
+                WaitUntil::StepsReady => self.is_settled(),
                 WaitUntil::JobDone(job) => !self
                     .jobs()
                     .iter()

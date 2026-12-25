@@ -37,8 +37,8 @@ pub const FIRST: [f64; 3] = [10.0, 20.0, 30.0];
 pub const SECOND: [f64; 3] = [10.0, 20.0, 30.0];
 
 /// Where Import puts the two meshes on the default plate, side by side 5 mm apart.
-const FIRST_SHIFT: [f64; 3] = [130.348, 97.136, 0.0];
-const SECOND_SHIFT: [f64; 3] = [145.348, 97.136, 0.0];
+const FIRST_SHIFT: [f64; 3] = [130.25, 97.0, 0.0];
+const SECOND_SHIFT: [f64; 3] = [145.25, 97.0, 0.0];
 
 /// The faces of the tetrahedron with its right angle at the origin and its other corners `size`
 /// away along x, y and z.
@@ -79,28 +79,28 @@ pub fn session(first: &Path, second: &Path) -> Vec<(&'static str, Value)> {
         |object: u64, name: &str| json!({ "object": { "ref": object }, "name": { "text": name } });
     let paths = json!({ "list": [{ "path": first }, { "path": second }] });
     vec![
-        ("file.import_stl", json!({ "paths": paths })),
+        ("file.import", json!({ "paths": paths })),
         (
             "object.group",
-            json!({ "objects": { "refs": [4, 7] }, "name": { "text": "Pair" } }),
+            json!({ "objects": { "refs": [5, 8] }, "name": { "text": "Pair" } }),
         ),
         (
             "step.add",
-            json!({ "model": { "ref": 4 }, "kind": { "text": "step.place" } }),
+            json!({ "model": { "ref": 5 }, "kind": { "text": "step.place" } }),
         ),
-        ("step.set", turn(3, [quarter, 0.0, 0.0])),
-        ("step.set", turn(9, [0.0, 0.0, quarter])),
+        ("step.set", turn(4, [quarter, 0.0, 0.0])),
+        ("step.set", turn(10, [0.0, 0.0, quarter])),
         (
             "step.move",
-            json!({ "step": { "ref": 9 }, "to": { "int": 2 } }),
+            json!({ "step": { "ref": 10 }, "to": { "int": 2 } }),
         ),
         (
             "step.show",
-            json!({ "model": { "ref": 4 }, "step": { "ref": 9 } }),
+            json!({ "model": { "ref": 5 }, "step": { "ref": 10 } }),
         ),
-        ("object.rename", rename(4, "Left")),
+        ("object.rename", rename(5, "Left")),
         ("history.jump", json!({ "entry": { "int": 6 } })),
-        ("object.rename", rename(7, "Right")),
+        ("object.rename", rename(8, "Right")),
     ]
 }
 
@@ -111,19 +111,20 @@ pub fn records() -> Value {
     let text = |text: &str| json!({ "text": text });
     let about = |angles: [f64; 3]| json!({ "rotation_rad": angles });
     json!([
-        { "id": 1, "kind": "scene.plate", "values": {} },
-        { "id": 2, "kind": "step.import", "values": { "file_name": text("first.stl") } },
-        { "id": 3, "kind": "step.place",
-          "values": { "input": to(9), "turn": about([quarter, 0.0, 0.0]) } },
-        { "id": 4, "kind": "scene.model",
-          "values": { "name": text("first"), "parent": to(8), "last": to(3) } },
-        { "id": 5, "kind": "step.import", "values": { "file_name": text("second.stl") } },
-        { "id": 6, "kind": "step.place", "values": { "input": to(5) } },
-        { "id": 7, "kind": "scene.model",
-          "values": { "name": text("Right"), "parent": to(8), "last": to(6) } },
-        { "id": 8, "kind": "scene.group", "values": { "name": text("Pair") } },
-        { "id": 9, "kind": "step.place",
-          "values": { "input": to(2), "turn": about([0.0, 0.0, quarter]) } },
+        { "id": 1, "kind": "step.slice", "values": {} },
+        { "id": 2, "kind": "scene.plate", "values": { "last": to(1) } },
+        { "id": 3, "kind": "step.import", "values": { "file_name": text("first.stl") } },
+        { "id": 4, "kind": "step.place",
+          "values": { "input": to(10), "turn": about([quarter, 0.0, 0.0]) } },
+        { "id": 5, "kind": "scene.model",
+          "values": { "name": text("first"), "parent": to(9), "last": to(4) } },
+        { "id": 6, "kind": "step.import", "values": { "file_name": text("second.stl") } },
+        { "id": 7, "kind": "step.place", "values": { "input": to(6) } },
+        { "id": 8, "kind": "scene.model",
+          "values": { "name": text("Right"), "parent": to(9), "last": to(7) } },
+        { "id": 9, "kind": "scene.group", "values": { "name": text("Pair") } },
+        { "id": 10, "kind": "step.place",
+          "values": { "input": to(3), "turn": about([0.0, 0.0, quarter]) } },
     ])
 }
 

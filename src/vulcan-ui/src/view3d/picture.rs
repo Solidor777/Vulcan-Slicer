@@ -12,7 +12,8 @@ use vulcan_geom::Mesh;
 use vulcan_graph::ObjectId;
 use vulcan_render::screen::ScreenRect;
 use vulcan_render::{
-    Camera, GizmoDrawing, MeshBlock, PickHit, SceneItem, ViewRenderer, build_block,
+    Camera, CutPlane, GizmoDrawing, MESH_MEMORY_BYTES, MeshBlock, PickHit, Scene, SceneItem,
+    ViewRenderer, build_block,
 };
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
@@ -31,6 +32,8 @@ pub(super) struct Surroundings<'a> {
     /// The plate's width, depth and height, in millimetres.
     pub(super) plate: DVec3,
     pub(super) handles: &'a GizmoDrawing,
+    /// Where the models are cut open, if they are.
+    pub(super) cut: Option<CutPlane>,
 }
 
 /// The renderer of one view and what it draws.
@@ -55,7 +58,7 @@ pub(super) struct Picture {
 impl Picture {
     pub(super) fn new(state: &RenderState) -> Picture {
         Picture {
-            renderer: ViewRenderer::new(&state.device, &state.queue),
+            renderer: ViewRenderer::new(&state.device, &state.queue, MESH_MEMORY_BYTES),
             state: state.clone(),
             building: HashMap::new(),
             failed: HashMap::new(),
@@ -151,9 +154,17 @@ impl Picture {
                 ..item
             }));
         }
-        let view = self
-            .renderer
-            .draw(scene.camera, size, &drawn, scene.plate, scene.handles);
+        let view = self.renderer.draw(
+            scene.camera,
+            size,
+            &Scene {
+                items: &drawn,
+                plate: scene.plate,
+                handles: scene.handles,
+                cut: scene.cut,
+                mark_outside: true,
+            },
+        );
         let mut egui = self.state.renderer.write();
         let device = &self.state.device;
         let texture = match self.texture {
@@ -171,6 +182,16 @@ impl Picture {
             None => egui.register_native_texture(device, view, wgpu::FilterMode::Linear),
         };
         self.texture = Some((texture, size));
+        // A mesh that went for lack of memory is asked for again once it is drawn in view.
+        behind |= self
+            .renderer
+            .missing_blocks(&drawn)
+            .iter()
+            .any(|(mesh, index)| {
+                !self
+                    .failed
+                    .contains_key(&(Arc::as_ptr(mesh).addr(), *index))
+            });
         (texture, behind)
     }
 

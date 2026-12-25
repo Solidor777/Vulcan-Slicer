@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The commands of the steps of a model.
 
-use vulcan_graph::scene::{self, IMPORT};
+use vulcan_graph::scene::{self, IMPORT, SLICE};
 use vulcan_graph::step::StepTypes;
 use vulcan_graph::{Catalog, KindSchema, ObjectId, ParamType, ParamValues, QualifiedName, Value};
 
@@ -242,9 +242,10 @@ pub(crate) fn step_kinds(catalog: &Catalog) -> Vec<StepKindInfo> {
     kinds
 }
 
-/// Whether a step of this kind can be put into a chain: it takes the step before it.
+/// Whether a step of this kind can be put into a chain: it takes the step before it. The Slice
+/// step stands on its plate and is in no chain.
 fn is_addable(kind: &KindSchema) -> bool {
-    kind.params.get(&name("input")).is_some()
+    kind.id.to_string() != SLICE && kind.params.get(&name("input")).is_some()
 }
 
 /// The step the setting `step` names, else the selected one.
@@ -333,6 +334,8 @@ pub(crate) fn remove(
         if is_import(context, step) {
             return Err(refused("step.import_stays"));
         }
+        let document = context.session().editor().document();
+        scene::check_remove_step(document, step).map_err(CommandError::Failed)?;
     }
     context.edit(|tx| {
         for step in steps {

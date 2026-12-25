@@ -5,12 +5,13 @@ use glam::DAffine3;
 
 use super::*;
 use crate::History;
-use crate::step::{InputDef, PlacementStep, StepType, StepTypes, Work};
+use crate::step::{Carries, InputDef, PlacementStep, StepType, StepTypes, Work};
 
 /// A step that changes nothing, with or without an input.
 struct Still {
     schema: KindSchema,
     inputs: Vec<InputDef>,
+    makes: Carries,
 }
 
 impl StepType for Still {
@@ -24,6 +25,10 @@ impl StepType for Still {
 
     fn inputs(&self) -> &[InputDef] {
         &self.inputs
+    }
+
+    fn makes(&self) -> Carries {
+        self.makes
     }
 
     fn work(&self) -> Work<'_> {
@@ -44,6 +49,7 @@ fn moving_a_shared_step_leaves_the_other_models_chain_whole() {
         name: param("input"),
         label: "Input".to_owned(),
         needed: true,
+        carries: Carries::Bodies,
     };
     types.add(Arc::new(Still {
         schema: KindSchema {
@@ -52,6 +58,7 @@ fn moving_a_shared_step_leaves_the_other_models_chain_whole() {
             params: ParamSchema::empty(),
         },
         inputs: vec![input],
+        makes: Carries::Bodies,
     }));
     let mut catalog = Catalog::new();
     add_scene_kinds(&mut catalog).unwrap();
@@ -114,6 +121,7 @@ fn a_parent_loop_and_a_step_loop_are_refused() {
             name: param("input"),
             label: "Input".to_owned(),
             needed: true,
+            carries: Carries::Bodies,
         };
         types.add(Arc::new(Still {
             schema: KindSchema {
@@ -122,6 +130,7 @@ fn a_parent_loop_and_a_step_loop_are_refused() {
                 params: ParamSchema::empty(),
             },
             inputs: takes_input.then_some(input).into_iter().collect(),
+            makes: Carries::Bodies,
         }));
     }
     let mut catalog = Catalog::new();
@@ -161,7 +170,7 @@ fn a_parent_loop_and_a_step_loop_are_refused() {
     let looped = Err(refusal(LOOP));
     assert_eq!(check_parent(document, outer, Some(inner)), looped);
     assert_eq!(
-        check_connect(document, &catalog, third, second, &input),
+        check_connect(document, &types, third, second, &input),
         looped
     );
     assert_eq!(
@@ -170,11 +179,67 @@ fn a_parent_loop_and_a_step_loop_are_refused() {
     );
     let import_first = Err(refusal(IMPORT_FIRST));
     assert_eq!(
-        check_connect(document, &catalog, third, first, &input),
+        check_connect(document, &types, third, first, &input),
         import_first
     );
     assert_eq!(
         check_move_step(document, &catalog, first, Some(second)),
         import_first
     );
+}
+
+#[test]
+fn a_link_that_carries_layers_is_refused_by_a_bodies_input() {
+    let mut types = StepTypes::new();
+    for (id, makes) in [(SLICE, Carries::Layers), (PLACE, Carries::Bodies)] {
+        let input = InputDef {
+            name: param("input"),
+            label: "Input".to_owned(),
+            needed: true,
+            carries: Carries::Bodies,
+        };
+        types.add(Arc::new(Still {
+            schema: KindSchema {
+                id: kind(id),
+                label: id.to_owned(),
+                params: ParamSchema::empty(),
+            },
+            inputs: vec![input],
+            makes,
+        }));
+    }
+    let mut catalog = Catalog::new();
+    add_scene_kinds(&mut catalog).unwrap();
+    types.add_kinds(&mut catalog).unwrap();
+    let mut editor = Editor::new(Arc::new(catalog));
+    let (slice, place) = editor
+        .edit(&refusal("test.edit"), None, |edit| {
+            let slice = edit.insert(&kind(SLICE), ParamValues::new())?;
+            let place = edit.insert(&kind(PLACE), ParamValues::new())?;
+            Ok::<_, EditError>((slice, place))
+        })
+        .unwrap();
+
+    let refused = check_connect(editor.document(), &types, slice, place, &param("input"));
+
+    assert_eq!(refused.unwrap_err().key(), refusal(CARRIES).key());
+}
+
+#[test]
+fn a_wire_into_a_step_of_an_unknown_type_is_allowed() {
+    let types = StepTypes::new();
+    let mut catalog = Catalog::new();
+    add_scene_kinds(&mut catalog).unwrap();
+    let mut editor = Editor::new(Arc::new(catalog));
+    let (from, to) = editor
+        .edit(&refusal("test.edit"), None, |edit| {
+            let from = edit.insert(&kind(FOLD), ParamValues::new())?;
+            let to = edit.insert(&kind(FOLD), ParamValues::new())?;
+            Ok::<_, EditError>((from, to))
+        })
+        .unwrap();
+
+    let allowed = check_connect(editor.document(), &types, from, to, &param("input"));
+
+    assert_eq!(allowed, Ok(()));
 }

@@ -11,6 +11,7 @@ use vulcan_cmd::control::{ControlError, ControlQueue, control_channel};
 use vulcan_cmd::engine::{Engine, EngineConfig, Ran};
 use vulcan_cmd::{CommandId, JobState, ParamName, ParamValues, Value};
 use vulcan_mcp::McpServer;
+use vulcan_ui::ViewPictures;
 
 /// The file in the data folder that holds the access key.
 const KEY_FILE: &str = "serve.key";
@@ -28,6 +29,7 @@ pub(crate) fn serve(data: &Path, project: Option<PathBuf>) -> Result<(), String>
         memory_limit_bytes: None,
         mods: Vec::new(),
         steps: Vec::new(),
+        pictures: Some(Arc::new(ViewPictures::default())),
     })
     .map_err(|error| error.to_string())?;
     let wake = Arc::new(Notify::new());

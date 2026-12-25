@@ -1,0 +1,24 @@
+[package]
+name = "vulcan-resin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vulcan Slicer resin layers and print files"
+
+[lib]
+doctest = false
+
+[features]
+# Records scope times. Off in every shipping build.
+profile = ["vulcan-task/profile", "vulcan-geom/profile", "vulcan-io/profile"]
+
+[dependencies]
+vulcan-task = { workspace = true }
+vulcan-geom = { workspace = true }
+vulcan-io = { workspace = true }
+glam = { workspace = true }
+png = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+zip = { workspace = true, features = ["deflate"] }

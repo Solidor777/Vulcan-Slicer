@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+use std::fs;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use glam::{DAffine3, DVec3, Vec3};
+use serde_json::{Value as Json, json};
+use vulcan_geom::Mesh;
+use vulcan_graph::scene::{MODEL, PLATE};
+use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
+use vulcan_io::write_stl;
+use vulcan_profile::{Kind, MachineValues, Profile};
+use vulcan_task::PoolConfig;
+
+use crate::control::json::request_from_json;
+use crate::control::{ControlAnswer, PendingCall};
+use crate::engine::{Engine, EngineConfig};
+use crate::fixtures::cmd;
+use crate::{FixAct, JobState, Problem, plate};
+
+/// A folder for one test, moved to the recycle bin at the end.
+struct Folder(PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // A panic here would hide the failure of a test that is already unwinding.
+        if let Err(error) = vulcan_io::recycle(&self.0) {
+            eprintln!("{} stays: {error}", self.0.display());
+        }
+    }
+}
+
+/// An engine with one imported box of 10 mm. The fields drop in this order, so the engine has
+/// let go of the folder when it is recycled.
+struct Scene {
+    engine: Engine,
+    _folder: Folder,
+}
+
+impl Scene {
+    /// A scene whose box, in the file called `name`, has its triangles changed by `change`.
+    fn new(test: &str, name: &str, change: impl FnOnce(&mut Vec<[u32; 3]>)) -> Scene {
+        let folder = format!("vulcan-problems-{test}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(format!("{name}.stl"));
+        let corners = (0..8)
+            .map(|corner: u32| {
+                let side = |bit: u32| if corner & bit == 0 { 0.0 } else { 10.0 };
+                Vec3::new(side(1), side(2), side(4))
+            })
+            .collect();
+        let faces = [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ];
+        let mut triangles: Vec<[u32; 3]> = faces
+            .into_iter()
+            .flat_map(|[a, b, c, d]| [[a, b, c], [a, c, d]])
+            .collect();
+        change(&mut triangles);
+        let mesh = Mesh::new(corners, triangles);
+        write_stl(&path, &[(mesh.into(), DAffine3::IDENTITY)], &mut |_| true).unwrap();
+        let engine = Engine::new(EngineConfig {
+            data: folder.join("data"),
+            pool: PoolConfig {
+                workers: 2,
+                screen_workers: 0,
+            },
+            memory_limit_bytes: None,
+            mods: Vec::new(),
+            steps: Vec::new(),
+            pictures: None,
+        })
+        .unwrap();
+        let mut scene = Scene {
+            engine,
+            _folder: Folder(folder),
+        };
+        let paths = Value::List(vec![Value::Path(path)]);
+        scene.run("file.import", &[("paths", paths)]);
+        scene
+    }
+
+    /// Runs a command and waits for its job, the steps and the facts of the meshes.
+    fn run(&mut self, command: &str, settings: &[(&str, Value)]) {
+        let settings: ParamValues = settings
+            .iter()
+            .map(|(name, value)| (ParamName::new(name).unwrap(), value.clone()))
+            .collect();
+        self.engine.run(&cmd(command), &settings, None).unwrap();
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            self.engine.pump();
+            let running = self
+                .engine
+                .jobs()
+                .iter()
+                .any(|job| job.state == JobState::Running);
+            if !running && self.engine.is_settled() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the work did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Slices the plate at 0.1 mm with a saved resin.
+    fn slice(&mut self) {
+        let mut resin = Profile::new(Kind::Resin, "My grey");
+        let layer_height = ParamName::new("layer_height").unwrap();
+        resin.set(&layer_height, Value::mm(0.1)).unwrap();
+        self.engine.library().save(resin).unwrap();
+        let plate = Value::Ref(Some(self.first(PLATE)));
+        let name = Value::Text("My grey".to_owned());
+        self.run("plate.set_resin", &[("plate", plate), ("name", name)]);
+        self.run("slice.run", &[]);
+    }
+
+    fn first(&self, kind: &str) -> ObjectId {
+        let kind = KindId::parse(kind).unwrap();
+        let document = self.engine.session().editor().document();
+        document.objects_of_kind(&kind).next().unwrap().id()
+    }
+
+    /// Each problem with its sentence.
+    fn problems(&self) -> Vec<(String, Problem)> {
+        let registry = self.engine.session().registry();
+        self.engine
+            .problems()
+            .into_iter()
+            .map(|problem| (registry.text(&problem.text), problem))
+            .collect()
+    }
+
+    /// Makes the call and pumps until it is answered.
+    fn call(&mut self, function: &str, arguments: Json) -> ControlAnswer {
+        let (sender, receiver) = mpsc::channel();
+        let left = self.engine.answer(PendingCall {
+            request: request_from_json(function, &arguments).unwrap(),
+            on_reply: Box::new(move |reply| sender.send(reply).unwrap()),
+        });
+        assert!(left.is_none(), "{function} needs a window");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Ok(reply) = receiver.try_recv() {
+                return reply.unwrap();
+            }
+            assert!(Instant::now() < deadline, "{function} was not answered");
+            self.engine.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn an_open_model_offers_repair_and_the_offer_works() {
+    let mut scene = Scene::new("open", "knob", |triangles| {
+        triangles.pop();
+    });
+    let problems = scene.problems();
+    let [(text, problem)] = &problems[..] else {
+        panic!("{problems:?}");
+    };
+    assert_eq!(text, "knob is not closed: 3 open edges.");
+    let [fix] = &problem.fixes[..] else {
+        panic!("{problem:?}");
+    };
+    let FixAct::Run { command, params } = &fix.act else {
+        panic!("{fix:?}");
+    };
+
+    scene.engine.run(command, params, None).unwrap();
+    scene.settle();
+
+    let problems = scene.problems();
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn a_model_wound_inwards_offers_repair_and_is_sliced_after_it() {
+    let mut scene = Scene::new("inwards", "cup", |triangles| {
+        for triangle in triangles {
+            triangle.swap(1, 2);
+        }
+    });
+    let problems = scene.problems();
+    let [(text, problem)] = &problems[..] else {
+        panic!("{problems:?}");
+    };
+    assert_eq!(text, "cup has a surface that faces the wrong way.");
+    let [fix] = &problem.fixes[..] else {
+        panic!("{problem:?}");
+    };
+    let FixAct::Run { command, params } = &fix.act else {
+        panic!("{fix:?}");
+    };
+
+    scene.engine.run(command, params, None).unwrap();
+    scene.settle();
+
+    let problems = scene.problems();
+    assert!(problems.is_empty(), "{problems:?}");
+    scene.slice();
+    let slice = scene.call("read_slice", json!({})).to_json();
+    assert!(
+        slice["numbers"]["resin_ml"].as_f64().unwrap() > 0.9,
+        "{slice}"
+    );
+}
+
+#[test]
+fn a_model_over_the_edge_says_side_and_distance() {
+    let mut scene = Scene::new("over", "lid", |_| {});
+    let model = scene.first(MODEL);
+    let plate = scene.first(PLATE);
+    let document = scene.engine.session().editor().document();
+    let width = MachineValues::of(&plate::machine(document, plate).unwrap())
+        .size_mm
+        .x;
+    let by = width + 1.0 - scene.engine.world_box(model).unwrap().max.x;
+
+    scene.run(
+        "object.move",
+        &[
+            ("objects", Value::RefList(vec![model])),
+            ("by", Value::Point3(DVec3::X * by)),
+        ],
+    );
+
+    let problems = scene.problems();
+    let [(text, problem)] = &problems[..] else {
+        panic!("{problems:?}");
+    };
+    assert_eq!(text, "lid sticks out 1.0 mm on the right.");
+    assert!(
+        matches!(&problem.fixes[..], [fix] if matches!(&fix.act,
+            FixAct::Run { command, .. } if command.to_string() == "plate.arrange")),
+        "{problem:?}"
+    );
+}
+
+#[test]
+fn profiles_slice_and_layer_are_read_over_control() {
+    let mut scene = Scene::new("control", "tile", |_| {});
+    scene.slice();
+    let waited = scene.call("wait", json!({ "until": "steps_ready" }));
+    assert_eq!(waited, ControlAnswer::Waited { reached: true });
+
+    let profiles = scene.call("read_profiles", json!({})).to_json();
+    assert_eq!(profiles["resins"][0]["name"], "My grey");
+    assert_eq!(profiles["machines"][0]["vulcan"], "machine");
+
+    let slice = scene.call("read_slice", json!({})).to_json();
+    assert_eq!(slice["state"], "ready", "{slice}");
+    assert_eq!(slice["layers"], 100);
+    assert!(slice["numbers"]["resin_ml"].as_f64().unwrap() > 0.9);
+
+    let layer = json!({ "layer": 50, "longest_side": 256 });
+    let ControlAnswer::Picture(picture) = scene.call("read_layer", layer) else {
+        panic!("no picture");
+    };
+    assert_eq!(picture.width, 256);
+    assert!(picture.png.starts_with(b"\x89PNG"));
+}

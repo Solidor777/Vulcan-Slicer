@@ -17,4 +17,7 @@ pub use gizmo::{
     Axis, Gizmo, GizmoChange, GizmoDrawing, GizmoLine, GizmoMode, GizmoPointer, GizmoSnap,
     GizmoTriangle, Handle, Rgba,
 };
-pub use gpu::{MeshBlock, PickHit, SceneItem, ViewRenderer, block_count, build_block};
+pub use gpu::{
+    CutPlane, MESH_MEMORY_BYTES, MeshBlock, PickHit, Scene, SceneItem, ViewRenderer, block_count,
+    build_block, picture,
+};

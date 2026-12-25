@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use eframe::egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration};
 use egui_kittest::kittest::{NodeT, Queryable};
 use glam::{DQuat, DVec2, DVec3};
-use vulcan_cmd::Value;
-use vulcan_graph::{ObjectId, scene};
+use vulcan_cmd::{Mod, Value};
+use vulcan_graph::{KindId, ObjectId, scene};
 use vulcan_render::Camera;
 
 use super::view::{View3dView, plate_point};
@@ -48,6 +48,146 @@ fn view() -> (PanelBench, View3dUiMod) {
 fn placed(bench: &PanelBench, model: ObjectId, at: DVec3) -> DVec3 {
     let frames = bench.engine().evaluator().frames();
     frames.end(model).transform_point3(at)
+}
+
+/// The 3D view over an engine that also has the view's commands.
+fn view_with_commands() -> (PanelBench, View3dUiMod) {
+    let ui_mod = View3dUiMod::default();
+    let view = View3dView::new(Arc::clone(&ui_mod.shared));
+    let mods: Vec<Box<dyn Mod>> = vec![Box::new(ui_mod.clone())];
+    (PanelBench::with_mods(Box::new(view), mods), ui_mod)
+}
+
+#[test]
+fn a_click_on_a_flat_area_lays_the_model_on_it() {
+    let (mut bench, ui_mod) = view_with_commands();
+    let model = bench.import();
+    bench.run(
+        "view.tool",
+        &[("tool", Value::Choice("lay_on_face".to_owned()))],
+    );
+    // The front face of the tetrahedron, which looks along -Y.
+    let on_front = DVec3::new(3.0, 0.0, 3.0);
+    let normal_now = |bench: &PanelBench| {
+        let frame = bench.engine().evaluator().frames().end(model);
+        frame.matrix3.inverse().transpose() * DVec3::NEG_Y
+    };
+
+    // The areas need the hull, which a worker works out, so the click is repeated until it lands.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !normal_now(&bench)
+        .normalize()
+        .abs_diff_eq(DVec3::NEG_Z, 1e-6)
+    {
+        assert!(Instant::now() < deadline, "the click laid nothing");
+        let at = placed(&bench, model, on_front);
+        let at = ui_mod.screen_point(at).expect("the face is in the view");
+        bench.harness.drag_at(at);
+        bench.harness.step();
+        bench.harness.drop_at(at);
+        for _ in 0..5 {
+            bench.harness.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    bench.wait_for_steps();
+    let lowest = placed(&bench, model, on_front).z;
+    assert!(lowest.abs() < 1e-6, "{lowest}");
+}
+
+/// The view with commands over a model, with a resin whose layers are 0.05 mm, in Preview.
+fn view_of_layers() -> (PanelBench, View3dUiMod) {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.import();
+    let text = |text: &str| Value::Text(text.to_owned());
+    let resin = [
+        ("kind", Value::Choice("resin".to_owned())),
+        ("name", text("My grey")),
+    ];
+    bench.run("profile.new", &resin);
+    let first = |bench: &PanelBench, kind: &str| {
+        let kind = KindId::parse(kind).unwrap();
+        let document = bench.engine().session().editor().document();
+        document.objects_of_kind(&kind).next().unwrap().id()
+    };
+    let plate = Value::Ref(Some(first(&bench, scene::PLATE)));
+    bench.run(
+        "plate.set_resin",
+        &[("plate", plate), ("name", text("My grey"))],
+    );
+    let step = Value::Ref(Some(first(&bench, scene::SLICE)));
+    let height = [
+        ("step", step),
+        ("name", text("layer_height")),
+        ("value", Value::mm(0.05)),
+    ];
+    bench.run("step.set", &height);
+    ui_mod.set_in_preview(true);
+    // The number of layers follows from the hull, which a worker works out beside the steps.
+    let plate = first(&bench, scene::PLATE);
+    bench.wait_until("the layers are counted", |engine| {
+        engine.slice(plate).layers > 0
+    });
+    (bench, ui_mod)
+}
+
+#[test]
+fn what_preview_cuts_never_reaches_prepare_or_the_project() {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.import();
+    ui_mod.set_in_preview(true);
+    bench.harness.run();
+
+    // With no layer height there is no layer to cut at.
+    let cut = lock(&ui_mod.shared).drawn.and_then(|(.., cut)| cut);
+    assert!(cut.is_none(), "{cut:?}");
+    // What a project saved now holds.
+    assert_eq!(bench.engine().session().view_state().section, None);
+}
+
+#[test]
+fn a_notch_of_the_wheel_over_the_slider_is_one_layer_and_ten_with_shift() {
+    let (mut bench, _ui_mod) = view_of_layers();
+    let layer = |bench: &PanelBench| bench.engine().session().view_state().layer;
+    bench.run("view.layer", &[("layer", Value::Int(20))]);
+    let below_box = bench.harness.get_by_label("Layer").rect().center_bottom();
+    bench
+        .harness
+        .hover_at(below_box + eframe::egui::vec2(0.0, 100.0));
+    bench.harness.run();
+
+    let notch = |bench: &mut PanelBench, up: f32, modifiers| {
+        bench.harness.event(eframe::egui::Event::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Line,
+            delta: eframe::egui::vec2(0.0, up),
+            phase: eframe::egui::TouchPhase::Move,
+            modifiers,
+            source: eframe::egui::MouseWheelSource::Unknown,
+        });
+        // The wheel's smoothing, if it is read, has run out by the end.
+        bench.harness.run();
+        layer(bench)
+    };
+    let none = eframe::egui::Modifiers::NONE;
+    assert_eq!(notch(&mut bench, 1.0, none), 21);
+    assert_eq!(notch(&mut bench, -1.0, none), 20);
+    assert_eq!(notch(&mut bench, 1.0, eframe::egui::Modifiers::SHIFT), 30);
+}
+
+#[test]
+fn the_slider_and_the_cut_show_the_same_layer() {
+    let (mut bench, ui_mod) = view_of_layers();
+
+    bench.run("view.layer", &[("layer", Value::Int(5))]);
+    bench.harness.run();
+
+    let cut = lock(&ui_mod.shared).drawn.and_then(|(.., cut)| cut);
+    let cut = cut.expect("the view is cut in Preview");
+    assert_eq!(cut.normal, DVec3::Z);
+    assert!((cut.at.z - 0.275).abs() < 1e-9, "{}", cut.at.z);
+    // The box counts the layers from 1.
+    let shown = bench.harness.get_by_label("Layer");
+    assert_eq!(shown.accesskit_node().value().as_deref(), Some("6"));
 }
 
 #[test]
@@ -107,7 +247,8 @@ fn dragging_a_number_moves_several_models_by_what_the_field_shows() {
     let ids = Value::RefList(models.to_vec());
     bench.run("select.set", &[("objects", ids)]);
     lock(&ui_mod.shared).tool = Tool::Move;
-    bench.harness.run();
+    // The centre of several models follows from their results.
+    bench.wait_for_steps();
     let at = |bench: &PanelBench| models.map(|model| placed(bench, model, DVec3::ZERO));
     let before = at(&bench);
 
@@ -185,7 +326,8 @@ fn dragging_a_turn_number_turns_several_models_about_the_centre_they_had() {
         &[("objects", Value::RefList(models.to_vec()))],
     );
     lock(&ui_mod.shared).tool = Tool::Turn;
-    bench.harness.run();
+    // The centre of several models follows from their results.
+    bench.wait_for_steps();
     let corners = [
         DVec3::ZERO,
         DVec3::X * 10.0,
@@ -260,7 +402,7 @@ fn a_turn_ring_of_an_earlier_step_turns_the_model_about_its_own_axis() {
     };
     let pivot = DVec3::splat(5.0);
     let centre = placed(&bench, model, pivot);
-    let (camera, rect) = lock(&ui_mod.shared).drawn.expect("the view was drawn");
+    let (camera, rect, _) = lock(&ui_mod.shared).drawn.expect("the view was drawn");
     let size = DVec2::new(rect.width().into(), rect.height().into());
     let before = bench.engine().evaluator().frames().clone();
 

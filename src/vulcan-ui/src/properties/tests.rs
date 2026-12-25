@@ -3,9 +3,9 @@
 
 use egui_kittest::kittest::{NodeT, Queryable};
 use vulcan_graph::scene::steps_of;
-use vulcan_graph::{ObjectId, ParamName, Value};
+use vulcan_graph::{ObjectId, ParamName, Unit, Value};
 
-use super::PropertiesView;
+use super::{PropertiesView, slice_step};
 use crate::fixtures::PanelBench;
 
 /// A panel showing the settings of the Place step of an imported model.
@@ -123,4 +123,42 @@ fn a_models_checkbox_writes_through_its_command() {
             .query_by_label("Reset Visible to default")
             .is_some()
     );
+}
+
+#[test]
+fn a_changed_exposure_shows_the_profile_value_under_it() {
+    let mut bench = PanelBench::new(Box::new(PropertiesView));
+    // Tall enough that every setting of the step shows with no scroll bar over the arrows.
+    bench.harness.set_size(egui::vec2(700.0, 1600.0));
+    let kind = || ("kind", Value::Choice("resin".to_owned()));
+    let resin = || ("name", Value::Text("My grey".to_owned()));
+    bench.run("profile.new", &[kind(), resin()]);
+    let values = Value::Text(r#"{"exposure": 7.25}"#.to_owned());
+    bench.run("profile.set", &[kind(), resin(), ("values", values)]);
+    let (plate, step) = slice_step(bench.engine().session().editor().document()).unwrap();
+    bench.run(
+        "plate.set_resin",
+        &[("plate", Value::Ref(Some(plate))), resin()],
+    );
+    let ids = Value::RefList(vec![plate]);
+    bench.run(
+        "select.set",
+        &[("objects", ids), ("step", Value::Ref(Some(step)))],
+    );
+    let reset = "Reset Exposure to the resin's value";
+    assert!(bench.harness.query_by_label(reset).is_none());
+
+    let seconds = |value| Value::Number {
+        value,
+        unit: Unit::Second,
+    };
+    let target = ("step", Value::Ref(Some(step)));
+    let name = ("name", Value::Text("exposure".to_owned()));
+    bench.run("step.set", &[target, name, ("value", seconds(9.5))]);
+    assert!(bench.harness.query_by_label_contains("7.25").is_some());
+
+    bench.harness.get_by_label(reset).click();
+    bench.harness.run();
+    assert_eq!(value(&bench, step, "exposure"), seconds(7.25));
+    assert!(bench.harness.query_by_label(reset).is_none());
 }

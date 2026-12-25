@@ -3,9 +3,12 @@
 
 mod bars;
 mod drag;
+mod lay;
 mod menu;
 mod picture;
 mod scene;
+mod section;
+mod slider;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -21,9 +24,13 @@ use vulcan_cmd::{
     CommandDef, DockSide, Key, KeyChord, Mod, Modifiers, PanelDef, PanelId, Registrar,
     RegistryError, Value,
 };
+use vulcan_geom::Box3;
 use vulcan_geom::view::ViewCamera;
-use vulcan_graph::{ChoiceOption, ParamDef, ParamGroup, ParamSchema, ParamType, QualifiedName};
-use vulcan_render::Camera;
+use vulcan_graph::project::{Section, SectionAxis};
+use vulcan_graph::{
+    ChoiceOption, ParamDef, ParamGroup, ParamSchema, ParamType, ParamValues, QualifiedName,
+};
+use vulcan_render::{Camera, CutPlane};
 
 use crate::sections::{VIEW_CAMERA, VIEW_MORE, VIEW_NAVIGATION};
 use crate::shell_mod::command_id;
@@ -52,15 +59,18 @@ enum Tool {
     Turn,
     /// Scale handles.
     Scale,
+    /// The flat areas of the selected model, one of which a click lays it on.
+    LayOnFace,
 }
 
 impl Tool {
     /// Every tool with its choice id and name.
-    const ALL: [(Tool, &str, View3dText); 4] = [
+    const ALL: [(Tool, &str, View3dText); 5] = [
         (Tool::Select, "select", View3dText::Select),
         (Tool::Move, "move", View3dText::Move),
         (Tool::Turn, "turn", View3dText::Turn),
         (Tool::Scale, "scale", View3dText::Scale),
+        (Tool::LayOnFace, "lay_on_face", View3dText::LayOnFace),
     ];
 
     /// The choice id of this tool.
@@ -97,12 +107,48 @@ enum Request {
 }
 
 /// What the window commands set and the view reads.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Shared {
     tool: Tool,
     requests: Vec<Request>,
-    /// The camera and area of the view drawn last.
-    drawn: Option<(Camera, Rect)>,
+    /// The camera, area and cut of the view drawn last.
+    drawn: Option<(Camera, Rect, Option<CutPlane>)>,
+    /// Whether the Preview workspace shows the view.
+    preview: bool,
+    /// The section of the Preview workspace; Prepare's is in the view state of the project.
+    preview_section: Option<Section>,
+    /// The number of the project whose layer shown is chosen: the top layer once, then what
+    /// `view.layer` says.
+    topped: Option<u64>,
+    /// The box around what the view drew last, where a section without a position stands.
+    around: Box3,
+    /// The bar is to ask how many copies to make.
+    copy_asked: bool,
+    /// The distance and the turn switch last set in the bar.
+    arrange: bars::ArrangeBar,
+}
+
+impl Default for Shared {
+    fn default() -> Shared {
+        Shared {
+            tool: Tool::default(),
+            requests: Vec::new(),
+            drawn: None,
+            preview: false,
+            // The Preview workspace starts with a cut along the layers.
+            preview_section: Some(Section {
+                axis: SectionAxis::Layers,
+                at_mm: 0.0,
+            }),
+            topped: None,
+            around: Box3 {
+                min: DVec3::ZERO,
+                max: DVec3::ZERO,
+            },
+            copy_asked: false,
+            arrange: bars::ArrangeBar::default(),
+        }
+    }
 }
 
 /// The 3D view as a mod of the engine, which holds its panel and window commands, and of the
@@ -113,6 +159,17 @@ pub struct View3dUiMod {
 }
 
 impl View3dUiMod {
+    /// Tells the view whether the Preview workspace shows it. There the cross-section starts on,
+    /// along the layers, and the layer slider stands beside the picture.
+    pub fn set_in_preview(&self, preview: bool) {
+        lock(&self.shared).preview = preview;
+    }
+
+    /// The settings Arrange runs with: those last set in the bar of the view.
+    pub(crate) fn arrange_settings(&self) -> ParamValues {
+        lock(&self.shared).arrange.settings()
+    }
+
     /// The choice id of the tool that is on.
     pub(crate) fn tool(&self) -> &'static str {
         lock(&self.shared).tool.id()
@@ -122,7 +179,7 @@ impl View3dUiMod {
     /// egui points; `None` before a view is drawn and for a point behind the camera or outside
     /// the view.
     pub(crate) fn screen_point(&self, world: DVec3) -> Option<Pos2> {
-        let (camera, rect) = lock(&self.shared).drawn?;
+        let (camera, rect, _) = lock(&self.shared).drawn?;
         let size = DVec2::new(rect.width().into(), rect.height().into());
         let at = camera.project(world, size)?;
         let at = rect.min + eframe::egui::vec2(at.x as f32, at.y as f32);
@@ -195,11 +252,22 @@ impl Mod for View3dUiMod {
             ("move", "W"),
             ("turn", "E"),
             ("scale", "R"),
+            ("lay_on_face", "F"),
         ] {
             let chord = KeyChord::parse(key).expect("a built-in shortcut is valid");
             tool = tool.with_choice_shortcut(option, chord);
         }
         registrar.command(tool)?;
+        section::register(registrar, &self.shared)?;
+
+        let shared = Arc::clone(&self.shared);
+        let id = command_id("view.copy");
+        let label = View3dText::Copy.english();
+        let copy = CommandDef::new(id, label, move |_, _| {
+            lock(&shared).copy_asked = true;
+            Ok(())
+        });
+        registrar.command(copy.internal())?;
 
         let shared = Arc::clone(&self.shared);
         let frame = CommandDef::new(command_id("view.frame"), "Frame", move |_, _| {
@@ -276,6 +344,7 @@ impl UiMod for View3dUiMod {
         registrar.menu_item(VIEW_NAVIGATION, &command_id("view.frame_all"))?;
         registrar.menu_item(VIEW_CAMERA, &command_id("view.side"))?;
         registrar.menu_item(VIEW_CAMERA, &command_id("view.projection"))?;
-        registrar.menu_item(VIEW_MORE, &command_id("view.tool"))
+        registrar.menu_item(VIEW_MORE, &command_id("view.tool"))?;
+        registrar.menu_item(VIEW_MORE, &command_id("view.section"))
     }
 }

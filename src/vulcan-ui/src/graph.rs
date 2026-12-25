@@ -30,7 +30,7 @@ define_texts! {
         Scene => "graph_view.scene" = "Scene",
         Separator => "graph_view.separator" = ">",
         Tidy => "graph_view.tidy" = "Tidy",
-        Empty => "graph_view.empty" = "Nothing here yet. Import an STL file to start.",
+        Empty => "graph_view.empty" = "Nothing here yet. Import a model to start.",
         OneStep => "graph_view.one_step" = "1 step",
         Steps => "graph_view.steps" = "{count} steps",
         OneInside => "graph_view.one_inside" = "1 item",

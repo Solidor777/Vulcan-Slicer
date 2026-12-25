@@ -28,6 +28,28 @@ pub enum MeshIoError {
         /// The file's name.
         file: String,
     },
+    /// The file's ending names no format that can be read or written here.
+    #[error("{file} is in a format that cannot be used.")]
+    UnknownFormat {
+        /// The file's name.
+        file: String,
+    },
+    /// The file is encrypted.
+    #[error("{file} is protected and cannot be read.")]
+    Protected {
+        /// The file's name.
+        file: String,
+    },
+    /// The file's content does not follow its format.
+    #[error("{file} could not be read as {format}: {reason}.")]
+    Malformed {
+        /// The file's name.
+        file: String,
+        /// The format the file was read as.
+        format: &'static str,
+        /// What is wrong.
+        reason: String,
+    },
     /// The mesh store has no mesh of this hash.
     #[error("A mesh of this project is missing.")]
     Missing {
@@ -40,6 +62,9 @@ pub enum MeshIoError {
         /// The hash that was asked for.
         hash: MeshHash,
     },
+    /// The disk has no room for what was to be written.
+    #[error("Could not save: the disk is full.")]
+    DiskFull,
     /// Reading or writing failed.
     #[error("{file} could not be used: {reason}.")]
     Io {
@@ -54,17 +79,23 @@ pub enum MeshIoError {
 }
 
 impl MeshIoError {
-    /// The `Io` error for a failure on `path`.
+    /// The error for a failure on `path`: `DiskFull` when there is no room, else `Io`.
     pub(crate) fn io(path: &Path, error: &io::Error) -> MeshIoError {
-        MeshIoError::Io {
-            file: file_name(path),
-            reason: error.to_string(),
+        match io_failure(path, error) {
+            Some((file, reason)) => MeshIoError::Io { file, reason },
+            None => MeshIoError::DiskFull,
         }
     }
 }
 
+/// What a person is told about a failed file operation on `path`: the file's name and the
+/// reason, or `None` when the disk has no room.
+pub fn io_failure(path: &Path, error: &io::Error) -> Option<(String, String)> {
+    (error.kind() != io::ErrorKind::StorageFull).then(|| (file_name(path), error.to_string()))
+}
+
 /// The last part of `path`, as a person knows the file.
-pub(crate) fn file_name(path: &Path) -> String {
+pub fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()

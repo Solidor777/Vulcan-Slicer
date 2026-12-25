@@ -17,5 +17,7 @@ profile = ["vulcan-prof/profile", "vulcan-task/profile"]
 vulcan-prof = { workspace = true }
 vulcan-task = { workspace = true }
 blake3 = { workspace = true }
+earcutr = { workspace = true }
 glam = { workspace = true }
+parry3d = { workspace = true }
 thiserror = { workspace = true }

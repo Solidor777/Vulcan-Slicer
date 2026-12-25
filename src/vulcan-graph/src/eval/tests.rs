@@ -10,7 +10,7 @@ use super::*;
 use crate::frames::placement;
 use crate::project::{Snapshot, ViewState, open, save};
 use crate::scene::{PLATE, add_scene_kinds, def, new_document};
-use crate::step::{InputDef, PlacementStep, ShapeStep, StepCall, StepOutput};
+use crate::step::{Carries, InputDef, PlacementStep, ShapeStep, StepCall, StepOutput};
 use crate::{
     Body, Catalog, Editor, History, KindId, KindSchema, Object, ParamName, ParamSchema, ParamType,
 };
@@ -74,6 +74,10 @@ impl StepType for Toy {
 
     fn inputs(&self) -> &[InputDef] {
         &self.inputs
+    }
+
+    fn makes(&self) -> Carries {
+        Carries::Bodies
     }
 
     fn work(&self) -> Work<'_> {
@@ -182,6 +186,7 @@ fn toy(id: &str, sort: Sort, reads: PlacementUse, probe: &Arc<Probe>) -> Arc<Toy
         name: ParamName::new("input").unwrap(),
         label: "Input".to_owned(),
         needed: true,
+        carries: Carries::Bodies,
     };
     Arc::new(Toy {
         sort,

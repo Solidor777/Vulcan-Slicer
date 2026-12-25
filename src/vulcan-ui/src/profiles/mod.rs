@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The saved machines and resins in the window: the bar that picks them for the plate, and the
+//! Profiles window that changes them.
+
+mod bar;
+mod rows;
+mod window;
+
+pub(crate) use bar::{BarAsk, plate_bar};
+pub(crate) use window::ProfilesWindow;
+
+use vulcan_graph::{ParamValues, Value};
+use vulcan_profile::Kind;
+
+use crate::PanelContext;
+use crate::shell_mod::command_id;
+use crate::strings::define_texts;
+
+#[cfg(test)]
+mod tests;
+
+/// Where the Profiles window is asked to open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OpenProfiles {
+    /// At the profile of this kind and name.
+    Show(Kind, String),
+    /// At the name of a resin to be made.
+    NewResin,
+}
+
+define_texts! {
+    pub(crate) enum ProfileText {
+        Title => "profiles.title" = "Profiles",
+        Machine => "profiles.machine" = "Machine",
+        Resin => "profiles.resin" = "Resin",
+        Machines => "profiles.machines" = "Machines",
+        Resins => "profiles.resins" = "Resins",
+        ForOtherMachines => "profiles.for_other_machines" = "For other machines",
+        ImportResin => "profiles.import_resin" = "Import a resin",
+        NewResin => "profiles.new_resin" = "New resin",
+        NewMachine => "profiles.new_machine" = "New machine",
+        Open => "profiles.open" = "Profiles...",
+        /// Placeholder: `count`.
+        Changes => "profiles.changes" = "*{count}",
+        /// Placeholder: `count`.
+        ChangesHint => "profiles.changes_hint" = "Settings changed from the resin in this project: {count}.",
+        Slice => "profiles.slice" = "Slice",
+        Save => "profiles.save" = "Save",
+        New => "profiles.new" = "New",
+        Import => "profiles.import" = "Import",
+        Export => "profiles.export" = "Export",
+        Rename => "profiles.rename" = "Rename",
+        CopyToMachine => "profiles.copy_to_machine" = "Copy to machine",
+        Delete => "profiles.delete" = "Delete",
+        /// Placeholder: `machine`.
+        ForMachine => "profiles.for_machine" = "for {machine}",
+        /// Placeholder: `name`.
+        CopiedFrom => "profiles.copied_from" = "Copied from {name}.",
+        /// Placeholder: `count`.
+        ToCheck => "profiles.to_check" = "Values to check: {count}.",
+        /// Placeholders: `name`, `count`.
+        ListToCheck => "profiles.list_to_check" = "{name} !{count}",
+        Find => "profiles.find" = "Find a setting",
+        /// Placeholder: `count`.
+        ChangedOnly => "profiles.changed_only" = "Changed only ({count})",
+        Exposure => "profiles.exposure" = "Exposure",
+        Movement => "profiles.movement" = "Movement",
+        AntiAliasing => "profiles.anti_aliasing" = "Anti-aliasing",
+        ResinGroup => "profiles.resin_group" = "Resin",
+        ChooseResin => "profiles.choose_resin" = "Choose a resin",
+        /// Placeholder: `name`.
+        Missing => "profiles.missing" = "The resin {name} is not among the saved resins.",
+        /// Placeholder: `value`.
+        Was => "profiles.was" = "was {value}",
+        /// Placeholder: `name`.
+        Reset => "profiles.reset" = "Reset {name} to the saved value",
+        Needed => "profiles.needed" = "! needed to save",
+        Check => "profiles.check" = "check",
+        Ok => "profiles.ok" = "ok",
+        /// Placeholder: `name`.
+        Confirm => "profiles.confirm" = "Confirm {name}",
+        SaveAsNew => "profiles.save_as_new" = "Save as new",
+        Undo => "profiles.undo" = "Undo changes",
+        SaveProfile => "profiles.save_profile" = "Save",
+        Name => "profiles.name" = "Name",
+        Create => "profiles.create" = "Create",
+        Cancel => "profiles.cancel" = "Cancel",
+        /// Placeholder: `name`.
+        Unsaved => "profiles.unsaved" = "Unsaved changes to {name}",
+        /// Placeholder: `name`.
+        SaveTo => "profiles.save_to" = "Save to {name}",
+        Throw => "profiles.throw" = "Throw changes away",
+        Keep => "profiles.keep" = "Keep editing",
+    }
+}
+
+/// Queues the profile or plate command `id` with `settings`.
+fn run(cx: &mut PanelContext<'_>, id: &str, settings: Vec<(&str, Value)>) {
+    let settings: ParamValues = settings
+        .into_iter()
+        .map(|(name, value)| (vulcan_graph::built_in_name(name), value))
+        .collect();
+    cx.run_command(command_id(id), settings, None);
+}
+
+/// The choice that names `kind` to a profile command.
+fn kind_value(kind: Kind) -> Value {
+    let id = match kind {
+        Kind::Machine => "machine",
+        Kind::Resin => "resin",
+    };
+    Value::Choice(id.to_owned())
+}
+
+/// Queues the command of a menu entry that needs no settings from here.
+fn invoke(cx: &mut PanelContext<'_>, id: &str) {
+    cx.invoke(command_id(id));
+}

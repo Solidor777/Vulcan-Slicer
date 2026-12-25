@@ -59,18 +59,21 @@ const MAX_TREE_DEPTH: usize = 32;
 pub(crate) enum Workspace {
     /// The view of the plate and the lists.
     Prepare,
+    /// The layers of the slice and what printing it takes.
+    Preview,
     /// The step graph.
     Graph,
 }
 
 impl Workspace {
     /// Every workspace.
-    const ALL: [Workspace; 2] = [Workspace::Prepare, Workspace::Graph];
+    const ALL: [Workspace; 3] = [Workspace::Prepare, Workspace::Preview, Workspace::Graph];
 
     /// The workspace's name in the layouts file and in the id of its tree.
     pub(crate) fn key(self) -> &'static str {
         match self {
             Workspace::Prepare => "prepare",
+            Workspace::Preview => "preview",
             Workspace::Graph => "graph",
         }
     }
@@ -78,7 +81,8 @@ impl Workspace {
     fn index(self) -> usize {
         match self {
             Workspace::Prepare => 0,
-            Workspace::Graph => 1,
+            Workspace::Preview => 1,
+            Workspace::Graph => 2,
         }
     }
 }
@@ -345,9 +349,9 @@ pub(crate) struct Dock {
     /// save finds nothing can be written. `None` when the file was usable or missing.
     unusable: Option<String>,
     /// The panels of each workspace.
-    slots: [Slots; 2],
+    slots: [Slots; 3],
     /// The layout of each workspace.
-    trees: [Tree<Pane>; 2],
+    trees: [Tree<Pane>; 3],
     /// The workspace shown.
     workspace: Workspace,
     /// The panel the keyboard chose or the pointer last pressed in.
@@ -369,7 +373,7 @@ impl Dock {
     /// layouts and a message that names it, and is not written in this run. A workspace whose
     /// saved layout is not usable with its panels gets its default layout and a message, and the
     /// file stays writable.
-    pub(crate) fn load(path: PathBuf, slots: [Slots; 2], strings: &Strings) -> (Dock, Vec<String>) {
+    pub(crate) fn load(path: PathBuf, slots: [Slots; 3], strings: &Strings) -> (Dock, Vec<String>) {
         let trees = Workspace::ALL.map(|w| default_tree(w, &slots[w.index()]));
         let mut dock = Dock {
             file: SettingsFile::new(path, LAYOUTS_TAG, LAYOUTS_VERSION),

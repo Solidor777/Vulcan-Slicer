@@ -47,6 +47,10 @@ pub fn value_to_json(value: &Value) -> Json {
                 Unit::Dimensionless => "number",
                 Unit::Millimetre => "mm",
                 Unit::Radian => "rad",
+                Unit::Second => "s",
+                Unit::MillimetrePerSecond => "mm_per_s",
+                Unit::Celsius => "celsius",
+                Unit::GramPerMillilitre => "g_per_ml",
             };
             json!({ key: value })
         }
@@ -76,6 +80,22 @@ pub fn value_from_json(json: &Json) -> Option<Value> {
         "number" => Value::number(inner.as_f64()?),
         "mm" => Value::mm(inner.as_f64()?),
         "rad" => Value::rad(inner.as_f64()?),
+        "s" => Value::Number {
+            value: inner.as_f64()?,
+            unit: Unit::Second,
+        },
+        "mm_per_s" => Value::Number {
+            value: inner.as_f64()?,
+            unit: Unit::MillimetrePerSecond,
+        },
+        "celsius" => Value::Number {
+            value: inner.as_f64()?,
+            unit: Unit::Celsius,
+        },
+        "g_per_ml" => Value::Number {
+            value: inner.as_f64()?,
+            unit: Unit::GramPerMillilitre,
+        },
         "text" => Value::Text(inner.as_str()?.to_owned()),
         "choice" => Value::Choice(inner.as_str()?.to_owned()),
         "point3_mm" => Value::Point3(point_from_json(inner)?),

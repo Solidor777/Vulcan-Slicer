@@ -16,12 +16,17 @@ mod ids;
 mod jobs;
 mod keymap;
 mod keys;
+mod mesh_facts;
 pub mod objects;
 mod panel;
+pub mod plate;
+mod problems;
+mod profiles;
 mod registry;
 mod selection;
 mod session;
 mod shapes;
+pub mod slice;
 pub mod steps;
 
 vulcan_prof::group!(pub(crate) CMD, "cmd");
@@ -36,12 +41,15 @@ pub use jobs::{
 };
 pub use keymap::{Action, Keymap, KeymapConflict};
 pub use keys::{Key, KeyChord, KeyParseError, Modifiers, Platform};
+pub use mesh_facts::MeshFacts;
 pub use panel::{DockSide, PanelDef};
 pub use registry::{MessageDef, Mod, Registrar, Registry, RegistryBuilder, RegistryError};
 pub use selection::Selection;
 pub use session::Session;
-pub use shapes::{Problem, Shapes};
+pub use shapes::{Fix, FixAct, Problem, Shapes, model_colour};
 /// The names and values of a command's settings.
 pub use vulcan_graph::{ParamName, ParamValues, Value};
+/// The formats of model files, which the file's ending names.
+pub use vulcan_io::Format;
 /// Moves a file or a folder to the recycle bin.
 pub use vulcan_io::recycle;

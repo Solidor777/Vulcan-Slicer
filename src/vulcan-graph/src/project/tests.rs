@@ -105,6 +105,11 @@ fn project(store: &MeshStore) -> Snapshot {
         cameras: BTreeMap::from([(ViewCamera::Free, CameraPose::free_default())]),
         shown: BTreeMap::from([(first, first)]),
         open_folds: BTreeSet::from([first]),
+        layer: 7,
+        section: Some(Section {
+            axis: SectionAxis::X,
+            at_mm: 12.5,
+        }),
     };
     Snapshot {
         document: editor.document().clone(),
@@ -193,7 +198,7 @@ fn a_newer_file_that_we_can_read_keeps_its_unknown_step() {
     newer.document.restore_next_id(unknown.next().unwrap());
     let [first, second, third] = ["a.vulcan", "b.vulcan", "c.vulcan"].map(|f| folder.join(f));
     save_to(&first, &newer, &store);
-    rewrite(&first, &second, manifest::ENTRY, manifest(2, 1));
+    rewrite(&first, &second, manifest::ENTRY, manifest(3, 2));
 
     let loaded = open_from(&second, &store).unwrap();
     assert_eq!(loaded.warnings, [LoadWarning::UnknownStep(unknown)]);
@@ -210,7 +215,7 @@ fn a_newer_file_that_we_cannot_read_is_refused() {
     let store = MeshStore::new(folder.join("meshes"));
     let [first, second] = ["a.vulcan", "b.vulcan"].map(|f| folder.join(f));
     save_to(&first, &project(&store), &store);
-    rewrite(&first, &second, manifest::ENTRY, manifest(2, 2));
+    rewrite(&first, &second, manifest::ENTRY, manifest(3, 3));
 
     let error = open_from(&second, &store).unwrap_err();
 

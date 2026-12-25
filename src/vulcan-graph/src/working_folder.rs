@@ -7,8 +7,10 @@
 //! cannot be taken belongs to a run that is still alive, so it is skipped: that is what tells a
 //! crash apart from a second running copy of the program.
 //!
-//! A slot holds the lock file, the manifest `run.json`, the folder `meshes`, the folders `a` and
-//! `b` and whatever else the run stores in it. Folders no longer needed go to the recycle bin.
+//! A slot holds the lock file, the manifest `run.json`, the folders `meshes` and `slices`, the
+//! folders `a` and `b` and whatever else the run stores in it. A slot no longer needed goes to the
+//! recycle bin, without its slices: those are deleted for good, since they are large and can be made
+//! again.
 //!
 //! A recovery copy is written into whichever of `a` and `b` the manifest does not name. Writing the
 //! manifest then takes it on, so the manifest always describes the whole copy it names, whenever
@@ -35,6 +37,8 @@ const LOCK_FILE: &str = "lock";
 const MANIFEST_FILE: &str = "run.json";
 /// The name of a slot's folder of meshes.
 const MESH_FOLDER: &str = "meshes";
+/// The name of a slot's folder of sliced layers.
+const SLICE_FOLDER: &str = "slices";
 /// The names of the two folders of a slot that take turns holding the recovery copy.
 const COPY_FOLDERS: [&str; 2] = ["a", "b"];
 /// What the name of a slot folder starts with; a decimal number follows.
@@ -218,11 +222,17 @@ impl Slot {
         }
     }
 
-    /// Releases the lock and moves the folder to the recycle bin. The lock file has to be shut
-    /// before its folder can move.
+    /// Releases the lock, deletes the slices and moves the folder to the recycle bin. The lock file
+    /// has to be shut before its folder can move.
     fn retire(self) -> Result<(), FolderError> {
         let Slot { dir, _lock: lock } = self;
         drop(lock);
+        let slices = dir.join(SLICE_FOLDER);
+        if let Err(error) = fs::remove_dir_all(&slices)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %slices.display(), %error, "slices could not be deleted");
+        }
         recycle(&dir)
     }
 
@@ -432,7 +442,12 @@ impl WorkingFolder {
         self.slot.dir.join(MESH_FOLDER)
     }
 
-    /// Ends the run in order and moves its folder to the recycle bin.
+    /// The folder for this run's sliced layers, which is made when first needed.
+    pub fn slices(&self) -> PathBuf {
+        self.slot.dir.join(SLICE_FOLDER)
+    }
+
+    /// Ends the run in order, deletes its slices and moves its folder to the recycle bin.
     pub fn close(self) -> Result<(), FolderError> {
         self.slot.close()
     }

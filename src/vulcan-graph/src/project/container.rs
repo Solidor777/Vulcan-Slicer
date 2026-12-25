@@ -57,13 +57,13 @@ pub(super) fn write(
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
         .last_modified_time(DateTime::default());
-    let failed = |error: std::io::Error| ProjectError::io(target, error);
-    let zip_failed = |error: zip::result::ZipError| ProjectError::io(target, error);
+    let failed = |error: std::io::Error| ProjectError::io(target, &error);
+    let zip_failed = |error: zip::result::ZipError| ProjectError::io(target, &error.into());
 
     let mut total = 0;
     for (_, file) in meshes {
         total += fs::metadata(file)
-            .map_err(|error| ProjectError::io(file, error))?
+            .map_err(|error| ProjectError::io(file, &error))?
             .len();
     }
     let mut progress = Progress {
@@ -80,7 +80,7 @@ pub(super) fn write(
     }
     let mut chunk = vec![0; CHUNK];
     for (hash, file) in meshes {
-        let read_failed = |error| ProjectError::io(file, error);
+        let read_failed = |error| ProjectError::io(file, &error);
         let mut mesh = File::open(file).map_err(read_failed)?;
         writer
             .start_file(mesh_entry(*hash), options)
@@ -193,7 +193,7 @@ impl<R: Read + Seek> Reader<R> {
             progress.advance(entry.size() as usize)?;
             return Ok(true);
         }
-        let failed = |error: io::Error| ProjectError::io(target, error);
+        let failed = |error: io::Error| ProjectError::io(target, &error);
         if let Some(folder) = target.parent() {
             fs::create_dir_all(folder).map_err(failed)?;
         }

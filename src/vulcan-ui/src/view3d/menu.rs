@@ -50,7 +50,7 @@ fn model_entries(ui: &mut Ui, cx: &mut PanelContext<'_>) {
 }
 
 fn empty_entries(ui: &mut Ui, cx: &mut PanelContext<'_>) {
-    cx.command_menu_item(ui, &command_id("file.import_stl"));
+    cx.command_menu_item(ui, &command_id("file.import"));
     cx.command_menu_item(ui, &command_id("view.frame_all"));
     ui.menu_button(cx.strings().text(View3dText::LookFrom), |ui| {
         for (camera, label) in SIDES {

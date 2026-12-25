@@ -5,7 +5,7 @@ use glam::DAffine3;
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::IMPORT;
 use vulcan_graph::step::{
-    InputDef, PlacementUse, ShapeStep, StepCall, StepError, StepOutput, StepType, Work,
+    Carries, InputDef, PlacementUse, ShapeStep, StepCall, StepError, StepOutput, StepType, Work,
 };
 use vulcan_graph::{
     Bodies, Body, BodyRole, KindId, KindSchema, Message, ParamDef, ParamSchema, ParamType, Value,
@@ -53,6 +53,16 @@ impl Import {
                 "Triangles of the file that could not be used.",
             ),
             def(
+                "not_read",
+                "Not read",
+                ParamType::Text {
+                    multiline: false,
+                    max_chars: 255,
+                },
+                Some(Value::Text(String::new())),
+                "What the file held and the import left behind.",
+            ),
+            def(
                 "reference_point",
                 "Reference point",
                 ParamType::Point3,
@@ -85,6 +95,10 @@ impl StepType for Import {
         &[]
     }
 
+    fn makes(&self) -> Carries {
+        Carries::Bodies
+    }
+
     fn work(&self) -> Work<'_> {
         Work::Shape(self)
     }
@@ -113,6 +127,11 @@ impl ShapeStep for Import {
         if let Some(&Value::Int(left_out @ 1..)) = call.settings.get(&name("left_out")) {
             facts += &format!(", {} left out", grouped(left_out.unsigned_abs()));
         }
+        if let Some(Value::Text(not_read)) = call.settings.get(&name("not_read"))
+            && !not_read.is_empty()
+        {
+            facts += &format!("; {not_read}");
+        }
         Ok(StepOutput {
             bodies: Bodies {
                 bodies: vec![Body {
@@ -129,7 +148,7 @@ impl ShapeStep for Import {
 }
 
 /// A count with a comma between each group of three digits.
-fn grouped(count: u64) -> String {
+pub(crate) fn grouped(count: u64) -> String {
     let digits = count.to_string();
     let mut text = String::new();
     for (index, digit) in digits.chars().enumerate() {

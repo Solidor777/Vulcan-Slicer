@@ -18,7 +18,7 @@ pub use values::{value_from_json, value_to_json};
 
 use vulcan_geom::MeshHash;
 use vulcan_geom::view::{CameraPose, ViewCamera};
-use vulcan_io::{MeshIoError, MeshStore, write_beside};
+use vulcan_io::{MeshIoError, MeshStore, file_name, io_failure, write_beside};
 
 use crate::{Catalog, Document, History, ObjectId};
 
@@ -45,16 +45,43 @@ pub struct ViewState {
     pub shown: BTreeMap<ObjectId, ObjectId>,
     /// The folds drawn open.
     pub open_folds: BTreeSet<ObjectId>,
+    /// The layer on screen, counted from 0, the lowest.
+    pub layer: u32,
+    /// The cut through the view, when there is one.
+    pub section: Option<Section>,
+}
+
+/// A cut through what the 3D view draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Section {
+    /// Which way it cuts.
+    pub axis: SectionAxis,
+    /// Where it cuts, in millimetres.
+    pub at_mm: f64,
+}
+
+/// The direction of a [`Section`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionAxis {
+    /// Level with the layers.
+    Layers,
+    /// Across the X axis.
+    X,
+    /// Across the Y axis.
+    Y,
 }
 
 impl Default for ViewState {
-    /// The free camera, with no pose stored, every model showing as usual and every fold closed.
+    /// The free camera, with no pose stored, every model showing as usual, every fold closed, the
+    /// lowest layer and no section.
     fn default() -> ViewState {
         ViewState {
             active: ViewCamera::Free,
             cameras: BTreeMap::new(),
             shown: BTreeMap::new(),
             open_folds: BTreeSet::new(),
+            layer: 0,
+            section: None,
         }
     }
 }
@@ -98,6 +125,9 @@ pub enum ProjectError {
     /// The file's oldest reader is newer than this program.
     #[error("This project needs a newer Vulcan.")]
     Newer,
+    /// The file has a layout this program no longer reads.
+    #[error("This project was saved by an early test version of Vulcan and cannot be opened.")]
+    Older,
     /// The file is not a project.
     #[error("{file} is not a Vulcan project.")]
     NotProject {
@@ -110,6 +140,9 @@ pub enum ProjectError {
         /// The name of the part.
         part: &'static str,
     },
+    /// The disk has no room for what was to be written.
+    #[error("Could not save: the disk is full.")]
+    DiskFull,
     /// Reading or writing failed.
     #[error("{file} could not be used: {reason}.")]
     Io {
@@ -127,21 +160,13 @@ pub enum ProjectError {
 }
 
 impl ProjectError {
-    /// The `Io` error for a failure on `path`.
-    fn io(path: &Path, error: impl std::fmt::Display) -> ProjectError {
-        ProjectError::Io {
-            file: file_name(path),
-            reason: error.to_string(),
+    /// The error for a failure on `path`: `DiskFull` when there is no room, else `Io`.
+    fn io(path: &Path, error: &io::Error) -> ProjectError {
+        match io_failure(path, error) {
+            Some((file, reason)) => ProjectError::Io { file, reason },
+            None => ProjectError::DiskFull,
         }
     }
-}
-
-/// The last part of `path`, as a person knows the file.
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
 }
 
 /// Saves `project` to `path`, with every mesh the document or the history names that `meshes`
@@ -171,7 +196,7 @@ pub fn save(
     entries.extend(small_files(project));
     write_beside(
         path,
-        |error| ProjectError::io(path, error),
+        |error| ProjectError::io(path, &error),
         |out| container::write(out, path, &entries, &files, step),
     )
 }
@@ -187,7 +212,7 @@ pub fn open(
     step: &mut dyn FnMut(f32) -> bool,
 ) -> Result<Loaded, ProjectError> {
     vulcan_prof::scope!(IO, "io.open");
-    let file = File::open(path).map_err(|error| ProjectError::io(path, error))?;
+    let file = File::open(path).map_err(|error| ProjectError::io(path, &error))?;
     open_from(file, path, catalog, meshes, step)
 }
 
@@ -208,7 +233,7 @@ fn open_from(
     };
     let loaded = read_archive(source, path, catalog, meshes, step);
     match fault.into_inner() {
-        Some(error) => Err(ProjectError::io(path, error)),
+        Some(error) => Err(ProjectError::io(path, &error)),
         None => loaded,
     }
 }
@@ -254,7 +279,7 @@ pub fn write_small_files(folder: &Path, project: &Snapshot) -> Result<(), Projec
     vulcan_prof::scope!(IO, "io.write_small_files");
     for (name, content) in small_files(project) {
         let path = folder.join(name);
-        let failed = |error: io::Error| ProjectError::io(&path, error);
+        let failed = |error: io::Error| ProjectError::io(&path, &error);
         write_beside(&path, failed, |out| out.write_all(&content).map_err(failed))?;
     }
     Ok(())
@@ -269,7 +294,7 @@ pub fn read_small_files(folder: &Path, catalog: &Catalog) -> Result<Loaded, Proj
         match fs::read(&path) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(ProjectError::io(&path, error)),
+            Err(error) => Err(ProjectError::io(&path, &error)),
         }
     };
     read_parts(

@@ -20,15 +20,28 @@ pub enum Unit {
     Millimetre,
     /// An angle in radians.
     Radian,
+    /// A time in seconds.
+    Second,
+    /// A speed in millimetres per second.
+    MillimetrePerSecond,
+    /// A temperature in degrees Celsius.
+    Celsius,
+    /// A density in grams per millilitre.
+    GramPerMillilitre,
 }
 
 impl Unit {
-    /// The unit's symbol: empty for a plain number, `mm` or `rad`.
+    /// The unit's symbol: empty for a plain number, else `mm`, `rad`, `s`, `mm_per_s`,
+    /// `celsius` or `g_per_ml`.
     pub fn symbol(self) -> &'static str {
         match self {
             Unit::Dimensionless => "",
             Unit::Millimetre => "mm",
             Unit::Radian => "rad",
+            Unit::Second => "s",
+            Unit::MillimetrePerSecond => "mm_per_s",
+            Unit::Celsius => "celsius",
+            Unit::GramPerMillilitre => "g_per_ml",
         }
     }
 }

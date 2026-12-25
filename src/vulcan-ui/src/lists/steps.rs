@@ -4,9 +4,11 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use vulcan_cmd::{Fix, Problem};
 use vulcan_graph::eval::{StepInfo, StepState};
 use vulcan_graph::{Document, ObjectId, Value, scene};
 
+use super::problems::fix_button;
 use super::{
     ListText, MODEL, glyph, icon_text, is_kind, mark, message, model_of, refusal_at_pointer,
     row_menu, run, select, switch, text_of, value,
@@ -83,7 +85,9 @@ impl StepsPanel {
         let document = cx.session().editor().document();
         scrolled_rows(ui, |ui| {
             let name = text_of(document, model, "name");
-            ui.strong(cx.strings().format(ListText::StepsOf, &[("name", name)]));
+            let heading = cx.strings().format(ListText::StepsOf, &[("name", name)]);
+            // One line, cut where the panel ends; the whole text shows on hover.
+            ui.add(egui::Label::new(egui::RichText::new(heading).strong()).truncate());
             let chain = scene::steps_of(document, model);
             self.running_since.retain(|step, _| chain.contains(step));
             let mut drawn = Vec::new();
@@ -258,6 +262,8 @@ impl StepsPanel {
             self.state_mark(ui, cx, step, &info);
         });
         let line = ui.horizontal(|ui| {
+            // A long result is cut rather than widen the panel; the whole text shows on hover.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             ui.add_space(indent);
             match &info.state {
                 StepState::Failed(why) => {
@@ -285,7 +291,27 @@ impl StepsPanel {
                 },
             }
         });
-        head.response.rect.union(line.response.rect)
+        let mut rect = head.response.rect.union(line.response.rect);
+        if matches!(info.state, StepState::Failed(_)) {
+            let of_this =
+                |problem: &Problem| problem.model == Some(model) && problem.step == Some(step);
+            let fixes: Vec<Fix> = cx
+                .problems()
+                .into_iter()
+                .filter(of_this)
+                .flat_map(|problem| problem.fixes)
+                .collect();
+            if !fixes.is_empty() {
+                let buttons = ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    for fix in &fixes {
+                        fix_button(ui, cx, fix);
+                    }
+                });
+                rect = rect.union(buttons.response.rect);
+            }
+        }
+        rect
     }
 
     /// The glyph for where the step's result stands, and one for its warnings.

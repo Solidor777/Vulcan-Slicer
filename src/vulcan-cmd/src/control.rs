@@ -17,7 +17,9 @@ use vulcan_graph::history_list::HistoryRow;
 use vulcan_graph::{
     Document, KindId, Message, Object, ObjectId, ParamDef, ParamSchema, ParamValues,
 };
+use vulcan_profile::Profile;
 
+use crate::slice::SliceInfo;
 use crate::{CommandId, JobInfo, KeyChord, Modifiers, PanelId, Problem, Registry};
 
 pub mod json;
@@ -104,6 +106,22 @@ pub enum ControlRequest {
         model: ObjectId,
         /// The step whose result to read; `None` for the last step.
         step: Option<ObjectId>,
+    },
+    /// Reads the saved and built-in profiles of machines and resins.
+    ReadProfiles,
+    /// Reads where the slice of a plate stands, with its numbers.
+    ReadSlice {
+        /// The plate; `None` for the first one.
+        plate: Option<ObjectId>,
+    },
+    /// Draws one layer of a plate as a picture, sliced or not.
+    ReadLayer {
+        /// The plate; `None` for the first one.
+        plate: Option<ObjectId>,
+        /// The layer, counted from 0; one above the top gives the top one.
+        layer: u32,
+        /// The dots along the longer side of the picture.
+        longest_side: u32,
     },
 }
 
@@ -254,6 +272,15 @@ pub enum ControlAnswer {
     History(Vec<HistoryRow>, Texts),
     /// The answer to `ControlRequest::ReadResult`.
     Result(ResultInfo),
+    /// The answer to `ControlRequest::ReadProfiles`.
+    Profiles {
+        /// The machines, the built-in one first.
+        machines: Vec<Profile>,
+        /// The resins.
+        resins: Vec<Profile>,
+    },
+    /// The answer to `ControlRequest::ReadSlice`.
+    Slice(Box<SliceInfo>, Texts),
 }
 
 /// What is known about the result of a model at one step.

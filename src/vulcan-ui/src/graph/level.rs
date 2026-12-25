@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::DVec2;
 use vulcan_cmd::Session;
 use vulcan_graph::eval::StepState;
-use vulcan_graph::scene::{self, GROUP, MODEL, PLACE};
+use vulcan_graph::scene::{self, GROUP, MODEL, PLACE, PLATE};
 use vulcan_graph::{Document, Object, ObjectId, ParamName, ParamType, Value};
 
 use super::{GraphText, param};
+use crate::lists::{is_kind, kind_is, shared_hint};
 use crate::{PanelContext, Text, labels};
 
 /// The kind of the step that reads a file.
@@ -23,6 +24,12 @@ pub(super) enum Shape {
     Step,
     /// A run of folded steps.
     Fold,
+    /// The build plate in the scene.
+    Plate,
+    /// The Slice step of a plate.
+    Slice,
+    /// A model on the plate whose level is shown.
+    OnPlate,
 }
 
 /// How a node stands, besides ready.
@@ -58,6 +65,8 @@ pub(super) struct Node {
     pub(super) import: bool,
     pub(super) shown: bool,
     pub(super) frozen: bool,
+    /// Whether the model shares its steps with copies.
+    pub(super) shared: bool,
     /// The colour as `#rrggbb`, or empty.
     pub(super) colour: String,
     /// The settings that take another step's result.
@@ -102,7 +111,7 @@ impl Level {
     }
 }
 
-/// The level of the steps of `model`, or of the scene.
+/// The level of the steps of `model`, which may be a plate, or of the scene.
 pub(super) fn build(
     cx: &PanelContext<'_>,
     model: Option<ObjectId>,
@@ -110,6 +119,7 @@ pub(super) fn build(
     closed_groups: &BTreeSet<ObjectId>,
 ) -> Level {
     match model {
+        Some(plate) if is_kind(document(cx), plate, PLATE) => plate_level(cx, plate),
         Some(model) => steps(cx, model, open_folds),
         None => scene_level(cx, closed_groups),
     }
@@ -382,6 +392,7 @@ fn step_node(
         import,
         shown: shown == Some(id),
         frozen,
+        shared: false,
         colour: text(object, "colour"),
         inputs,
         output: true,
@@ -421,6 +432,7 @@ fn folded(
         import: false,
         shown: parts.iter().any(|part| part.shown),
         frozen: parts.iter().any(|part| part.frozen),
+        shared: false,
         colour: text(object, "colour"),
         inputs: first.inputs.clone(),
         output: true,
@@ -448,31 +460,7 @@ fn scene_level(cx: &PanelContext<'_>, closed_groups: &BTreeSet<ObjectId>) -> Lev
         if hidden(id) {
             continue;
         }
-        let mut node = Node {
-            id,
-            shape,
-            members: vec![id],
-            fold: None,
-            name: name_of(cx.session(), id),
-            facts: String::new(),
-            notes: Vec::new(),
-            warned: false,
-            status: Status::Ready,
-            on: Some(object.value(&param("visible")) != Some(&Value::Bool(false))),
-            import: false,
-            shown: cx.session().shown().contains_key(&id),
-            frozen: false,
-            colour: text(object, "colour"),
-            inputs: vec![param("parent")],
-            output: true,
-            fixed: stored_position(object),
-        };
-        if shape == Shape::Group {
-            group_facts(cx, &mut node);
-        } else {
-            model_facts(cx, &mut node);
-        }
-        level.nodes.push(node);
+        level.nodes.push(scene_node(cx, object, shape));
         if let Some(from) = parent(id) {
             level.wires.push(Wire {
                 from_node: from,
@@ -483,16 +471,138 @@ fn scene_level(cx: &PanelContext<'_>, closed_groups: &BTreeSet<ObjectId>) -> Lev
             });
         }
     }
+    // An empty scene says how to start instead of showing its plate alone.
+    if !level.nodes.is_empty() {
+        let plates = document
+            .objects()
+            .filter(|object| kind_is(object, PLATE))
+            .map(|plate| plate_node(cx, plate));
+        level.nodes.extend(plates);
+    }
     level
 }
 
-fn group_facts(cx: &PanelContext<'_>, node: &mut Node) {
+/// The node of a model or group.
+fn scene_node(cx: &PanelContext<'_>, object: &Object, shape: Shape) -> Node {
+    let id = object.id();
+    let hint = match shape {
+        Shape::Group => None,
+        _ => shared_hint(cx.strings(), document(cx), id),
+    };
+    let mut node = Node {
+        id,
+        shape,
+        members: vec![id],
+        fold: None,
+        name: name_of(cx.session(), id),
+        facts: String::new(),
+        shared: hint.is_some(),
+        notes: hint.into_iter().collect(),
+        warned: false,
+        status: Status::Ready,
+        on: Some(object.value(&param("visible")) != Some(&Value::Bool(false))),
+        import: false,
+        shown: cx.session().shown().contains_key(&id),
+        frozen: false,
+        colour: text(object, "colour"),
+        inputs: vec![param("parent")],
+        output: true,
+        fixed: stored_position(object),
+    };
+    if shape == Shape::Group {
+        group_facts(cx, &mut node);
+    } else {
+        model_facts(cx, &mut node);
+    }
+    node
+}
+
+/// The models that stand on `plate`.
+fn models_on(document: &Document, plate: ObjectId) -> impl Iterator<Item = &Object> {
+    document
+        .objects()
+        .filter(move |object| kind_is(object, MODEL) && reference(object, "plate") == Some(plate))
+}
+
+/// The node of a plate in the scene. Its member is its Slice step.
+fn plate_node(cx: &PanelContext<'_>, plate: &Object) -> Node {
+    let id = plate.id();
+    let count = models_on(document(cx), id).count();
+    Node {
+        id,
+        shape: Shape::Plate,
+        members: scene::steps_of(document(cx), id),
+        fold: None,
+        name: name_of(cx.session(), id),
+        facts: items_text(cx, count),
+        notes: Vec::new(),
+        warned: false,
+        status: Status::Ready,
+        on: None,
+        import: false,
+        shown: false,
+        frozen: false,
+        shared: false,
+        colour: String::new(),
+        inputs: Vec::new(),
+        output: false,
+        fixed: None,
+    }
+}
+
+/// The level of a plate: its models leading into its Slice step.
+fn plate_level(cx: &PanelContext<'_>, plate: ObjectId) -> Level {
+    let document = document(cx);
+    let mut level = Level::default();
+    let input = param("input");
+    for step in scene::steps_of(document, plate) {
+        // The Slice step runs when a person asks, so it has no state of its own to show here.
+        let Some(mut node) = step_node(cx, plate, step, &[], None) else {
+            continue;
+        };
+        node.shape = Shape::Slice;
+        node.on = None;
+        node.inputs = vec![input.clone()];
+        level.nodes.push(node);
+    }
+    let Some(slice) = level.nodes.first().map(|node| node.id) else {
+        return level;
+    };
+    for object in models_on(document, plate) {
+        let Some(last) = reference(object, "last") else {
+            continue;
+        };
+        // A wire from or to this node is one from or to the model's result.
+        let mut node = scene_node(cx, object, Shape::OnPlate);
+        node.members = vec![last];
+        node.shown = false;
+        node.inputs = Vec::new();
+        node.fixed = None;
+        level.wires.push(Wire {
+            from_node: node.id,
+            to_node: slice,
+            from: last,
+            to: slice,
+            input: Some(input.clone()),
+        });
+        level.nodes.push(node);
+    }
+    level
+}
+
+fn items_text(cx: &PanelContext<'_>, count: usize) -> String {
     let strings = cx.strings();
-    let count = scene::members(document(cx), Some(node.id)).len();
-    node.facts = match count {
-        0 => strings.text(Text::DragModels).to_owned(),
+    match count {
         1 => strings.text(GraphText::OneInside).to_owned(),
         _ => strings.format(GraphText::Inside, &[("count", &count.to_string())]),
+    }
+}
+
+fn group_facts(cx: &PanelContext<'_>, node: &mut Node) {
+    let count = scene::members(document(cx), Some(node.id)).len();
+    node.facts = match count {
+        0 => cx.strings().text(Text::DragModels).to_owned(),
+        _ => items_text(cx, count),
     };
 }
 

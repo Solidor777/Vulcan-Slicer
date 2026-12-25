@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use glam::DVec3;
 
+use crate::copies::{own_place, set_of};
+use crate::step::{Carries, StepType, StepTypes};
 use crate::{
-    Catalog, CatalogError, Document, EditError, Editor, KindId, KindSchema, Message, ObjectId,
-    ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Transaction, Unit, Value,
+    Catalog, CatalogError, Document, EditError, Editor, KindId, KindSchema, Message, Object,
+    ObjectId, ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Transaction, Unit, Value,
 };
 
 #[cfg(test)]
@@ -27,22 +29,32 @@ pub const IMPORT: &str = "step.import";
 /// The kind of the step that moves, turns and scales.
 pub const PLACE: &str = "step.place";
 
+/// The kind of the step that cuts a plate into layers.
+pub const SLICE: &str = "step.slice";
+
 /// The English text of each message of this module, by key. `{name}` stands for an argument.
-pub const TEXTS: [(&str, &str); 2] = [
+pub const TEXTS: [(&str, &str); 4] = [
     (
         IMPORT_FIRST,
         "Import must stay first: it has nothing before it.",
     ),
     (LOOP, "This link would form a loop."),
+    (CARRIES, "{from} makes {made}, but {to} needs {needed}."),
+    (SLICE_STAYS, "A plate needs its Slice step."),
 ];
 
 const IMPORT_FIRST: &str = "graph.import_first";
 const LOOP: &str = "graph.loop";
+const CARRIES: &str = "graph.carries";
+const SLICE_STAYS: &str = "graph.slice_stays";
+
+/// The most characters of the text of a profile file that a plate holds.
+const PROFILE_CHARS: usize = 1 << 20;
 
 pub(crate) use crate::built_in_name as param;
 
 /// A kind id written in this crate.
-fn kind(text: &str) -> KindId {
+pub(crate) fn kind(text: &str) -> KindId {
     KindId::parse(text).expect("a built-in kind id is valid")
 }
 
@@ -159,6 +171,12 @@ pub fn add_scene_kinds(catalog: &mut Catalog) -> Result<(), CatalogError> {
     let mut model = node_params();
     // Any kind: the last step may be of a kind this program does not know.
     model.push(required("last", "Last step", &[], "The end of its steps."));
+    model.push(link_def(
+        "copy_of",
+        "Copy of",
+        &[MODEL],
+        "The first model of its set of copies; empty for that one.",
+    ));
 
     let mut group = node_params();
     group.extend([
@@ -189,13 +207,31 @@ pub fn add_scene_kinds(catalog: &mut Catalog) -> Result<(), CatalogError> {
         ),
     ]);
 
+    let profile = |name: &str, label: &str, help: &str| {
+        let ty = ParamType::Text {
+            multiline: true,
+            max_chars: PROFILE_CHARS,
+        };
+        def(name, label, ty, Some(Value::Text(String::new())), help)
+    };
     let plate = vec![
         name(),
         point(
             "size",
             "Size",
-            DVec3::new(285.696, 214.272, 300.0),
+            DVec3::new(285.5, 214.0, 300.0),
             "Width, depth and height of the build space.",
+        ),
+        link_def("last", "Last step", &[], "The end of its steps."),
+        profile(
+            "machine",
+            "Machine",
+            "The text of the machine's profile file.",
+        ),
+        profile(
+            "resin",
+            "Resin",
+            "The text of the resin's profile file as picked; empty when none is.",
         ),
     ];
 
@@ -216,13 +252,46 @@ pub fn add_scene_kinds(catalog: &mut Catalog) -> Result<(), CatalogError> {
 
 /// A new document with one plate. `catalog` holds the scene kinds.
 pub fn new_document(catalog: &Catalog) -> Document {
+    made_document(catalog, |edit| {
+        edit.insert(&kind(PLATE), plate_values(ParamValues::new()))?;
+        Ok(())
+    })
+}
+
+/// A new document as [`new_document`] makes it, whose plate has the settings `plate` and one step
+/// of the kind `step` with `settings` on it. `catalog` holds the scene kinds and `step`.
+pub fn new_document_with(
+    catalog: &Catalog,
+    plate: ParamValues,
+    step: &KindId,
+    settings: ParamValues,
+) -> Document {
+    made_document(catalog, |edit| {
+        let step = edit.insert(step, settings)?;
+        let mut values = plate_values(plate);
+        values.insert(param("last"), Value::Ref(Some(step)));
+        edit.insert(&kind(PLATE), values)?;
+        Ok(())
+    })
+}
+
+/// The settings `given` of a new plate, with its name unless they hold one.
+fn plate_values(mut given: ParamValues) -> ParamValues {
+    given
+        .entry(param("name"))
+        .or_insert_with(|| Value::Text("Plate".to_owned()));
+    given
+}
+
+/// The document that `fill` makes of an empty one.
+fn made_document(
+    catalog: &Catalog,
+    fill: impl FnOnce(&mut Transaction<'_>) -> Result<(), EditError>,
+) -> Document {
     let mut editor = Editor::new(Arc::new(catalog.clone()));
-    let values = ParamValues::from([(param("name"), Value::Text("Plate".to_owned()))]);
     editor
-        .edit(&refusal("graph.new_plate"), None, |edit| {
-            edit.insert(&kind(PLATE), values)
-        })
-        .expect("the catalog holds the plate kind");
+        .edit(&refusal("graph.new_plate"), None, fill)
+        .expect("the catalog holds the kinds of a new document");
     editor.document().clone()
 }
 
@@ -234,7 +303,7 @@ pub(crate) fn target(document: &Document, id: ObjectId, name: &ParamName) -> Opt
     }
 }
 
-/// The steps of a model, first to last, along the first input.
+/// The steps of a model or a plate, first to last, along the first input.
 pub fn steps_of(document: &Document, model: ObjectId) -> Vec<ObjectId> {
     let input = param("input");
     let last = target(document, model, &param("last"));
@@ -275,9 +344,29 @@ fn detach(edit: &mut Transaction<'_>, step: ObjectId) -> Result<(), EditError> {
     Ok(())
 }
 
+/// Adds a copy of the step `original` that takes its input from the copy of its input, when
+/// `copies` holds one.
+pub(crate) fn copy_step(
+    edit: &mut Transaction<'_>,
+    original: ObjectId,
+    copies: &BTreeMap<ObjectId, ObjectId>,
+) -> Result<ObjectId, EditError> {
+    let object = edit.document().object(original);
+    let object = object.ok_or(EditError::UnknownObject(original))?;
+    let (step_kind, mut values) = (object.kind().clone(), object.values().clone());
+    values.insert(param("node"), Value::List(Vec::new()));
+    if let Some(Value::Ref(Some(before))) = values.get_mut(&param("input"))
+        && let Some(&copy) = copies.get(before)
+    {
+        *before = copy;
+    }
+    edit.insert(&step_kind, values)
+}
+
 /// Before `step` moves to behind `after` in the chain of `model`, gives the other models their own
 /// copy of each step they share with it whose input the move changes, and of every shared step
-/// that follows, so that their chains stay as they are.
+/// that follows, so that their chains stay as they are. The models of the set of `model` are not
+/// among the others: they change with it.
 fn keep_other_chains(
     edit: &mut Transaction<'_>,
     model: ObjectId,
@@ -299,9 +388,10 @@ fn keep_other_chains(
     let Some(first) = old.iter().zip(&new).position(|(old, new)| old != new) else {
         return Ok(());
     };
+    let set = set_of(document, model);
     let others: Vec<(ObjectId, Vec<ObjectId>)> = document
         .objects()
-        .filter(|object| *object.kind() == kind(MODEL) && object.id() != model)
+        .filter(|object| *object.kind() == kind(MODEL) && !set.contains(&object.id()))
         .map(|object| (object.id(), steps_of(document, object.id())))
         .collect();
     let input = param("input");
@@ -310,16 +400,8 @@ fn keep_other_chains(
         if !others.iter().any(|(_, chain)| chain.contains(&original)) {
             continue;
         }
-        let object = edit.document().object(original);
-        let object = object.ok_or(EditError::UnknownObject(original))?;
-        let (step_kind, mut values) = (object.kind().clone(), object.values().clone());
-        values.insert(param("node"), Value::List(Vec::new()));
-        if let Some(Value::Ref(Some(before))) = values.get_mut(&input)
-            && let Some(&copy) = copies.get(before)
-        {
-            *before = copy;
-        }
-        copies.insert(original, edit.insert(&step_kind, values)?);
+        let copy = copy_step(edit, original, &copies)?;
+        copies.insert(original, copy);
     }
     for (other, chain) in others {
         let links = chain
@@ -337,14 +419,32 @@ fn keep_other_chains(
     Ok(())
 }
 
-/// Puts `step` into the steps of `model`, after `after` or first. A step that is already linked
-/// is taken from its old place, so this also moves a step.
+/// Puts `step` into the steps of the model or plate `model`, after `after` or first. A step that
+/// is already linked is taken from its old place, so this also moves a step.
+///
+/// The own Place of a model with copies stays last: it does not move, a step put after it goes
+/// before it, and a step put before it goes before the own Place of every copy.
 pub fn insert_step(
     edit: &mut Transaction<'_>,
     model: ObjectId,
     step: ObjectId,
-    after: Option<ObjectId>,
+    mut after: Option<ObjectId>,
 ) -> Result<(), EditError> {
+    let document = edit.document();
+    let own = own_place(document, model);
+    let own_places: Vec<ObjectId> = set_of(document, model)
+        .into_iter()
+        .filter_map(|member| own_place(document, member))
+        .collect();
+    if let Some(own) = own {
+        if step == own {
+            return Ok(());
+        }
+        if after == Some(own) {
+            let chain = steps_of(document, model);
+            after = chain.into_iter().rfind(|&id| id != own && id != step);
+        }
+    }
     keep_other_chains(edit, model, step, after)?;
     detach(edit, step)?;
     let input = param("input");
@@ -364,6 +464,12 @@ pub fn insert_step(
         edit.set(step, &input, Value::Ref(after))?;
     }
     match chain.get(index) {
+        Some(&next) if own == Some(next) => {
+            for place in own_places {
+                edit.set(place, &input, Value::Ref(Some(step)))?;
+            }
+            Ok(())
+        }
         Some(&next) => edit.set(next, &input, Value::Ref(Some(step))),
         None => edit.set(model, &param("last"), Value::Ref(Some(step))),
     }
@@ -440,7 +546,25 @@ pub fn remove_empty_folds(edit: &mut Transaction<'_>) -> Result<(), EditError> {
     Ok(())
 }
 
-/// Deletes `step` and joins its neighbours, in every model that uses it.
+/// Whether `step` may be deleted.
+pub fn check_remove_step(document: &Document, step: ObjectId) -> Result<(), Message> {
+    let slices = document
+        .object(step)
+        .is_some_and(|object| *object.kind() == kind(SLICE));
+    if slices && on_plate(document, step) {
+        return Err(refusal(SLICE_STAYS));
+    }
+    Ok(())
+}
+
+/// Whether `step` is one of the steps of a plate.
+fn on_plate(document: &Document, step: ObjectId) -> bool {
+    document
+        .objects_of_kind(&kind(PLATE))
+        .any(|plate| steps_of(document, plate.id()).contains(&step))
+}
+
+/// Deletes `step` and joins its neighbours, in every model or plate that uses it.
 pub fn remove_step(edit: &mut Transaction<'_>, step: ObjectId) -> Result<(), EditError> {
     detach(edit, step)?;
     edit.remove(step)?;
@@ -461,8 +585,9 @@ pub fn check_move_step(
         .object(step)
         .and_then(|object| catalog.kind(object.kind()))
         .is_none_or(|schema| schema.params.get(&param("input")).is_some());
-    // A step with no input can only be first, and nothing else can stand before it.
-    if takes_input != after.is_some() {
+    // A step with no input can only be first, and nothing else can stand before it. The first step
+    // of a plate has an input that stays empty.
+    if takes_input != after.is_some() && !(takes_input && on_plate(document, step)) {
         return Err(refusal(IMPORT_FIRST));
     }
     Ok(())
@@ -471,18 +596,26 @@ pub fn check_move_step(
 /// Whether the result of step `from` may feed `input` of step `to`.
 pub fn check_connect(
     document: &Document,
-    catalog: &Catalog,
+    types: &StepTypes,
     from: ObjectId,
     to: ObjectId,
     input: &ParamName,
 ) -> Result<(), Message> {
-    let has_input = document
-        .object(to)
-        .and_then(|object| catalog.kind(object.kind()))
-        .is_some_and(|schema| schema.params.get(input).is_some());
-    if !has_input {
-        return Err(refusal(IMPORT_FIRST));
-    }
+    let step_type = |id: ObjectId| {
+        let object = document.object(id)?;
+        Some((object, types.get(object.kind())?))
+    };
+    // What a step of an unknown type takes is not known, so its link is allowed.
+    let taking = match step_type(to) {
+        Some((object, ty)) => {
+            let taken = ty.inputs().iter().find(|taken| taken.name == *input);
+            let Some(taken) = taken else {
+                return Err(refusal(IMPORT_FIRST));
+            };
+            Some((object, ty, taken.carries))
+        }
+        None => None,
+    };
     // A loop forms when `to` already feeds `from`, directly or through other steps.
     let mut waiting = vec![from];
     let mut seen = BTreeSet::new();
@@ -499,6 +632,31 @@ pub fn check_connect(
                 _ => None,
             }));
         }
+    }
+    // What a step of an unknown kind makes is not known, so its link is allowed.
+    if let Some((taker, taker_type, needed)) = taking
+        && let Some((source, source_type)) = step_type(from)
+        && source_type.makes() != needed
+    {
+        let title = |object: &Object, ty: &Arc<dyn StepType>| match object.value(&param("label")) {
+            Some(Value::Text(label)) if !label.is_empty() => Value::Text(label.clone()),
+            _ => Value::Text(ty.schema().label.clone()),
+        };
+        let what = |carries| {
+            Value::Text(
+                match carries {
+                    Carries::Bodies => "bodies",
+                    Carries::Plate => "a plate",
+                    Carries::Layers => "layers",
+                }
+                .to_owned(),
+            )
+        };
+        return Err(refusal(CARRIES)
+            .with_arg(param("from"), title(source, source_type))
+            .with_arg(param("made"), what(source_type.makes()))
+            .with_arg(param("to"), title(taker, taker_type))
+            .with_arg(param("needed"), what(needed)));
     }
     Ok(())
 }

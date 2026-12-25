@@ -4,10 +4,11 @@
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::{self, MODEL};
 use vulcan_graph::{
-    Document, KindId, KindSchema, Message, ObjectId, ParamDef, ParamSchema, ParamType, ParamValues,
+    Document, KindId, KindSchema, Message, ObjectId, ParamDef, ParamType, ParamValues,
     QualifiedName, Value,
 };
 
+use crate::command::{schema, setting as def};
 use crate::{CommandContext, CommandError, MessageDef, Registrar, RegistryError, Session};
 
 mod graph;
@@ -18,17 +19,6 @@ mod tests;
 pub use graph::GraphMod;
 pub use step::StepMod;
 pub(crate) use step::{remove, rename, step_kinds};
-
-/// The definition of one command setting; one without a default must be given.
-fn def(id: &str, label: &str, ty: ParamType, default: Option<Value>, help: &str) -> ParamDef {
-    ParamDef {
-        name: name(id),
-        label: label.to_owned(),
-        ty,
-        default,
-        help: help.to_owned(),
-    }
-}
 
 /// An optional link to any record.
 fn link(id: &str, label: &str, help: &str) -> ParamDef {
@@ -54,21 +44,19 @@ fn text(id: &str, label: &str, help: &str) -> ParamDef {
     def(id, label, ty, None, help)
 }
 
-fn schema(defs: Vec<ParamDef>) -> ParamSchema {
-    ParamSchema::new(defs)
-        .expect("a built-in command schema is valid")
-        .grouped_as_options()
-}
-
-/// Registers the record kind `kind`, its settings in one group.
+/// Registers the record kind `kind`. Settings without groups of their own go into one group.
 pub(crate) fn register_kind(
     registrar: &mut Registrar<'_>,
     kind: &KindSchema,
 ) -> Result<(), RegistryError> {
+    let mut params = kind.params.clone();
+    if params.groups().is_empty() {
+        params = params.grouped_as_options();
+    }
     registrar.kind(KindSchema {
         id: kind.id.clone(),
         label: kind.label.clone(),
-        params: kind.params.clone().grouped_as_options(),
+        params,
     })
 }
 

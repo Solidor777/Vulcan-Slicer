@@ -7,9 +7,9 @@ use std::f64::consts::FRAC_PI_4;
 use glam::DVec3;
 use vulcan_geom::view::{CameraPose, Projection, ViewCamera};
 use vulcan_graph::built_in_name as name;
-use vulcan_graph::{ChoiceOption, ParamDef, ParamSchema, ParamType, Unit};
+use vulcan_graph::{ChoiceOption, ParamSchema, ParamType, Unit};
 
-use crate::command::plain;
+use crate::command::{plain, setting as def};
 use crate::{
     CommandContext, CommandDef, CommandError, CommandId, Mod, ParamValues, Registrar,
     RegistryError, Value,
@@ -30,16 +30,6 @@ impl Mod for CameraMod {
             .with_params(schema())
             .internal();
         registrar.command(command)
-    }
-}
-
-fn def(id: &str, label: &str, ty: ParamType, default: Option<Value>, help: &str) -> ParamDef {
-    ParamDef {
-        name: name(id),
-        label: label.to_owned(),
-        help: help.to_owned(),
-        ty,
-        default,
     }
 }
 

@@ -10,11 +10,13 @@ use glam::DVec3;
 use vulcan_cmd::{Action, ParamValues, Value};
 use vulcan_graph::frames::{turn_angles, turn_matrix};
 use vulcan_graph::{GestureId, ObjectId, ParamDef, ParamType, Unit, scene};
+use vulcan_render::{GizmoDrawing, GizmoLine, Rgba};
 
 use super::drag::{cancel_drag, centre_value, scale_settings, settings, shown_steps};
-use super::scene::{Target, text};
+use super::scene::{Target, selected_nodes, text};
 use super::{Tool, command_id, name};
 use crate::editors::take_cancelled_gestures;
+use crate::invoke::select_all;
 use crate::labels::shortcut_text;
 use crate::strings::{Text, define_texts};
 use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
@@ -35,7 +37,7 @@ define_texts! {
         Left => "view3d.left" = "Left",
         Right => "view3d.right" = "Right",
         ShowFinal => "view3d.show_final" = "Show final",
-        DropFiles => "view3d.drop_files" = "Drop STL files here",
+        DropFiles => "view3d.drop_files" = "Drop model files here",
         Import => "view3d.import" = "Import",
         OpenProject => "view3d.open_project" = "Open project",
         RecentProjects => "view3d.recent_projects" = "Recent projects",
@@ -44,11 +46,27 @@ define_texts! {
         Hide => "view3d.hide" = "Hide",
         FrameAll => "view3d.frame_all" = "Frame all",
         LookFrom => "view3d.look_from" = "Look from",
+        LayOnFace => "view3d.lay_on_face" = "Lay on face",
+        Layer => "view3d.layer" = "Layer",
+        Copy => "view3d.copy" = "Copy",
+        HowMany => "view3d.how_many" = "How many?",
+        Arrange => "view3d.arrange" = "Arrange",
+        Turns => "view3d.turns" = "Turn models",
+        Section => "view3d.section" = "Cross-section",
+        Layers => "view3d.layers" = "Layers",
+        AxisX => "view3d.axis_x" = "X",
+        AxisY => "view3d.axis_y" = "Y",
     }
 }
 
 /// The colour of the "Showing step" bar.
 const STEP_BAR: Color32 = Color32::from_rgb(30, 80, 160);
+
+/// The colour of the lines that show where a step failed.
+const MARK: Rgba = Rgba([255, 60, 200, 255]);
+
+/// The width of the box for the number of copies, in logical pixels.
+const COUNT_WIDTH: f32 = 48.0;
 
 /// The width of the column of tool buttons, in logical pixels.
 const RAIL_WIDTH: f32 = 52.0;
@@ -152,8 +170,8 @@ pub(super) struct NumberDrag {
     shown: Vec<(ObjectId, ObjectId)>,
 }
 
-/// The row of the three numbers of the active tool, empty while nothing that shows is selected,
-/// so that selecting does not move the picture. A typed or dragged number changes the selection;
+/// The three numbers of the active tool, or an empty field's height while nothing that shows is
+/// selected, so that selecting does not move the picture. A typed or dragged number changes the selection;
 /// one drag of a number is one history entry.
 pub(super) fn number_bar(
     ui: &mut Ui,
@@ -162,19 +180,126 @@ pub(super) fn number_bar(
     target: Option<&Target>,
     drag: &mut Option<NumberDrag>,
 ) {
-    ui.horizontal(|ui| {
-        match target {
-            Some(target) => numbers(ui, cx, tool, target, drag),
-            // A field that does not show gives the empty row the height of one with fields.
-            None => {
-                ui.add_visible(false, egui::DragValue::new(&mut 0.0));
-            }
+    match target {
+        Some(target) => numbers(ui, cx, tool, target, drag),
+        // A field that does not show gives the empty row the height of one with fields.
+        None => {
+            ui.add_visible(false, egui::DragValue::new(&mut 0.0));
         }
-    });
+    }
     for gesture in take_cancelled_gestures(ui.ctx()) {
         let shown = drag.take().filter(|drag| drag.gesture == gesture);
         cancel_drag(cx, gesture, shown.map_or_else(Vec::new, |drag| drag.shown));
     }
+}
+
+/// The distance and the turn switch that the Arrange button of the bar sends; each is the
+/// command's own default until changed.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ArrangeBar {
+    gap_mm: Option<f64>,
+    fixed: bool,
+}
+
+impl ArrangeBar {
+    /// The settings `plate.arrange` runs with.
+    pub(super) fn settings(&self) -> ParamValues {
+        let mut values = ParamValues::from([(name("turns"), Value::Bool(!self.fixed))]);
+        if let Some(value) = self.gap_mm {
+            let unit = Unit::Millimetre;
+            values.insert(name("gap"), Value::Number { value, unit });
+        }
+        values
+    }
+
+    /// The buttons of the bar while no tool shows numbers: Copy and Arrange with its settings.
+    /// Says whether Copy was chosen.
+    pub(super) fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>, models: bool) -> bool {
+        let selected = !selected_nodes(cx.session()).is_empty();
+        let copy = egui::Button::new(cx.strings().text(View3dText::Copy));
+        let copy = ui.add_enabled(selected, copy).clicked();
+        let arrange = egui::Button::new(cx.strings().text(View3dText::Arrange));
+        let arrange = ui.add_enabled(models, arrange).clicked();
+        let registry = cx.session().registry();
+        let def = registry.command(&command_id("plate.arrange"));
+        if let Some(gap) = def.and_then(|def| def.params.get(&name("gap"))) {
+            let unit = Unit::Millimetre;
+            let default = match gap.default {
+                Some(Value::Number { value, .. }) => value,
+                _ => 0.0,
+            };
+            let value = self.gap_mm.unwrap_or(default);
+            let env = EditorEnv {
+                strings: cx.strings(),
+                enabled: models,
+            };
+            ui.label(&gap.label);
+            let held = FieldValue::Single(Value::Number { value, unit });
+            if let Some(typed) = param_field(ui, gap, &held, &env)
+                && let ParamEdit::Set(Value::Number { value, .. }) = typed.edit
+            {
+                self.gap_mm = Some(value);
+            }
+        }
+        let mut turns = !self.fixed;
+        ui.checkbox(&mut turns, cx.strings().text(View3dText::Turns));
+        self.fixed = !turns;
+        if arrange {
+            cx.run_command(command_id("plate.arrange"), self.settings(), None);
+        }
+        copy
+    }
+}
+
+/// The question of Copy in the bar, with the number typed so far. Enter makes the copies. Says
+/// whether the question stays.
+pub(super) fn how_many(ui: &mut Ui, cx: &mut PanelContext<'_>, text: &mut String) -> bool {
+    ui.horizontal(|ui| {
+        let question = cx.strings().text(View3dText::HowMany).to_owned();
+        ui.label(&question);
+        let edit = egui::TextEdit::singleline(text).desired_width(COUNT_WIDTH);
+        let response = ui.add(edit).accessible_name(&question);
+        if !response.lost_focus() {
+            // Typing replaces the number the box starts with.
+            if !response.has_focus() {
+                select_all(ui.ctx(), response.id, text);
+                response.request_focus();
+            }
+            return true;
+        }
+        if ui.input(|input| input.key_pressed(egui::Key::Enter))
+            && let Ok(count) = text.trim().parse()
+        {
+            let values = ParamValues::from([(name("count"), Value::Int(count))]);
+            cx.run_command(command_id("object.copy"), values, None);
+        }
+        false
+    })
+    .inner
+}
+
+/// The lines that show where the selected step failed, drawn over the models.
+pub(super) fn step_marks(cx: &PanelContext<'_>, drawing: &mut GizmoDrawing) {
+    let session = cx.session();
+    let Some(step) = session.selected_step() else {
+        return;
+    };
+    let document = session.editor().document();
+    let model = session.selection().ids().iter().rev().copied();
+    let Some(model) = model
+        .into_iter()
+        .find(|&model| scene::steps_of(document, model).contains(&step))
+    else {
+        return;
+    };
+    let marks = cx.evaluator().state(model, step).marks;
+    drawing
+        .lines
+        .extend(marks.iter().map(|&[from, to]| GizmoLine {
+            from,
+            to,
+            colour: MARK,
+        }));
 }
 
 /// The three number fields, the editors of the settings panel.
@@ -186,7 +311,7 @@ fn numbers(
     drag: &mut Option<NumberDrag>,
 ) {
     let (label, unit, held) = match tool {
-        Tool::Select => return,
+        Tool::Select | Tool::LayOnFace => return,
         Tool::Move => (View3dText::Move, Unit::Millimetre, target.moved),
         Tool::Turn => (View3dText::Turn, Unit::Radian, target.turn),
         Tool::Scale => (View3dText::Scale, Unit::Dimensionless, target.scale),
@@ -253,7 +378,7 @@ fn numbers(
     }
     let nodes = &target.nodes;
     let (command, values) = match tool {
-        Tool::Select => return,
+        Tool::Select | Tool::LayOnFace => return,
         Tool::Move => (
             "object.move",
             settings(nodes, vec![("by", Value::Point3(wanted - now))]),
@@ -334,7 +459,7 @@ pub(super) fn empty_view(ui: &mut Ui, cx: &mut PanelContext<'_>, rect: Rect) {
 fn start_buttons(ui: &mut Ui, cx: &mut PanelContext<'_>) {
     ui.columns(2, |columns| {
         let buttons = [
-            (View3dText::Import, "file.import_stl"),
+            (View3dText::Import, "file.import"),
             (View3dText::OpenProject, "file.open"),
         ];
         for (ui, (text, command)) in columns.iter_mut().zip(buttons) {

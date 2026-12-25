@@ -5,16 +5,16 @@ use std::sync::Arc;
 
 use vulcan_cmd::{DockSide, Mod, PanelDef, PanelId, Registrar, RegistryError};
 use vulcan_graph::built_in_name as param;
-use vulcan_graph::{Document, Message, Object, ObjectId, ParamValues, Value, scene};
+use vulcan_graph::{Document, Message, Object, ObjectId, ParamValues, Value, copies, scene};
 
 use crate::icons::ICON_FAMILY;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
-use crate::{Icon, PanelContext, PanelView, UiMod, UiRegistrar, UiRegistryError};
+use crate::{Icon, PanelContext, PanelView, Strings, UiMod, UiRegistrar, UiRegistryError};
 
 mod history;
 mod objects;
-mod problems;
+pub(crate) mod problems;
 mod steps;
 mod tasks;
 
@@ -26,7 +26,7 @@ const GROUP: &str = "scene.group";
 define_texts! {
     enum ListText {
         /// The empty Objects panel.
-        DropFiles => "lists.drop_files" = "Drop STL files here",
+        DropFiles => "lists.drop_files" = "Drop model files here",
         /// A file being read. Placeholders: `name`, `percent`.
         Reading => "lists.reading" = "{name}  Reading {percent}%",
         Stop => "lists.stop" = "Stop",
@@ -76,6 +76,9 @@ define_texts! {
         /// Placeholders: `model`, `text`.
         AtModel => "lists.at_model" = "{model}: {text}",
         GoTo => "lists.go_to" = "Go to",
+        SharesWithOne => "lists.shares_with_one" = "Shares its steps with 1 model",
+        /// Placeholder: `count`.
+        SharesWith => "lists.shares_with" = "Shares its steps with {count} models",
         NoTasks => "lists.no_tasks" = "Nothing is running",
         Done => "lists.done" = "Done",
         Stopped => "lists.stopped" = "Stopped",
@@ -102,6 +105,7 @@ mod glyph {
     pub(super) const CHEVRON_RIGHT: Icon = Icon('\u{f054}');
     pub(super) const CHEVRON_DOWN: Icon = Icon('\u{f078}');
     pub(super) const GROUP: Icon = Icon('\u{f247}');
+    pub(super) const LINK: Icon = Icon('\u{f0c1}');
 }
 
 /// The panels of this module: id, English name, the side they dock to and their view.
@@ -225,6 +229,23 @@ fn model_of(document: &Document, step: ObjectId) -> Option<ObjectId> {
         .map(|object| object.id())
         .filter(|&id| is_kind(document, id, MODEL))
         .find(|&model| scene::steps_of(document, model).contains(&step))
+}
+
+/// What the mark of a copy says: how many other models share the steps of `model`. `None` for a
+/// model that is no copy and has none.
+pub(crate) fn shared_hint(
+    strings: &Strings,
+    document: &Document,
+    model: ObjectId,
+) -> Option<String> {
+    match copies::set_of(document, model).len().saturating_sub(1) {
+        0 => None,
+        1 => Some(strings.text(ListText::SharesWithOne).to_owned()),
+        others => {
+            let count = others.to_string();
+            Some(strings.format(ListText::SharesWith, &[("count", &count)]))
+        }
+    }
 }
 
 fn message(cx: &PanelContext<'_>, key: &str) -> String {

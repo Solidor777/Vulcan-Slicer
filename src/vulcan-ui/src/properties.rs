@@ -6,8 +6,11 @@
 
 use egui::emath::round_to_decimals;
 use vulcan_cmd::CommandId;
+use vulcan_cmd::plate::picked_resin;
+use vulcan_graph::scene::{self, PLATE, SLICE};
 use vulcan_graph::{
-    GestureId, Object, ObjectId, ParamDef, ParamName, ParamType, ParamValues, Unit, Value,
+    Document, GestureId, KindId, Object, ObjectId, ParamDef, ParamName, ParamType, ParamValues,
+    Unit, Value,
 };
 
 use crate::editors::{
@@ -15,14 +18,58 @@ use crate::editors::{
     show_field_with, take_cancelled_gestures,
 };
 use crate::icons::ICON_FAMILY;
+use crate::lists::kind_is;
 use crate::panel_context::{follow_focus, scrolled_rows};
 use crate::property_heading::rows_by_property;
+use crate::shell_mod::command_id;
+use crate::strings::define_texts;
 use crate::theme::{self, PANEL_MARGIN};
 use crate::units::{DECIMALS, display_number, suffix, to_display};
 use crate::{Icon, PanelContext, PanelView, Strings, Text};
 
 #[cfg(test)]
 mod tests;
+
+define_texts! {
+    enum SliceText {
+        SaveToResin => "properties.save_to_resin" = "Save to resin",
+        /// Placeholder: `name`.
+        ResetToResin => "properties.reset_to_resin" = "Reset {name} to the resin's value",
+    }
+}
+
+/// The plate of the project and its Slice step.
+pub(crate) fn slice_step(document: &Document) -> Option<(ObjectId, ObjectId)> {
+    let kind = KindId::parse(PLATE).expect("a built-in kind id is valid");
+    let plate = document.objects_of_kind(&kind).next()?.id();
+    let step = scene::steps_of(document, plate).into_iter().find(|&step| {
+        document
+            .object(step)
+            .is_some_and(|object| kind_is(object, SLICE))
+    })?;
+    Some((plate, step))
+}
+
+/// Where the settings panel finds the setting it is asked to put the keyboard focus on.
+fn fill_in_id() -> egui::Id {
+    egui::Id::unique("properties.fill_in")
+}
+
+/// Selects the Slice step and asks the settings panel to put the focus into its `setting`.
+pub(crate) fn fill_in(ctx: &egui::Context, cx: &mut PanelContext<'_>, setting: ParamName) {
+    let Some((plate, step)) = slice_step(cx.session().editor().document()) else {
+        return;
+    };
+    ctx.data_mut(|data| data.insert_temp(fill_in_id(), setting));
+    let settings = [
+        ("objects", Value::RefList(vec![plate])),
+        ("step", Value::Ref(Some(step))),
+    ]
+    .into_iter()
+    .map(|(name, value)| (vulcan_graph::built_in_name(name), value))
+    .collect();
+    cx.run_command(command_id("select.set"), settings, None);
+}
 
 /// The settings that have their own switches and commands, or that the program keeps for itself.
 const HIDDEN: [&str; 10] = [
@@ -117,7 +164,7 @@ fn edited(edit: ParamEdit, current: Option<&Value>) -> Option<Value> {
 }
 
 /// A default value as the panel writes it beside a changed setting.
-fn default_text(def: &ParamDef, value: &Value, strings: &Strings) -> String {
+pub(crate) fn default_text(def: &ParamDef, value: &Value, strings: &Strings) -> String {
     let triple = |vector: glam::DVec3, unit: Unit| {
         let shown = |number| round_to_decimals(to_display(unit, number), DECIMALS) + 0.0;
         let [x, y, z] = vector.to_array().map(shown);
@@ -247,6 +294,9 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
         .map(|schema| rows_by_property(&schema.params, &shown))
         .unwrap_or_default();
     let headed = properties.len() > 1;
+    let slice = slice_step(document).filter(|&(_, step)| existing == [step]);
+    let resin = slice.and_then(|(plate, _)| picked_resin(document, plate));
+    let fill: Option<ParamName> = slice.and_then(|_| ui.data(|data| data.get_temp(fill_in_id())));
     let columns = Columns::of(ui, strings, &properties);
     for (group, defs) in properties {
         if headed {
@@ -262,9 +312,15 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
                 .filter_map(|object| object.value(&def.name))
                 .collect();
             let value = FieldValue::from_values(&values);
-            let default = def.default.as_ref().filter(|default| {
-                enabled && goes_back(def, default) && values.iter().any(|value| value != default)
-            });
+            // A setting of the resin is compared with the picked resin, whose empty values are
+            // values to go back to as well.
+            let held = resin.as_ref().and_then(|resin| resin.values.get(&def.name));
+            let default = held
+                .or_else(|| {
+                    let own = def.default.as_ref();
+                    own.filter(|default| goes_back(def, default))
+                })
+                .filter(|&default| enabled && values.iter().any(|&value| value != default));
             let name = def.label.as_str();
             let write = |cx: &mut PanelContext<'_>, edit: ParamEdit, gesture: Option<GestureId>| {
                 let current = values.first().copied();
@@ -299,17 +355,32 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
                         response.request_focus();
                         focus_wanted = false;
                     }
+                    if fill.as_ref() == Some(&def.name) && enabled {
+                        response.request_focus();
+                        ui.data_mut(|data| data.remove::<ParamName>(fill_in_id()));
+                    }
                     if let Some(change) = change {
                         write(cx, change.edit, change.gesture);
                     }
                     if let Some(default) = default {
-                        ui.weak(default_text(def, default, strings));
+                        let of_resin = held.is_some();
+                        ui.weak(match default {
+                            Value::Text(text) if of_resin && text.is_empty() => {
+                                strings.text(Text::FieldNone).to_owned()
+                            }
+                            _ => default_text(def, default, strings),
+                        });
                     }
                 });
                 if let Some(default) = default {
                     let family = egui::FontFamily::Name(ICON_FAMILY.into());
                     let arrow = egui::RichText::new(Icon::UNDO.0).family(family);
-                    let reset = strings.format(Text::PropertiesReset, &[("name", name)]);
+                    let args = [("name", name)];
+                    let reset = if held.is_some() {
+                        strings.format(SliceText::ResetToResin, &args)
+                    } else {
+                        strings.format(Text::PropertiesReset, &args)
+                    };
                     let response = ui
                         .button(arrow)
                         .on_hover_text(&reset)
@@ -321,6 +392,9 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
                 }
             });
         }
+    }
+    if resin.is_some() && ui.button(strings.text(SliceText::SaveToResin)).clicked() {
+        cx.invoke(command_id("profile.save_from_project"));
     }
     for gesture in take_cancelled_gestures(ui.ctx()) {
         cx.cancel_gesture(gesture);

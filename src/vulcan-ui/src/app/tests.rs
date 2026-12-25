@@ -7,12 +7,15 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use vulcan_cmd::control::{ControlAnswer, ControlReply, ControlRequest, KeysAction};
+use vulcan_cmd::control::{ControlAnswer, ControlReply, ControlRequest, KeysAction, WaitUntil};
 use vulcan_cmd::{JobState, KeyChord};
 use vulcan_graph::{ObjectId, Value, scene};
+use vulcan_profile::{Kind, Profile};
 
 use super::*;
 use crate::fixtures::{ScratchDir, scratch_dir};
+use crate::profiles::OpenProfiles;
+use crate::properties::slice_step;
 
 /// A remote server that only counts its starts.
 struct Counting(Arc<AtomicUsize>);
@@ -61,7 +64,7 @@ impl Window {
             .build_ui_state(
                 |ui, app: &mut Option<ShellApp>| {
                     let app = app.as_mut().expect("the window is open");
-                    app.keep_control_awake(ui.ctx());
+                    app.logic(ui.ctx());
                     app.frame(ui);
                 },
                 Some(app),
@@ -99,6 +102,41 @@ impl Window {
     fn frames(&mut self) {
         for _ in 0..4 {
             self.harness.step();
+        }
+    }
+
+    /// Runs what the toolkit runs while the window is minimized: the logic alone, with no pass.
+    /// `events` are what happened to the window. Returns what the window was asked to do.
+    fn run_minimized(&mut self, events: &[egui::ViewportEvent]) -> Vec<egui::ViewportCommand> {
+        let mut input = self.harness.input_mut().clone();
+        let viewport = input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .expect("the window has a viewport");
+        viewport.minimized = Some(true);
+        viewport.events = events.to_vec();
+        let ctx = self.harness.ctx.clone();
+        let output = ctx.run_logic(&input, |ctx| self.app().logic(ctx));
+        output.viewport_commands.into_values().flatten().collect()
+    }
+
+    /// Sends `request` to a minimized window and runs its logic until the answer comes, checking
+    /// that the window is left minimized.
+    fn call_minimized(&mut self, request: ControlRequest) -> ControlAnswer {
+        let answer = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&answer);
+        self.app()
+            .control()
+            .send(request, move |reply| *kept.lock().unwrap() = Some(reply));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let asked = self.run_minimized(&[]);
+            assert!(!asked.contains(&egui::ViewportCommand::Minimized(false)));
+            if let Some(reply) = answer.lock().unwrap().take() {
+                return reply.expect("the call is not refused");
+            }
+            assert!(Instant::now() < deadline, "the call was not answered");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -155,6 +193,7 @@ impl Window {
             memory_limit_bytes: None,
             mods: Vec::new(),
             steps: Vec::new(),
+            pictures: None,
         })
         .unwrap();
         let name = ParamName::new("paths").unwrap();
@@ -452,6 +491,22 @@ impl Window {
     }
 }
 
+/// Draws frames until the graph shows the node `name`: a worker finds the places of the nodes.
+fn wait_for_node(window: &mut Window, name: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let named = |window: &Window| {
+        let harness = &window.harness;
+        harness
+            .query_by_role_and_label(egui::Role::Button, name)
+            .is_some()
+    };
+    while !named(window) {
+        assert!(Instant::now() < deadline, "{name} is not drawn");
+        std::thread::sleep(Duration::from_millis(5));
+        window.harness.step();
+    }
+}
+
 /// The graph node, or the list row, named `name`.
 fn node<'a>(window: &'a Window, name: &'a str) -> egui_kittest::Node<'a> {
     window
@@ -495,10 +550,12 @@ fn a_right_click_among_marked_nodes_acts_on_that_node_and_deletes_every_marked_o
     }
     let graph = Value::Choice("graph".to_owned());
     window.run("workspace.show", &[("workspace", graph)]);
+    wait_for_node(&mut window, "solid");
     node(&window, "solid").click_secondary();
     window.frames();
     window.harness.get_by_label("Open").click();
     window.frames();
+    wait_for_node(&mut window, "first");
 
     node(&window, "first").click();
     window.frames();
@@ -614,4 +671,265 @@ fn a_run_discarded_from_outside_is_offered_no_more() {
     window.run("file.discard_recovery", &[("run", Value::Text(run))]);
 
     assert!(window.harness.query_by_label("Recover").is_none());
+}
+
+impl Window {
+    /// Runs a command on the window's engine and draws the result.
+    fn edit(&mut self, command: &str, settings: &[(&str, Value)]) {
+        let id = CommandId::parse(command).unwrap();
+        let settings: ParamValues = settings
+            .iter()
+            .map(|(name, value)| (ParamName::new(name).unwrap(), value.clone()))
+            .collect();
+        let engine = &mut self.app().core.engine;
+        engine.run(&id, &settings, None).unwrap();
+        self.frames();
+    }
+
+    /// Imports a tetrahedron 10 mm high and gives the plate a screen of 200 x 200 pixels and a
+    /// resin with layers of 0.1 mm and every value a print file needs.
+    fn ready_to_slice(&mut self) {
+        self.change_project();
+        let (plate, step) = slice_step(self.app().session().editor().document()).unwrap();
+        let document = self.app().session().editor().document();
+        let held = document.object(plate).unwrap();
+        let Some(Value::Text(machine)) = held.value(&ParamName::new("machine").unwrap()) else {
+            panic!("the plate has no machine");
+        };
+        let mut machine = Profile::from_text(machine).unwrap();
+        for pixels in ["pixels_x", "pixels_y"] {
+            let pixels = ParamName::new(pixels).unwrap();
+            machine.set(&pixels, Value::Int(200)).unwrap();
+        }
+        let mut resin = Profile::new(Kind::Resin, "My grey");
+        let mut needed = vec![
+            ("layer_height".to_owned(), 0.1),
+            ("exposure".to_owned(), 2.0),
+            ("bottom_exposure".to_owned(), 30.0),
+        ];
+        for stage in ["bottom_lift_1", "normal_lift_1"] {
+            needed.push((stage.to_owned(), 5.0));
+            needed.push((format!("{stage}_speed"), 1.0));
+        }
+        for stage in ["bottom_return_1", "normal_return_1"] {
+            needed.push((format!("{stage}_speed"), 1.0));
+        }
+        for (setting, number) in needed {
+            let setting = ParamName::new(&setting).unwrap();
+            let Value::Number { unit, .. } = resin.values[&setting] else {
+                panic!("{} is not a number", setting.as_str());
+            };
+            let value = Value::Number {
+                value: number,
+                unit,
+            };
+            resin.set(&setting, value).unwrap();
+        }
+        for (setting, text) in [("machine", machine.to_text()), ("resin", resin.to_text())] {
+            self.edit(
+                "object.set",
+                &[
+                    ("objects", Value::RefList(vec![plate])),
+                    ("name", Value::Text(setting.to_owned())),
+                    ("value", Value::Text(text)),
+                ],
+            );
+        }
+        for (setting, value) in resin.values {
+            self.edit(
+                "step.set",
+                &[
+                    ("step", Value::Ref(Some(step))),
+                    ("name", Value::Text(setting.as_str().to_owned())),
+                    ("value", value),
+                ],
+            );
+        }
+    }
+
+    /// Slices as the Slice command of the menu does, and waits until the job has ended.
+    fn slice(&mut self) {
+        let run = CommandId::parse(CMD_SLICE).unwrap();
+        self.app().invoke(&run);
+        self.finish_jobs();
+    }
+
+    /// Draws frames until a control named `label` is there, which a worker may still make.
+    fn wait_for_label(&mut self, label: &str) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.harness.query_by_label(label).is_none() {
+            assert!(Instant::now() < deadline, "{label} did not show");
+            std::thread::sleep(Duration::from_millis(5));
+            self.harness.step();
+        }
+    }
+}
+
+#[test]
+fn a_slice_run_opens_preview_and_shows_the_numbers() {
+    let mut window = Window::new(None);
+    window.ready_to_slice();
+    assert_eq!(window.app().dock().workspace(), Workspace::Prepare);
+    window.slice();
+    assert_eq!(window.app().dock().workspace(), Workspace::Preview);
+    window.wait_for_label("Layer 100 of 100");
+    window.harness.get_by_label("100 layers");
+    window.harness.get_by_label_contains("about ");
+    window.harness.get_by_label_contains(" ml");
+    window.harness.get_by_label("Layer picture");
+    // The 3D view has its layer slider in Preview.
+    window
+        .harness
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, "Layer");
+}
+
+#[test]
+fn an_empty_plate_says_so_and_a_change_marks_the_slice_old() {
+    let mut window = Window::new(None);
+    let preview = Value::Choice("preview".to_owned());
+    window.edit("workspace.show", &[("workspace", preview)]);
+    window
+        .harness
+        .get_by_label("Nothing to slice. Add a model in Prepare.");
+    window.harness.get_by_label("Go to Prepare");
+    window.ready_to_slice();
+    window.slice();
+    window.wait_for_label("Layer 100 of 100");
+    let by = Value::Point3(glam::DVec3::X);
+    window.edit("object.move", &[("by", by)]);
+    window.harness.get_by_label("Out of date: solid was moved.");
+    window.harness.get_by_label("Slice again");
+}
+
+#[test]
+fn closing_while_a_print_file_is_written_asks_first() {
+    let mut window = Window::new(None);
+    window.ready_to_slice();
+    let project = window.folder.join("saved.vulcan");
+    window.edit("file.save_as", &[("path", Value::Path(project))]);
+    window.finish_jobs();
+    window.slice();
+    assert!(!window.app().session().editor().is_modified());
+
+    let print = window.folder.join("print.pp1m");
+    let path = ParamName::new("path").unwrap();
+    let settings = ParamValues::from([(path, Value::Path(print))]);
+    let save = CommandId::parse("slice.save").unwrap();
+    window
+        .app()
+        .core
+        .engine
+        .run(&save, &settings, None)
+        .unwrap();
+
+    assert!(window.close());
+    window.harness.get_by_label("Close anyway");
+    window.click("Cancel");
+    window.finish_jobs();
+}
+
+#[test]
+fn the_program_stays_open_when_saving_the_profile_before_it_closes_fails() {
+    let mut window = Window::new(None);
+    let resin = || Value::Choice("resin".to_owned());
+    let name = || Value::Text("My grey".to_owned());
+    window.edit("profile.new", &[("kind", resin()), ("name", name())]);
+    // A folder where the profile's file was takes no save.
+    let resins = window.folder.join("data").join("profiles").join("resins");
+    let file = std::fs::read_dir(resins).unwrap().next().unwrap();
+    let file = file.unwrap().path();
+    std::fs::rename(&file, window.folder.join("moved.json")).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let at = OpenProfiles::Show(Kind::Resin, "My grey".to_owned());
+    window.app().profiles.open(at);
+    window.frames();
+    let field = window
+        .harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Exposure");
+    field.click();
+    window.frames();
+    window
+        .harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.harness.event(egui::Event::Text("2.6".to_owned()));
+    window.harness.key_press(egui::Key::Enter);
+    window.frames();
+
+    assert!(window.close());
+    window.harness.get_by_label("Save to My grey").click();
+
+    for _ in 0..4 {
+        window.harness.step();
+        let output = window.harness.output().viewport_output.values();
+        let closes = output
+            .flat_map(|viewport| &viewport.commands)
+            .any(|command| *command == egui::ViewportCommand::Close);
+        assert!(!closes, "the program stays open");
+    }
+    assert!(window.app().message.is_some(), "the failure is told");
+}
+
+#[test]
+fn closing_with_unsaved_profile_changes_asks_the_profiles_question() {
+    let mut window = Window::new(None);
+    let resin = || Value::Choice("resin".to_owned());
+    let name = || Value::Text("My grey".to_owned());
+    window.edit("profile.new", &[("kind", resin()), ("name", name())]);
+    let at = OpenProfiles::Show(Kind::Resin, "My grey".to_owned());
+    window.app().profiles.open(at);
+    window.frames();
+    let field = window
+        .harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Exposure");
+    field.click();
+    window.frames();
+    window
+        .harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.harness.event(egui::Event::Text("2.6".to_owned()));
+    window.harness.key_press(egui::Key::Enter);
+    window.frames();
+
+    assert!(window.close());
+    window.harness.get_by_label("Throw changes away").click();
+    window.harness.step();
+    let output = window.harness.output().viewport_output.values();
+    let asked_again = output
+        .flat_map(|viewport| &viewport.commands)
+        .any(|command| *command == egui::ViewportCommand::Close);
+    assert!(asked_again, "the program closes once the window knows");
+}
+
+#[test]
+fn a_minimized_window_answers_calls_that_need_no_picture() {
+    let mut window = Window::new(None);
+    let name = ParamName::new("paths").unwrap();
+    let paths = Value::List(vec![Value::Path(window.solid())]);
+    window.call_minimized(ControlRequest::RunCommand {
+        command: CommandId::parse(CMD_IMPORT).unwrap(),
+        params: ParamValues::from([(name, paths)]),
+    });
+    let ControlAnswer::Jobs(jobs, _) = window.call_minimized(ControlRequest::ListJobs) else {
+        panic!("the jobs are listed");
+    };
+    for until in [
+        WaitUntil::JobDone(jobs[0].id.raw()),
+        WaitUntil::Seconds(0.05),
+    ] {
+        let waited = window.call_minimized(ControlRequest::Wait {
+            until,
+            limit_s: 20.0,
+        });
+        assert!(matches!(waited, ControlAnswer::Waited { reached: true }));
+    }
+    assert_eq!(window.models(), 1);
+}
+
+#[test]
+fn closing_a_minimized_window_with_changes_brings_it_back() {
+    let mut window = Window::new(None);
+    window.change_project();
+    let asked = window.run_minimized(&[egui::ViewportEvent::Close]);
+    assert!(asked.contains(&egui::ViewportCommand::CancelClose));
+    assert!(asked.contains(&egui::ViewportCommand::Minimized(false)));
 }

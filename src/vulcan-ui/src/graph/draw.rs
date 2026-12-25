@@ -37,6 +37,8 @@ const FAILED: Icon = Icon('\u{f06a}');
 const FILE: Icon = Icon('\u{f15b}');
 const LAYERS: Icon = Icon('\u{f5fd}');
 const GROUP: Icon = Icon('\u{f247}');
+const PLATE: Icon = Icon('\u{f0c8}');
+const LINK: Icon = Icon('\u{f0c1}');
 
 /// The room the name and facts of `node` take beside it, in graph units.
 pub(super) fn label_width(ui: &egui::Ui, node: &Node) -> f64 {
@@ -172,7 +174,9 @@ pub(super) fn node(ui: &egui::Ui, painter: &Painter, node: &Node, rect: Rect, lo
     }
 
     let glyph = match node.shape {
-        NodeShape::Model => Icon::CUBE,
+        NodeShape::Model | NodeShape::OnPlate => Icon::CUBE,
+        NodeShape::Plate => PLATE,
+        NodeShape::Slice => LAYERS,
         NodeShape::Group => GROUP,
         NodeShape::Fold => LAYERS,
         NodeShape::Step if node.import => FILE,
@@ -187,6 +191,10 @@ pub(super) fn node(ui: &egui::Ui, painter: &Painter, node: &Node, rect: Rect, lo
         painter.add(Shape::line(arc, Stroke::new(2.0 * zoom, INK)));
     } else {
         icon(painter, rect.center(), glyph, 13.0 * zoom, INK);
+    }
+    if node.shared {
+        let at = rect.center() - egui::vec2(16.0, 0.0) * zoom;
+        icon(painter, at, LINK, 11.0 * zoom, INK);
     }
     if node.frozen {
         let at = rect.center() + egui::vec2(16.0, 0.0) * zoom;

@@ -5,7 +5,7 @@
 //! Format: <https://en.wikipedia.org/wiki/STL_(file_format)>.
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Seek, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -37,24 +37,46 @@ const MOST_FACES: u32 = 100_000_000;
 /// Triangles read or written between two calls of `step`.
 const STEP_FACES: usize = 4096;
 
-/// The file being read. Each read first gives `step` the share of the file read so far.
-struct Watched<'a> {
+/// The file being read. Each read first gives `step` the share of the file's length read so far.
+pub(crate) struct Watched<'a> {
     file: File,
-    position: u64,
+    /// Bytes read, which passes `len` when a reader reads a part of the file again.
+    done: u64,
     len: u64,
-    stopped: bool,
+    /// Whether `step` asked to stop.
+    pub(crate) stopped: bool,
     step: &'a mut dyn FnMut(f32) -> bool,
+}
+
+impl<'a> Watched<'a> {
+    /// Watches `file`, which has `len` bytes.
+    pub(crate) fn new(file: File, len: u64, step: &'a mut dyn FnMut(f32) -> bool) -> Self {
+        Self {
+            file,
+            done: 0,
+            len,
+            stopped: false,
+            step,
+        }
+    }
 }
 
 impl Read for Watched<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.stopped = self.stopped || !(self.step)(self.position as f32 / self.len as f32);
+        let share = (self.done as f32 / self.len as f32).min(1.0);
+        self.stopped = self.stopped || !(self.step)(share);
         if self.stopped {
             return Err(io::Error::other("stopped"));
         }
         let count = self.file.read(buffer)?;
-        self.position += count as u64;
+        self.done += count as u64;
         Ok(count)
+    }
+}
+
+impl Seek for Watched<'_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.file.seek(position)
     }
 }
 
@@ -89,13 +111,7 @@ pub fn read_stl(path: &Path, step: &mut dyn FnMut(f32) -> bool) -> Result<Mesh, 
         .read_to_end(&mut head)
         .map_err(failed)?;
     file.rewind().map_err(failed)?;
-    let mut watched = Watched {
-        file,
-        position: 0,
-        len,
-        stopped: false,
-        step,
-    };
+    let mut watched = Watched::new(file, len, step);
     let mesh = form(&head, len).and_then(|form| match form {
         Form::Binary(count) => binary(&mut watched, count),
         Form::Text => text(BufReader::with_capacity(1 << 16, &mut watched)),

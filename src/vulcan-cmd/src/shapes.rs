@@ -4,14 +4,36 @@
 use std::sync::Arc;
 
 use glam::DAffine3;
-use vulcan_geom::Box3;
-use vulcan_graph::{Bodies, Message, ObjectId, ParamValues};
+use vulcan_geom::{Box3, Mesh, placed_bounds};
+use vulcan_graph::eval::{MeshSource, ShapeKey};
+use vulcan_graph::{Bodies, Message, ObjectId, ParamName, ParamValues};
+
+use crate::CommandId;
+
+/// The colour of a model whose `colour` setting reads `text`, as red, green and blue from 0 to 1:
+/// the one written as `#rrggbb`, or else the colour of a model that has none.
+pub fn model_colour(text: &str) -> [f32; 3] {
+    written_colour(text).map_or([0.62, 0.66, 0.72], |colour| {
+        colour.map(|channel| f32::from(channel) / 255.0)
+    })
+}
+
+/// The colour that `text` writes as `#rrggbb`, as red, green and blue.
+pub(crate) fn written_colour(text: &str) -> Option<[u8; 3]> {
+    let digits = text.strip_prefix('#')?;
+    let channel = |at: usize| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?])
+}
 
 /// What commands read from the evaluated shapes.
 pub trait Shapes {
     /// The box around the model as it is shown, in world millimetres, or `None` when it has no
     /// shape.
     fn world_box(&self, model: ObjectId) -> Option<Box3>;
+    /// The box around `mesh` after `placement`, or `None` for a mesh without corners.
+    fn bounds(&self, mesh: &Arc<Mesh>, placement: &DAffine3) -> Option<Box3> {
+        placed_bounds(mesh, placement)
+    }
     /// The frame a graph node starts from.
     fn start_frame(&self, node: ObjectId) -> DAffine3;
     /// The frame of the model's shape before the step runs.
@@ -22,8 +44,18 @@ pub trait Shapes {
     fn passed_frame(&self, node: ObjectId) -> DAffine3;
     /// The settings that keep the step's present result, or why it cannot be kept.
     fn kept(&self, model: ObjectId, step: ObjectId) -> Result<ParamValues, Message>;
+    /// The key of the model's final bodies without their placement, or `None` when it can have no
+    /// result.
+    fn shape_key(&self, model: ObjectId) -> Option<ShapeKey>;
     /// The bodies of the model at `step`, or at its last step with `None`, or why there are none.
     fn bodies(&self, model: ObjectId, step: Option<ObjectId>) -> Result<Arc<Bodies>, Message>;
+    /// The mesh and placement of each body that [`bodies`](Shapes::bodies) gives. A mesh that is
+    /// not in memory is named and not read, for a worker to read.
+    fn parts(
+        &self,
+        model: ObjectId,
+        step: Option<ObjectId>,
+    ) -> Result<Vec<(MeshSource, DAffine3)>, Message>;
 }
 
 /// One thing wrong with the project, as a person is told about it.
@@ -35,4 +67,41 @@ pub struct Problem {
     pub model: Option<ObjectId>,
     /// The step it concerns, when it concerns one.
     pub step: Option<ObjectId>,
+    /// What a person can do about it, each as one button.
+    pub fixes: Vec<Fix>,
+}
+
+/// One button that does something about a problem or a refusal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fix {
+    /// The button's words.
+    pub label: Message,
+    /// What pressing it does.
+    pub act: FixAct,
+}
+
+/// What a [`Fix`] does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FixAct {
+    /// Runs a command.
+    Run {
+        /// The command.
+        command: CommandId,
+        /// Its settings.
+        params: ParamValues,
+    },
+    /// Selects a model, or one of its steps.
+    Select {
+        /// The model.
+        model: ObjectId,
+        /// The step, when the trouble is in one.
+        step: Option<ObjectId>,
+    },
+    /// Leads to a value that has to be filled in.
+    FillIn {
+        /// The setting of the Slice step.
+        setting: ParamName,
+    },
+    /// Shows a layer of the slice, counted from 0.
+    ShowLayer(u32),
 }

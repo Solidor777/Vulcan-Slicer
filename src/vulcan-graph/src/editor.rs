@@ -190,6 +190,33 @@ impl Editor {
         self.history.jump(to, &mut self.document)
     }
 
+    /// Replaces each value that `change` gives another one for, in the document and in every
+    /// history entry, so that no state of the project holds the old value. It is not recorded
+    /// and cannot be undone. `change` must give values that fit where the old ones were.
+    pub fn rewrite(&mut self, change: impl Fn(&ParamName, &Value) -> Option<Value>) {
+        let change = &change;
+        let found: Vec<_> = self
+            .document
+            .objects()
+            .flat_map(|object| {
+                let id = object.id();
+                object.values().iter().filter_map(move |(name, old)| {
+                    Some((id, name.clone(), old.clone(), change(name, old)?))
+                })
+            })
+            .collect();
+        let in_history = self.history.rewrite(change);
+        if found.is_empty() && !in_history {
+            return;
+        }
+        for (id, name, old, new) in found {
+            let swapped = self.document.swap_value(id, &name, &old, &new);
+            debug_assert!(swapped, "the value was just read from the document");
+        }
+        self.open_gesture = None;
+        self.saved = None;
+    }
+
     /// Drops every history entry. The document stays as it is.
     pub fn clear_history(&mut self) {
         let modified = self.is_modified();

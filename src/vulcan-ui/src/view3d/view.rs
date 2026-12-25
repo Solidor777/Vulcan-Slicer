@@ -18,10 +18,15 @@ use vulcan_render::navigate::{orbit, pan, side_camera, zoom};
 use vulcan_render::screen::ScreenRect;
 use vulcan_render::{Camera, Gizmo, GizmoDrawing, GizmoMode, GizmoSnap};
 
-use super::bars::{NumberDrag, View3dText, empty_view, number_bar, step_bar, tool_rail};
+use super::bars::{
+    NumberDrag, View3dText, empty_view, how_many, number_bar, step_bar, step_marks, tool_rail,
+};
 use super::drag::HandleDrag;
+use super::lay::{self, Areas};
 use super::picture::{Picture, Surroundings};
-use super::scene::{Bounds, Model, Target, models, plate_size, target};
+use super::scene::{Bounds, Model, Target, models, plate_size, selected_nodes, target};
+use super::section::{self, Cut, SectionDrag};
+use super::slider;
 use super::{Request, Shared, Tool, command_id, lock, menu, name};
 use crate::panel_context::right_clicked;
 use crate::theme;
@@ -45,12 +50,29 @@ struct NavDrag {
     pivot: Option<DVec3>,
 }
 
+/// What the panel shows in the frame being drawn.
+struct Content<'a> {
+    tool: Tool,
+    models: &'a [Model],
+    target: Option<&'a Target>,
+    cut: Option<Cut>,
+}
+
+/// What lies over the picture and takes clicks: the handle of the cross-section and the areas of
+/// the lay on face tool.
+struct Overlay {
+    handle: Option<section::Handle>,
+    faces: Vec<lay::Seen>,
+}
+
 /// What the held mouse button is doing.
 enum Drag {
     Handle(Box<HandleDrag>),
     /// A rectangle from the point of the press.
     Box(Pos2),
     Nav(NavDrag),
+    /// The handle of the cross-section.
+    Section(SectionDrag),
     /// Cancelled with Esc; nothing more until the button is let go.
     Cancelled,
 }
@@ -93,6 +115,18 @@ pub(super) struct View3dView {
     stored: Option<(u64, ViewCamera, Option<CameraPose>)>,
     /// Where the open menu stands, and whether it is for a model.
     menu: Option<(Pos2, bool)>,
+    /// The flat areas of the lay on face tool.
+    areas: Areas,
+    /// The number being typed while the bar asks how many copies to make.
+    copies: Option<String>,
+    /// The text being typed in the box of the layer slider.
+    layer_text: Option<String>,
+    /// The part of a notch of the mouse wheel over the layer slider not yet acted on.
+    layer_wheel: f32,
+    /// Whether the view has seen the models of the project since there were none.
+    seen_models: bool,
+    /// The layer Preview last showed as the top one without being asked for it.
+    auto_top: Option<u32>,
 }
 
 fn point(pos: Pos2, rect: Rect) -> DVec2 {
@@ -227,6 +261,12 @@ impl View3dView {
             number: None,
             stored: None,
             menu: None,
+            areas: Areas::default(),
+            copies: None,
+            layer_text: None,
+            layer_wheel: 0.0,
+            auto_top: None,
+            seen_models: false,
         }
     }
 
@@ -257,6 +297,50 @@ impl View3dView {
             self.free = home;
         }
         self.home = home;
+    }
+
+    /// Draws back when the first models reach above or beside what the untouched camera shows,
+    /// so that an import into an empty project is seen whole.
+    fn show_models_whole(&mut self, models: &[Model], plate: DVec3, viewport: DVec2) {
+        if models.is_empty() {
+            self.seen_models = false;
+            return;
+        }
+        let boxes = models
+            .iter()
+            .filter_map(|model| self.bounds.around(&model.parts));
+        let Some(around) = boxes.reduce(Box3::union) else {
+            return;
+        };
+        // Models imported together are worked out one by one. The one look waits for them all.
+        if !models.iter().all(|model| model.current) {
+            return;
+        }
+        let held = matches!(self.stored, Some((.., Some(_))));
+        if std::mem::replace(&mut self.seen_models, true) || held || self.camera != self.home {
+            return;
+        }
+        let corners: [DVec3; 8] = std::array::from_fn(|corner| {
+            let pick = |bit: usize, low: f64, high: f64| {
+                if corner & bit == 0 { low } else { high }
+            };
+            DVec3::new(
+                pick(1, around.min.x, around.max.x),
+                pick(2, around.min.y, around.max.y),
+                pick(4, around.min.z, around.max.z),
+            )
+        });
+        let outside = |point: &DVec3| {
+            self.camera
+                .project(*point, viewport)
+                .is_none_or(|at| at.cmplt(DVec2::ZERO).any() || at.cmpgt(viewport).any())
+        };
+        if corners.iter().any(outside) {
+            let mut points = corners.to_vec();
+            points.extend(plate_corners(plate));
+            self.camera = fit(&Camera::fixed(), &points, viewport.x / viewport.y);
+            self.free = self.camera;
+        }
     }
 
     /// Hands the camera to the session once no drag holds it, so that the project keeps it.
@@ -298,10 +382,10 @@ impl View3dView {
         }
     }
 
-    /// The centre and radius of the sphere around the selected models, else all, else the plate.
-    fn around(&mut self, models: &[Model], plate: DVec3, all: bool) -> (DVec3, f64) {
+    /// The box around the selected models, else all, else the plate.
+    fn around(&mut self, models: &[Model], plate: DVec3, all: bool) -> Box3 {
         let any_selected = !all && models.iter().any(|model| model.selected);
-        let around = models
+        models
             .iter()
             .filter(|model| model.selected || !any_selected)
             .filter_map(|model| self.bounds.around(&model.parts))
@@ -309,15 +393,15 @@ impl View3dView {
             .unwrap_or(Box3 {
                 min: DVec3::ZERO,
                 max: plate.with_z(0.0),
-            });
-        (around.centre(), (around.size().length() / 2.0).max(1.0))
+            })
     }
 
     fn follow_requests(&mut self, models: &[Model], plate: DVec3, aspect: f64) {
         let requests = std::mem::take(&mut lock(&self.shared).requests);
         for request in requests {
             let all = matches!(request, Request::FrameAll);
-            let (centre, radius) = self.around(models, plate, all);
+            let around = self.around(models, plate, all);
+            let (centre, radius) = (around.centre(), (around.size().length() / 2.0).max(1.0));
             match request {
                 Request::Frame | Request::FrameAll => {
                     self.camera = if models.is_empty() {
@@ -433,7 +517,7 @@ impl View3dView {
     /// The handles of the active tool on the selection.
     fn gizmo(tool: Tool, target: Option<&Target>) -> Option<Gizmo> {
         let mode = match tool {
-            Tool::Select => return None,
+            Tool::Select | Tool::LayOnFace => return None,
             Tool::Move => GizmoMode::Move,
             Tool::Turn => GizmoMode::Turn,
             Tool::Scale => GizmoMode::Scale,
@@ -451,6 +535,38 @@ impl View3dView {
         })
     }
 
+    /// The flat areas the lay on face tool offers on the selected model, and whether they are
+    /// still being worked out.
+    fn faces(
+        &mut self,
+        cx: &PanelContext<'_>,
+        tool: Tool,
+        models: &[Model],
+        rect: Rect,
+    ) -> (Vec<lay::Seen>, bool) {
+        let selected = cx.session().selection().primary();
+        let model = models.iter().find(|model| Some(model.id) == selected);
+        match (tool, model) {
+            (Tool::LayOnFace, Some(model)) => self.areas.seen(cx, model, &self.camera, rect),
+            _ => (Vec::new(), false),
+        }
+    }
+
+    /// Leaves the lay on face tool on Esc.
+    fn leave_tool(&self, ui: &Ui, cx: &mut PanelContext<'_>, tool: Tool) {
+        if tool == Tool::LayOnFace
+            && self.drag.is_none()
+            && self.menu.is_none()
+            && !cx.keys_blocked()
+            && !ui.ctx().text_edit_focused()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            let select = Value::Choice(Tool::Select.id().to_owned());
+            let settings = ParamValues::from([(name("tool"), select)]);
+            cx.run_command(command_id("view.tool"), settings, None);
+        }
+    }
+
     /// Follows the mouse and Esc.
     fn interact(
         &mut self,
@@ -459,17 +575,24 @@ impl View3dView {
         response: &egui::Response,
         gizmo: Option<Gizmo>,
         target: Option<&Target>,
+        over: &Overlay,
     ) {
+        let handle = over.handle.as_ref();
         let rect = response.rect;
         let viewport = size_of_rect(rect);
         let pos = ui.input(|input| input.pointer.latest_pos());
         let modifiers = ui.input(|input| input.modifiers);
 
-        if matches!(self.drag, Some(Drag::Handle(_) | Drag::Box(_)))
-            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
-            && let Some(Drag::Handle(drag)) = self.drag.replace(Drag::Cancelled)
+        if matches!(
+            self.drag,
+            Some(Drag::Handle(_) | Drag::Box(_) | Drag::Section(_))
+        ) && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
-            drag.cancel(cx);
+            match self.drag.replace(Drag::Cancelled) {
+                Some(Drag::Handle(drag)) => drag.cancel(cx),
+                Some(Drag::Section(drag)) => drag.cancel(cx),
+                _ => {}
+            }
         }
         if self.drag.is_none() && response.contains_pointer() {
             self.start_navigation(ui, cx, rect);
@@ -484,7 +607,10 @@ impl View3dView {
                     (Some((gizmo, handle)), Some(target)) => {
                         Drag::Handle(Box::new(HandleDrag::new(gizmo, handle, from, target, cx)))
                     }
-                    _ => Drag::Box(press),
+                    _ => match handle.and_then(|handle| handle.press(press)) {
+                        Some(drag) => Drag::Section(drag),
+                        None => Drag::Box(press),
+                    },
                 });
             }
         }
@@ -495,6 +621,14 @@ impl View3dView {
                 if let Some(pos) = pos {
                     let ctrl = modifiers.command;
                     drag.step(point(pos, rect), ctrl, &self.camera, viewport, cx);
+                }
+                if !down(egui::PointerButton::Primary) {
+                    self.drag = None;
+                }
+            }
+            Some(Drag::Section(drag)) => {
+                if let Some(pos) = pos {
+                    drag.step(pos, cx);
                 }
                 if !down(egui::PointerButton::Primary) {
                     self.drag = None;
@@ -554,13 +688,20 @@ impl View3dView {
                 }
                 let on_handle = at.is_some_and(|at| {
                     gizmo.is_some_and(|g| g.hit(&self.camera, viewport, at).is_some())
-                });
+                }) || pos
+                    .is_some_and(|pos| handle.is_some_and(|handle| handle.press(pos).is_some()));
                 if response.clicked_by(egui::PointerButton::Primary)
                     && !on_handle
-                    && let Some(at) = at
+                    && let (Some(pos), Some(at)) = (pos, at)
                 {
-                    let toggle = modifiers.command;
-                    self.wanted = Some((Pick::Click { toggle }, ScreenRect::spanning(at, at)));
+                    let face = lay::under(&over.faces, pos);
+                    let model = cx.session().selection().primary();
+                    if let (Some(face), Some(model)) = (face, model) {
+                        lay::lay(cx, model, over.faces[face].normal);
+                    } else {
+                        let toggle = modifiers.command;
+                        self.wanted = Some((Pick::Click { toggle }, ScreenRect::spanning(at, at)));
+                    }
                 }
             }
         }
@@ -647,11 +788,16 @@ impl View3dView {
         &mut self,
         ui: &mut Ui,
         cx: &mut PanelContext<'_>,
-        tool: Tool,
-        models: &[Model],
-        target: Option<&Target>,
+        content: &Content<'_>,
+        size: egui::Vec2,
     ) {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let &Content {
+            tool,
+            models,
+            target,
+            cut,
+        } = content;
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         if rect.width() < 1.0 || rect.height() < 1.0 {
             return;
         }
@@ -663,10 +809,20 @@ impl View3dView {
         let viewport = size_of_rect(rect);
         self.follow_shape(plate, viewport.x / viewport.y);
         self.follow_session(cx);
+        self.show_models_whole(models, plate, viewport);
         self.follow_requests(models, plate, viewport.x / viewport.y);
         let gizmo = Self::gizmo(tool, target);
-        self.interact(ui, cx, &response, gizmo, target);
-        lock(&self.shared).drawn = Some((self.camera, rect));
+        let around = self.around(models, plate, false);
+        let handle = cut.and_then(|cut| section::Handle::new(cut, &around, &self.camera, rect));
+        let (faces, facing) = self.faces(cx, tool, models, rect);
+        let over = Overlay { handle, faces };
+        self.interact(ui, cx, &response, gizmo, target, &over);
+        let plane = cut.map(|cut| cut.plane());
+        {
+            let mut shared = lock(&self.shared);
+            shared.around = around;
+            shared.drawn = Some((self.camera, rect, plane));
+        }
 
         let (gizmo, highlighted) = match &self.drag {
             Some(Drag::Handle(drag)) => (Some(drag.gizmo()), Some(drag.handle)),
@@ -678,9 +834,10 @@ impl View3dView {
                 (gizmo, under)
             }
         };
-        let handles = gizmo.map_or_else(GizmoDrawing::default, |gizmo| {
+        let mut handles = gizmo.map_or_else(GizmoDrawing::default, |gizmo| {
             gizmo.drawing(&self.camera, viewport, highlighted)
         });
+        step_marks(cx, &mut handles);
 
         let painter = ui.painter_at(rect);
         let text = |at: Pos2, align: Align2, words: &str| {
@@ -707,6 +864,7 @@ impl View3dView {
                 size,
                 plate,
                 handles: &handles,
+                cut: plane,
             };
             let (texture, waiting) = picture.draw(cx.pool(), models, hovered, &surroundings);
             behind |= waiting;
@@ -722,6 +880,15 @@ impl View3dView {
             );
         }
         self.pick(ui, cx, rect);
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        let hovered = pointer.and_then(|at| lay::under(&over.faces, at));
+        lay::paint(&painter, &over.faces, hovered);
+        if facing {
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
+        if let Some(handle) = &over.handle {
+            handle.paint(&painter);
+        }
 
         if behind {
             let words = cx.strings().text(Text::Updating);
@@ -775,16 +942,86 @@ impl View3dView {
 
 impl PanelView for View3dView {
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
-        let tool = lock(&self.shared).tool;
+        let slice = cx.slice();
+        let (tool, preview, section, topped) = {
+            let mut shared = lock(&self.shared);
+            if std::mem::take(&mut shared.copy_asked) {
+                self.copies = Some("1".to_owned());
+            }
+            let section = section::shown(cx, &shared);
+            (shared.tool, shared.preview, section, shared.topped)
+        };
+        self.leave_tool(ui, cx, tool);
+        let view = cx.session().view_state();
+        let top = slice.layers.checked_sub(1);
+        // Preview opens at the top layer, where the whole model shows.
+        let opening = preview && topped != Some(cx.session().project());
+        // The top layer that the view chose by itself stays the top one of another slice.
+        let follows = preview && self.auto_top == Some(view.layer);
+        // A new slice with fewer layers shows the nearest one it has.
+        let moves = |&top: &u32| opening || view.layer > top || (follows && view.layer < top);
+        if let Some(top) = top.filter(moves) {
+            section::show_layer(cx, top);
+        }
+        if opening || follows {
+            self.auto_top = top.or(self.auto_top);
+        }
+        let layer = match top {
+            Some(top) if opening || follows => top,
+            _ => view.layer.min(top.unwrap_or(u32::MAX)),
+        };
+        let cut = section.and_then(|held| Cut::new(held, layer, preview, &slice));
         ui.horizontal_top(|ui| {
             theme::panel(ui, |ui| tool_rail(ui, cx, tool));
             ui.vertical(|ui| {
                 let models = models(cx.session(), cx.evaluator());
-                let target = target(cx.session(), cx.evaluator(), &models, &mut self.bounds);
-                if tool != Tool::Select {
-                    number_bar(ui, cx, tool, target.as_ref(), &mut self.number);
+                let target = target(cx.session(), cx.evaluator(), |id| cx.world_box(id));
+                if selected_nodes(cx.session()).is_empty() {
+                    self.copies = None;
                 }
-                self.view(ui, cx, tool, &models, target.as_ref());
+                if let Some(copies) = &mut self.copies {
+                    if !how_many(ui, cx, copies) {
+                        self.copies = None;
+                    }
+                } else {
+                    // In a narrow panel the bar takes a second row rather than lose a control.
+                    ui.horizontal_wrapped(|ui| {
+                        if matches!(tool, Tool::Select | Tool::LayOnFace) {
+                            if preview {
+                                // Nothing is copied or arranged in Preview.
+                                return section::axis_choice(ui, cx, section);
+                            }
+                            // The bar draws on a copy, so no lock is held while it does.
+                            let mut arrange = lock(&self.shared).arrange;
+                            let copy = arrange.show(ui, cx, !models.is_empty());
+                            lock(&self.shared).arrange = arrange;
+                            if copy {
+                                self.copies = Some("1".to_owned());
+                            }
+                        } else {
+                            number_bar(ui, cx, tool, target.as_ref(), &mut self.number);
+                        }
+                        section::axis_choice(ui, cx, section);
+                    });
+                }
+                let slides = preview && slice.layers > 0 && slice.layer_mm > 0.0;
+                ui.horizontal_top(|ui| {
+                    let mut size = ui.available_size();
+                    if slides {
+                        size.x -= slider::WIDTH + ui.spacing().item_spacing.x;
+                    }
+                    let content = Content {
+                        tool,
+                        models: &models,
+                        target: target.as_ref(),
+                        cut,
+                    };
+                    self.view(ui, cx, &content, size);
+                    if slides {
+                        let typed = &mut self.layer_text;
+                        slider::show(ui, cx, &slice, layer, typed, &mut self.layer_wheel);
+                    }
+                });
             });
         });
     }

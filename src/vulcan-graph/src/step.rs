@@ -4,13 +4,16 @@
 use std::sync::Arc;
 
 use glam::{DAffine3, Vec3};
+use vulcan_geom::surface::SurfaceCache;
 use vulcan_io::MeshStore;
 use vulcan_task::{Cancelled, TaskContext};
 
+use crate::eval::SavedSupports;
 use crate::scene::{FOLD, colour_def, def, link_def, node_def, numbers_def, text_def};
 use crate::{
-    Bodies, Catalog, CatalogError, KindId, KindSchema, Message, OPTIONS_GROUP, ParamGroup,
-    ParamName, ParamSchema, ParamType, ParamValues, QualifiedName, Value,
+    Bodies, BodyRole, Catalog, CatalogError, ChoiceOption, KindId, KindSchema, Message,
+    OPTIONS_GROUP, ParamGroup, ParamName, ParamSchema, ParamType, ParamValues, QualifiedName,
+    Value,
 };
 
 /// One kind of step.
@@ -43,6 +46,11 @@ pub trait ShapeStep: Send + Sync {
     fn reads(&self) -> PlacementUse;
     /// Makes the result.
     fn run(&self, call: StepCall<'_>) -> Result<StepOutput, StepError>;
+    /// Whether the project keeps the supports this step gives, so that they are not made again
+    /// when the project is opened, or by a newer version of the step until a person asks.
+    fn saves(&self) -> bool {
+        false
+    }
 }
 
 /// A step that only places.
@@ -95,8 +103,13 @@ pub struct StepCall<'a> {
     pub inputs: &'a [Option<Arc<Bodies>>],
     /// Where meshes are read from.
     pub meshes: &'a MeshStore,
+    /// The search trees of meshes, each built once for as long as its mesh lives.
+    pub surfaces: &'a SurfaceCache,
     /// Progress, cancel and parallel loops.
     pub context: &'a TaskContext,
+    /// Supports made earlier for these settings and inputs, which the step builds its bodies from
+    /// instead of making them again. Only a step that [saves](ShapeStep::saves) is given any.
+    pub saved: Option<&'a SavedSupports>,
 }
 
 /// What a shape step returns.
@@ -213,6 +226,20 @@ fn common_defs(version: u32) -> Vec<crate::ParamDef> {
         min_len: 0,
         max_len: usize::MAX,
     };
+    let role = |role: BodyRole, label: &str| ChoiceOption {
+        id: role.id().to_owned(),
+        label: label.to_owned(),
+    };
+    let roles = ParamType::List {
+        item: Box::new(ParamType::Choice {
+            options: vec![
+                role(BodyRole::Part, "Part"),
+                role(BodyRole::Support, "Support"),
+            ],
+        }),
+        min_len: 0,
+        max_len: usize::MAX,
+    };
     vec![
         text_def("label", "Name", 255, "What the step is called."),
         colour_def(),
@@ -244,5 +271,12 @@ fn common_defs(version: u32) -> Vec<crate::ParamDef> {
             "The matrices of the kept result, 12 numbers each.",
         ),
         text_def("kept_key", "Kept key", 255, "The key of the kept result."),
+        def(
+            "kept_roles",
+            "Kept roles",
+            roles,
+            Some(Value::List(Vec::new())),
+            "What each mesh of the kept result is for.",
+        ),
     ]
 }

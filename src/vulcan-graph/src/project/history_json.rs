@@ -14,7 +14,7 @@ use serde_json::{Value as Json, json};
 use super::records_json::{object_from_json, object_to_json};
 use super::values;
 use crate::history::Op;
-use crate::{Catalog, Entry, EntryId, History, Message, ParamName, QualifiedName};
+use crate::{Catalog, Entry, EntryId, History, ParamName};
 
 /// The name of the history entry.
 pub(super) const ENTRY: &str = "history.json";
@@ -56,10 +56,7 @@ fn entry_to_json(entry: &Entry) -> Json {
         "id": entry.id.raw(),
         "parent": entry.parent.map(EntryId::raw),
         "time_ms": entry.time_ms,
-        "label": {
-            "key": entry.label.key().to_string(),
-            "args": values::map_to_json(entry.label.args()),
-        },
+        "label": values::message_to_json(&entry.label),
         "ops": entry.ops.iter().map(op_to_json).collect::<Vec<_>>(),
         "next": entry.next.map(EntryId::raw),
         "replaced_next": entry.replaced_next.map(EntryId::raw),
@@ -84,12 +81,7 @@ fn entry_from_json(json: &Json, catalog: &Catalog) -> Option<Entry> {
     if parent.is_some_and(|parent| parent >= id) || next.is_some_and(|next| next <= id) {
         return None;
     }
-    let key = QualifiedName::parse(json["label"]["key"].as_str()?).ok()?;
-    let label = values::map_from_json(&json["label"]["args"])?
-        .into_iter()
-        .fold(Message::new(key), |label, (name, value)| {
-            label.with_arg(name, value)
-        });
+    let label = values::message_from_json(&json["label"])?;
     let ops = json["ops"]
         .as_array()?
         .iter()

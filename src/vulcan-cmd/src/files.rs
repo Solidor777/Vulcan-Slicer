@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::session::Request;
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::project::{self, LoadWarning, ProjectError, Snapshot, ViewState};
 use vulcan_graph::{Catalog, Editor, History, KindId, ParamDef, ParamType, ParamValues, Value};
@@ -13,7 +14,8 @@ use vulcan_io::{Format, MeshIoError, MeshStore};
 use vulcan_task::{Queue, TaskContext};
 
 use crate::command::{command_id, plain, schema, setting};
-use crate::steps::StepMod;
+use crate::profiles::SharedLibrary;
+use crate::steps::{StepMod, items};
 use crate::{
     CommandContext, CommandDef, CommandError, JobFinish, JobKind, JobStart, JobWork, KeyChord, Mod,
     Registrar, RegistryError, Session,
@@ -198,8 +200,11 @@ impl Mod for FileMod {
     }
 }
 
-/// The `step` commands with the one that replaces the file of an Import.
-pub(crate) struct StepFilesMod;
+/// The `step` commands, with those on items and the one that replaces the file of an Import.
+pub(crate) struct StepFilesMod {
+    /// The saved profiles, which hold the support types a new rule can bring.
+    pub(crate) library: SharedLibrary,
+}
 
 impl Mod for StepFilesMod {
     fn namespace(&self) -> &str {
@@ -208,6 +213,7 @@ impl Mod for StepFilesMod {
 
     fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
         StepMod.register(registrar)?;
+        items::register(registrar, &self.library)?;
         let step = setting(
             "step",
             "Step",
@@ -364,9 +370,11 @@ fn open(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandEr
                     document,
                     history,
                     view,
+                    results,
                 } = loaded.snapshot;
                 let editor = Editor::from_parts(document, history, catalog);
                 context.set_project(editor, Some(path), view, loaded.warnings);
+                context.session().request(Request::Saved(results));
                 Ok(())
             });
             Ok(finish)
@@ -380,6 +388,7 @@ pub(crate) fn snapshot(session: &Session) -> Snapshot {
         document: session.editor().document().clone(),
         history: session.editor().history().clone(),
         view: session.view_state().clone(),
+        results: session.results().to_vec(),
     }
 }
 
@@ -457,6 +466,7 @@ fn recover(
                 document,
                 history,
                 view,
+                results,
             } = loaded.snapshot;
             let mut warnings = loaded.warnings;
             let source = MeshStore::new(source);
@@ -480,6 +490,7 @@ fn recover(
                 let mut editor = Editor::from_parts(document, history, catalog);
                 editor.mark_unsaved();
                 context.set_project(editor, original, view, warnings);
+                context.session().request(Request::Saved(results));
                 let mut runs = lock(&runs);
                 runs.offered.remove(&run);
                 runs.recovered.push(run);

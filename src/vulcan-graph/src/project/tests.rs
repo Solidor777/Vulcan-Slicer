@@ -13,8 +13,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::*;
 use crate::{
-    Editor, KindId, KindSchema, Message, ParamDef, ParamName, ParamSchema, ParamType, ParamValues,
-    Value,
+    Editor, ItemKind, KindId, KindSchema, Message, ParamDef, ParamName, ParamSchema, ParamType,
+    ParamValues, Unit, Value,
 };
 
 fn name(text: &str) -> ParamName {
@@ -46,6 +46,7 @@ fn catalog() -> Catalog {
         param("frozen", ParamType::Bool, Value::Bool(false)),
         param("kept_meshes", ParamType::Any, Value::List(Vec::new())),
         param("move", ParamType::Point3, Value::Point3(DVec3::ZERO)),
+        param("rules", rules(), Value::Items(Vec::new())),
     ])
     .unwrap();
     let mut catalog = Catalog::new();
@@ -57,6 +58,63 @@ fn catalog() -> Catalog {
         })
         .unwrap();
     catalog
+}
+
+/// A list of items of two kinds, whose settings hold a number, a spot and a list of spots.
+fn rules() -> ParamType {
+    let number = |unit| ParamType::Number {
+        unit,
+        min: 0.0,
+        max: 100.0,
+    };
+    let spots = ParamType::List {
+        item: Box::new(ParamType::Spot),
+        min_len: 0,
+        max_len: 8,
+    };
+    let spot = Value::Spot {
+        at: DVec3::ZERO,
+        facing: DVec3::NEG_Z,
+    };
+    let kind = |id: &str, params: Vec<ParamDef>| ItemKind {
+        id: name(id),
+        label: id.to_owned(),
+        params: ParamSchema::new(params).unwrap(),
+    };
+    ParamType::Items {
+        kinds: vec![
+            kind(
+                "overhangs",
+                vec![
+                    param("spacing", number(Unit::Millimetre), Value::mm(4.0)),
+                    param("force", number(Unit::Newton), newtons(30.0)),
+                    param("area", number(Unit::SquareMillimetre), square_mm(1.0)),
+                ],
+            ),
+            kind(
+                "remove",
+                vec![
+                    param("spot", ParamType::Spot, spot),
+                    param("spots", spots, Value::List(Vec::new())),
+                ],
+            ),
+        ],
+        max_len: 8,
+    }
+}
+
+fn newtons(value: f64) -> Value {
+    Value::Number {
+        value,
+        unit: Unit::Newton,
+    }
+}
+
+fn square_mm(value: f64) -> Value {
+    Value::Number {
+        value,
+        unit: Unit::SquareMillimetre,
+    }
 }
 
 /// An empty folder for one test.
@@ -115,6 +173,7 @@ fn project(store: &MeshStore) -> Snapshot {
         document: editor.document().clone(),
         history: editor.history().clone(),
         view,
+        results: Vec::new(),
     }
 }
 
@@ -198,7 +257,7 @@ fn a_newer_file_that_we_can_read_keeps_its_unknown_step() {
     newer.document.restore_next_id(unknown.next().unwrap());
     let [first, second, third] = ["a.vulcan", "b.vulcan", "c.vulcan"].map(|f| folder.join(f));
     save_to(&first, &newer, &store);
-    rewrite(&first, &second, manifest::ENTRY, manifest(3, 2));
+    rewrite(&first, &second, manifest::ENTRY, manifest(4, 3));
 
     let loaded = open_from(&second, &store).unwrap();
     assert_eq!(loaded.warnings, [LoadWarning::UnknownStep(unknown)]);
@@ -215,7 +274,7 @@ fn a_newer_file_that_we_cannot_read_is_refused() {
     let store = MeshStore::new(folder.join("meshes"));
     let [first, second] = ["a.vulcan", "b.vulcan"].map(|f| folder.join(f));
     save_to(&first, &project(&store), &store);
-    rewrite(&first, &second, manifest::ENTRY, manifest(3, 3));
+    rewrite(&first, &second, manifest::ENTRY, manifest(4, 4));
 
     let error = open_from(&second, &store).unwrap_err();
 
@@ -282,6 +341,7 @@ fn a_failed_read_refuses_the_opening_and_is_not_taken_for_damage() {
         document: editor.document().clone(),
         history: editor.history().clone(),
         view: ViewState::default(),
+        results: Vec::new(),
     };
     let path = folder.join("a.vulcan");
     save_to(&path, &saved, &store);
@@ -312,5 +372,48 @@ fn a_failed_read_refuses_the_opening_and_is_not_taken_for_damage() {
     fs::create_dir(&history).unwrap();
     let unread = read_small_files(&folder, &catalog());
     assert!(matches!(unread, Err(ProjectError::Io { .. })));
+    vulcan_io::recycle(&folder).unwrap();
+}
+
+#[test]
+fn items_survive_the_project_file() {
+    let folder = folder("items");
+    let store = MeshStore::new(folder.join("saved"));
+    let spot = |x| Value::Spot {
+        at: DVec3::new(x, 2.0, 3.0),
+        facing: DVec3::new(0.0, 0.6, -0.8),
+    };
+    let ty = rules();
+    let given = ParamValues::from([(name("force"), newtons(12.5))]);
+    let first = ty.new_item(&name("overhangs"), &given, &[]).unwrap();
+    let given = ParamValues::from([
+        (name("spot"), spot(1.0)),
+        (name("spots"), Value::List(vec![spot(4.0), spot(5.0)])),
+    ]);
+    let mut second = ty
+        .new_item(&name("remove"), &given, std::slice::from_ref(&first))
+        .unwrap();
+    second.on = false;
+    let items = Value::Items(vec![first, second]);
+    let mut editor = Editor::new(Arc::new(catalog()));
+    let label = Message::parse("graph.edit").unwrap();
+    let values = ParamValues::from([(name("rules"), items.clone())]);
+    let object = editor
+        .edit(&label, None, |t| t.insert(&kind(), values))
+        .unwrap();
+    let saved = Snapshot {
+        document: editor.document().clone(),
+        history: editor.history().clone(),
+        view: ViewState::default(),
+        results: Vec::new(),
+    };
+    let path = folder.join("a.vulcan");
+    save_to(&path, &saved, &store);
+
+    let loaded = open_from(&path, &store).unwrap();
+
+    assert_eq!(loaded.warnings, []);
+    let read = loaded.snapshot.document.object(object).unwrap();
+    assert_eq!(read.value(&name("rules")), Some(&items));
     vulcan_io::recycle(&folder).unwrap();
 }

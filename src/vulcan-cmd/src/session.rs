@@ -4,18 +4,48 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-
-use vulcan_geom::view::{CameraPose, ViewCamera};
-use vulcan_graph::project::{LoadWarning, ViewState};
-use vulcan_graph::{Editor, GestureId, Message, ObjectId, ParamValues};
-use vulcan_io::MeshStore;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::command::{SessionChanges, plain};
 use crate::{
     Action, CommandBody, CommandContext, CommandDef, CommandError, CommandId, CommandStatus,
-    JobFinish, JobStart, JobWork, Keymap, KeymapConflict, Platform, Registry, Selection, Shapes,
+    JobFinish, JobStart, JobWork, KeyLimit, Keymap, KeymapConflict, Platform, Registry, Selection,
+    Shapes,
 };
+use glam::DVec3;
+use vulcan_geom::Spot;
+use vulcan_geom::view::{CameraPose, ViewCamera};
+use vulcan_graph::eval::SavedSupports;
+use vulcan_graph::project::{LoadWarning, ViewState};
+use vulcan_graph::{Editor, GestureId, Message, ObjectId, ParamValues};
+use vulcan_io::MeshStore;
+
+/// What a command asks of the engine's evaluator, which it cannot reach itself.
+#[derive(Debug)]
+pub(crate) enum Request {
+    /// The supports the opened project's file holds.
+    Saved(Vec<SavedSupports>),
+    /// Stop the run of a step of a model.
+    Stop(ObjectId, ObjectId),
+    /// Run a stopped step of a model again.
+    RunAgain(ObjectId, ObjectId),
+}
+
+/// The supports chosen under one model, each by the spot of one of its tips.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SupportSelection {
+    /// The model they stand under.
+    pub model: Option<ObjectId>,
+    /// The spots of the chosen tips, in the model's imported coordinates.
+    pub spots: Vec<Spot>,
+}
+
+/// What a command chose among the supports and islands, held until it has succeeded.
+#[derive(Debug, Default)]
+struct Chosen {
+    supports: Option<SupportSelection>,
+    island: Option<(ObjectId, usize)>,
+}
 
 /// One open project and what is done with it.
 #[derive(Debug)]
@@ -30,12 +60,25 @@ pub struct Session {
     path: Option<PathBuf>,
     /// What could not be read when the project was opened.
     load_warnings: Vec<LoadWarning>,
+    /// What waits for the engine.
+    requests: Mutex<Vec<Request>>,
+    /// The supports a save of the project writes, as the engine last gave them.
+    results: Vec<SavedSupports>,
     /// The selected objects.
     selection: Selection,
     /// The selected step.
     selected_step: Option<ObjectId>,
     /// The camera poses, shown steps and open folds.
     view: ViewState,
+    /// The chosen supports.
+    supports: SupportSelection,
+    /// The island gone to last, as its model and its number from the lowest.
+    island: Option<(ObjectId, usize)>,
+    /// Where the islands of one model are, in world millimetres, as the engine gave them to the
+    /// command that is running.
+    found_islands: Result<Vec<DVec3>, Message>,
+    /// What the running command chose.
+    chosen: Mutex<Chosen>,
     /// What the last run that succeeded had to tell.
     said: Vec<Message>,
     /// The key bindings.
@@ -63,9 +106,15 @@ impl Session {
             project: 0,
             path: None,
             load_warnings: Vec::new(),
+            requests: Mutex::default(),
+            results: Vec::new(),
             selection: Selection::new(),
             selected_step: None,
             view: ViewState::default(),
+            supports: SupportSelection::default(),
+            island: None,
+            found_islands: Ok(Vec::new()),
+            chosen: Mutex::default(),
             said: Vec::new(),
             keymap,
             keymap_conflicts,
@@ -110,10 +159,66 @@ impl Session {
         self.project += 1;
         self.path = path;
         self.load_warnings = load_warnings;
+        self.requests = Mutex::default();
+        self.results = Vec::new();
         self.selection = Selection::new();
         self.selected_step = None;
         self.view = view;
+        self.supports = SupportSelection::default();
+        self.island = None;
         self.prune();
+    }
+
+    /// The chosen supports.
+    pub fn supports(&self) -> &SupportSelection {
+        &self.supports
+    }
+
+    /// The island gone to last, as its model and its number from the lowest.
+    pub fn island(&self) -> Option<(ObjectId, usize)> {
+        self.island
+    }
+
+    /// Chooses the supports `supports` once the running command has succeeded.
+    pub(crate) fn choose_supports(&self, supports: SupportSelection) {
+        let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        chosen.supports = Some(supports);
+    }
+
+    /// Makes `island` the one gone to once the running command has succeeded.
+    pub(crate) fn choose_island(&self, island: (ObjectId, usize)) {
+        let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        chosen.island = Some(island);
+    }
+
+    /// Takes what the command that ran chose, and applies it when the command `succeeded`.
+    fn take_chosen(&mut self, succeeded: bool) {
+        let chosen = self
+            .chosen
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        let chosen = std::mem::take(chosen);
+        if succeeded {
+            if let Some(supports) = chosen.supports {
+                self.supports = supports;
+            }
+            self.island = chosen.island.or(self.island);
+        }
+    }
+
+    /// Takes in where the islands are that the next command steps through, or why none can be told.
+    pub(crate) fn set_found_islands(&mut self, islands: Result<Vec<DVec3>, Message>) {
+        self.found_islands = islands;
+    }
+
+    /// Where those islands are, in world millimetres.
+    pub(crate) fn found_islands(&self) -> Result<&[DVec3], &Message> {
+        self.found_islands.as_deref()
+    }
+
+    /// Keeps of the chosen supports those whose spot `held` accepts.
+    pub(crate) fn keep_supports(&mut self, held: impl Fn(Spot) -> bool) {
+        self.supports.spots.retain(|&spot| held(spot));
     }
 
     /// The file path of the project, if it has one.
@@ -124,6 +229,31 @@ impl Session {
     /// Sets the file path of the project.
     pub(crate) fn set_path(&mut self, path: PathBuf) {
         self.path = Some(path);
+    }
+
+    /// Leaves `request` for the engine, which takes it when the command has run.
+    pub(crate) fn request(&self, request: Request) {
+        let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        requests.push(request);
+    }
+
+    /// Takes what waits for the engine.
+    pub(crate) fn take_requests(&mut self) -> Vec<Request> {
+        let requests = self
+            .requests
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(requests)
+    }
+
+    /// The supports a save of the project writes.
+    pub(crate) fn results(&self) -> &[SavedSupports] {
+        &self.results
+    }
+
+    /// Sets the supports a save of the project writes.
+    pub(crate) fn set_results(&mut self, results: Vec<SavedSupports>) {
+        self.results = results;
     }
 
     /// What could not be read when the project was opened.
@@ -308,7 +438,12 @@ impl Session {
                 .map(|chord| chord.normalized(self.keymap.platform()))
                 .filter(|chord| {
                     let limit = self.keymap.limit_of(&action);
-                    self.keymap.lookup(chord, limit) == Some(&action)
+                    let (panel, workspace) = match limit {
+                        Some(KeyLimit::Panel(panel)) => (Some(panel), None),
+                        Some(KeyLimit::Workspace(key)) => (None, Some(key.as_str())),
+                        None => (None, None),
+                    };
+                    self.keymap.lookup(chord, panel, workspace) == Some(&action)
                 });
             CommandStatus {
                 id: command.id.clone(),
@@ -372,6 +507,10 @@ impl Session {
             .shown
             .retain(|&model, &mut step| exists(model) && exists(step));
         self.view.open_folds.retain(|&fold| exists(fold));
+        if self.supports.model.is_some_and(|model| !exists(model)) {
+            self.supports = SupportSelection::default();
+        }
+        self.island = self.island.filter(|&(model, _)| exists(model));
     }
 }
 
@@ -385,6 +524,7 @@ fn apply<'a>(
     if result.is_ok() {
         session.take_changes(changes);
     }
+    session.take_chosen(result.is_ok());
     session.prune();
     result
 }

@@ -12,8 +12,6 @@
 
 **Execution method:** parallel, owned by the running session
 
-**Approval:** open. The running session approves this plan or changes it, and records that here with its reason.
-
 **The request it serves:** the owner asked for standard and tree supports for resin, "automatic support generation in n stages", different supports by rules the user configures, manual support editing, the non-destructive step graph, and every operation open to scripts and MCP.
 
 **Approved** on 2026-12-24 by the running session under the owner's authority of 2026-12-23, renewed on 2026-12-24. Reasons: every task traces to a section of the design, and the design to a request of the owner; the departures listed at the end are needed for the design to work with the code as it is, or keep the result nearer to the owner's words (an island beside a support is not taken as held). Two choices a person will notice are settled here: the peel force is shown after slicing, because the film pulls on the whole plate at once; a click on a tip or its branch selects that support, a click on a trunk or foot selects all it carries.
@@ -370,7 +368,7 @@ pub fn mesh(set: &mut SupportSet, placed: &Placed<'_>, task: &TaskContext) -> Re
 - [ ] Copy the files. Cut: painted regions, square grids of trunks, buttresses, the skate, cone, prism and cube feet, the ball tip, the grid, saucer and rectangle rafts, meshes per group, previews. Several parts are asked in turn and the nearest answer wins. The cache of clearances is keyed by the part's index and lives for one call of a step.
 - [ ] `SupportProfile::of`: sizes of the type; bottom of the trunk's flare 2.2 mm, small pillars 0.5 mm wide and up to 10 mm long, 12 sides, trunk exponent 2.5, joining distance 12 mm, longest strut 6 mm, all Encrust's defaults. Braces 0.8 mm wide, up to 12 mm across, 10 mm apart.
 - [ ] **Vertical:** a straight trunk under the head, to the plate, else to the model below when `on_model`; no bending aside. **Angled** (ours, cite nothing copied): when the trunk straight down does not reach the plate, try 16 directions at 5 degree steps up to `lean_deg`; the smallest lean that is clear all the way wins, the first direction on a tie; else as Vertical.
-- [ ] Raft `Plate`: one slab under all feet and the model's footprint, walls sloping out 30 degrees downward, margin 2 mm. `Strips`: a pad per foot joined along the shortest network. Neither when `lift_mm` is less than the thickness.
+- [ ] Raft `Plate`: one slab under all feet and the model's footprint, walls leaning in 30 degrees towards the plate, so that a scraper gets under the edge, margin 2 mm at the top. `Strips`: a pad per foot joined along the shortest network. Neither when `lift_mm` is less than the thickness.
 - [ ] Every shell of the mesh is closed and faces outward. Hand braces are drawn as the automatic ones.
 - [ ] Tests: `a_vertical_support_reaches_from_the_plate_into_the_model` (a plate at 20 mm: the mesh's box runs from 0 to 20.07 mm, the foot is 6 mm across); `an_angled_support_goes_round_a_ledge` (a ledge 4 mm wide under the spot: the landing is on the plate, lean not above 45 degrees; Vertical lands on the ledge); `trunks_keep_their_distance_from_an_overhang_over_a_ledge` (every strut's side at least 0.55 mm from the model outside the head); `every_shell_is_closed` (three supports, both rafts, both braces: each edge used twice, once each way, and a positive volume).
 
@@ -783,6 +781,7 @@ ControlRequest::ReadSupports { model: ObjectId, step: Option<ObjectId>, with_tip
 | 2.8: a key already in use gives way | B and Delete keep both meanings: the support one in the Support workspace, the old one elsewhere | A key can be limited to a workspace with a small change; losing B and Delete would cost more |
 | 5: peel force live, by model | Measured while slicing, for the whole plate | The film pulls on all models at once, and the place it is shown, Preview, shows a slice |
 | 5: supported models are checked | Read as: visible models with a Supports step that is on | Checking every imported model would list hundreds of islands before anyone asked for supports |
+| 3.2 as first approved: an edit of a support whose rule puts it elsewhere is lost | It follows to the nearest support a rule placed, within half the diagonal of the spacing, and shows as moved. Never to one that a hand added or moved, nor from one. This replaces "lost with `NoSupport`" in the tasks above | Approved by the running session: the roadmap says editing an earlier step keeps the hand edits, and a tilt lost every edit of a support that a rule had placed |
 | 3.2: an edit names one support | Remove and change type may name several | Removing a box of 50 supports is one entry in the list, not 50 |
 | 3, 11: types stand on the Supports step | Edit supports has its own list for types the rules do not have | Adding a type to the Supports step would run all rules again |
 | 3: a second Supports step may follow | It takes lift, raft and braces from the first, and its own are hidden | A model has one raft and one lift |

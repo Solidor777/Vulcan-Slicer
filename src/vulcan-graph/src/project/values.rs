@@ -7,7 +7,27 @@
 use glam::DVec3;
 use serde_json::{Map, Value as Json, json};
 
-use crate::{ObjectId, ParamName, ParamValues, Unit, Value};
+use crate::{Item, Message, ObjectId, ParamName, ParamValues, QualifiedName, Unit, Value};
+
+/// The JSON form of a message, `{"key": "...", "args": {"<name>": VALUE}}`.
+pub(super) fn message_to_json(message: &Message) -> Json {
+    json!({
+        "key": message.key().to_string(),
+        "args": map_to_json(message.args()),
+    })
+}
+
+/// Reads a message.
+pub(super) fn message_from_json(json: &Json) -> Option<Message> {
+    let key = QualifiedName::parse(json["key"].as_str()?).ok()?;
+    let args = map_from_json(&json["args"])?;
+    Some(
+        args.into_iter()
+            .fold(Message::new(key), |message, (name, value)| {
+                message.with_arg(name, value)
+            }),
+    )
+}
 
 /// The pretty-printed bytes of a JSON entry.
 pub(super) fn bytes(json: &Json) -> Vec<u8> {
@@ -51,6 +71,8 @@ pub fn value_to_json(value: &Value) -> Json {
                 Unit::MillimetrePerSecond => "mm_per_s",
                 Unit::Celsius => "celsius",
                 Unit::GramPerMillilitre => "g_per_ml",
+                Unit::Newton => "n",
+                Unit::SquareMillimetre => "mm2",
             };
             json!({ key: value })
         }
@@ -66,6 +88,12 @@ pub fn value_to_json(value: &Value) -> Json {
         Value::Mesh(mesh) => json!({ "mesh": mesh.to_hex().as_str() }),
         Value::List(items) => {
             json!({ "list": items.iter().map(value_to_json).collect::<Vec<_>>() })
+        }
+        Value::Items(items) => {
+            json!({ "items": items.iter().map(item_to_json).collect::<Vec<_>>() })
+        }
+        Value::Spot { at, facing } => {
+            json!({ "spot": { "at_mm": point(*at), "facing": point(*facing) } })
         }
     }
 }
@@ -96,6 +124,14 @@ pub fn value_from_json(json: &Json) -> Option<Value> {
             value: inner.as_f64()?,
             unit: Unit::GramPerMillilitre,
         },
+        "n" => Value::Number {
+            value: inner.as_f64()?,
+            unit: Unit::Newton,
+        },
+        "mm2" => Value::Number {
+            value: inner.as_f64()?,
+            unit: Unit::SquareMillimetre,
+        },
         "text" => Value::Text(inner.as_str()?.to_owned()),
         "choice" => Value::Choice(inner.as_str()?.to_owned()),
         "point3_mm" => Value::Point3(point_from_json(inner)?),
@@ -118,7 +154,38 @@ pub fn value_from_json(json: &Json) -> Option<Value> {
                 .map(value_from_json)
                 .collect::<Option<_>>()?,
         ),
+        "items" => Value::Items(
+            inner
+                .as_array()?
+                .iter()
+                .map(item_from_json)
+                .collect::<Option<_>>()?,
+        ),
+        "spot" => Value::Spot {
+            at: point_from_json(inner.get("at_mm")?)?,
+            facing: point_from_json(inner.get("facing")?)?,
+        },
         _ => return None,
+    })
+}
+
+/// The JSON form of one item of a list of items.
+fn item_to_json(item: &Item) -> Json {
+    json!({
+        "number": item.number,
+        "kind": item.kind.as_str(),
+        "on": item.on,
+        "values": map_to_json(&item.values),
+    })
+}
+
+/// Reads one item of a list of items.
+fn item_from_json(json: &Json) -> Option<Item> {
+    Some(Item {
+        number: u32::try_from(json.get("number")?.as_u64()?).ok()?,
+        kind: ParamName::new(json.get("kind")?.as_str()?).ok()?,
+        on: json.get("on")?.as_bool()?,
+        values: map_from_json(json.get("values")?)?,
     })
 }
 

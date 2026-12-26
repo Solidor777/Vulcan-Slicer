@@ -10,16 +10,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glam::{DAffine3, DVec3, Vec3};
+use vulcan_geom::surface::SurfaceCache;
 use vulcan_geom::{Mesh, MeshHash};
 use vulcan_io::{MeshIoError, MeshStore};
+use vulcan_support::SupportSet;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
 use crate::frames::Frames;
 use crate::scene::{self, MODEL, param, target};
-use crate::step::{PlacementUse, StepError, StepType, StepTypes, Work};
-use crate::{Bodies, BodyRole, Document, Message, ObjectId, ParamValues, Value};
-use key::{Key, correction, snap, step_key};
-use run::{EVAL, moved, read_back, run_step};
+use crate::step::{ShapeStep, StepError, StepType, StepTypes, Work};
+use crate::{Bodies, BodyRole, Document, Message, ObjectId, ParamValues, Supports, Value};
+use key::{Key, base_key, correction, result_key, snap, versioned, versions_of};
+use run::{EVAL, moved, moved_supports, read_back, run_step};
 use store::{Store, Stored};
 
 mod key;
@@ -37,7 +39,7 @@ pub fn default_memory_limit() -> Option<u64> {
 }
 
 /// The English text of each message of this module, by key.
-pub const TEXTS: [(&str, &str); 4] = [
+pub const TEXTS: [(&str, &str); 5] = [
     (CRASHED, "This step stopped unexpectedly."),
     (NO_RESULT, "This step has no result yet."),
     (INPUT_MISSING, "This step needs an input."),
@@ -45,12 +47,14 @@ pub const TEXTS: [(&str, &str); 4] = [
         KEPT_UNREADABLE,
         "The kept result of this step cannot be read.",
     ),
+    (STOPPED, "You stopped this step."),
 ];
 
 const CRASHED: &str = "graph.step_crashed";
 const NO_RESULT: &str = "graph.no_result";
 const INPUT_MISSING: &str = "graph.input_missing";
 const KEPT_UNREADABLE: &str = "graph.kept_unreadable";
+const STOPPED: &str = "graph.stopped";
 
 fn message(key: &str) -> Message {
     Message::parse(key).expect("a built-in message key is valid")
@@ -58,6 +62,36 @@ fn message(key: &str) -> Message {
 
 /// What tells one shape of a model from another.
 pub type ShapeKey = blake3::Hash;
+
+/// The supports a step gave, as the project file keeps them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedSupports {
+    /// The key of the settings and inputs they were made from, without the version of any step.
+    /// For a frozen step that is no longer what its settings and inputs give, the key of its kept
+    /// result.
+    pub key: ShapeKey,
+    /// What tells the versions of the step types that made them: that of the step and those of
+    /// the steps before it.
+    pub versions: ShapeKey,
+    /// Their description.
+    pub set: Arc<SupportSet>,
+    /// One line about the result.
+    pub facts: String,
+    /// What the person should know about the result.
+    pub warnings: Vec<Message>,
+}
+
+impl SavedSupports {
+    /// Whether this is what a frozen step whose kept result has the key `kept` keeps.
+    fn is_kept_as(&self, kept: ShapeKey) -> bool {
+        self.key == kept || result_key(self.key, self.versions) == kept
+    }
+}
+
+/// What the saved supports are held and ordered by.
+fn entry_name(result: &SavedSupports) -> ([u8; 32], [u8; 32]) {
+    (*result.key.as_bytes(), *result.versions.as_bytes())
+}
 
 /// Where the mesh of a body is.
 #[derive(Debug, Clone)]
@@ -93,6 +127,8 @@ pub struct StepInfo {
     /// Lines that show where the step failed, in world millimetres; empty unless it failed with
     /// such lines.
     pub marks: Arc<[[DVec3; 2]]>,
+    /// Whether the result comes from supports saved by another version of the step type.
+    pub older_version: bool,
 }
 
 /// Where the result of a step stands.
@@ -119,6 +155,10 @@ pub enum StepState {
 struct Node {
     /// What the steps after it put into their keys; `None` when it can have no result.
     key: Option<Key>,
+    /// The same without the versions of the step types, for the keys of saved supports.
+    plain: Option<Key>,
+    /// Which versions of the step types give its result.
+    lineage: Lineage,
     /// The stored result it shows, and the matrix that takes it to the plate.
     slot: Option<(Key, DAffine3)>,
     /// The frame after the step.
@@ -131,12 +171,41 @@ struct Node {
     problem: Option<StepState>,
     off: bool,
     kept_is_old: bool,
+    frozen: bool,
+    /// How a shape step that has its inputs was keyed.
+    keyed: Option<Keyed>,
+}
+
+/// The versions of a step and the steps before it.
+#[derive(Clone, Copy, PartialEq)]
+struct Lineage {
+    /// What tells the versions the program has from others.
+    versions: Key,
+    /// Whether the record of each of these steps names the version the program has.
+    recorded: bool,
+}
+
+/// What the key of a shape step's result was made of.
+#[derive(Clone, Copy)]
+struct Keyed {
+    /// The key of its settings and inputs without any version.
+    plain: Key,
+    /// The versions whose result it is.
+    versions: Key,
+    /// The key of that result.
+    key: Key,
+    /// Whether those are not the versions the program has.
+    older: bool,
+    /// Whether the project keeps the step's supports.
+    saves: bool,
 }
 
 /// What a step takes from one of its inputs.
 #[derive(Clone, Copy, PartialEq)]
 struct Source {
     key: Key,
+    plain: Key,
+    lineage: Lineage,
     /// The stored result it shows, and the matrix that takes it to the plate.
     slot: (Key, DAffine3),
     /// The frame after it.
@@ -149,6 +218,8 @@ struct Job {
     settings: ParamValues,
     /// The stored result of each input, and the matrix that takes it to where the step works.
     inputs: Vec<Option<(Key, DAffine3)>>,
+    /// The saved supports the step builds its bodies from.
+    saved: Option<Arc<SavedSupports>>,
 }
 
 /// Whether the model or group `id` is drawn: neither it nor a model or group it is attached to is
@@ -189,6 +260,7 @@ pub struct Evaluator {
     pool: Pool,
     types: Arc<StepTypes>,
     meshes: Arc<MeshStore>,
+    surfaces: Arc<SurfaceCache>,
     frames: Frames,
     chains: BTreeMap<ObjectId, Chain>,
     /// By model and step.
@@ -201,6 +273,8 @@ pub struct Evaluator {
     drawn: BTreeMap<ObjectId, (Key, Drawn)>,
     /// The writes of dropped meshes.
     writes: Vec<Task<Result<(), MeshIoError>>>,
+    /// The supports of the open project's file, by key and versions.
+    saved: BTreeMap<([u8; 32], [u8; 32]), Arc<SavedSupports>>,
 }
 
 impl Evaluator {
@@ -216,6 +290,7 @@ impl Evaluator {
             pool,
             types,
             meshes,
+            surfaces: Arc::default(),
             frames: Frames::default(),
             chains: BTreeMap::new(),
             nodes: HashMap::new(),
@@ -225,6 +300,7 @@ impl Evaluator {
             running: HashMap::new(),
             drawn: BTreeMap::new(),
             writes: Vec::new(),
+            saved: BTreeMap::new(),
         }
     }
 
@@ -287,18 +363,106 @@ impl Evaluator {
         changed
     }
 
-    /// Forgets what was drawn, what failed and what is queued, for another project: its objects
-    /// use the same ids. Stored results stay, as their keys name their content.
+    /// Forgets what was drawn, what failed, what was stopped, what is queued and the saved
+    /// supports, for another project: its objects use the same ids. Stored results stay, as their
+    /// keys name their content.
     pub fn reset(&mut self) {
         self.drawn.clear();
         self.errors.clear();
         self.running.clear();
+        self.saved.clear();
     }
 
-    /// Tries the failed steps again, for when something a step reads has arrived.
+    /// Takes the supports of a project being opened. Call it before [`update`](Evaluator::update).
+    pub fn take_saved(&mut self, saved: Vec<SavedSupports>) {
+        self.saved = saved
+            .into_iter()
+            .map(|result| (entry_name(&result), Arc::new(result)))
+            .collect();
+    }
+
+    /// The supports for the project to keep: of every step of the document that saves them and of
+    /// every frozen step, in the order of their keys. A step that has no result for its settings
+    /// and inputs gives none.
+    pub fn saved(&self) -> Vec<SavedSupports> {
+        let mut found = BTreeMap::new();
+        for node in self.nodes.values() {
+            let saving = node.keyed.filter(|keyed| keyed.saves);
+            if node.off || !node.owns || (saving.is_none() && !node.frozen) {
+                continue;
+            }
+            let Some(((slot, _), node_key)) = node.slot.zip(node.key) else {
+                continue;
+            };
+            // A frozen step whose settings or inputs have moved on is found by its kept result.
+            let (key, versions) = match saving {
+                Some(keyed) if keyed.key == node_key => (keyed.plain, keyed.versions),
+                _ => (node_key, node.lineage.versions),
+            };
+            let result = match self.store.get(&slot) {
+                Some(stored) => stored.supports.as_ref().map(|supports| SavedSupports {
+                    key,
+                    versions,
+                    set: Arc::clone(&supports.set),
+                    facts: stored.facts.clone(),
+                    warnings: stored.warnings.clone(),
+                }),
+                // Not made yet since the project was opened: what the file held stays.
+                None => self
+                    .saved
+                    .get(&(*key.as_bytes(), *versions.as_bytes()))
+                    .map(|result| SavedSupports::clone(result)),
+            };
+            if let Some(result) = result {
+                found.insert(entry_name(&result), result);
+            }
+        }
+        found.into_values().collect()
+    }
+
+    /// Ends the run of `step` in `model` when it has no result yet. The step then fails, saying that
+    /// it was stopped, for as long as its settings and inputs stay as they are or until
+    /// [`run_again`](Evaluator::run_again).
+    pub fn stop(&mut self, model: ObjectId, step: ObjectId) {
+        // A run may have ended since the last look, and then there is nothing left to stop.
+        self.pump();
+        let Some(key) = self.own_key(model, step) else {
+            return;
+        };
+        if self.store.get(&key).is_some() || self.errors.contains_key(&key) {
+            return;
+        }
+        let why = message(STOPPED);
+        let marks = Vec::new();
+        self.errors.insert(key, Failure { why, marks });
+        self.running.remove(&key);
+        self.advance();
+    }
+
+    /// Forgets that `step` in `model` was stopped, so that it runs.
+    pub fn run_again(&mut self, model: ObjectId, step: ObjectId) {
+        let Some(key) = self.own_key(model, step) else {
+            return;
+        };
+        let stopped = message(STOPPED);
+        if self.errors.get(&key).is_some_and(|f| f.why == stopped) {
+            self.errors.remove(&key);
+            self.advance();
+        }
+    }
+
+    /// The key of the result `step` in `model` makes itself.
+    fn own_key(&self, model: ObjectId, step: ObjectId) -> Option<Key> {
+        let node = self.nodes.get(&(model, step)).filter(|node| node.owns)?;
+        node.slot.map(|(key, _)| key)
+    }
+
+    /// Tries the failed steps again, for when something a step reads has arrived. Stopped steps
+    /// stay stopped.
     pub fn retry(&mut self) {
         self.take_ended();
-        self.errors.clear();
+        let stopped = message(STOPPED);
+        self.errors.retain(|_, failure| failure.why == stopped);
         self.advance();
     }
 
@@ -316,11 +480,14 @@ impl Evaluator {
             time: None,
             kept_is_old: false,
             marks: Arc::default(),
+            older_version: false,
         };
         let Some(node) = self.nodes.get(&(model, step)) else {
             return info;
         };
         info.kept_is_old = node.kept_is_old;
+        info.older_version =
+            !node.off && !node.frozen && node.keyed.is_some_and(|keyed| keyed.older);
         if node.owns
             && let Some(stored) = node.slot.and_then(|(key, _)| self.store.get(&key))
         {
@@ -350,13 +517,13 @@ impl Evaluator {
         Ok(Arc::new(moved(matrix, &held)))
     }
 
-    /// The mesh and placement of each of the [`bodies`](Evaluator::bodies), without reading a
-    /// mesh.
+    /// The mesh, placement and role of each of the [`bodies`](Evaluator::bodies), without reading
+    /// a mesh.
     pub fn parts(
         &self,
         model: ObjectId,
         step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
+    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message> {
         let (stored, matrix) = self.result(model, step)?;
         Ok(match &stored.held {
             Some(held) => held
@@ -364,15 +531,31 @@ impl Evaluator {
                 .iter()
                 .map(|body| {
                     let mesh = MeshSource::Held(Arc::clone(&body.mesh));
-                    (mesh, matrix * body.placement)
+                    (mesh, matrix * body.placement, body.role)
                 })
                 .collect(),
             None => stored
                 .parts
                 .iter()
-                .map(|&(hash, placement, _)| (MeshSource::Stored(hash), matrix * placement))
+                .map(|&(hash, placement, role)| {
+                    (MeshSource::Stored(hash), matrix * placement, role)
+                })
                 .collect(),
         })
+    }
+
+    /// The description of the supports of the [`bodies`](Evaluator::bodies), without reading a
+    /// mesh. `None` without supports.
+    pub fn supports(
+        &self,
+        model: ObjectId,
+        step: Option<ObjectId>,
+    ) -> Result<Option<Supports>, Message> {
+        let (stored, matrix) = self.result(model, step)?;
+        Ok(stored
+            .supports
+            .as_ref()
+            .map(|supports| moved_supports(matrix, supports)))
     }
 
     /// The stored result after `step` of `model`, or after its last step, and the matrix that
@@ -437,18 +620,21 @@ impl Evaluator {
         let to_parent = self.chains[&model].start.inverse();
         let mut meshes = Vec::new();
         let mut numbers = Vec::new();
+        let mut roles = Vec::new();
         let mut keep = |matrix: DAffine3| {
             numbers.extend((to_parent * matrix).to_cols_array().map(Value::number));
         };
         keep(matrix * stored.frame);
-        for &(hash, placement, _) in &stored.parts {
+        for &(hash, placement, role) in &stored.parts {
             meshes.push(Value::Mesh(hash));
+            roles.push(Value::Choice(role.id().to_owned()));
             keep(matrix * placement);
         }
         Ok(ParamValues::from([
             (param("kept_meshes"), Value::List(meshes)),
             (param("kept_frames"), Value::List(numbers)),
             (param("kept_key"), Value::Text(key.to_hex().to_string())),
+            (param("kept_roles"), Value::List(roles)),
         ]))
     }
 
@@ -466,6 +652,11 @@ impl Evaluator {
         let frame = self.frames.before(model, step);
         let mut node = Node {
             key: None,
+            plain: None,
+            lineage: Lineage {
+                versions: versions_of(&[], None),
+                recorded: true,
+            },
             slot: None,
             frame,
             inputs: Vec::new(),
@@ -473,6 +664,8 @@ impl Evaluator {
             problem: None,
             off: false,
             kept_is_old: false,
+            frozen: false,
+            keyed: None,
         };
         let object = document.object(step);
         let step_type = object
@@ -508,21 +701,37 @@ impl Evaluator {
             self.add_node(document, owners, (owner, from));
             node.inputs.push((owner, from));
             let source = &self.nodes[&(owner, from)];
-            inputs.push(Some(source.key.zip(source.slot).map(|(key, slot)| {
-                Source {
-                    key,
-                    slot,
-                    frame: source.frame,
-                }
+            let keys = source.key.zip(source.plain).zip(source.slot);
+            inputs.push(Some(keys.map(|((key, plain), slot)| Source {
+                key,
+                plain,
+                lineage: source.lineage,
+                slot,
+                frame: source.frame,
             })));
         }
         let blocked = node.problem.is_some() || inputs.contains(&Some(None));
         let inputs: Vec<Option<Source>> = inputs.into_iter().map(Option::flatten).collect();
         let first = inputs.first().copied().flatten();
+        let versions: Vec<Option<Key>> = inputs
+            .iter()
+            .map(|input| input.map(|input| input.lineage.versions))
+            .collect();
+        let recorded = inputs.iter().flatten().all(|input| input.lineage.recorded);
+        let own = step_type.version();
+        let names_own = object.value(&param("version")) == Some(&Value::Int(own.into()));
+        node.lineage = Lineage {
+            versions: versions_of(&versions, Some(own)),
+            recorded: recorded && names_own,
+        };
         if object.value(&param("on")) == Some(&Value::Bool(false)) {
             node.off = true;
             node.problem = None;
+            if let Some(input) = first {
+                node.lineage = input.lineage;
+            }
             node.key = first.map(|input| input.key);
+            node.plain = first.map(|input| input.plain);
             node.slot = first.map(|input| input.slot);
         } else {
             match step_type.work() {
@@ -531,6 +740,7 @@ impl Evaluator {
                     node.frame = matrix * frame;
                     if !blocked {
                         node.key = first.map(|input| input.key);
+                        node.plain = first.map(|input| input.plain);
                         node.slot = first.map(|input| (input.slot.0, matrix * input.slot.1));
                     }
                 }
@@ -539,10 +749,14 @@ impl Evaluator {
                 Work::Shape(shape) => {
                     node.owns = true;
                     if !blocked {
-                        let (key, to_plate) =
-                            self.add_job(&step_type, shape.reads(), object, frame, &inputs);
-                        node.key = Some(key);
-                        node.slot = Some((key, to_plate));
+                        let lineage = node.lineage;
+                        let (keyed, to_plate) =
+                            self.add_job(&step_type, shape, object, frame, &inputs, lineage);
+                        node.keyed = Some(keyed);
+                        node.key = Some(keyed.key);
+                        // Saved supports of other versions are another result to the steps after.
+                        node.plain = Some(if keyed.saves { keyed.key } else { keyed.plain });
+                        node.slot = Some((keyed.key, to_plate));
                     }
                 }
             }
@@ -553,22 +767,43 @@ impl Evaluator {
         self.nodes.insert(id, node);
     }
 
-    /// The key of a shape step and the matrix that puts its result back on the plate; records how
-    /// to make the result.
+    /// What the key of a shape step's result was made of, and the matrix that puts the result back
+    /// on the plate; records how to make it.
     fn add_job(
         &mut self,
         step: &Arc<dyn StepType>,
-        reads: PlacementUse,
+        shape: &dyn ShapeStep,
         object: &crate::Object,
         frame: DAffine3,
         inputs: &[Option<Source>],
-    ) -> (Key, DAffine3) {
-        let (take_off, put_back) = correction(reads, frame);
-        let relative: Vec<Option<(Key, DAffine3)>> = inputs
-            .iter()
-            .map(|input| input.map(|input| (input.key, frame.inverse() * input.frame)))
-            .collect();
-        let key = step_key(&**step, object, snap(take_off * frame), &relative);
+        lineage: Lineage,
+    ) -> (Keyed, DAffine3) {
+        let (take_off, put_back) = correction(shape.reads(), frame);
+        let base = |key_of: fn(&Source) -> Key| {
+            let relative: Vec<Option<(Key, DAffine3)>> = inputs
+                .iter()
+                .map(|input| input.map(|input| (key_of(&input), frame.inverse() * input.frame)))
+                .collect();
+            base_key(&**step, object, snap(take_off * frame), &relative)
+        };
+        let plain = base(|input| input.plain);
+        let saves = shape.saves();
+        let saved = saves.then(|| self.saved_for(plain, lineage)).flatten();
+        let versions = saved
+            .as_ref()
+            .map_or(lineage.versions, |saved| saved.versions);
+        let key = if saves {
+            result_key(plain, versions)
+        } else {
+            versioned(base(|input| input.key), step.version())
+        };
+        let keyed = Keyed {
+            plain,
+            versions,
+            key,
+            older: versions != lineage.versions,
+            saves,
+        };
         self.jobs.entry(key).or_insert_with(|| Job {
             step: Arc::clone(step),
             settings: object.values().clone(),
@@ -576,8 +811,26 @@ impl Evaluator {
                 .iter()
                 .map(|input| input.map(|Source { slot, .. }| (slot.0, take_off * slot.1)))
                 .collect(),
+            saved,
         });
-        (key, put_back)
+        (keyed, put_back)
+    }
+
+    /// The saved supports for the settings and inputs whose key is `plain`. Where every record
+    /// names the program's version, only what these versions made; otherwise the person has not
+    /// asked for them, and supports of other versions come first.
+    fn saved_for(&self, plain: Key, lineage: Lineage) -> Option<Arc<SavedSupports>> {
+        let plain = *plain.as_bytes();
+        let current = self.saved.get(&(plain, *lineage.versions.as_bytes()));
+        if lineage.recorded {
+            return current.cloned();
+        }
+        self.saved
+            .range((plain, [0; 32])..=(plain, [u8::MAX; 32]))
+            .map(|(_, saved)| saved)
+            .find(|saved| saved.versions != lineage.versions)
+            .or(current)
+            .cloned()
     }
 
     /// Replaces what `node` would make with the result saved in the step, when it has one.
@@ -608,31 +861,68 @@ impl Evaluator {
                 _ => None,
             })
             .collect();
+        let roles = list("kept_roles").iter().map(|item| match item {
+            Value::Choice(id) if id == BodyRole::Support.id() => BodyRole::Support,
+            _ => BodyRole::Part,
+        });
+        let kept_key = match object.value(&param("kept_key")) {
+            Some(Value::Text(text)) => blake3::Hash::from_hex(text).ok(),
+            _ => None,
+        };
         let slot = key::kept_key(&meshes, &numbers);
+        // Results with the same meshes can differ in their description, which the saved key tells.
+        let slot = kept_key.map_or(slot, |kept| {
+            blake3::keyed_hash(kept.as_bytes(), slot.as_bytes())
+        });
         if self.store.get(&slot).is_none() {
-            let parts = meshes
+            let parts: Vec<_> = meshes
                 .iter()
                 .zip(matrices)
-                .map(|(&hash, placement)| (hash, placement, BodyRole::Part))
+                .zip(roles)
+                .map(|((&hash, placement), role)| (hash, placement, role))
                 .collect();
+            // The mesh of the supports stands where their description does.
+            let support_at = parts
+                .iter()
+                .find(|(.., role)| *role == BodyRole::Support)
+                .map(|&(_, placement, _)| placement);
+            let from_file = kept_key.and_then(|key| {
+                // Entries of one kept result hold the same description.
+                self.saved.values().find(|result| result.is_kept_as(key))
+            });
             let mut kept = Stored::dropped(frame, parts);
+            // The description stands to the kept frame as it stood to the frame of the result
+            // that was kept.
+            kept.supports = kept_key
+                .and_then(|key| self.store.get(&key))
+                .and_then(|result| {
+                    let supports = result.supports.as_ref()?;
+                    Some(moved_supports(frame * result.frame.inverse(), supports))
+                })
+                .or_else(|| {
+                    Some(Supports {
+                        set: Arc::clone(&from_file?.set),
+                        placement: support_at?,
+                    })
+                });
             // A step that made its result keeps what that run said about it.
             let made = node.slot.filter(|_| node.owns);
             if let Some(made) = made.and_then(|(key, _)| self.store.get(&key)) {
                 kept.facts.clone_from(&made.facts);
                 kept.warnings.clone_from(&made.warnings);
                 kept.time = made.time;
+            } else if let Some(result) = from_file {
+                kept.facts.clone_from(&result.facts);
+                kept.warnings.clone_from(&result.warnings);
             }
             self.store.insert(slot, kept);
         }
-        let saved = match object.value(&param("kept_key")) {
-            Some(Value::Text(text)) => blake3::Hash::from_hex(text).ok(),
-            _ => None,
-        };
         let start = self.chains[&model].start;
         // A placement step passes its input's key on, so only the frame tells that it has moved.
-        node.kept_is_old = node.key != saved || !node.frame.abs_diff_eq(start * frame, 1e-6);
-        node.key = saved.or(Some(slot));
+        node.kept_is_old = node.key != kept_key || !node.frame.abs_diff_eq(start * frame, 1e-6);
+        node.key = kept_key.or(Some(slot));
+        node.plain = node.key;
+        node.frozen = true;
         node.slot = Some((slot, start));
         node.frame = start * frame;
         node.owns = true;
@@ -808,6 +1098,7 @@ impl Evaluator {
             Queue::Background
         };
         let meshes = Arc::clone(&self.meshes);
+        let surfaces = Arc::clone(&self.surfaces);
         let task = match self.store.get(&key) {
             Some(stored) if stored.held.is_some() => return,
             Some(stored) => {
@@ -851,8 +1142,12 @@ impl Evaluator {
                 }
                 let step = Arc::clone(&job.step);
                 let settings = job.settings.clone();
+                let saved = job.saved.clone();
                 self.pool.submit(queue, "eval.step", move |context| {
-                    run_step(&*step, &settings, &inputs, &meshes, context)
+                    let saved = saved.as_deref();
+                    run_step(
+                        &*step, &settings, &inputs, &meshes, &surfaces, saved, context,
+                    )
                 })
             }
         };
@@ -894,9 +1189,15 @@ impl Evaluator {
     }
 }
 
-/// Whether two sets of bodies hold the same meshes at the same places, without reading the meshes.
+/// Whether two sets of bodies hold the same meshes and description at the same places, without
+/// reading them.
 fn same(a: &Bodies, b: &Bodies) -> bool {
-    a.frame == b.frame
+    let supports = match (&a.supports, &b.supports) {
+        (Some(a), Some(b)) => Arc::ptr_eq(&a.set, &b.set) && a.placement == b.placement,
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    supports
+        && a.frame == b.frame
         && a.bodies.len() == b.bodies.len()
         && a.bodies.iter().zip(&b.bodies).all(|(a, b)| {
             Arc::ptr_eq(&a.mesh, &b.mesh) && a.placement == b.placement && a.role == b.role

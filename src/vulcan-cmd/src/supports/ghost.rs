@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The support that a click or a release under the pointer would make, worked out on a worker and
+//! shown before the edit is made.
+
+use std::sync::Arc;
+
+use glam::{DAffine3, DVec3};
+use vulcan_geom::surface::SurfaceCache;
+use vulcan_geom::{Mesh, Spot};
+use vulcan_graph::eval::MeshSource;
+use vulcan_graph::frames::turn_matrix;
+use vulcan_graph::scene::{self, PLACE};
+use vulcan_graph::step::{StepCall, StepError, StepType, Work};
+use vulcan_graph::{
+    Bodies, Body, BodyRole, Item, Message, ObjectId, ParamValues, Supports, Value,
+    built_in_name as name, copies,
+};
+use vulcan_io::MeshStore;
+use vulcan_ops::edit_supports::{EditSupportsStep, try_edit};
+use vulcan_ops::supports::{SupportsStep, support_type};
+use vulcan_profile::Kind;
+use vulcan_support::{Shape, SupportType};
+use vulcan_task::{Cancelled, Queue, Task, TaskContext, TaskEnd};
+
+use crate::command::plain;
+use crate::engine::Engine;
+use crate::problems::message;
+use crate::profiles::lock;
+use crate::slice::mesh_of;
+
+#[cfg(test)]
+pub(super) mod tests;
+
+/// A cross-section that the models are seen through, in world millimetres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CutAway {
+    /// Points to the side that is cut away; need not be a unit vector.
+    pub normal: DVec3,
+    /// A point of the plane.
+    pub at: DVec3,
+}
+
+/// What a ghost is asked for. The pointer is a ray in world coordinates, millimetres.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GhostAsk {
+    /// A new support with its tip where the ray meets the model.
+    Add {
+        /// Where the ray starts.
+        from: DVec3,
+        /// Which way it goes.
+        direction: DVec3,
+        /// The name of the support type.
+        type_name: String,
+        /// The way the support goes down.
+        shape: Shape,
+        /// How far an angled trunk leans from the vertical, radians.
+        lean: f64,
+        /// The cross-section the pointer looks through, if there is one.
+        cut: Option<CutAway>,
+    },
+    /// The support of the tip at `spot` with that tip where the ray meets the model.
+    MoveTip {
+        /// A tip of the support.
+        spot: Spot,
+        /// Where the ray starts.
+        from: DVec3,
+        /// Which way it goes.
+        direction: DVec3,
+        /// The cross-section the pointer looks through, if there is one.
+        cut: Option<CutAway>,
+    },
+    /// The support of the tip at `spot` with its foot at `to`.
+    MoveFoot {
+        /// A tip of the support.
+        spot: Spot,
+        /// A point on the plate, world millimetres.
+        to: DVec3,
+    },
+}
+
+/// The answer to a [`GhostAsk`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ghost {
+    /// What was asked.
+    pub ask: GhostAsk,
+    /// What a click or a release would add to the list of edits; none where the ray meets no
+    /// model.
+    pub edit: Option<Item>,
+    /// The mesh of the supports the edit changes and what takes it to the plate, or why there is
+    /// none.
+    pub made: Result<(Arc<Mesh>, DAffine3), Message>,
+}
+
+/// The ghost of the open project. One is worked out at a time, and only the newest ask waits.
+#[derive(Default)]
+pub(crate) struct Ghosts {
+    model: Option<ObjectId>,
+    shown: Option<Arc<Ghost>>,
+    running: Option<Task<Option<Ghost>>>,
+    next: Option<GhostAsk>,
+    surfaces: Arc<SurfaceCache>,
+}
+
+impl Ghosts {
+    /// Forgets the ghost and what was asked, and stops the work under way.
+    pub(crate) fn clear(&mut self) {
+        *self = Ghosts {
+            surfaces: Arc::clone(&self.surfaces),
+            ..Ghosts::default()
+        };
+    }
+}
+
+/// A model as it is shown, for work on a worker.
+pub(super) struct Shown {
+    parts: Vec<(MeshSource, DAffine3)>,
+    supports: Option<Supports>,
+    frame: DAffine3,
+    meshes: Arc<MeshStore>,
+    surfaces: Arc<SurfaceCache>,
+}
+
+impl Shown {
+    /// The parts of the model as bodies, read on a worker; none when a mesh cannot be read.
+    pub(super) fn load(&self) -> Option<Bodies> {
+        let bodies = self
+            .parts
+            .iter()
+            .map(|(source, placement)| {
+                Some(Body {
+                    mesh: mesh_of(source, &self.meshes).ok()?,
+                    placement: *placement,
+                    role: BodyRole::Part,
+                })
+            })
+            .collect::<Option<_>>()?;
+        Some(Bodies {
+            bodies,
+            supports: self.supports.clone(),
+            frame: self.frame,
+        })
+    }
+
+    /// Where the ray first meets `bodies`, the parts of this model: the point in world
+    /// millimetres and the spot it is. Through a cross-section `cut` only what is left of the
+    /// parts is met, and nothing where the face of the cut is in the way.
+    pub(super) fn hit(
+        &self,
+        bodies: &Bodies,
+        from: DVec3,
+        direction: DVec3,
+        cut: Option<CutAway>,
+        task: &TaskContext,
+    ) -> Result<Option<(DVec3, Spot)>, Cancelled> {
+        let direction = direction.normalize();
+        let beyond = |at: DVec3| cut.map_or(-1.0, |cut| (at - cut.at).dot(cut.normal));
+        // A ray that starts in what is cut away is followed from where it leaves it.
+        let into = cut.map_or(0.0, |cut| direction.dot(cut.normal));
+        let opened = beyond(from) > 0.0;
+        if opened && into >= 0.0 {
+            return Ok(None);
+        }
+        let from = if opened {
+            from + direction * (-beyond(from) / into)
+        } else {
+            from
+        };
+        let mut nearest: Option<(f64, DVec3)> = None;
+        for body in &bodies.bodies {
+            let tree = self.surfaces.of(&body.mesh, task)?;
+            let inverse = body.placement.inverse();
+            let along = inverse.transform_vector3(direction);
+            let found = tree.first_hit(
+                &body.mesh,
+                inverse.transform_point3(from),
+                along,
+                f64::INFINITY,
+            );
+            let Some(found) = found else {
+                continue;
+            };
+            // A millimetre of the ray is this long in the mesh's coordinates.
+            let distance = found.distance_mm / along.length();
+            if nearest.is_none_or(|(best, _)| distance < best) {
+                // A normal goes by the inverse transpose, which keeps it square to its face.
+                let normal = inverse.matrix3.transpose() * found.normal;
+                nearest = Some((distance, normal.normalize_or_zero()));
+            }
+        }
+        // Past the plane nothing is left. A surface met from behind just after the ray leaves
+        // what is cut away lies behind the face of the cut.
+        let nearest = nearest.filter(|&(distance, normal)| {
+            beyond(from + direction * distance) <= 0.0 && !(opened && normal.dot(direction) > 0.0)
+        });
+        Ok(nearest.map(|(distance, normal)| {
+            let at = from + direction * distance;
+            let frame = self.to_shown();
+            let spot = Spot {
+                at: frame.inverse().transform_point3(at),
+                facing: (frame.matrix3.transpose() * normal).normalize_or_zero(),
+            };
+            (at, spot)
+        }))
+    }
+
+    /// From imported coordinates to the world, as the model is shown: supports hold it raised by
+    /// their lift, which the frame leaves out.
+    fn to_shown(&self) -> DAffine3 {
+        let lift_mm = self
+            .supports
+            .as_ref()
+            .map_or(0.0, |supports| supports.set.base.lift_mm);
+        DAffine3::from_translation(DVec3::Z * f64::from(lift_mm)) * self.frame
+    }
+}
+
+impl Engine {
+    /// Asks for the ghost of `model`; `None` takes the ghost away. While one is worked out, only
+    /// the newest ask waits, and the last ghost stays.
+    pub fn ask_ghost(&mut self, model: ObjectId, ask: Option<GhostAsk>) {
+        if ask.is_none() || self.ghosts.model != Some(model) {
+            self.ghosts.clear();
+        }
+        self.ghosts.model = Some(model);
+        self.ghosts.next = ask;
+        self.start_ghost();
+    }
+
+    /// The last ghost worked out.
+    pub fn ghost(&self) -> Option<Arc<Ghost>> {
+        self.ghosts.shown.clone()
+    }
+
+    /// Takes in a ghost that is ready and starts the next. True when the ghost has changed.
+    pub(crate) fn poll_ghost(&mut self) -> bool {
+        let Some(mut running) = self.ghosts.running.take() else {
+            return false;
+        };
+        let Some(end) = running.try_take() else {
+            self.ghosts.running = Some(running);
+            return false;
+        };
+        let changed = match end {
+            TaskEnd::Done(Some(ghost)) => {
+                self.ghosts.shown = Some(Arc::new(ghost));
+                true
+            }
+            TaskEnd::Done(None) | TaskEnd::Cancelled | TaskEnd::Panicked(_) => false,
+        };
+        self.start_ghost();
+        changed
+    }
+
+    /// What a worker needs of `model` as it is shown.
+    pub(super) fn shown_model(&self, model: ObjectId) -> Result<Shown, Message> {
+        let parts = self.evaluator().parts(model, None)?;
+        Ok(Shown {
+            parts: parts
+                .into_iter()
+                .filter(|(.., role)| *role == BodyRole::Part)
+                .map(|(source, placement, _)| (source, placement))
+                .collect(),
+            supports: self.evaluator().supports(model, None)?,
+            frame: self.evaluator().frames().end(model),
+            meshes: Arc::clone(&self.meshes),
+            surfaces: Arc::clone(&self.ghosts.surfaces),
+        })
+    }
+
+    /// Starts on the ask that waits, when no ghost is being worked out.
+    fn start_ghost(&mut self) {
+        if self.ghosts.running.is_some() {
+            return;
+        }
+        let (Some(model), Some(ask)) = (self.ghosts.model, self.ghosts.next.take()) else {
+            return;
+        };
+        let shown = match self.shown_model(model) {
+            Ok(shown) => shown,
+            Err(why) => {
+                self.ghosts.shown = Some(Arc::new(Ghost {
+                    ask,
+                    edit: None,
+                    made: Err(why),
+                }));
+                return;
+            }
+        };
+        let size = match &ask {
+            GhostAsk::Add { type_name, .. } => self.saved_type(type_name),
+            GhostAsk::MoveTip { .. } | GhostAsk::MoveFoot { .. } => None,
+        };
+        let to_plate = self.support_coordinates(model);
+        let task = self
+            .pool()
+            .submit(Queue::LivePreview, "engine.ghost", move |task| {
+                work(&shown, ask, size, to_plate, task).ok()
+            });
+        self.ghosts.running = Some(task);
+    }
+
+    /// The saved or built-in support type called `wanted`, which the command that adds a support
+    /// copies into its step when the supports have none of that name.
+    fn saved_type(&self, wanted: &str) -> Option<SupportType> {
+        let mut values = lock(&self.library)
+            .get(Kind::SupportType, wanted)?
+            .values
+            .clone();
+        values.insert(name("name"), Value::Text(wanted.to_owned()));
+        let item = new_item(&SupportsStep, "types", "type", &values);
+        Some(support_type(&item.values))
+    }
+
+    /// From the coordinates a first Supports step of `model` would work in to the plate: all of
+    /// the placement but the sideways position and the turn about the vertical, which the model's
+    /// own Place keeps once the model has supports.
+    fn support_coordinates(&self, model: ObjectId) -> DAffine3 {
+        let document = self.session().editor().document();
+        let frames = self.evaluator().frames();
+        let end = frames.end(model);
+        let sideways = |frame: DAffine3| frame.translation.with_z(0.0);
+        if let Some(own) = copies::own_place(document, model) {
+            let before = frames.before(model, own);
+            return end * before.inverse() * DAffine3::from_translation(sideways(before));
+        }
+        // The turn about the vertical of the last Place that is on goes to the own Place.
+        let turn = scene::steps_of(document, model)
+            .into_iter()
+            .rev()
+            .filter_map(|step| document.object(step))
+            .find(|step| {
+                step.kind().to_string() == PLACE
+                    && step.value(&name("on")) != Some(&Value::Bool(false))
+            })
+            .and_then(|step| match step.value(&name("turn")) {
+                Some(Value::Rotation(angles)) => Some(angles.z),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        let back = turn_matrix(DVec3::new(0.0, 0.0, turn)).transpose();
+        let step = DAffine3 {
+            matrix3: back * end.matrix3,
+            translation: DVec3::Z * end.translation.z,
+        };
+        end * step.inverse()
+    }
+}
+
+/// A new item of the kind `kind` of the list `setting` of `step`, with `values`.
+fn new_item(step: &dyn StepType, setting: &str, kind: &str, values: &ParamValues) -> Item {
+    step.schema()
+        .params
+        .get(&name(setting))
+        .expect("the step has the list")
+        .ty
+        .new_item(&name(kind), values, &[])
+        .expect("the values of a tool and of a saved type fit the list")
+}
+
+/// The ghost that `ask` gets on the model as `shown`.
+fn work(
+    shown: &Shown,
+    ask: GhostAsk,
+    size: Option<SupportType>,
+    to_plate: DAffine3,
+    task: &TaskContext,
+) -> Result<Ghost, Cancelled> {
+    let failed = |ask, edit, why| {
+        Ok(Ghost {
+            ask,
+            edit,
+            made: Err(why),
+        })
+    };
+    let Some(bodies) = shown.load() else {
+        let why = plain("A mesh of this project is missing.".to_owned());
+        return failed(ask, None, why);
+    };
+    let point_at_model = || message("ops.point_at_model");
+    let item = |kind, values: &[(&str, Value)]| {
+        let values = values
+            .iter()
+            .map(|(setting, value)| (name(setting), value.clone()))
+            .collect();
+        new_item(&EditSupportsStep, "edits", kind, &values)
+    };
+    let spot_value = |spot: Spot| Value::Spot {
+        at: spot.at,
+        facing: spot.facing,
+    };
+    let edit = match &ask {
+        GhostAsk::Add {
+            from,
+            direction,
+            type_name,
+            shape,
+            lean,
+            cut,
+        } => {
+            let Some((_, spot)) = shown.hit(&bodies, *from, *direction, *cut, task)? else {
+                return failed(ask, None, point_at_model());
+            };
+            let shape = match shape {
+                Shape::Vertical => "vertical",
+                Shape::Angled => "angled",
+                Shape::Tree => "tree",
+            };
+            item(
+                "add",
+                &[
+                    ("spot", spot_value(spot)),
+                    ("type", Value::Text(type_name.clone())),
+                    ("shape", Value::Choice(shape.to_owned())),
+                    ("lean", Value::rad(*lean)),
+                ],
+            )
+        }
+        GhostAsk::MoveTip {
+            spot,
+            from,
+            direction,
+            cut,
+        } => {
+            let Some((_, to)) = shown.hit(&bodies, *from, *direction, *cut, task)? else {
+                return failed(ask, None, point_at_model());
+            };
+            item(
+                "move_tip",
+                &[("spot", spot_value(*spot)), ("to", spot_value(to))],
+            )
+        }
+        GhostAsk::MoveFoot { spot, to } => {
+            let to = shown.to_shown().inverse().transform_point3(*to);
+            item(
+                "move_foot",
+                &[("spot", spot_value(*spot)), ("to", Value::Point3(to))],
+            )
+        }
+    };
+    let bodies = if bodies.supports.is_some() {
+        bodies
+    } else {
+        match unsupported(shown, bodies, to_plate, task) {
+            Ok(bodies) => bodies,
+            Err(StepError::Cancelled) => return Err(Cancelled),
+            Err(StepError::Failed(why) | StepError::FailedAt { why, .. }) => {
+                return failed(ask, Some(edit), why);
+            }
+        }
+    };
+    let held = bodies
+        .supports
+        .as_ref()
+        .map_or(&[][..], |supports| &supports.set.types);
+    let types: Vec<SupportType> = size
+        .into_iter()
+        .filter(|size| held.iter().all(|known| known.name != size.name))
+        .collect();
+    let tried = try_edit(&bodies, &edit, &types, &shown.surfaces, task)?;
+    Ok(Ghost {
+        ask,
+        edit: Some(edit),
+        made: tried.map(|tried| (Arc::new(tried.tree_mesh), tried.placement)),
+    })
+}
+
+/// What a first Supports step, with no rules and everything else as it starts, gives for
+/// `bodies`. The step works in the coordinates that `to_plate` takes to the plate.
+fn unsupported(
+    shown: &Shown,
+    mut bodies: Bodies,
+    to_plate: DAffine3,
+    task: &TaskContext,
+) -> Result<Bodies, StepError> {
+    let back = to_plate.inverse();
+    for body in &mut bodies.bodies {
+        body.placement = back * body.placement;
+    }
+    bodies.frame = back * bodies.frame;
+    let step = SupportsStep;
+    let none = ParamValues::from([(name("rules"), Value::Items(Vec::new()))]);
+    let settings = step
+        .schema()
+        .params
+        .resolve(&none)
+        .expect("every setting of a Supports step has a start");
+    let Work::Shape(work) = step.work() else {
+        unreachable!("a Supports step makes a shape");
+    };
+    let mut made = work
+        .run(StepCall {
+            settings: &settings,
+            inputs: &[Some(Arc::new(bodies))],
+            meshes: &shown.meshes,
+            surfaces: &shown.surfaces,
+            context: task,
+            saved: None,
+        })?
+        .bodies;
+    for body in &mut made.bodies {
+        body.placement = to_plate * body.placement;
+    }
+    made.frame = to_plate * made.frame;
+    if let Some(supports) = &mut made.supports {
+        supports.placement = to_plate * supports.placement;
+    }
+    Ok(made)
+}

@@ -89,6 +89,12 @@ fn examples() -> Vec<(&'static str, Json)> {
         ("read_profiles", json!({})),
         ("read_slice", json!({})),
         ("read_layer", json!({ "layer": 0 })),
+        ("read_checks", json!({ "model": 1 })),
+        (
+            "find_spot",
+            json!({ "model": 1, "from": [0.0, 0.0, -10.0], "direction": [0.0, 0.0, 1.0] }),
+        ),
+        ("read_supports", json!({ "model": 1, "with_tips": true })),
     ]
 }
 

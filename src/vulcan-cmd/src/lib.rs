@@ -6,6 +6,7 @@
 
 mod answers;
 mod camera;
+pub mod checks;
 mod command;
 pub mod control;
 pub mod engine;
@@ -28,6 +29,7 @@ mod session;
 mod shapes;
 pub mod slice;
 pub mod steps;
+pub mod supports;
 
 vulcan_prof::group!(pub(crate) CMD, "cmd");
 
@@ -39,14 +41,14 @@ pub use ids::{CommandId, PanelId};
 pub use jobs::{
     JobFinish, JobId, JobInfo, JobKind, JobPart, JobProgress, JobStart, JobState, JobWork, Jobs,
 };
-pub use keymap::{Action, Keymap, KeymapConflict};
+pub use keymap::{Action, KeyLimit, Keymap, KeymapConflict};
 pub use keys::{Key, KeyChord, KeyParseError, Modifiers, Platform};
 pub use mesh_facts::MeshFacts;
 pub use panel::{DockSide, PanelDef};
 pub use registry::{MessageDef, Mod, Registrar, Registry, RegistryBuilder, RegistryError};
 pub use selection::Selection;
-pub use session::Session;
-pub use shapes::{Fix, FixAct, Problem, Shapes, model_colour};
+pub use session::{Session, SupportSelection};
+pub use shapes::{Fix, FixAct, Problem, SUPPORT_COLOUR, Shapes, model_colour};
 /// The names and values of a command's settings.
 pub use vulcan_graph::{ParamName, ParamValues, Value};
 /// The formats of model files, which the file's ending names.

@@ -9,6 +9,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use vulcan_cmd::control::{ControlAnswer, ControlReply, ControlRequest, KeysAction, WaitUntil};
 use vulcan_cmd::{JobState, KeyChord};
+use vulcan_graph::project::value_to_json;
+use vulcan_graph::scene::{EDIT_SUPPORTS, steps_of};
 use vulcan_graph::{ObjectId, Value, scene};
 use vulcan_profile::{Kind, Profile};
 
@@ -774,7 +776,7 @@ fn a_slice_run_opens_preview_and_shows_the_numbers() {
     assert_eq!(window.app().dock().workspace(), Workspace::Preview);
     window.wait_for_label("Layer 100 of 100");
     window.harness.get_by_label("100 layers");
-    window.harness.get_by_label_contains("about ");
+    window.harness.get_by_label_contains(" min");
     window.harness.get_by_label_contains(" ml");
     window.harness.get_by_label("Layer picture");
     // The 3D view has its layer slider in Preview.
@@ -932,4 +934,145 @@ fn closing_a_minimized_window_with_changes_brings_it_back() {
     let asked = window.run_minimized(&[egui::ViewportEvent::Close]);
     assert!(asked.contains(&egui::ViewportCommand::CancelClose));
     assert!(asked.contains(&egui::ViewportCommand::Minimized(false)));
+}
+
+#[test]
+fn every_workspace_opens_by_its_key() {
+    let mut window = Window::new(None);
+    // The toolkit reports the main shortcut key as `command` beside the platform's own key.
+    let held = egui::Modifiers {
+        ctrl: !cfg!(target_os = "macos"),
+        mac_cmd: cfg!(target_os = "macos"),
+        ..egui::Modifiers::COMMAND
+    };
+    for (key, workspace) in [
+        (egui::Key::Num2, Workspace::Support),
+        (egui::Key::Num3, Workspace::Preview),
+        (egui::Key::Num4, Workspace::Graph),
+        (egui::Key::Num1, Workspace::Prepare),
+    ] {
+        window.harness.key_press_modifiers(held, key);
+        window.frames();
+        assert_eq!(window.app().dock().workspace(), workspace);
+    }
+}
+
+impl Window {
+    /// Gives the model an Edit supports step with one edit that finds nothing to remove, and
+    /// selects that step.
+    fn lost_edit(&mut self) -> ObjectId {
+        let model = self.app().session().selection().primary().unwrap();
+        self.edit("support.add", &[("models", Value::RefList(vec![model]))]);
+        let kind = Value::Text(EDIT_SUPPORTS.to_owned());
+        self.edit(
+            "step.add",
+            &[("model", Value::Ref(Some(model))), ("kind", kind)],
+        );
+        let document = self.app().session().editor().document();
+        let step = steps_of(document, model)
+            .into_iter()
+            .find(|&step| crate::lists::is_kind(document, step, EDIT_SUPPORTS))
+            .unwrap();
+        let spot = Value::Spot {
+            at: glam::DVec3::splat(50.0),
+            facing: glam::DVec3::NEG_Z,
+        };
+        let values = serde_json::json!({ "spots": value_to_json(&Value::List(vec![spot])) });
+        self.edit(
+            "step.add_item",
+            &[
+                ("step", Value::Ref(Some(step))),
+                ("setting", Value::Text("edits".to_owned())),
+                ("kind", Value::Text("remove".to_owned())),
+                ("values", Value::Text(values.to_string())),
+            ],
+        );
+        self.edit("select.set", &[("step", Value::Ref(Some(step)))]);
+        self.settle();
+        step
+    }
+
+    /// Draws until every step has its result.
+    fn settle(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !self.app().core.engine.evaluator().is_settled() {
+            assert!(Instant::now() < deadline, "the steps did not end");
+            std::thread::sleep(Duration::from_millis(5));
+            self.harness.step();
+        }
+        self.frames();
+    }
+
+    fn re_placing(&self) -> bool {
+        crate::support::asked_re_place(&self.harness.ctx).is_some()
+    }
+}
+
+#[test]
+fn re_place_goes_to_support_and_ends_with_its_edit_its_project_and_the_workspace() {
+    let mut window = Window::new(None);
+    window.change_project();
+    let step = window.lost_edit();
+    let prepare = Value::Choice("prepare".to_owned());
+    let ask = |window: &mut Window| {
+        window.wait_for_label("Re-place edit 1");
+        window.click("Re-place edit 1");
+        window.frames();
+        assert_eq!(window.app().dock().workspace(), Workspace::Support);
+        assert!(window.re_placing());
+    };
+    assert_eq!(window.app().dock().workspace(), Workspace::Prepare);
+    ask(&mut window);
+
+    window.edit("workspace.show", &[("workspace", prepare.clone())]);
+    assert!(!window.re_placing(), "leaving Support");
+
+    ask(&mut window);
+    let project = window.folder.join("held.vulcan");
+    window.edit("file.save_as", &[("path", Value::Path(project.clone()))]);
+    window.finish_jobs();
+    window.edit("file.open", &[("path", Value::Path(project))]);
+    window.finish_jobs();
+    window.settle();
+    assert!(!window.re_placing(), "another project");
+
+    window.edit("workspace.show", &[("workspace", prepare)]);
+    window.edit("select.set", &[("step", Value::Ref(Some(step)))]);
+    ask(&mut window);
+    window.wait_for_label("Remove edit 1");
+    window.click("Remove edit 1");
+    window.settle();
+    assert!(!window.re_placing(), "the edit is gone");
+}
+
+#[test]
+fn enter_does_not_save_a_print_file_that_lost_hand_edits() {
+    let mut window = Window::new(None);
+    window.ready_to_slice();
+    window.lost_edit();
+    // What the slice reads of the lifted model is worked out on a worker, and until then the run
+    // is refused.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    window.slice();
+    while window.app().message.is_some() {
+        assert!(Instant::now() < deadline, "{:?}", window.app().message);
+        std::thread::sleep(Duration::from_millis(5));
+        window.harness.step();
+        window.slice();
+    }
+    window.finish_jobs();
+    let print = window.folder.join("print.pp1m");
+    let path = ParamName::new("path").unwrap();
+    let settings = ParamValues::from([(path, Value::Path(print.clone()))]);
+    let save = CommandId::parse("slice.save").unwrap();
+    window.app().run(save, settings, None);
+    window.frames();
+    window.harness.get_by_label("Save anyway");
+
+    window.harness.key_press(egui::Key::Enter);
+    window.frames();
+    window.finish_jobs();
+
+    assert!(window.harness.query_by_label("Save anyway").is_none());
+    assert!(!print.exists());
 }

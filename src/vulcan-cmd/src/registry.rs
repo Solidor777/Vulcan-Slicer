@@ -410,5 +410,7 @@ fn shown(value: &Value) -> String {
             let items: Vec<String> = items.iter().map(shown).collect();
             items.join(", ")
         }
+        Value::Items(items) => format!("{} items", items.len()),
+        Value::Spot { at, .. } => format!("{}, {}, {} mm", at.x, at.y, at.z),
     }
 }

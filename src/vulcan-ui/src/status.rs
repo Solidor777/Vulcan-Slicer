@@ -48,6 +48,8 @@ pub(crate) struct Told<'a> {
     pub(crate) offer_save_as: bool,
     /// What the pointer does with the tool that is on.
     pub(crate) hint: Option<&'a str>,
+    /// How many supports the model has, in the Support workspace.
+    pub(crate) supports: Option<&'a str>,
 }
 
 /// What a click in the status bar asked for.
@@ -80,6 +82,10 @@ pub(crate) fn show(
         if let Some(hint) = told.hint {
             ui.separator();
             ui.weak(hint);
+        }
+        if let Some(supports) = told.supports {
+            ui.separator();
+            ui.label(supports);
         }
         for job in jobs.iter().filter(|job| job.state == JobState::Running) {
             ui.separator();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The commands of the steps of a model.
 
-use vulcan_graph::scene::{self, IMPORT, SLICE};
+use vulcan_graph::scene::{self, EDIT_SUPPORTS, IMPORT, PLACE, SLICE, SUPPORTS};
 use vulcan_graph::step::StepTypes;
 use vulcan_graph::{Catalog, KindSchema, ObjectId, ParamType, ParamValues, QualifiedName, Value};
 
@@ -10,14 +10,15 @@ use super::{
     refused, register_kind, register_messages, schema, text, text_of,
 };
 use crate::control::StepKindInfo;
-use crate::objects::{FACTORS, check_colour};
+use crate::objects::{FACTORS, PlaceTarget, before_supports, check_colour, place_target};
+use crate::session::Request;
 use crate::{
     CommandContext, CommandDef, CommandError, CommandId, KeyChord, Mod, Registrar, RegistryError,
     Session,
 };
 
 /// The settings all steps share, which `step.set` leaves to the commands made for them.
-const SHARED: [&str; 10] = [
+const SHARED: [&str; 11] = [
     "label",
     "colour",
     "on",
@@ -28,9 +29,10 @@ const SHARED: [&str; 10] = [
     "kept_meshes",
     "kept_frames",
     "kept_key",
+    "kept_roles",
 ];
 
-const TEXTS: [(&str, &str); 10] = [
+const TEXTS: [(&str, &str); 12] = [
     ("step.no_model", "Select a model first."),
     ("step.no_step", "Select a step first."),
     (
@@ -50,6 +52,14 @@ const TEXTS: [(&str, &str); 10] = [
         "Import cannot be off. Hide the model instead.",
     ),
     ("step.own_command", "This setting has its own command."),
+    (
+        "step.set_before_supports",
+        "Set this in the Place before the supports.",
+    ),
+    (
+        "step.place_with_tools",
+        "Change this with the move, rotate or scale tool, which adds a Place before the supports.",
+    ),
 ];
 
 /// Registers the step kinds and the commands that work on steps.
@@ -81,7 +91,7 @@ impl Mod for StepMod {
     }
 }
 
-fn command(
+pub(super) fn command(
     id: &str,
     label: &str,
     run: fn(&mut CommandContext<'_>, &ParamValues) -> Result<(), CommandError>,
@@ -210,6 +220,16 @@ fn commands() -> Vec<CommandDef> {
             ]))
             .internal(),
         key_command("step.toggle_shown", "Show step or final", "P", toggle_shown),
+        // Internal: each is a button beside the result it acts on.
+        on_step(command("step.update", "Work it out again", update))
+            .with_params(schema(vec![step()]))
+            .internal(),
+        on_step(command("step.stop", "Stop step", stop))
+            .with_params(schema(vec![step()]))
+            .internal(),
+        on_step(command("step.run_again", "Run step again", run_again))
+            .with_params(schema(vec![step()]))
+            .internal(),
         on_step(command("step.rename", "Rename step", rename))
             .with_params(schema(vec![step(), text("name", "Name", "Its new name.")])),
         on_step(command("step.set_colour", "Colour step", set_colour)).with_params(schema(vec![
@@ -249,7 +269,10 @@ fn is_addable(kind: &KindSchema) -> bool {
 }
 
 /// The step the setting `step` names, else the selected one.
-fn target(context: &CommandContext<'_>, params: &ParamValues) -> Result<ObjectId, CommandError> {
+pub(super) fn target(
+    context: &CommandContext<'_>,
+    params: &ParamValues,
+) -> Result<ObjectId, CommandError> {
     let step = reference(params, "step")
         .or_else(|| context.session().selected_step())
         .ok_or_else(|| refused("step.no_step"))?;
@@ -278,10 +301,6 @@ fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     let model = model_of_params(session, params)?;
     let chain = scene::steps_of(session.editor().document(), model);
     let shown = session.shown().get(&model).copied();
-    let after = reference(params, "after")
-        .or(shown)
-        .or_else(|| chain.last().copied());
-
     let catalog = session.editor().catalog();
     let kind = vulcan_graph::KindId::parse(text_of(params, "kind"))
         .ok()
@@ -289,6 +308,15 @@ fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
         .filter(|kind| is_step_kind(kind) && is_addable(kind))
         .ok_or_else(|| refused("step.kind"))?;
     let id = kind.id.clone();
+    // A step goes before the supports, so that they are worked out on its result, unless it is
+    // itself one of the two support steps.
+    let end = || {
+        let document = session.editor().document();
+        let support_step = [SUPPORTS, EDIT_SUPPORTS].contains(&id.to_string().as_str());
+        let before = before_supports(document, model).filter(|_| !support_step);
+        before.as_ref().unwrap_or(&chain).last().copied()
+    };
+    let after = reference(params, "after").or(shown).or_else(end);
     if after.is_some_and(|after| !chain.contains(&after)) {
         return Err(refused("step.not_in_model"));
     }
@@ -410,6 +438,7 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     let Some(value) = params.get(&name("value")).cloned() else {
         return Ok(());
     };
+    check_under_supports(context.session(), step, setting.as_str(), &value)?;
     let others = linked_factors(context, step, setting.as_str(), &value);
     context.edit(|tx| {
         tx.set(step, &setting, value)?;
@@ -418,6 +447,44 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
         }
         Ok(())
     })
+}
+
+/// Refuses a tilt, a scale or a height for a Place that comes after supports, which would lean,
+/// size or raise the supports with the model.
+fn check_under_supports(
+    session: &Session,
+    step: ObjectId,
+    setting: &str,
+    value: &Value,
+) -> Result<(), CommandError> {
+    let document = session.editor().document();
+    let Some(object) = document
+        .object(step)
+        .filter(|object| object.kind().to_string() == PLACE)
+    else {
+        return Ok(());
+    };
+    let old = object.value(&name(setting));
+    let changes = match (setting, old, value) {
+        ("turn", Some(Value::Rotation(old)), Value::Rotation(new)) => {
+            old.truncate() != new.truncate()
+        }
+        ("move", Some(Value::Point3(old)), Value::Point3(new)) => old.z != new.z,
+        _ => FACTORS.contains(&setting) && old != Some(value),
+    };
+    if !changes {
+        return Ok(());
+    }
+    let Ok(model) = model_of_step(session, step) else {
+        return Ok(());
+    };
+    if !scene::follows_supports(document, model, step) {
+        return Ok(());
+    }
+    Err(refused(match place_target(session, model) {
+        PlaceTarget::Edit(_) => "step.set_before_supports",
+        PlaceTarget::NewAfter(_) => "step.place_with_tools",
+    }))
 }
 
 /// The other two factors of a Place with linked scale, scaled as `value` scales the factor
@@ -489,6 +556,37 @@ fn freeze(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
 fn unfreeze(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
     let step = target(context, params)?;
     store(context, step, "frozen", Value::Bool(false))
+}
+
+/// Has the records of the step and of the steps before it name the versions of their types that
+/// the program has, so that its result is those versions'.
+fn update(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let editor = context.session().editor();
+    let versions = scene::current_versions(editor.document(), editor.catalog(), step);
+    if versions.is_empty() {
+        return Err(refused("step.not_a_step"));
+    }
+    context.edit(|tx| {
+        for (step, version) in versions {
+            tx.set(step, &name("version"), version)?;
+        }
+        Ok(())
+    })
+}
+
+fn stop(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let model = model_of_step(context.session(), step)?;
+    context.session().request(Request::Stop(model, step));
+    Ok(())
+}
+
+fn run_again(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let model = model_of_step(context.session(), step)?;
+    context.session().request(Request::RunAgain(model, step));
+    Ok(())
 }
 
 fn show(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {

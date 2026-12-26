@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The profiles of machines and resins.
+//! The profiles of machines, resins, support types and rule lists.
 
 mod built_in;
 mod fields;
 mod library;
 mod profile;
+pub mod support;
 mod values;
 
 pub use built_in::photon_p1_max;

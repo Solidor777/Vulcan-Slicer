@@ -9,7 +9,7 @@ use glam::DAffine3;
 use vulcan_geom::{Mesh, MeshHash};
 
 use super::key::Key;
-use crate::{Bodies, BodyRole, Message};
+use crate::{Bodies, BodyRole, Message, Supports};
 
 /// One result. A dropped one keeps everything but its meshes, which are read back by hash.
 #[derive(Debug, Clone)]
@@ -19,6 +19,8 @@ pub(super) struct Stored {
     pub(super) frame: DAffine3,
     /// The mesh, placement and role of each body.
     pub(super) parts: Vec<(MeshHash, DAffine3, BodyRole)>,
+    /// The description of the supports, which stays when the meshes are dropped.
+    pub(super) supports: Option<Supports>,
     pub(super) facts: String,
     pub(super) warnings: Vec<Message>,
     pub(super) time: Option<Duration>,
@@ -33,6 +35,7 @@ impl Stored {
             held: None,
             frame,
             parts,
+            supports: None,
             facts: String::new(),
             warnings: Vec::new(),
             time: None,

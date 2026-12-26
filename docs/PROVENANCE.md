@@ -270,3 +270,50 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-io/src/obj/lines.rs` | Encrust, `crates/core-mesh-io/src/obj/face_indices.rs`, commit `47b062e`, changed | AGPL-3.0-only |
 | `src/vulcan-io/src/obj.rs` | Encrust, `crates/core-mesh-io/src/obj.rs`, commit `47b062e`, changed | AGPL-3.0-only |
 | `src/vulcan-io/src/package.rs` | Encrust, `crates/core-mesh-io/src/three_mf/package.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/checks.rs` | Encrust, `crates/core-analysis/src/stack.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/checks/pieces.rs` | Encrust, `crates/core-analysis/src/layer.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/checks/contact.rs` | Encrust, `crates/core-analysis/src/contact.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/checks/cups.rs` | Encrust, `crates/core-analysis/src/cups.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/checks/pull.rs` | Encrust, `crates/core-analysis/src/pull.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/tree.rs` | Encrust, `crates/core-supports/src/tree.rs`, `Landing` from `column.rs`, `PadCut` from `pad.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/buckets.rs` | Encrust, `crates/core-geometry/src/buckets.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/find/field.rs` | Encrust, `crates/core-supports/src/field.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/find/parts.rs` | Encrust, `crates/core-supports/src/field/parts.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/find/detect.rs` | Encrust, `crates/core-supports/src/detect.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/find/sample.rs` | Encrust, `crates/core-supports/src/sample.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/find/islands.rs` | Encrust, `crates/core-supports/src/islands.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/find/low.rs` | Encrust, `crates/core-supports/src/low.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/placed.rs` | Encrust, `crates/core-supports/src/placed.rs`, `point_triangle` from `crates/core-geometry/src/closest.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/clear.rs` | Encrust, `crates/core-supports/src/clear.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/clearances.rs` | Encrust, `crates/core-supports/src/clearances.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/column.rs` | Encrust, `crates/core-supports/src/column.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/column/refit.rs` | Encrust, `crates/core-supports/src/column/refit.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/column/room.rs` | Encrust, `crates/core-supports/src/column/room.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/pad.rs` | Encrust, `crates/core-supports/src/pad.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/mesher.rs` | Encrust, `crates/core-supports/src/mesher.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/mesher/tube.rs` | Encrust, `crates/core-supports/src/mesher/tube.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/mesher/foot.rs` | Encrust, `crates/core-supports/src/mesher/foot.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/mesher/head.rs` | Encrust, `crates/core-supports/src/mesher/head.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/mesher/sound.rs` | Encrust, `crates/core-supports/src/mesher/sound.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/base.rs` | Encrust, `crates/core-supports/src/base.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/raft.rs` | Encrust, `crates/core-supports/src/raft.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/profile.rs` | Encrust, `crates/printer-profiles/src/support*` (numbers and size methods), group order from `crates/core-supports/src/group.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/branch.rs` | Encrust, `crates/core-supports/src/branch.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/branch/carriers.rs` | Encrust, `crates/core-supports/src/branch/carriers.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/branch/ground.rs` | Encrust, `crates/core-supports/src/branch/ground.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/branch/harvest.rs` | Encrust, `crates/core-supports/src/branch/harvest.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/branch/merge.rs` | Encrust, `crates/core-supports/src/branch/merge.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/branch/rescue.rs` | Encrust, `crates/core-supports/src/branch/rescue.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/branch/shortcut.rs` | Encrust, `crates/core-supports/src/branch/shortcut.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/branch/small.rs` | Encrust, `crates/core-supports/src/branch/small.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/branch/sound.rs` | Encrust, `crates/core-supports/src/branch/sound.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/branch/speculate.rs` | Encrust, `crates/core-supports/src/branch/speculate.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/edit.rs` | Encrust, `crates/core-supports/src/edit.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/edit/tip.rs` | Encrust, `crates/core-supports/src/edit/tip.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/edit/column.rs` | Encrust, `crates/core-supports/src/edit/column.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/edit/joint.rs` | Encrust, `crates/core-supports/src/edit/joint.rs` and `crates/core-supports/src/edit/column.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/edit/footing.rs` | Encrust, `crates/core-supports/src/edit/tip.rs` and `crates/core-supports/src/edit/footing.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/edit/pillar.rs` | Encrust, `crates/core-supports/src/edit/pillar.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/edit/give_way.rs` | Encrust, `crates/core-supports/src/edit/give_way.rs` and `crates/core-supports/src/edit.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/edit/riders.rs` | Encrust, `crates/core-supports/src/edit/riders.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/pick.rs` | Encrust, `crates/core-supports/src/pick.rs`, 47b062e8, changed | AGPL-3.0-only |

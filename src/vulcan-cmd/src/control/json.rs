@@ -14,8 +14,8 @@ use serde_json::{Map, Value as Json, json};
 use vulcan_graph::history_list::{HistoryRow, RowPlace};
 use vulcan_graph::project::{value_from_json, value_to_json};
 use vulcan_graph::{
-    KindId, Message, Object, ObjectId, ParamDef, ParamName, ParamSchema, ParamType, ParamValues,
-    Value,
+    Item, ItemKind, KindId, Message, Object, ObjectId, ParamDef, ParamName, ParamSchema, ParamType,
+    ParamValues, Value,
 };
 use vulcan_profile::Profile;
 
@@ -24,8 +24,11 @@ use super::{
     KeysAction, MouseAction, MouseButton, ObjectChanges, ObjectFilter, Place, ProjectState,
     ResultInfo, StepKindInfo, Texts, ToolInfo, WaitUntil,
 };
+use crate::checks::{CheckState, ModelChecks};
 use crate::slice::{Refusal, SliceInfo, SliceState};
+use crate::supports::read::{SupportsInfo, TipInfo};
 use crate::{CommandId, Fix, FixAct, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem};
+use vulcan_support::{EditState, LostWhy, Maker, NoStand, Shape};
 
 /// The wait limit used when a call gives none, in seconds.
 const DEFAULT_LIMIT_S: f64 = 30.0;
@@ -290,7 +293,47 @@ pub fn functions() -> Vec<FunctionDef> {
                 "required": ["layer"],
             }),
         },
+        FunctionDef {
+            name: "read_checks",
+            description: "Reads the loose islands and suction cups of a model with supports: each with its layer counted from 0 and its place in mm, and whether the check is ready.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "model": { "type": "integer", "minimum": 1 } },
+                "required": ["model"],
+            }),
+        },
+        FunctionDef {
+            name: "find_spot",
+            description: "Finds the spot that a ray in world millimetres meets first on a model, as the value a support command takes, or null where it meets none.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "model": { "type": "integer", "minimum": 1 },
+                    "from": point3_schema(),
+                    "direction": point3_schema(),
+                },
+                "required": ["model", "from", "direction"],
+            }),
+        },
+        FunctionDef {
+            name: "read_supports",
+            description: "Reads the supports of a model after a step, or after its last step: their number, trees, volume in ml and types, what each rule of a Supports step did, how each hand edit of an Edit supports step fared and, with with_tips, every tip.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "model": { "type": "integer", "minimum": 1 },
+                    "step": { "type": "integer", "minimum": 1 },
+                    "with_tips": { "type": "boolean", "default": false },
+                },
+                "required": ["model"],
+            }),
+        },
     ]
+}
+
+/// The JSON Schema of a point or a direction in space: three numbers.
+fn point3_schema() -> Json {
+    json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 })
 }
 
 /// The arguments object of one call, read member by member.
@@ -351,6 +394,17 @@ impl<'a> Args<'a> {
 /// A bad request about the field of the function.
 fn bad(function: &str, field: &str, why: &str) -> ControlError {
     ControlError::BadRequest(format!("{function}: '{field}' {why}"))
+}
+
+/// Reads a list of three numbers.
+fn point3(function: &str, field: &str, json: &Json) -> Result<[f64; 3], ControlError> {
+    match json.as_array().map(Vec::as_slice) {
+        Some([x, y, z]) => match (x.as_f64(), y.as_f64(), z.as_f64()) {
+            (Some(x), Some(y), Some(z)) => Ok([x, y, z]),
+            _ => Err(bad(function, field, "must hold numbers")),
+        },
+        _ => Err(bad(function, field, "must be a list of three numbers")),
+    }
 }
 
 /// Reads a list of two numbers.
@@ -547,13 +601,7 @@ fn find_point(mut args: Args<'_>) -> Result<ControlRequest, ControlError> {
     let (name, payload) = args.take_one_of(&["world", "node"])?;
     let function = args.function;
     let place = match name {
-        "world" => match payload.as_array().map(Vec::as_slice) {
-            Some([x, y, z]) => match (x.as_f64(), y.as_f64(), z.as_f64()) {
-                (Some(x), Some(y), Some(z)) => FindPlace::World([x, y, z]),
-                _ => return Err(args.bad(name, "must hold numbers")),
-            },
-            _ => return Err(args.bad(name, "must be a list of three numbers")),
-        },
+        "world" => FindPlace::World(point3(function, name, &payload)?),
         _ => FindPlace::Node(object_id(function, name, &payload)?),
     };
     args.finish()?;
@@ -651,6 +699,51 @@ pub fn request_from_json(function: &str, arguments: &Json) -> Result<ControlRequ
             ControlRequest::ReadResult {
                 model: object_id(function, "model", &model)?,
                 step,
+            }
+        }
+        "read_checks" => {
+            let model = args
+                .take("model")
+                .ok_or_else(|| args.bad("model", "is required"))?;
+            ControlRequest::ReadChecks {
+                model: object_id(function, "model", &model)?,
+            }
+        }
+        "find_spot" => {
+            let model = args
+                .take("model")
+                .ok_or_else(|| args.bad("model", "is required"))?;
+            let mut ray = |field| {
+                let json = args
+                    .take(field)
+                    .ok_or_else(|| args.bad(field, "is required"))?;
+                point3(function, field, &json)
+            };
+            let (from, direction) = (ray("from")?, ray("direction")?);
+            ControlRequest::FindSpot {
+                model: object_id(function, "model", &model)?,
+                from: DVec3::from_array(from),
+                direction: DVec3::from_array(direction),
+            }
+        }
+        "read_supports" => {
+            let model = args
+                .take("model")
+                .ok_or_else(|| args.bad("model", "is required"))?;
+            let step = match args.take("step") {
+                None => None,
+                Some(json) => Some(object_id(function, "step", &json)?),
+            };
+            let with_tips = match args.take("with_tips") {
+                None => false,
+                Some(json) => json
+                    .as_bool()
+                    .ok_or_else(|| args.bad("with_tips", "must be true or false"))?,
+            };
+            ControlRequest::ReadSupports {
+                model: object_id(function, "model", &model)?,
+                step,
+                with_tips,
             }
         }
         "run_command" => {
@@ -777,13 +870,35 @@ fn sample_value(ty: &ParamType) -> Option<Value> {
         ParamType::RefList { .. } => Value::RefList(ObjectId::from_raw(1).into_iter().collect()),
         ParamType::FilePath { .. } => Value::Path(PathBuf::new()),
         ParamType::List { item, .. } => Value::List(vec![sample_value(item)?]),
+        ParamType::Items { kinds, .. } => Value::Items(vec![sample_item(kinds.first()?)?]),
+        ParamType::Spot => Value::Spot {
+            at: DVec3::ZERO,
+            facing: DVec3::NEG_Z,
+        },
         ParamType::Mesh | ParamType::Any => return None,
+    })
+}
+
+/// An item of `kind`, numbered 1 and switched on, with a sample value for every setting.
+fn sample_item(kind: &ItemKind) -> Option<Item> {
+    let values = kind
+        .params
+        .defs()
+        .iter()
+        .map(|def| Some((def.name.clone(), sample_value(&def.ty)?)))
+        .collect::<Option<_>>()?;
+    Some(Item {
+        number: 1,
+        kind: kind.id.clone(),
+        on: true,
+        values,
     })
 }
 
 /// A parameter as JSON: its name, help text, type tag, unit symbol (left out for a plain number),
 /// range, default, choices, the kinds of object a ref names (empty for any), whether a ref may be
-/// empty and the `write` form a value of it is written in.
+/// empty, the kinds of item a list of items holds with the settings of each, and the `write` form
+/// a value of it is written in.
 fn param_json(def: &ParamDef) -> Json {
     let mut out = Map::new();
     out.insert("name".into(), json!(def.name.as_str()));
@@ -818,6 +933,20 @@ fn param_json(def: &ParamDef) -> Json {
         } => {
             out.insert("item".into(), json!(type_tag(item)));
             out.insert("min_len".into(), json!(min_len));
+            out.insert("max_len".into(), json!(max_len));
+        }
+        ParamType::Items { kinds, max_len } => {
+            let kinds: Vec<Json> = kinds
+                .iter()
+                .map(|kind| {
+                    json!({
+                        "id": kind.id.as_str(),
+                        "label": kind.label,
+                        "settings": params_json(&kind.params),
+                    })
+                })
+                .collect();
+            out.insert("kinds".into(), Json::Array(kinds));
             out.insert("max_len".into(), json!(max_len));
         }
         ParamType::Ref { kinds, optional } => {
@@ -1017,7 +1146,7 @@ fn slice_json(slice: &SliceInfo, texts: &Texts) -> Json {
         "beside": slice.beside,
         "cannot_slice": slice.cannot_slice.as_ref().map(refusal),
         "cannot_save": slice.cannot_save.as_ref().map(refusal),
-        "numbers": slice.numbers.map(|numbers| json!({
+        "numbers": slice.numbers.as_ref().map(|numbers| json!({
             "time_s": numbers.time_s,
             "resin_ml": numbers.resin_ml,
             "weight_g": numbers.weight_g,
@@ -1119,6 +1248,107 @@ fn result_json(result: &ResultInfo) -> Json {
     })
 }
 
+/// The value a command takes for `spot`.
+fn spot_json(spot: vulcan_geom::Spot) -> Json {
+    value_to_json(&Value::Spot {
+        at: spot.at,
+        facing: spot.facing,
+    })
+}
+
+/// The supports of a model as JSON.
+fn supports_json(info: &SupportsInfo) -> Json {
+    let why_not = |why| match why {
+        NoStand::NoSurface => "no_surface",
+        NoStand::NoRoom => "no_room",
+        NoStand::NothingBelow => "nothing_below",
+    };
+    let rules = info.rules.iter().map(|rule| {
+        let unreached = rule
+            .unreached
+            .iter()
+            .map(|spot| json!({ "spot": spot_json(spot.spot), "why": why_not(spot.why) }));
+        json!({
+            "rule": rule.rule,
+            "tips": rule.tips,
+            "unreached": unreached.collect::<Vec<_>>(),
+        })
+    });
+    let edits = info.edits.iter().map(|result| match result.state {
+        EditState::Held => json!({ "edit": result.edit, "state": "held" }),
+        EditState::Moved { by_mm } => {
+            json!({ "edit": result.edit, "state": "moved", "by_mm": by_mm })
+        }
+        EditState::Lost { lost, of, why } => {
+            let why = match why {
+                LostWhy::NoSurface => "no_surface",
+                LostWhy::NoSupport => "no_support",
+                LostWhy::NoRoom => "no_room",
+            };
+            json!({ "edit": result.edit, "state": "lost", "lost": lost, "of": of, "why": why })
+        }
+    });
+    let mut out = json!({
+        "supports": info.supports,
+        "trees": info.trees,
+        "millilitres": info.millilitres,
+        "types": info.types,
+        "rules": rules.collect::<Vec<_>>(),
+        "edits": edits.collect::<Vec<_>>(),
+    });
+    if let Some(tips) = &info.tips {
+        out["tips"] = tips.iter().map(tip_json).collect();
+    }
+    out
+}
+
+/// One tip as JSON.
+fn tip_json(tip: &TipInfo) -> Json {
+    let shape = match tip.shape {
+        Shape::Vertical => "vertical",
+        Shape::Angled => "angled",
+        Shape::Tree => "tree",
+    };
+    let made_by = match tip.maker {
+        Maker::Rule { pass, rule } => json!({ "rule": rule, "pass": pass }),
+        Maker::Hand { pass, edit } => json!({ "edit": edit, "pass": pass }),
+    };
+    json!({
+        "spot": spot_json(tip.spot),
+        "at_mm": tip.at.to_array(),
+        "type": tip.type_name,
+        "shape": shape,
+        "made_by": made_by,
+        "foot_mm": tip.foot.to_array(),
+        "on_model": tip.on_model,
+    })
+}
+
+/// The checks of a model as JSON. Layers are counted from 0.
+fn checks_json(checks: &ModelChecks) -> Json {
+    let state = match checks.state {
+        CheckState::Checking { progress } => json!({ "checking": { "progress": progress } }),
+        CheckState::Ready => json!("ready"),
+        CheckState::Failed => json!("failed"),
+    };
+    let islands = checks.islands.iter().map(|island| {
+        json!({
+            "layer": island.layer,
+            "at": island.at.to_array(),
+            "area_mm2": island.area_mm2,
+        })
+    });
+    let cups = checks
+        .cups
+        .iter()
+        .map(|cup| json!({ "layer": cup.layer, "at": cup.at.to_array(), "force_n": cup.force_n }));
+    json!({
+        "state": state,
+        "islands": islands.collect::<Vec<_>>(),
+        "cups": cups.collect::<Vec<_>>(),
+    })
+}
+
 impl ControlAnswer {
     /// The answer as JSON. A picture shows only its width and height; its bytes travel apart.
     pub fn to_json(&self) -> Json {
@@ -1170,6 +1400,9 @@ impl ControlAnswer {
                 "resins": resins.iter().map(profile_json).collect::<Vec<_>>(),
             }),
             ControlAnswer::Slice(slice, texts) => slice_json(slice, texts),
+            ControlAnswer::Checks(checks) => checks_json(checks),
+            ControlAnswer::Spot(spot) => json!({ "spot": spot.map(spot_json) }),
+            ControlAnswer::Supports(info) => supports_json(info),
         }
     }
 }

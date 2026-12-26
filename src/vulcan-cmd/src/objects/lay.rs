@@ -6,32 +6,41 @@ use std::collections::BTreeMap;
 
 use glam::{DAffine3, DMat3, DQuat, DVec3};
 use vulcan_graph::scene::{self, MODEL};
-use vulcan_graph::{ObjectId, ParamDef, ParamType, ParamValues, Value};
+use vulcan_graph::{BodyRole, ObjectId, ParamDef, ParamType, ParamValues, Value};
 
 use super::object::{NOTHING, chosen, reference, refusal, topmost};
 use super::place::{self, Motion, Transform, models_under};
-use super::{given_ref, is_kind, name, parts_of, setting};
+use super::{given_ref, is_kind, name, setting};
 use crate::{CommandContext, CommandError};
 
 pub(super) const NO_DIRECTION: &str = "object.direction_empty";
 
-/// The height of the lowest point of `node` and everything that moves with it after `by`, or
-/// `None` when there is nothing to measure.
+/// How high the lowest model under `node` hangs, after `by`, over the height it comes to rest at:
+/// the plate, or where its supports lift it to. `None` when there is nothing to measure. Supports
+/// are made again for a moved model, so where they stand now says nothing.
 fn lowest(
     context: &CommandContext<'_>,
     node: ObjectId,
     by: DAffine3,
 ) -> Result<Option<f64>, CommandError> {
     let session = context.session();
-    let models = models_under(session.editor().document(), &[node]);
-    let parts = parts_of(context.shapes(), &models, |model| {
-        session.shown().get(&model).copied()
-    })?;
-    Ok(parts
-        .iter()
-        .filter_map(|(mesh, placement)| context.shapes().bounds(mesh, &(by * *placement)))
-        .map(|bounds| bounds.min.z)
-        .reduce(f64::min))
+    let mut lowest: Option<f64> = None;
+    for model in models_under(session.editor().document(), &[node]) {
+        let bodies = context
+            .shapes()
+            .bodies(model, session.shown().get(&model).copied())
+            .map_err(CommandError::Failed)?;
+        let rest_mm = place::lift_mm(session, model);
+        lowest = bodies
+            .bodies
+            .iter()
+            .filter(|body| body.role == BodyRole::Part)
+            .filter_map(|body| context.shapes().bounds(&body.mesh, &(by * body.placement)))
+            .map(|bounds| bounds.min.z - rest_mm)
+            .chain(lowest)
+            .reduce(f64::min);
+    }
+    Ok(lowest)
 }
 
 /// The frame of `model` as it is drawn: after its shown step, else after its last one.
@@ -62,7 +71,8 @@ pub(super) fn lay_flat_settings() -> Vec<ParamDef> {
     ]
 }
 
-/// Turns the direction down by the smallest turn that does so and drops the model to the plate.
+/// Turns the direction down by the smallest turn that does so and drops the model to the plate,
+/// or to the height its supports lift it to.
 pub(super) fn lay_flat(
     context: &mut CommandContext<'_>,
     params: &ParamValues,
@@ -105,8 +115,8 @@ pub(super) fn lay_flat(
     )
 }
 
-/// Sets the height of each chosen node so that its lowest point is on the plate. A group moves as
-/// one piece.
+/// Sets the height of each chosen node so that its lowest point is on the plate, or at the height
+/// its supports lift it to. A group moves as one piece.
 pub(super) fn drop_to_plate(
     context: &mut CommandContext<'_>,
     params: &ParamValues,

@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use glam::DVec3;
 use vulcan_graph::{
     Message, Object, ObjectId, ParamValues, QualifiedName, Value, built_in_name as name,
 };
@@ -30,13 +31,21 @@ const OTHER_MACHINE: &str = "problem.other_machine";
 const COPY_HERE: &str = "problem.copy_here";
 const GAP: &str = "problem.gap";
 const GAPS: &str = "problem.gaps";
+const PEEL: &str = "problem.peel";
 const GO_TO: &str = "problem.go_to";
+const LOST_SUPPORT: &str = "problem.lost_support";
+const LOST_SUPPORTS: &str = "problem.lost_supports";
+const REMOVE: &str = "problem.remove";
+const LOOSE_SPOT: &str = "problem.loose_spot";
+const LOOSE_SPOTS: &str = "problem.loose_spots";
+const CUP: &str = "problem.cup";
+const UNCHECKED: &str = "problem.unchecked";
 const REPAIR: &str = "problem.repair";
 pub(crate) const ARRANGE: &str = "problem.arrange";
 const DROP: &str = "problem.drop";
 const SHOW: &str = "problem.show";
 
-const TEXTS: [(&str, &str); 19] = [
+const TEXTS: [(&str, &str); 27] = [
     (OPEN_EDGE, "{name} is not closed: 1 open edge."),
     (OPEN_EDGES, "{name} is not closed: {count} open edges."),
     (LEFT, "{name} sticks out {distance} mm on the left."),
@@ -51,7 +60,27 @@ const TEXTS: [(&str, &str); 19] = [
     (COPY_HERE, "Copy to this machine"),
     (GAP, "{name}: 1 gap closed, layers {first}-{last}."),
     (GAPS, "{name}: {count} gaps closed, layers {first}-{last}."),
+    (
+        PEEL,
+        "Layer {layer} pulls with about {force} N, over the limit of {limit} N. Not calibrated for your printer.",
+    ),
+    (LOOSE_SPOT, "{name}: 1 spot has nothing under it."),
+    (
+        UNCHECKED,
+        "{name}: its layers could not be checked for islands and cups.",
+    ),
+    (
+        LOOSE_SPOTS,
+        "{name}: {count} spots have nothing under them.",
+    ),
+    (
+        CUP,
+        "{name}: a hollow closed at layer {layer} pulls with about {force} N. Not calibrated for your printer.",
+    ),
     (GO_TO, "Go to"),
+    (LOST_SUPPORT, "{name}: 1 support lost its place."),
+    (LOST_SUPPORTS, "{name}: {count} supports lost their place."),
+    (REMOVE, "Remove"),
     (REPAIR, "Repair"),
     (ARRANGE, "Arrange"),
     (DROP, "Drop to plate"),
@@ -231,6 +260,108 @@ pub(crate) fn gaps_closed(
             button(GO_TO, FixAct::ShowLayer(layers.start)),
             repair(model),
         ],
+    }
+}
+
+/// The problem of the layers of a slice that pull harder than the limit of `limit_n` newtons, of
+/// which layer `layer`, counted from 0, pulls hardest, with `force_n` newtons.
+pub(crate) fn peels_hard(layer: u32, force_n: f64, limit_n: f64) -> Problem {
+    // Layers are counted from 1 for a person.
+    let text = message(PEEL)
+        .with_arg(name("layer"), Value::Int(i64::from(layer) + 1))
+        .with_arg(name("force"), Value::Text(format!("{force_n:.0}")))
+        .with_arg(name("limit"), Value::Text(limit_n.to_string()));
+    Problem {
+        text,
+        model: None,
+        step: None,
+        fixes: vec![button(GO_TO, FixAct::ShowLayer(layer))],
+    }
+}
+
+/// The button that turns the camera to `at`, a point of the plate in world millimetres.
+fn go_to(at: DVec3) -> Fix {
+    let params = ParamValues::from([(name("at"), Value::Point3(at))]);
+    run(GO_TO, "camera.go_to", params)
+}
+
+/// The problem of a model with `count` pieces of layers that nothing holds, the first at `at`.
+pub(crate) fn loose_spots(model: ObjectId, name_of: &str, count: usize, at: DVec3) -> Problem {
+    let key = if count == 1 { LOOSE_SPOT } else { LOOSE_SPOTS };
+    Problem {
+        text: named(key, name_of).with_arg(name("count"), Value::Int(count as i64)),
+        model: Some(model),
+        step: None,
+        fixes: vec![go_to(at)],
+    }
+}
+
+/// The problem of a model whose layers could not be checked.
+pub(crate) fn unchecked(model: ObjectId, name_of: &str) -> Problem {
+    Problem {
+        text: named(UNCHECKED, name_of),
+        model: Some(model),
+        step: None,
+        fixes: Vec::new(),
+    }
+}
+
+/// The problem of a model with a suction cup that pulls with `force_n` newtons on layer `layer`,
+/// counted from 0.
+pub(crate) fn cup_pulls(model: ObjectId, name_of: &str, layer: u32, force_n: f64) -> Problem {
+    // Layers are counted from 1 for a person.
+    let text = named(CUP, name_of)
+        .with_arg(name("layer"), Value::Int(i64::from(layer) + 1))
+        .with_arg(name("force"), Value::Text(format!("{force_n:.0}")));
+    Problem {
+        text,
+        model: Some(model),
+        step: None,
+        fixes: Vec::new(),
+    }
+}
+
+/// The problem of the hand edit `item` of the Edit supports step `step`, which left `count`
+/// supports of `model` undone, to be done at `at` in world millimetres.
+pub(crate) fn lost_support(
+    model: ObjectId,
+    name_of: &str,
+    step: ObjectId,
+    item: u32,
+    count: u32,
+    at: Option<DVec3>,
+) -> Problem {
+    let key = if count == 1 {
+        LOST_SUPPORT
+    } else {
+        LOST_SUPPORTS
+    };
+    let params = ParamValues::from([
+        (name("step"), Value::Ref(Some(step))),
+        (name("item"), Value::Int(i64::from(item))),
+    ]);
+    let remove = run(REMOVE, "support.remove_lost", params);
+    Problem {
+        text: named(key, name_of).with_arg(name("count"), Value::Int(i64::from(count))),
+        model: Some(model),
+        step: Some(step),
+        fixes: at.map(go_to).into_iter().chain([remove]).collect(),
+    }
+}
+
+/// The problem of the spots that the Supports step `step` could not support, as `warning` says
+/// it, the first of them at `at`.
+pub(crate) fn unreached_spots(
+    model: ObjectId,
+    step: ObjectId,
+    warning: Message,
+    at: DVec3,
+) -> Problem {
+    Problem {
+        text: warning,
+        model: Some(model),
+        step: Some(step),
+        fixes: vec![go_to(at)],
     }
 }
 

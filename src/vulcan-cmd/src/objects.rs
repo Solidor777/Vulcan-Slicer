@@ -18,7 +18,7 @@ pub(crate) use arrange::arrange_command;
 pub use edit::{EditMod, HistoryMod};
 pub use object::ObjectMod;
 pub(crate) use object::check_colour;
-pub(crate) use place::FACTORS;
+pub(crate) use place::{FACTORS, before_supports, is_live};
 pub use place::{PlaceFrame, PlaceTarget, Placed, Record, common_centre, place_target, placed};
 pub use select::SelectMod;
 

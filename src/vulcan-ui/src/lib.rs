@@ -41,6 +41,7 @@ mod shell_ui_mod;
 mod shortcuts;
 mod status;
 mod strings;
+mod support;
 mod theme;
 #[cfg(feature = "profile")]
 mod toolkit_timers;
@@ -50,6 +51,7 @@ mod view3d;
 
 pub use app::{ShellApp, ShellConfig, ShellError, run};
 pub use dirs::{AppDirs, DirsError};
+pub use dock::Workspace;
 pub use editors::{EditorEnv, FieldValue, ParamChange, ParamEdit, param_field};
 pub use graph::GraphUiMod;
 use icons::Icon;

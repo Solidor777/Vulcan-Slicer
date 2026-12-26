@@ -56,9 +56,11 @@ const MAX_TREE_DEPTH: usize = 32;
 
 /// A workspace: a layout of its own over the one project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Workspace {
+pub enum Workspace {
     /// The view of the plate and the lists.
     Prepare,
+    /// The supports of the selected model.
+    Support,
     /// The layers of the slice and what printing it takes.
     Preview,
     /// The step graph.
@@ -67,12 +69,18 @@ pub(crate) enum Workspace {
 
 impl Workspace {
     /// Every workspace.
-    const ALL: [Workspace; 3] = [Workspace::Prepare, Workspace::Preview, Workspace::Graph];
+    const ALL: [Workspace; 4] = [
+        Workspace::Prepare,
+        Workspace::Support,
+        Workspace::Preview,
+        Workspace::Graph,
+    ];
 
     /// The workspace's name in the layouts file and in the id of its tree.
     pub(crate) fn key(self) -> &'static str {
         match self {
             Workspace::Prepare => "prepare",
+            Workspace::Support => "support",
             Workspace::Preview => "preview",
             Workspace::Graph => "graph",
         }
@@ -81,8 +89,9 @@ impl Workspace {
     fn index(self) -> usize {
         match self {
             Workspace::Prepare => 0,
-            Workspace::Preview => 1,
-            Workspace::Graph => 2,
+            Workspace::Support => 1,
+            Workspace::Preview => 2,
+            Workspace::Graph => 3,
         }
     }
 }
@@ -349,9 +358,9 @@ pub(crate) struct Dock {
     /// save finds nothing can be written. `None` when the file was usable or missing.
     unusable: Option<String>,
     /// The panels of each workspace.
-    slots: [Slots; 3],
+    slots: [Slots; 4],
     /// The layout of each workspace.
-    trees: [Tree<Pane>; 3],
+    trees: [Tree<Pane>; 4],
     /// The workspace shown.
     workspace: Workspace,
     /// The panel the keyboard chose or the pointer last pressed in.
@@ -373,7 +382,7 @@ impl Dock {
     /// layouts and a message that names it, and is not written in this run. A workspace whose
     /// saved layout is not usable with its panels gets its default layout and a message, and the
     /// file stays writable.
-    pub(crate) fn load(path: PathBuf, slots: [Slots; 3], strings: &Strings) -> (Dock, Vec<String>) {
+    pub(crate) fn load(path: PathBuf, slots: [Slots; 4], strings: &Strings) -> (Dock, Vec<String>) {
         let trees = Workspace::ALL.map(|w| default_tree(w, &slots[w.index()]));
         let mut dock = Dock {
             file: SettingsFile::new(path, LAYOUTS_TAG, LAYOUTS_VERSION),
@@ -458,6 +467,13 @@ impl Dock {
     /// The tile of the pane that shows `panel`.
     fn pane_tile(&self, panel: &PanelId) -> Option<TileId> {
         tile_of(self.tree(), &panel.to_string())
+    }
+
+    /// Makes `panel` the open tab of its group in the current layout.
+    pub(crate) fn show_panel(&mut self, panel: &PanelId) {
+        if let Some(tile) = self.pane_tile(panel) {
+            self.bring_forward(tile);
+        }
     }
 
     /// Makes the pane `tile` the open tab of each tab group it sits in.
@@ -692,6 +708,9 @@ impl Behavior<Pane> for DockBehavior<'_> {
         let panel = PanelId::parse(&pane.panel).ok();
         let def = panel.and_then(|panel| self.env.session().registry().panel(&panel));
         match def {
+            Some(def) if pane.panel == "support.islands" => {
+                crate::support::tab_title(self.env, &def.label).into()
+            }
             Some(def) => def.label.as_str().into(),
             None => pane.panel.as_str().into(),
         }

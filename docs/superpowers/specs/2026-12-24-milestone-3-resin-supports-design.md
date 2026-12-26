@@ -181,7 +181,7 @@ Supports must follow the tilt, scale and height of the model, and must not be ma
 
 A tip, and every hand edit, points at a **spot**: a position on the surface and the direction the surface faces, in the coordinates of the model as imported. Triangle numbers are never stored. On each run the nearest surface point that faces within 30 degrees of the direction is looked up: within 0.05 mm the spot is held, within 0.5 mm moved, else lost. These are the approved design's numbers, which passed trial 2 of milestone 0.
 
-A hand edit names the support it changes by the spot of one of its tips. If the rules put the tip elsewhere the next time, the edit is lost and says so; it is never applied to another support.
+A hand edit names the support it changes by the spot of one of its tips. The rules choose their spots anew on each run, so after a tilt the support may stand a little further on. An edit of a support that a rule made then follows: it takes the nearest one a rule made that faces within 30 degrees and is no further away than half the diagonal of the square its spacing makes, and shows as "moved" until it is confirmed. It never takes a support made by hand, and an edit of a support made by hand never follows to another one. With none near enough the edit is lost and says so.
 
 **Hand edits:** add (spot, type, shape), remove, move tip (new spot), move foot (new place on the plate), change type, brace two supports, mirror. Mirror is an add for each support, so nothing new has to be kept.
 

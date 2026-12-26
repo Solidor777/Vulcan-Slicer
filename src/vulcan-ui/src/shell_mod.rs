@@ -59,6 +59,9 @@ const TOGGLES: &[(&str, &str, &str)] = &[
         "Slice settings",
     ),
     ("preview.summary", "layout.toggle_summary", "Summary"),
+    ("support.rules", "layout.toggle_rules", "Rules"),
+    ("support.islands", "layout.toggle_islands", "Islands"),
+    ("support.edits", "layout.toggle_edits", "Hand edits"),
     #[cfg(feature = "profile")]
     ("profiler.main", "layout.toggle_profiler", "Profiler"),
 ];
@@ -130,6 +133,7 @@ impl Mod for WorkspaceMod {
         let name = ParamName::new(PARAM_WORKSPACE).expect("a built-in name is valid");
         let options = [
             ("prepare", "Prepare"),
+            ("support", "Support"),
             ("preview", "Preview"),
             ("graph", "Graph"),
         ]
@@ -159,6 +163,7 @@ impl Mod for WorkspaceMod {
             "Workspace",
             move |_, params: &ParamValues| {
                 let workspace = match params.get(&name) {
+                    Some(Value::Choice(id)) if id == "support" => Workspace::Support,
                     Some(Value::Choice(id)) if id == "preview" => Workspace::Preview,
                     Some(Value::Choice(id)) if id == "graph" => Workspace::Graph,
                     _ => Workspace::Prepare,
@@ -169,6 +174,7 @@ impl Mod for WorkspaceMod {
         )
         .with_params(params)
         .with_choice_shortcut("prepare", chord("Mod+1"))
+        .with_choice_shortcut("support", chord("Mod+2"))
         .with_choice_shortcut("preview", chord("Mod+3"))
         .with_choice_shortcut("graph", chord("Mod+4"));
         registrar.command(command)

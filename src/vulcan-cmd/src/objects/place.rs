@@ -9,8 +9,12 @@ use vulcan_geom::Box3;
 use vulcan_graph::copies;
 use vulcan_graph::eval::visible;
 use vulcan_graph::frames::{turn_angles, turn_matrix, turn_of};
-use vulcan_graph::scene::{self, GROUP, MODEL, PLACE};
-use vulcan_graph::{Document, KindId, ObjectId, ParamDef, ParamType, ParamValues, Unit, Value};
+use vulcan_graph::scene::{self, GROUP, MODEL, PLACE, SUPPORTS};
+use vulcan_graph::{
+    Document, KindId, ObjectId, ParamDef, ParamType, ParamValues, Transaction, Unit, Value,
+};
+
+use vulcan_ops::supports::starting_base;
 
 use super::object::{BAD_CENTRE, UNEVEN_GROUP, refusal};
 use super::{is_kind, name, setting};
@@ -28,13 +32,28 @@ pub enum PlaceTarget {
     NewAfter(Option<ObjectId>),
 }
 
-/// Whether `step` is a Place that is neither off nor frozen.
-fn is_live_place(document: &Document, step: ObjectId) -> bool {
+/// Whether `step` is on.
+fn is_on(document: &Document, step: ObjectId) -> bool {
+    document
+        .object(step)
+        .is_some_and(|object| object.value(&name("on")) != Some(&Value::Bool(false)))
+}
+
+/// Whether `step` is neither off nor frozen, so that a change to its settings changes what it
+/// makes.
+pub(crate) fn is_live(document: &Document, step: ObjectId) -> bool {
     document.object(step).is_some_and(|object| {
-        is_kind(object, PLACE)
-            && object.value(&name("on")) != Some(&Value::Bool(false))
+        object.value(&name("on")) != Some(&Value::Bool(false))
             && object.value(&name("frozen")) != Some(&Value::Bool(true))
     })
+}
+
+/// Whether `step` is a Place that is neither off nor frozen.
+fn is_live_place(document: &Document, step: ObjectId) -> bool {
+    let place = document
+        .object(step)
+        .is_some_and(|object| is_kind(object, PLACE));
+    place && is_live(document, step)
 }
 
 /// The Place step of `model` to change: the shown step, else the selected step, if it is a Place;
@@ -43,18 +62,58 @@ fn is_live_place(document: &Document, step: ObjectId) -> bool {
 /// nothing.
 ///
 /// For a model with copies it is the Place that the copies share, which takes the height, the tilt
-/// and the scales; the position and the turn about the vertical go to the model's own Place.
+/// and the scales; the position and the turn about the vertical go to the model's own Place. A
+/// model that stands on supports is split the same way, and its shared Place is always before the
+/// first step that makes them, whichever step is shown or selected, so that the supports do not
+/// lean with the model.
 pub fn place_target(session: &Session, model: ObjectId) -> PlaceTarget {
     split_target(session, model).map_or_else(|| chain_target(session, model), |(_, shared)| shared)
 }
 
-/// The own Place of a model with copies and the Place its copies share, when a move, turn or
-/// scale is split between the two. It is not split when a step other than these two is shown, or
-/// another Place is selected: then that choice is followed.
-fn split_target(session: &Session, model: ObjectId) -> Option<(ObjectId, PlaceTarget)> {
+/// Whether `model` has a step that is on and stands it on supports.
+fn is_supported(document: &Document, model: ObjectId) -> bool {
+    scene::steps_of(document, model)
+        .iter()
+        .any(|&step| scene::stands_on_supports(document, step) && is_on(document, step))
+}
+
+/// The steps of `model` before the first one that stands it on supports or makes them, where a new
+/// step goes so that the supports are worked out on its result. `None` without supports that are
+/// on.
+pub(crate) fn before_supports(document: &Document, model: ObjectId) -> Option<Vec<ObjectId>> {
+    if !is_supported(document, model) {
+        return None;
+    }
+    let mut steps = scene::steps_of(document, model);
+    let first = steps
+        .iter()
+        .position(|&step| scene::stands_on_supports(document, step))?;
+    steps.truncate(first);
+    Some(steps)
+}
+
+/// The own Place of a model with copies or supports and its shared Place, when a move, turn or
+/// scale is split between the two. A model that stands on supports is split also without
+/// a live own Place: the own Place is then `None`, and a new one at the end takes what is its.
+/// Without such a step, it is not split when a step other than these two is shown, or another
+/// Place is selected: then that choice is followed.
+fn split_target(session: &Session, model: ObjectId) -> Option<(Option<ObjectId>, PlaceTarget)> {
     let document = session.editor().document();
-    let own = copies::own_place(document, model).filter(|&own| is_live_place(document, own))?;
+    let own = copies::own_place(document, model).filter(|&own| is_live_place(document, own));
     let steps = scene::steps_of(document, model);
+    if let Some(before) = before_supports(document, model) {
+        let shared = before
+            .iter()
+            .rev()
+            .take_while(|&&step| !holds_frame(document, step))
+            .find(|&&step| is_live_place(document, step));
+        let target = shared.map_or_else(
+            || PlaceTarget::NewAfter(before.last().copied()),
+            |&shared| PlaceTarget::Edit(shared),
+        );
+        return Some((own, target));
+    }
+    let own = own?;
     let shared = copies::shared_place(document, model);
     let other = |step: &ObjectId| *step != own && Some(*step) != shared && steps.contains(step);
     let shown = session.shown().get(&model).copied();
@@ -78,7 +137,7 @@ fn split_target(session: &Session, model: ObjectId) -> Option<(ObjectId, PlaceTa
         || PlaceTarget::NewAfter(steps.iter().rev().nth(1).copied()),
         PlaceTarget::Edit,
     );
-    Some((own, target))
+    Some((Some(own), target))
 }
 
 /// [`place_target`] of a model on its own.
@@ -313,10 +372,36 @@ pub enum PlaceFrame {
 
 /// Whether `step` is on and frozen, so that no earlier step moves what comes after it.
 fn holds_frame(document: &Document, step: ObjectId) -> bool {
-    document.object(step).is_some_and(|object| {
-        object.value(&name("on")) != Some(&Value::Bool(false))
-            && object.value(&name("frozen")) == Some(&Value::Bool(true))
-    })
+    is_on(document, step)
+        && document
+            .object(step)
+            .is_some_and(|object| object.value(&name("frozen")) == Some(&Value::Bool(true)))
+}
+
+/// How far, in millimetres, the supports of `model` raise it as it is drawn. The first step
+/// that is on and makes supports sets it; the frames of the model leave it out.
+pub(super) fn lift_mm(session: &Session, model: ObjectId) -> f64 {
+    let document = session.editor().document();
+    let shown = session.shown().get(&model);
+    let mut lift_mm = 0.0;
+    for step in scene::steps_of(document, model) {
+        if let Some(object) = document.object(step)
+            && scene::stands_on_supports(document, step)
+            && is_on(document, step)
+        {
+            // Hand edits alone lift the model as a new Supports step does.
+            lift_mm = if is_kind(object, SUPPORTS) {
+                number(object.values(), "lift", 0.0)
+            } else {
+                f64::from(starting_base().lift_mm)
+            };
+            break;
+        }
+        if shown == Some(&step) {
+            break;
+        }
+    }
+    lift_mm
 }
 
 /// How the settings of `record`, a Place step of `model`, are drawn: `carried`, `seen` and `axes`
@@ -357,7 +442,8 @@ fn seen_through(
     } else {
         turn_of(drawn.matrix3) * turn_of(after.matrix3).transpose()
     };
-    (drawn * after.inverse(), seen, turn_of(drawn.matrix3))
+    let lift = DAffine3::from_translation(DVec3::Z * lift_mm(session, model));
+    (lift * drawn * after.inverse(), seen, turn_of(drawn.matrix3))
 }
 
 /// What a move, turn or scale of `node`, a model or a group, starts from: the record it writes
@@ -376,7 +462,7 @@ pub fn placed(
     } else {
         split_target(session, node)
     };
-    let own = split.map(|(own, _)| own);
+    let own = split.and_then(|(own, _)| own);
     let (record, frame) = if is_group {
         (Record::Existing(node), PlaceFrame::Start(node))
     } else {
@@ -471,17 +557,21 @@ pub(super) fn placed_now(context: &CommandContext<'_>, node: ObjectId) -> Placed
 /// Changes of a setting up to this, in millimetres, radians or as a factor, are rounding.
 const SAME: f64 = 1e-9;
 
-/// The settings of the two Places of a model with copies before a change.
+/// The settings of the two Places of a model that is split, before a change.
 struct Pair {
-    own: ObjectId,
+    /// The own Place, or `None` when the model needs a new one.
+    own: Option<ObjectId>,
     own_move: DVec3,
     shared_move: DVec3,
     shared_turn: DVec3,
 }
 
 impl Pair {
-    fn of(document: &Document, now: &Placed) -> Option<Pair> {
-        let own = now.own?;
+    fn of(document: &Document, node: ObjectId, now: &Placed) -> Option<Pair> {
+        let own = now.own;
+        if own.is_none() && !is_supported(document, node) {
+            return None;
+        }
         let values = |id| document.object(id).map(|object| object.values());
         let shared = match now.record {
             Record::Existing(id) => values(id),
@@ -490,7 +580,9 @@ impl Pair {
         let read = |setting| shared.map_or(DVec3::ZERO, |values| vector(values, setting));
         Some(Pair {
             own,
-            own_move: values(own).map_or(DVec3::ZERO, |values| vector(values, "move")),
+            own_move: own
+                .and_then(values)
+                .map_or(DVec3::ZERO, |values| vector(values, "move")),
             shared_move: read("move"),
             shared_turn: read("turn"),
         })
@@ -536,6 +628,23 @@ fn turn_placed(now: &mut Placed, by: DMat3, centre: Option<DVec3>) {
     now.moved += centre + by * (drawn - centre) - drawn;
 }
 
+/// Puts a new Place with the settings `values` after the last step of `model`, as its own. It
+/// goes after an own Place that is off or frozen, which [`scene::insert_step`] would keep last.
+fn append_own(
+    edit: &mut Transaction<'_>,
+    model: ObjectId,
+    pivot: DVec3,
+    mut values: ParamValues,
+) -> Result<(), CommandError> {
+    let last = scene::steps_of(edit.document(), model).last().copied();
+    values.insert(name("pivot"), Value::Point3(pivot));
+    values.insert(name("input"), Value::Ref(last));
+    let kind = KindId::parse(PLACE).expect("a built-in kind id is valid");
+    let step = edit.insert(&kind, values)?;
+    edit.set(model, &name("last"), Value::Ref(Some(step)))?;
+    Ok(())
+}
+
 /// Moves, turns or scales `nodes`, none of which moves with another of them.
 pub(super) fn transform(
     context: &mut CommandContext<'_>,
@@ -562,7 +671,7 @@ pub(super) fn transform(
         .iter()
         .map(|&node| {
             let now = placed_now(context, node);
-            (node, now, Pair::of(document, &now))
+            (node, now, Pair::of(document, node, &now))
         })
         .collect();
     // A turn or scale that names no centre takes one object about its own pivot and several about
@@ -585,14 +694,14 @@ pub(super) fn transform(
         for ((node, was, pair), shown) in placed.into_iter().zip(shown) {
             let is_group = groups.contains(&node);
             let mut now = was;
-            let pivot_now = now.at + now.moved;
             match *how {
                 Transform::Move(by) => now.moved += by,
                 Transform::Turn(by, centre) => turn_placed(&mut now, by, centre.or(common)),
                 Transform::Scale(factors, centre) => {
-                    let centre = centre.or(common).unwrap_or(pivot_now);
+                    let drawn = now.carried.transform_point3(now.at + now.moved);
+                    let centre = centre.or(common).unwrap_or(drawn);
                     now.scale *= factors;
-                    now.moved = centre + factors * (pivot_now - centre) - now.at;
+                    now.moved += centre + factors * (drawn - centre) - drawn;
                 }
                 Transform::Each(ref motions) => {
                     if let Some(motion) = motions.get(&node) {
@@ -606,8 +715,14 @@ pub(super) fn transform(
             let values = match &pair {
                 Some(pair) => {
                     let (own, shared) = pair.settings(&was, &now);
-                    for (setting, value) in own {
-                        edit.set(pair.own, &setting, value)?;
+                    match pair.own {
+                        Some(place) => {
+                            for (setting, value) in own {
+                                edit.set(place, &setting, value)?;
+                            }
+                        }
+                        None if !own.is_empty() => append_own(edit, node, now.pivot, own)?,
+                        None => {}
                     }
                     shared
                 }

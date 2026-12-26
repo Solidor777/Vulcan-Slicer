@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The project file: a document, its history and its view, saved and opened.
 //!
-//! A `.vulcan` file is a ZIP of `manifest.json`, `graph.json`, `history.json`, `view.json` and one
-//! `meshes/<hash>.mesh` entry per mesh. The same three JSON files on their own are what autosave
-//! writes to the working folder.
+//! A `.vulcan` file is a ZIP of `manifest.json`, `graph.json`, `history.json`, `view.json`,
+//! `results.json` and one `meshes/<hash>.mesh` entry per mesh. The same four parts after the
+//! manifest, as files on their own, are what autosave writes to the working folder.
 //!
 //! The document is the person's work and the history and the view are not: a graph that cannot be
 //! read refuses the project, while a history or a view that cannot be read is dropped with a
-//! warning.
+//! warning. So are saved supports that cannot be read, and their steps make them again.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,12 +20,14 @@ use vulcan_geom::MeshHash;
 use vulcan_geom::view::{CameraPose, ViewCamera};
 use vulcan_io::{MeshIoError, MeshStore, file_name, io_failure, write_beside};
 
+use crate::eval::SavedSupports;
 use crate::{Catalog, Document, History, ObjectId};
 
 mod container;
 mod history_json;
 mod manifest;
 mod records_json;
+mod results_json;
 mod values;
 mod view_json;
 
@@ -95,6 +97,8 @@ pub struct Snapshot {
     pub history: History,
     /// What the views show.
     pub view: ViewState,
+    /// The supports the steps gave.
+    pub results: Vec<SavedSupports>,
 }
 
 /// A project that was read, and what the person should know about the reading.
@@ -117,6 +121,8 @@ pub enum LoadWarning {
     HistoryLost,
     /// The view could not be read, so it is the default one.
     ViewLost,
+    /// The saved supports could not be read, so their steps make them again.
+    ResultsLost,
 }
 
 /// Why a project could not be saved or opened. The text is one plain sentence for a person.
@@ -194,6 +200,10 @@ pub fn save(
     }
     let mut entries = vec![(manifest::ENTRY, manifest::to_json())];
     entries.extend(small_files(project));
+    entries.push((
+        results_json::ENTRY,
+        results_json::to_bytes(&project.results),
+    ));
     write_beside(
         path,
         |error| ProjectError::io(path, &error),
@@ -257,6 +267,7 @@ fn read_archive(
         archive.entry(records_json::ENTRY),
         archive.entry(history_json::ENTRY),
         archive.entry(view_json::ENTRY),
+        archive.entry(results_json::ENTRY),
         catalog,
     )?;
     let named = named_meshes(&loaded.snapshot.document, &loaded.snapshot.history);
@@ -273,14 +284,28 @@ fn read_archive(
     Ok(loaded)
 }
 
-/// Writes `graph.json`, `history.json` and `view.json` of `project` into `folder`, each written
-/// beside its file and swapped with it.
+/// Writes `graph.json`, `history.json`, `view.json` and `results.json` of `project` into `folder`,
+/// each written beside its file and swapped with it. A `results.json` that already holds results
+/// of the same keys and versions is left as it is.
 pub fn write_small_files(folder: &Path, project: &Snapshot) -> Result<(), ProjectError> {
     vulcan_prof::scope!(IO, "io.write_small_files");
-    for (name, content) in small_files(project) {
+    let write = |name: &str, content: Vec<u8>| {
         let path = folder.join(name);
         let failed = |error: io::Error| ProjectError::io(&path, &error);
-        write_beside(&path, failed, |out| out.write_all(&content).map_err(failed))?;
+        write_beside(&path, failed, |out| out.write_all(&content).map_err(failed))
+    };
+    for (name, content) in small_files(project) {
+        write(name, content)?;
+    }
+    // A key names what a result holds, so the same keys and versions mean the same content.
+    let held = fs::read(folder.join(results_json::ENTRY))
+        .ok()
+        .and_then(|bytes| results_json::names(&bytes));
+    if held != Some(results_json::names_of(&project.results)) {
+        write(
+            results_json::ENTRY,
+            results_json::to_bytes(&project.results),
+        )?;
     }
     Ok(())
 }
@@ -301,11 +326,12 @@ pub fn read_small_files(folder: &Path, catalog: &Catalog) -> Result<Loaded, Proj
         part(records_json::ENTRY)?,
         part(history_json::ENTRY)?,
         part(view_json::ENTRY)?,
+        part(results_json::ENTRY)?,
         catalog,
     )
 }
 
-/// The names and bytes of the three JSON parts of `project`.
+/// The names and bytes of the graph, history and view parts of `project`.
 fn small_files(project: &Snapshot) -> [(&'static str, Vec<u8>); 3] {
     [
         (
@@ -323,11 +349,12 @@ fn small_files(project: &Snapshot) -> [(&'static str, Vec<u8>); 3] {
     ]
 }
 
-/// The project of the three JSON parts, each `None` when it could not be read.
+/// The project of the four parts after the manifest, each `None` when it could not be read.
 fn read_parts(
     graph: Option<Vec<u8>>,
     history: Option<Vec<u8>>,
     view: Option<Vec<u8>>,
+    results: Option<Vec<u8>>,
     catalog: &Catalog,
 ) -> Result<Loaded, ProjectError> {
     let document = graph
@@ -354,11 +381,18 @@ fn read_parts(
             warnings.push(LoadWarning::ViewLost);
             ViewState::default()
         });
+    let results = results
+        .and_then(|bytes| results_json::from_bytes(&bytes))
+        .unwrap_or_else(|| {
+            warnings.push(LoadWarning::ResultsLost);
+            Vec::new()
+        });
     Ok(Loaded {
         snapshot: Snapshot {
             document,
             history,
             view,
+            results,
         },
         warnings,
     })

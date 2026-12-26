@@ -9,6 +9,7 @@ mod picture;
 mod scene;
 mod section;
 mod slider;
+mod supports;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -31,6 +32,7 @@ use vulcan_graph::{
     ChoiceOption, ParamDef, ParamGroup, ParamSchema, ParamType, ParamValues, QualifiedName,
 };
 use vulcan_render::{Camera, CutPlane};
+use vulcan_support::Shape;
 
 use crate::sections::{VIEW_CAMERA, VIEW_MORE, VIEW_NAVIGATION};
 use crate::shell_mod::command_id;
@@ -82,6 +84,35 @@ impl Tool {
     }
 }
 
+/// What the pointer does to supports, in the Support workspace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SupportTool {
+    /// Chooses supports and drags their tips and feet.
+    #[default]
+    Select,
+    /// Puts a support where the pointer is.
+    Add,
+    /// Braces the two supports that are clicked.
+    Brace,
+}
+
+impl SupportTool {
+    /// Every tool with its choice id, name and key.
+    const ALL: [(SupportTool, &str, View3dText, Option<&str>); 3] = [
+        (SupportTool::Select, "select", View3dText::Select, Some("V")),
+        (SupportTool::Add, "add", View3dText::AddSupport, Some("S")),
+        (SupportTool::Brace, "brace", View3dText::Brace, None),
+    ];
+
+    /// The choice id of this tool.
+    fn id(self) -> &'static str {
+        SupportTool::ALL
+            .iter()
+            .find(|(tool, ..)| *tool == self)
+            .map_or("", |(_, id, ..)| id)
+    }
+}
+
 /// Every camera with its name.
 const SIDES: [(ViewCamera, View3dText); 7] = [
     (ViewCamera::Free, View3dText::Free),
@@ -110,11 +141,17 @@ enum Request {
 #[derive(Debug)]
 struct Shared {
     tool: Tool,
+    support_tool: SupportTool,
+    /// The type and the shape of the supports the Add tool puts.
+    add_type: String,
+    add_shape: Shape,
     requests: Vec<Request>,
     /// The camera, area and cut of the view drawn last.
     drawn: Option<(Camera, Rect, Option<CutPlane>)>,
     /// Whether the Preview workspace shows the view.
     preview: bool,
+    /// Whether the Support workspace shows the view.
+    support: bool,
     /// The section of the Preview workspace; Prepare's is in the view state of the project.
     preview_section: Option<Section>,
     /// The number of the project whose layer shown is chosen: the top layer once, then what
@@ -132,9 +169,13 @@ impl Default for Shared {
     fn default() -> Shared {
         Shared {
             tool: Tool::default(),
+            support_tool: SupportTool::default(),
+            add_type: "Medium".to_owned(),
+            add_shape: Shape::Tree,
             requests: Vec::new(),
             drawn: None,
             preview: false,
+            support: false,
             // The Preview workspace starts with a cut along the layers.
             preview_section: Some(Section {
                 axis: SectionAxis::Layers,
@@ -165,6 +206,12 @@ impl View3dUiMod {
         lock(&self.shared).preview = preview;
     }
 
+    /// Tells the view whether the Support workspace shows it. There its tools place and change
+    /// supports.
+    pub fn set_in_support(&self, support: bool) {
+        lock(&self.shared).support = support;
+    }
+
     /// The settings Arrange runs with: those last set in the bar of the view.
     pub(crate) fn arrange_settings(&self) -> ParamValues {
         lock(&self.shared).arrange.settings()
@@ -173,6 +220,11 @@ impl View3dUiMod {
     /// The choice id of the tool that is on.
     pub(crate) fn tool(&self) -> &'static str {
         lock(&self.shared).tool.id()
+    }
+
+    /// The choice id of the support tool that is on in the Support workspace.
+    pub fn support_tool(&self) -> &'static str {
+        lock(&self.shared).support_tool.id()
     }
 
     /// Where the point `world`, in millimetres, is on the screen in the 3D view drawn last, in
@@ -256,6 +308,29 @@ impl Mod for View3dUiMod {
         ] {
             let chord = KeyChord::parse(key).expect("a built-in shortcut is valid");
             tool = tool.with_choice_shortcut(option, chord);
+        }
+        registrar.command(tool)?;
+        let shared = Arc::clone(&self.shared);
+        let id = command_id("view.support_tool");
+        let mut tool = CommandDef::new(id, "Support tool", move |_, params| {
+            let id = chosen(params, "tool");
+            let known = SupportTool::ALL.into_iter();
+            if let Some((tool, ..)) = known.into_iter().find(|(_, known, ..)| *known == id) {
+                lock(&shared).support_tool = tool;
+            }
+            Ok(())
+        })
+        .with_params(choice(
+            "tool",
+            "Tool",
+            SupportTool::ALL.map(|(_, id, label, _)| (id, label.english())),
+        ))
+        .with_shortcut_workspace("support");
+        for (_, option, _, key) in SupportTool::ALL {
+            if let Some(key) = key {
+                let chord = KeyChord::parse(key).expect("a built-in shortcut is valid");
+                tool = tool.with_choice_shortcut(option, chord);
+            }
         }
         registrar.command(tool)?;
         section::register(registrar, &self.shared)?;
@@ -345,6 +420,7 @@ impl UiMod for View3dUiMod {
         registrar.menu_item(VIEW_CAMERA, &command_id("view.side"))?;
         registrar.menu_item(VIEW_CAMERA, &command_id("view.projection"))?;
         registrar.menu_item(VIEW_MORE, &command_id("view.tool"))?;
+        registrar.menu_item(VIEW_MORE, &command_id("view.support_tool"))?;
         registrar.menu_item(VIEW_MORE, &command_id("view.section"))
     }
 }

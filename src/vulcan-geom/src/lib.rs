@@ -9,8 +9,11 @@ pub mod hull;
 mod mesh;
 pub mod outlines;
 pub mod repair;
+mod spot;
+pub mod surface;
 pub mod view;
 pub mod weld;
 
 pub use box3::{Box3, placed_bounds};
 pub use mesh::{Mesh, MeshHash};
+pub use spot::Spot;

@@ -12,7 +12,8 @@ use vulcan_graph::frames::Frames;
 use vulcan_graph::scene::{self, MODEL, PLACE};
 use vulcan_graph::step::StepTypes;
 use vulcan_graph::{
-    Bodies, Catalog, Editor, History, KindId, Message, ObjectId, ParamValues, QualifiedName, Value,
+    Bodies, BodyRole, Catalog, Editor, History, KindId, Message, ObjectId, ParamValues,
+    QualifiedName, Supports, Value, copies,
 };
 use vulcan_io::{MeshStore, write_stl};
 use vulcan_task::PoolConfig;
@@ -59,8 +60,15 @@ impl Shapes for Stand<'_> {
         &self,
         _model: ObjectId,
         _step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
+    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message> {
         unimplemented!("no command here reads parts")
+    }
+    fn supports(
+        &self,
+        _model: ObjectId,
+        _step: Option<ObjectId>,
+    ) -> Result<Option<Supports>, Message> {
+        unimplemented!("no command here reads supports")
     }
 }
 
@@ -74,6 +82,11 @@ struct Project {
 impl Project {
     /// Two imported models on one plate, apart from each other.
     fn new() -> Project {
+        Project::supported(&[])
+    }
+
+    /// The same, with a Supports step on each model that `with` names by its place among the two.
+    fn supported(with: &[usize]) -> Project {
         let mut types = StepTypes::default();
         vulcan_ops::register(&mut types);
         let mut catalog = Catalog::default();
@@ -111,6 +124,14 @@ impl Project {
                 })
                 .unwrap()
         });
+        for &index in with {
+            let model = models[index];
+            editor
+                .edit(&label, None, |edit| {
+                    copies::add_supports(edit, model, ParamValues::new())
+                })
+                .unwrap();
+        }
         editor.clear_history();
         let mods: [&dyn Mod; 3] = [&ObjectMod, &EditMod, &SelectMod];
         let mut session = Session::new(Arc::new(Registry::from_mods(mods).unwrap()));
@@ -168,6 +189,54 @@ fn five_drags_change_one_place_and_make_five_entries() {
     assert_eq!(project.entries(), 5);
     let moved = project.frames().end(model).translation - start;
     assert!(moved.abs_diff_eq(DVec3::new(5.0, 10.0, 0.0), 1e-9));
+}
+
+#[test]
+fn a_tilt_a_scale_and_a_height_go_before_the_supports() {
+    let mut project = Project::supported(&[0]);
+    let model = project.models[0];
+    project.session.set_selection(Selection::from_ids([model]));
+    let chain = |project: &Project| {
+        let document = project.session.editor().document();
+        scene::steps_of(document, model)
+    };
+    let value = |project: &Project, step: ObjectId, setting: &str| {
+        let document = project.session.editor().document();
+        document
+            .object(step)
+            .unwrap()
+            .value(&name(setting))
+            .cloned()
+    };
+    let [import, supports, own] = chain(&project)[..] else {
+        panic!("{:?}", chain(&project));
+    };
+
+    // No Place stands before the Supports step, so one is put there.
+    let tilt = DVec3::new(0.3, 0.0, 0.0);
+    project.run("object.turn", &[("by", Value::Rotation(tilt))]);
+    let [_, place, ..] = chain(&project)[..] else {
+        panic!("{:?}", chain(&project));
+    };
+    assert_eq!(chain(&project), [import, place, supports, own]);
+
+    // With the Supports step shown, that Place takes the scale and the height, and the own Place
+    // the position.
+    project.session.show_step(model, Some(supports));
+    project.run("object.scale", &[("z", Value::number(2.0))]);
+    let by = DVec3::new(4.0, 0.0, 6.0);
+    project.run("object.move", &[("by", Value::Point3(by))]);
+    assert_eq!(chain(&project), [import, place, supports, own]);
+    for (step, setting, want) in [
+        (place, "scale_z", Value::number(2.0)),
+        (place, "turn", Value::Rotation(tilt)),
+    ] {
+        assert_eq!(value(&project, step, setting), Some(want), "{setting}");
+    }
+    let height = Value::Point3(DVec3::new(0.0, 0.0, 6.0));
+    assert_eq!(value(&project, place, "move"), Some(height));
+    let at = Value::Point3(DVec3::new(4.0, 0.0, 0.0));
+    assert_eq!(value(&project, own, "move"), Some(at));
 }
 
 #[test]
@@ -453,6 +522,82 @@ fn a_tilted_wedge_laid_flat_rests_at_0() {
     let linear = scene.end(model).matrix3;
     let normal = (linear.inverse().transpose() * SLOPE).normalize();
     assert!(normal.abs_diff_eq(DVec3::NEG_Z, 1e-6), "{normal}");
+    scene.close();
+}
+
+#[test]
+fn a_supported_wedge_laid_flat_rests_at_the_lift() {
+    let mut scene = Scene::new("lay-supported", 1);
+    let model = scene.models()[0];
+    let target = ("model", Value::Ref(Some(model)));
+    let kind = Value::Text(scene::SUPPORTS.to_owned());
+    scene.run("step.add", &[target, ("kind", kind)]);
+    scene.turn_by(model, DVec3::new(0.3, 0.5, 0.2));
+
+    let object = ("object", Value::Ref(Some(model)));
+    scene.run(
+        "object.lay_flat",
+        &[object, ("direction", Value::Point3(SLOPE))],
+    );
+
+    let bodies = scene.engine.evaluator().bodies(model, None).unwrap();
+    let lift = bodies.supports.as_ref().unwrap().set.base.lift_mm;
+    let lowest = bodies
+        .bodies
+        .iter()
+        .filter(|body| body.role == BodyRole::Part)
+        .filter_map(|body| vulcan_geom::placed_bounds(&body.mesh, &body.placement))
+        .map(|bounds| bounds.min.z)
+        .fold(f64::MAX, f64::min);
+    assert!((lowest - f64::from(lift)).abs() < 1e-4, "{lowest} {lift}");
+
+    // Raised by hand and dropped, it stands on its supports again as it did.
+    let rested = scene.end(model).translation;
+    scene.move_by(model, DVec3::new(0.0, 0.0, 6.0));
+    scene.run("object.drop", &[("objects", Value::RefList(vec![model]))]);
+    let dropped = scene.end(model).translation;
+    assert!(dropped.abs_diff_eq(rested, 1e-4), "{dropped} {rested}");
+    scene.close();
+}
+
+#[test]
+fn a_supported_model_turns_and_scales_about_the_point_given() {
+    let mut scene = Scene::new("turn-supported", 1);
+    let model = scene.models()[0];
+    let target = ("model", Value::Ref(Some(model)));
+    let kind = Value::Text(scene::SUPPORTS.to_owned());
+    scene.run("step.add", &[target, ("kind", kind)]);
+    let middle = |scene: &Scene| {
+        let bodies = scene.engine.evaluator().bodies(model, None).unwrap();
+        let part = bodies
+            .bodies
+            .iter()
+            .find(|body| body.role == BodyRole::Part);
+        let part = part.unwrap();
+        vulcan_geom::placed_bounds(&part.mesh, &part.placement)
+            .unwrap()
+            .centre()
+    };
+    let before = middle(&scene);
+    let centre = Value::List(before.to_array().map(Value::mm).to_vec());
+    let objects = ("objects", Value::RefList(vec![model]));
+    let by = Value::Rotation(DVec3::new(std::f64::consts::PI, 0.0, 0.0));
+
+    scene.run(
+        "object.turn",
+        &[objects.clone(), ("by", by), ("centre", centre.clone())],
+    );
+    let turned = middle(&scene);
+    assert!(turned.abs_diff_eq(before, 1e-4), "{turned} {before}");
+
+    let twice = |axis| (axis, Value::number(2.0));
+    let factors = ["x", "y", "z"].map(twice);
+    scene.run(
+        "object.scale",
+        &[&[objects, ("centre", centre)], &factors[..]].concat(),
+    );
+    let scaled = middle(&scene);
+    assert!(scaled.abs_diff_eq(before, 1e-4), "{scaled} {before}");
     scene.close();
 }
 

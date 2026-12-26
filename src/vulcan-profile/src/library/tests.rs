@@ -69,3 +69,16 @@ fn the_built_in_machine_cannot_be_overwritten() {
     );
     assert!(!scratch.0.join("machines").exists());
 }
+
+#[test]
+fn a_built_in_type_is_not_overwritten() {
+    let scratch = Scratch::new("built-in-type");
+    let mut library = Library::open(&scratch.0);
+    let light = library
+        .get(Kind::SupportType, "Light")
+        .expect("a built-in type")
+        .clone();
+
+    assert_eq!(library.save(light), Err(ProfileError::BuiltIn));
+    assert!(!scratch.0.join("support-types").exists());
+}

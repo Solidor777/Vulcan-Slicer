@@ -198,13 +198,14 @@ pub(crate) fn update(
             let used = match profile.kind {
                 Kind::Machine => machine(document, plate),
                 Kind::Resin => picked_resin(document, plate),
+                Kind::SupportType | Kind::SupportRules => None,
             };
             used.is_some_and(|used| used.name == old)
         })
         .map(|plate| {
             let kept = match profile.kind {
-                Kind::Machine => Vec::new(),
                 Kind::Resin => changes(document, plate),
+                Kind::Machine | Kind::SupportType | Kind::SupportRules => Vec::new(),
             };
             (plate, kept)
         })
@@ -240,8 +241,29 @@ fn write(
                 }
             }
         }
+        // A plate holds no profile of these kinds.
+        Kind::SupportType | Kind::SupportRules => {}
     }
     Ok(())
+}
+
+/// The kinds of profile a plate holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlateProfile {
+    /// The plate's printer.
+    Machine,
+    /// The plate's resin.
+    Resin,
+}
+
+impl PlateProfile {
+    /// The kind of the profile in the library.
+    pub fn kind(self) -> Kind {
+        match self {
+            PlateProfile::Machine => Kind::Machine,
+            PlateProfile::Resin => Kind::Resin,
+        }
+    }
 }
 
 /// Registers the `plate` commands that pick profiles.
@@ -258,8 +280,8 @@ impl Mod for PlateMod {
     fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
         register_messages(registrar, &TEXTS)?;
         for (id, label, kind) in [
-            ("plate.set_machine", "Set machine", Kind::Machine),
-            ("plate.set_resin", "Set resin", Kind::Resin),
+            ("plate.set_machine", "Set machine", PlateProfile::Machine),
+            ("plate.set_resin", "Set resin", PlateProfile::Resin),
         ] {
             let library = Arc::clone(&self.library);
             let command = CommandDef::new(command_id(id), label, move |context, params| {
@@ -277,11 +299,11 @@ impl Mod for PlateMod {
 fn set_profile(
     context: &mut CommandContext<'_>,
     library: &SharedLibrary,
-    kind: Kind,
+    kind: PlateProfile,
     params: &ParamValues,
 ) -> Result<(), CommandError> {
     let plate = plate_of(params)?;
-    let profile = found(&lock(library), kind, text(params, "name"))?;
+    let profile = found(&lock(library), kind.kind(), text(params, "name"))?;
     let document = context.session().editor().document();
     if document
         .object(plate)
@@ -291,7 +313,7 @@ fn set_profile(
     }
     let mut kept = Vec::new();
     let mut dropped = None;
-    if kind == Kind::Resin
+    if kind == PlateProfile::Resin
         && let Some(before) = picked_resin(document, plate)
     {
         let changed = changes(document, plate);

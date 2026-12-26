@@ -339,6 +339,38 @@ impl Window {
         self.click_at(at.expect(name), MouseButton::Primary);
     }
 
+    /// Imports the machine of the file `machine`, named Small, picks it, and picks a new resin
+    /// with every value a print needs.
+    fn set_up_printer(&mut self, machine: &Path) {
+        self.click("Edit");
+        self.click("Profiles...");
+        self.picks.queue(&[machine]);
+        self.click_leftmost("Import");
+        self.press("Escape");
+        self.click("Machine");
+        self.click_last("Small");
+
+        self.click("Resin");
+        self.click("New resin");
+        self.enter("Name", "Grey");
+        self.click("Create");
+        self.enter("Layer height", "0.05");
+        self.enter("Exposure", "2.5");
+        self.enter("Bottom exposure", "30");
+        self.enter("Find a setting", "lift");
+        for name in ["Bottom lift", "Lift"] {
+            self.enter(name, "6");
+            self.enter(&format!("{name} speed"), "1");
+        }
+        self.enter("Find a setting", "return speed");
+        self.enter("Bottom return speed", "1");
+        self.enter("Return speed", "1");
+        self.click_last("Save");
+        self.press("Escape");
+        self.click("Resin");
+        self.click_last("Grey");
+    }
+
     /// Types `text` in place of what the field named `name` holds.
     fn enter(&mut self, name: &str, text: &str) {
         let controls = self.controls();
@@ -373,34 +405,7 @@ fn from_a_file_to_a_saved_print_file() {
     let saved = folder.file("box.pp1m");
 
     let mut window = Window::open(&folder.file("data"));
-    window.click("Edit");
-    window.click("Profiles...");
-    window.picks.queue(&[&machine]);
-    window.click_leftmost("Import");
-    window.press("Escape");
-    window.click("Machine");
-    window.click_last("Small");
-
-    // A new resin with every value a print needs.
-    window.click("Resin");
-    window.click("New resin");
-    window.enter("Name", "Grey");
-    window.click("Create");
-    window.enter("Layer height", "0.05");
-    window.enter("Exposure", "2.5");
-    window.enter("Bottom exposure", "30");
-    window.enter("Find a setting", "lift");
-    for name in ["Bottom lift", "Lift"] {
-        window.enter(name, "6");
-        window.enter(&format!("{name} speed"), "1");
-    }
-    window.enter("Find a setting", "return speed");
-    window.enter("Bottom return speed", "1");
-    window.enter("Return speed", "1");
-    window.click_last("Save");
-    window.press("Escape");
-    window.click("Resin");
-    window.click_last("Grey");
+    window.set_up_printer(&machine);
 
     window.picks.queue(&[&part]);
     window.click_last("Import");
@@ -605,4 +610,198 @@ fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
         2,
         "only the plate and its Slice step are left"
     );
+}
+
+/// A 40 mm table on one leg, with a pin that hangs from it near a corner, as an ASCII STL.
+fn table_with_a_pin() -> String {
+    let mut faces: Vec<[[f64; 3]; 3]> = Vec::new();
+    for (min, max) in [
+        ([0.0, 0.0, 10.0], [40.0, 40.0, 13.0]),
+        ([17.0, 17.0, 0.0], [23.0, 23.0, 10.5]),
+    ] {
+        let corner = |index: usize| [0, 1, 2].map(|axis| [min, max][index >> axis & 1][axis]);
+        for [a, b, c, d] in [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ] {
+            faces.push([a, b, c].map(corner));
+            faces.push([a, c, d].map(corner));
+        }
+    }
+    let tip = [1.0, 1.0, 8.0];
+    let [a, b, c, d] = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]].map(|[x, y]| [x, y, 10.5]);
+    faces.extend([
+        [tip, b, a],
+        [tip, c, b],
+        [tip, d, c],
+        [tip, a, d],
+        [a, b, c],
+        [a, c, d],
+    ]);
+    let mut text = String::from("solid table\n");
+    for face in faces {
+        text.push_str("facet normal 0 0 0\nouter loop\n");
+        for [x, y, z] in face {
+            text.push_str(&format!("vertex {x} {y} {z}\n"));
+        }
+        text.push_str("endloop\nendfacet\n");
+    }
+    text.push_str("endsolid table\n");
+    text
+}
+
+/// Where a tip is and where the trunk under it rests.
+type Ends = ([f64; 3], [f64; 3]);
+
+impl Window {
+    /// What the supports of `model` are, with where each tip and the foot under it is, and
+    /// how each hand edit fared.
+    fn supports(&mut self, model: u64) -> (usize, Vec<Ends>, String) {
+        let arguments = json!({ "model": model, "with_tips": true });
+        let ControlAnswer::Supports(supports) = self.run_tool("read_supports", arguments) else {
+            panic!("the supports are read");
+        };
+        let tips = supports.tips.expect("the tips were asked for");
+        let ends = tips
+            .iter()
+            .map(|tip| (tip.at.to_array(), tip.foot.to_array()));
+        (
+            supports.supports,
+            ends.collect(),
+            format!("{:?}", supports.edits),
+        )
+    }
+
+    /// Where the islands of `model` are, once its layers are checked.
+    fn islands(&mut self, model: u64) -> Vec<[f64; 3]> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let answer = self.run_tool("read_checks", json!({ "model": model }));
+            let ControlAnswer::Checks(checks) = answer else {
+                panic!("the checks are read");
+            };
+            if format!("{:?}", checks.state) == "Ready" {
+                return checks
+                    .islands
+                    .iter()
+                    .map(|island| island.at.to_array())
+                    .collect();
+            }
+            assert!(Instant::now() < deadline, "the layers were not checked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// How long the run that made the result of `model` at `step` took, in milliseconds.
+    fn time_ms(&mut self, model: u64, step: u64) -> Option<f64> {
+        let arguments = json!({ "model": model, "step": step });
+        let ControlAnswer::Result(result) = self.run_tool("read_result", arguments) else {
+            panic!("the result is read");
+        };
+        result.time_ms
+    }
+
+    /// Where the view shows the world point `at`.
+    fn on_screen(&mut self, at: [f64; 3]) -> [f64; 2] {
+        let answer = self.run_tool("find_point", json!({ "world": at }));
+        let ControlAnswer::Found(found) = answer else {
+            panic!("the point is found");
+        };
+        found.at.expect("the point shows")
+    }
+}
+
+#[test]
+fn supports_by_rules_and_by_hand_to_a_print_file() {
+    let folder = Folder::new("supports");
+    let machine = folder.file("small.json");
+    let text = json!({
+        "vulcan": "machine",
+        "version": 1,
+        "name": "Small",
+        "values": { "size": [80, 60, 40], "pixels_x": 800, "pixels_y": 600 },
+    });
+    std::fs::write(&machine, text.to_string()).unwrap();
+    let part = folder.file("table.stl");
+    std::fs::write(&part, table_with_a_pin()).unwrap();
+    let saved = folder.file("table.pp1m");
+
+    let mut window = Window::open(&folder.file("data"));
+    window.set_up_printer(&machine);
+    window.picks.queue(&[&part]);
+    window.click_last("Import");
+    window.press("Mod+2");
+    window.click("Add supports");
+    let held = window.held();
+    let of_kind = |kind: &str| {
+        held.objects
+            .iter()
+            .find(|object| object.1 == kind)
+            .unwrap()
+            .0
+    };
+    let (model, step) = (of_kind("scene.model"), of_kind("step.supports"));
+
+    // Without the two rules that hold it, the tip of the pin is an island.
+    window.click("Rule 1 on");
+    window.click("Rule 5 on");
+    let island = window.islands(model);
+    assert_eq!(island.len(), 1, "{island:?}");
+    let (supports, ..) = window.supports(model);
+
+    // N goes to the island, and a click there, seen from below, adds a support.
+    window.press("N");
+    window.press("S");
+    window.run_tool(
+        "run_command",
+        json!({ "command": "view.side", "params": { "side": { "choice": "bottom" } } }),
+    );
+    window.settle();
+    let at = window.on_screen(island[0]);
+    window.click_at(at, MouseButton::Primary);
+    assert_eq!(window.supports(model).0, supports + 1);
+    assert!(window.islands(model).is_empty());
+
+    // Drag a tip at the front edge of the table, which the view from below shows clear of
+    // anything else.
+    window.press("V");
+    let from = window.on_screen([54.35, 10.35, 15.0]);
+    let to = window.on_screen([55.35, 11.85, 15.0]);
+    window.click_at(from, MouseButton::Primary);
+    window.drag(vec![from, to]);
+    let held_both = |window: &mut Window| {
+        let edits = window.supports(model).2;
+        assert_eq!(edits.matches("state: Held").count(), 2, "{edits}");
+    };
+    held_both(&mut window);
+
+    // Tilted a little, the model keeps both hand edits.
+    window.run_tool(
+        "run_command",
+        json!({
+            "command": "object.turn",
+            "params": { "objects": { "refs": [model] }, "by": { "rotation_rad": [0.02, 0.0, 0.0] } },
+        }),
+    );
+    window.settle();
+    held_both(&mut window);
+
+    let project = folder.file("table.vulcan");
+    window.picks.queue(&[&project]);
+    window.press("Mod+S");
+    let made_in = window.time_ms(model, step);
+    window.picks.queue(&[&project]);
+    window.press("Mod+O");
+    // The opened project shows the run that was saved, so its supports were not made again.
+    assert!(made_in.is_some());
+    assert_eq!(window.time_ms(model, step), made_in);
+    held_both(&mut window);
+    window.press("Mod+R");
+    window.picks.queue(&[&saved]);
+    window.press("Mod+Shift+E");
+    assert!(saved.exists());
 }

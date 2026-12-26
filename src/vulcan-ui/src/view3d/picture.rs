@@ -7,13 +7,14 @@ use std::sync::{Arc, Weak};
 
 use eframe::egui;
 use eframe::egui_wgpu::{RenderState, wgpu};
-use glam::DVec3;
+use glam::{DAffine3, DVec3};
+use vulcan_cmd::SUPPORT_COLOUR;
 use vulcan_geom::Mesh;
 use vulcan_graph::ObjectId;
 use vulcan_render::screen::ScreenRect;
 use vulcan_render::{
-    Camera, CutPlane, GizmoDrawing, MESH_MEMORY_BYTES, MeshBlock, PickHit, Scene, SceneItem,
-    ViewRenderer, build_block,
+    Camera, CutPlane, GizmoDrawing, ItemKind, MESH_MEMORY_BYTES, MeshBlock, PickHit, Scene,
+    SceneItem, ViewRenderer, block_count, build_block,
 };
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
@@ -21,6 +22,22 @@ use super::scene::{Model, Parts};
 
 /// How far the colour of the model under the pointer goes toward white, from 0 to 1.
 const HOVER_LIFT: f32 = 0.35;
+
+/// A small mesh drawn over the models: a highlight or a ghost.
+pub(super) struct Extra {
+    pub(super) mesh: Arc<Mesh>,
+    pub(super) placement: DAffine3,
+    pub(super) colour: [f32; 3],
+    pub(super) kind: ItemKind,
+}
+
+/// What a pick saw at a pixel.
+pub(super) struct Hit {
+    /// The model, whether the pixel shows its supports, and the point seen.
+    pub(super) model: ObjectId,
+    pub(super) support: bool,
+    pub(super) point: DVec3,
+}
 
 /// What is drawn around the models.
 pub(super) struct Surroundings<'a> {
@@ -34,6 +51,8 @@ pub(super) struct Surroundings<'a> {
     pub(super) handles: &'a GizmoDrawing,
     /// Where the models are cut open, if they are.
     pub(super) cut: Option<CutPlane>,
+    /// What is drawn over the models.
+    pub(super) extras: &'a [Extra],
 }
 
 /// The renderer of one view and what it draws.
@@ -47,8 +66,9 @@ pub(super) struct Picture {
     failed: HashMap<(usize, usize), Weak<Mesh>>,
     /// The number of the project that `ready` belongs to.
     project: u64,
-    /// The newest parts of each model whose blocks are all on the graphics card or failed.
-    ready: BTreeMap<ObjectId, Parts>,
+    /// The newest parts of each model whose blocks are all on the graphics card or failed, and
+    /// how many of them are not supports.
+    ready: BTreeMap<ObjectId, (Parts, usize)>,
     /// The model of each object number of the last drawn picture.
     numbers: Vec<ObjectId>,
     /// The texture egui shows and its size in pixels.
@@ -93,9 +113,31 @@ impl Picture {
                 Some(TaskEnd::Cancelled) | None => {}
             }
         }
+        let extras: Vec<SceneItem> = scene
+            .extras
+            .iter()
+            .map(|extra| SceneItem {
+                object: 0,
+                mesh: Arc::downgrade(&extra.mesh),
+                placement: extra.placement,
+                colour: extra.colour,
+                selected: false,
+                dimmed: false,
+                kind: extra.kind,
+            })
+            .collect();
+        // A mesh of one block is built here, so that a ghost that changes with the pointer does
+        // not go out of the picture while a worker builds it.
+        for (mesh, index) in self.renderer.missing_blocks(&extras) {
+            if block_count(&mesh) == 1 {
+                self.renderer
+                    .add_block(&mesh, index, build_block(&mesh, index));
+            }
+        }
         let wanted: Vec<SceneItem> = models
             .iter()
             .flat_map(|model| items(&model.parts, 0))
+            .chain(extras.iter().cloned())
             .collect();
         let mut missing = self.renderer.missing_blocks(&wanted);
         self.failed.retain(|_, mesh| mesh.strong_count() > 0);
@@ -129,7 +171,8 @@ impl Picture {
                 !keys.iter().any(|(held, _)| *held == address)
             });
             if complete {
-                self.ready.insert(model.id, model.parts.clone());
+                self.ready
+                    .insert(model.id, (model.parts.clone(), model.own));
             } else {
                 behind = true;
             }
@@ -138,22 +181,32 @@ impl Picture {
         self.numbers.clear();
         let mut drawn = Vec::new();
         for model in models {
-            let Some(parts) = self.ready.get(&model.id) else {
+            let Some((parts, own)) = self.ready.get(&model.id) else {
                 continue;
             };
-            let number = self.numbers.len() as u32;
+            // A model has two numbers, the second for its supports, so that a pick tells them
+            // apart.
+            let number = 2 * self.numbers.len() as u32;
             self.numbers.push(model.id);
             let lift = if hovered == Some(model.id) {
                 HOVER_LIFT
             } else {
                 0.0
             };
-            drawn.extend(items(parts, number).map(|item| SceneItem {
-                colour: model.colour.map(|part| part + (1.0 - part) * lift),
+            let lifted = |colour: [f32; 3]| colour.map(|part| part + (1.0 - part) * lift);
+            drawn.extend(items(&parts[..*own], number).map(|item| SceneItem {
+                colour: lifted(model.colour),
                 selected: model.selected,
+                dimmed: !model.current,
+                ..item
+            }));
+            drawn.extend(items(&parts[*own..], number + 1).map(|item| SceneItem {
+                colour: lifted(SUPPORT_COLOUR),
+                dimmed: !model.current,
                 ..item
             }));
         }
+        drawn.extend(extras);
         let view = self.renderer.draw(
             scene.camera,
             size,
@@ -199,14 +252,17 @@ impl Picture {
         self.renderer.request_pick(pixels);
     }
 
-    /// The models seen by the last pick, nearest first, each with the point seen.
-    pub(super) fn take_pick(&mut self) -> Option<Vec<(ObjectId, PickHit)>> {
+    /// What the last pick saw, nearest first.
+    pub(super) fn take_pick(&mut self) -> Option<Vec<Hit>> {
         let hits = self.renderer.take_pick()?;
-        Some(
-            hits.into_iter()
-                .filter_map(|hit| Some((*self.numbers.get(hit.object as usize)?, hit)))
-                .collect(),
-        )
+        let hit = |hit: PickHit| {
+            Some(Hit {
+                model: *self.numbers.get(hit.object as usize / 2)?,
+                support: hit.object % 2 == 1,
+                point: hit.point,
+            })
+        };
+        Some(hits.into_iter().filter_map(hit).collect())
     }
 }
 
@@ -218,12 +274,14 @@ impl Drop for Picture {
     }
 }
 
-fn items(parts: &Parts, object: u32) -> impl Iterator<Item = SceneItem> {
+fn items(parts: &[(Arc<Mesh>, DAffine3)], object: u32) -> impl Iterator<Item = SceneItem> {
     parts.iter().map(move |(mesh, placement)| SceneItem {
         object,
         mesh: Arc::downgrade(mesh),
         placement: *placement,
         colour: [0.0; 3],
         selected: false,
+        dimmed: false,
+        kind: ItemKind::Solid,
     })
 }

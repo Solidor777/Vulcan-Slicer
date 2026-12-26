@@ -32,7 +32,7 @@ fn defaults_come_from_registered_shortcuts() {
     let (keymap, conflicts) = Keymap::from_registry(&registry, Platform::current());
     let chord = KeyChord::parse("Mod+Shift+N").unwrap();
     assert_eq!(
-        keymap.lookup(&chord, None),
+        keymap.lookup(&chord, None, None),
         Some(&Action::Command(cmd("geo.add_note")))
     );
     assert!(conflicts.is_empty());
@@ -46,7 +46,7 @@ fn conflicting_defaults_keep_the_first_and_are_reported() {
     let (keymap, conflicts) = Keymap::from_registry(&registry, Platform::current());
     let chord = KeyChord::parse("Mod+Shift+N").unwrap();
     assert_eq!(
-        keymap.lookup(&chord, None),
+        keymap.lookup(&chord, None, None),
         Some(&Action::Command(cmd("geo.add_note")))
     );
     assert_eq!(
@@ -78,7 +78,7 @@ fn bind_and_unbind_override_defaults() {
     );
     assert!(keymap.unbind(&chord, &Action::Command(cmd("geo.never"))));
     assert!(!keymap.unbind(&chord, &Action::Command(cmd("geo.never"))));
-    assert_eq!(keymap.lookup(&chord, None), None);
+    assert_eq!(keymap.lookup(&chord, None, None), None);
 }
 
 /// A Control chord and the same main-key chord are two bindings on macOS and one elsewhere.
@@ -90,11 +90,11 @@ fn control_chords_are_one_binding_with_command_chords_on_windows_and_linux() {
     let (mac, mac_conflicts) = Keymap::from_registry(&registry, Platform::MacOs);
     assert!(mac_conflicts.is_empty());
     assert_eq!(
-        mac.lookup(&ctrl, None),
+        mac.lookup(&ctrl, None, None),
         Some(&Action::Command(cmd("control.add")))
     );
     assert_eq!(
-        mac.lookup(&command, None),
+        mac.lookup(&command, None, None),
         Some(&Action::Command(cmd("geo.add_note")))
     );
     for platform in [Platform::Windows, Platform::Linux] {
@@ -108,7 +108,7 @@ fn control_chords_are_one_binding_with_command_chords_on_windows_and_linux() {
             }]
         );
         assert_eq!(
-            keymap.lookup(&ctrl, None),
+            keymap.lookup(&ctrl, None, None),
             Some(&Action::Command(cmd("geo.add_note")))
         );
         assert_eq!(
@@ -117,7 +117,7 @@ fn control_chords_are_one_binding_with_command_chords_on_windows_and_linux() {
         );
         let mut edited = keymap.clone();
         assert!(edited.unbind(&ctrl, &Action::Command(cmd("geo.add_note"))));
-        assert_eq!(edited.lookup(&command, None), None);
+        assert_eq!(edited.lookup(&command, None, None), None);
     }
 }
 
@@ -195,10 +195,13 @@ fn a_limited_binding_wins_in_its_panel_only() {
     let w = KeyChord::parse("W").unwrap();
     let view = PanelId::parse("lim.view").unwrap();
     let other = PanelId::parse("lim.other").unwrap();
-    assert_eq!(keymap.lookup(&w, Some(&view)), Some(&act("lim.near")));
-    assert_eq!(keymap.lookup(&w, Some(&other)), Some(&act("lim.far")));
-    assert_eq!(keymap.lookup(&w, None), Some(&act("lim.far")));
-    assert_eq!(keymap.limit_of(&act("lim.near")), Some(&view));
+    assert_eq!(keymap.lookup(&w, Some(&view), None), Some(&act("lim.near")));
+    assert_eq!(keymap.lookup(&w, Some(&other), None), Some(&act("lim.far")));
+    assert_eq!(keymap.lookup(&w, None, None), Some(&act("lim.far")));
+    assert_eq!(
+        keymap.limit_of(&act("lim.near")),
+        Some(&KeyLimit::Panel(view))
+    );
     assert_eq!(keymap.limit_of(&act("lim.far")), None);
 }
 
@@ -210,9 +213,9 @@ fn a_limited_binding_alone_acts_only_in_its_panel() {
     let w = KeyChord::parse("W").unwrap();
     let view = PanelId::parse("lim.view").unwrap();
     let other = PanelId::parse("lim.other").unwrap();
-    assert_eq!(keymap.lookup(&w, Some(&view)), Some(&act("lim.near")));
-    assert_eq!(keymap.lookup(&w, Some(&other)), None);
-    assert_eq!(keymap.lookup(&w, None), None);
+    assert_eq!(keymap.lookup(&w, Some(&view), None), Some(&act("lim.near")));
+    assert_eq!(keymap.lookup(&w, Some(&other), None), None);
+    assert_eq!(keymap.lookup(&w, None, None), None);
 }
 
 /// Two actions clash only on one chord with one limit.
@@ -247,9 +250,52 @@ fn bind_and_unbind_touch_one_limit_only() {
     let w = KeyChord::parse("W").unwrap();
     let view = PanelId::parse("lim.view").unwrap();
     assert_eq!(keymap.bind(w, act("lim.near2")), Some(act("lim.near")));
-    assert_eq!(keymap.lookup(&w, None), Some(&act("lim.far")));
+    assert_eq!(keymap.lookup(&w, None, None), Some(&act("lim.far")));
     assert!(keymap.unbind(&w, &act("lim.far")));
     assert!(!keymap.unbind(&w, &act("lim.far")));
-    assert_eq!(keymap.lookup(&w, Some(&view)), Some(&act("lim.near2")));
-    assert_eq!(keymap.lookup(&w, None), None);
+    assert_eq!(
+        keymap.lookup(&w, Some(&view), None),
+        Some(&act("lim.near2"))
+    );
+    assert_eq!(keymap.lookup(&w, None, None), None);
+}
+
+/// Three commands on W: one with no limit, one limited to the panel `ws.view` and one limited
+/// to the workspace `support`.
+struct WorkspaceMod;
+
+impl Mod for WorkspaceMod {
+    fn namespace(&self) -> &str {
+        "ws"
+    }
+
+    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+        let w = KeyChord::parse("W").unwrap();
+        let command =
+            |id| CommandDef::new(cmd(id), id, |_context, _params| Ok(())).with_shortcut(w);
+        registrar.command(command("ws.everywhere"))?;
+        let view = PanelId::parse("ws.view").unwrap();
+        registrar.command(command("ws.in_view").with_shortcut_panel(view))?;
+        registrar.command(command("ws.in_support").with_shortcut_workspace("support"))
+    }
+}
+
+#[test]
+fn a_key_limited_to_a_workspace_wins_only_there() {
+    let registry = Registry::from_mods([&WorkspaceMod as &dyn Mod]).unwrap();
+    let (keymap, conflicts) = Keymap::from_registry(&registry, Platform::Linux);
+    assert!(conflicts.is_empty());
+    let w = KeyChord::parse("W").unwrap();
+    let view = PanelId::parse("ws.view").unwrap();
+    let found = |panel, workspace| keymap.lookup(&w, panel, workspace);
+    assert_eq!(
+        found(Some(&view), Some("support")),
+        Some(&act("ws.in_support"))
+    );
+    assert_eq!(found(None, Some("support")), Some(&act("ws.in_support")));
+    assert_eq!(
+        found(Some(&view), Some("prepare")),
+        Some(&act("ws.in_view"))
+    );
+    assert_eq!(found(None, Some("prepare")), Some(&act("ws.everywhere")));
 }

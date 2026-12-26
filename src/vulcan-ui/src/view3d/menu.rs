@@ -6,11 +6,20 @@ use eframe::egui::{self, Align, Layout, Pos2, Ui};
 use vulcan_cmd::{ParamValues, Value};
 
 use super::bars::View3dText;
+use super::supports::type_names;
 use super::{SIDES, command_id, name};
 use crate::PanelContext;
 
-/// Draws the menu at `at`, for a model or for empty space, and says whether it stays open.
-pub(super) fn show(ui: &Ui, cx: &mut PanelContext<'_>, at: Pos2, on_model: bool) -> bool {
+/// What a right click was on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MenuFor {
+    Empty,
+    Model,
+    Support,
+}
+
+/// Draws the menu at `at` for what was clicked, and says whether it stays open.
+pub(super) fn show(ui: &Ui, cx: &mut PanelContext<'_>, at: Pos2, on: MenuFor) -> bool {
     let mut open = true;
     egui::Popup::new(
         egui::Id::unique("view3d.menu"),
@@ -22,12 +31,10 @@ pub(super) fn show(ui: &Ui, cx: &mut PanelContext<'_>, at: Pos2, on_model: bool)
     .layout(Layout::top_down_justified(Align::Min))
     .style(egui::containers::menu::menu_style)
     .open_bool(&mut open)
-    .show(|ui| {
-        if on_model {
-            model_entries(ui, cx);
-        } else {
-            empty_entries(ui, cx);
-        }
+    .show(|ui| match on {
+        MenuFor::Empty => empty_entries(ui, cx),
+        MenuFor::Model => model_entries(ui, cx),
+        MenuFor::Support => support_entries(ui, cx),
     });
     open
 }
@@ -45,6 +52,23 @@ fn model_entries(ui: &mut Ui, cx: &mut PanelContext<'_>) {
         "object.delete",
         "view.frame",
     ] {
+        cx.command_menu_item(ui, &command_id(command));
+    }
+}
+
+/// What is done with the chosen supports.
+fn support_entries(ui: &mut Ui, cx: &mut PanelContext<'_>) {
+    cx.command_menu_item(ui, &command_id("support.remove"));
+    let types = cx.strings().text(View3dText::SupportType);
+    ui.menu_button(types, |ui| {
+        for known in type_names(cx, cx.session().supports().model) {
+            if ui.button(&known).clicked() {
+                let settings = ParamValues::from([(name("type"), Value::Text(known))]);
+                cx.run_command(command_id("support.set_type"), settings, None);
+            }
+        }
+    });
+    for command in ["support.brace", "support.mirror"] {
         cx.command_menu_item(ui, &command_id(command));
     }
 }

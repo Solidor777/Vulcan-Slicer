@@ -54,8 +54,16 @@ impl Action {
     }
 }
 
-/// Two default shortcuts that are the same chord with the same panel limit on the keymap's
-/// platform.
+/// Where a shortcut works, for a command whose shortcuts do not work everywhere.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KeyLimit {
+    /// While the panel is the key panel.
+    Panel(PanelId),
+    /// While the workspace with this key, such as `support`, is shown.
+    Workspace(String),
+}
+
+/// Two default shortcuts that are the same chord with the same limit on the keymap's platform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeymapConflict {
     /// The chord, normalized for the keymap's platform.
@@ -71,11 +79,11 @@ pub struct KeymapConflict {
 pub struct Keymap {
     /// The platform every chord is normalized for.
     platform: Platform,
-    /// The action of each bound chord and panel limit. Every chord is normalized for
-    /// `platform`; the limit is `None` for an action that acts in every panel.
-    bindings: BTreeMap<(KeyChord, Option<PanelId>), Action>,
-    /// The panel each limited command's shortcuts are limited to.
-    limits: BTreeMap<CommandId, PanelId>,
+    /// The action of each bound chord and limit. Every chord is normalized for `platform`; the
+    /// limit is `None` for an action that acts everywhere.
+    bindings: BTreeMap<(KeyChord, Option<KeyLimit>), Action>,
+    /// Where each limited command's shortcuts work.
+    limits: BTreeMap<CommandId, KeyLimit>,
 }
 
 impl Default for Keymap {
@@ -103,7 +111,7 @@ impl Keymap {
     /// The default shortcuts of `registry` on `platform`: every command's, in registration
     /// order, then every command's choice shortcuts.
     ///
-    /// A chord that is already bound with the same panel limit keeps its first action, and the
+    /// A chord that is already bound with the same limit keeps its first action, and the
     /// later one is reported as a conflict.
     pub fn from_registry(registry: &Registry, platform: Platform) -> (Keymap, Vec<KeymapConflict>) {
         let commands = registry.commands().filter_map(|command| {
@@ -121,8 +129,8 @@ impl Keymap {
         });
         let mut keymap = Keymap::new(platform);
         for command in registry.commands() {
-            if let Some(panel) = &command.shortcut_panel {
-                keymap.limits.insert(command.id.clone(), panel.clone());
+            if let Some(limit) = &command.shortcut_limit {
+                keymap.limits.insert(command.id.clone(), limit.clone());
             }
         }
         let mut conflicts = Vec::new();
@@ -143,23 +151,32 @@ impl Keymap {
         (keymap, conflicts)
     }
 
-    /// The action `chord` starts while `key_panel` is the key panel: the action bound to the chord
-    /// with that panel as its limit, else the action bound to it with no limit.
-    pub fn lookup(&self, chord: &KeyChord, key_panel: Option<&PanelId>) -> Option<&Action> {
+    /// The action `chord` starts while `panel` is the key panel and `workspace` is the key of the
+    /// workspace shown: the action bound to the chord with that workspace as its limit, else with
+    /// that panel as its limit, else with no limit.
+    pub fn lookup(
+        &self,
+        chord: &KeyChord,
+        panel: Option<&PanelId>,
+        workspace: Option<&str>,
+    ) -> Option<&Action> {
         let chord = chord.normalized(self.platform);
-        let limited = key_panel.and_then(|panel| {
-            let key = (chord, Some(panel.clone()));
-            self.bindings.get(&key)
-        });
-        limited.or_else(|| self.bindings.get(&(chord, None)))
+        let in_workspace = workspace.map(|key| KeyLimit::Workspace(key.to_owned()));
+        let in_panel = panel.map(|panel| KeyLimit::Panel(panel.clone()));
+        [in_workspace, in_panel]
+            .into_iter()
+            .flatten()
+            .map(Some)
+            .chain([None])
+            .find_map(|limit| self.bindings.get(&(chord, limit)))
     }
 
-    /// The panel `action`'s shortcuts are limited to, or `None` when they act in every panel.
-    pub fn limit_of(&self, action: &Action) -> Option<&PanelId> {
+    /// Where `action`'s shortcuts work, or `None` when they work everywhere.
+    pub fn limit_of(&self, action: &Action) -> Option<&KeyLimit> {
         self.limits.get(action.command())
     }
 
-    /// The other action bound to `chord` with the same panel limit as `action`: the one a new
+    /// The other action bound to `chord` with the same limit as `action`: the one a new
     /// binding of `chord` to `action` would replace.
     pub fn clash(&self, chord: &KeyChord, action: &Action) -> Option<&Action> {
         let key = (
@@ -176,7 +193,7 @@ impl Keymap {
     }
 
     /// Binds `chord` to `action` and returns the action the chord started before with the same
-    /// panel limit as `action`.
+    /// limit as `action`.
     pub fn bind(&mut self, chord: KeyChord, action: Action) -> Option<Action> {
         let key = (
             chord.normalized(self.platform),

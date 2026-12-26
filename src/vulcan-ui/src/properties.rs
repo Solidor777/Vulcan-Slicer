@@ -6,8 +6,9 @@
 
 use egui::emath::round_to_decimals;
 use vulcan_cmd::CommandId;
+use vulcan_cmd::objects::{PlaceTarget, place_target};
 use vulcan_cmd::plate::picked_resin;
-use vulcan_graph::scene::{self, PLATE, SLICE};
+use vulcan_graph::scene::{self, EDIT_SUPPORTS, PLACE, PLATE, SLICE, SUPPORTS};
 use vulcan_graph::{
     Document, GestureId, KindId, Object, ObjectId, ParamDef, ParamName, ParamType, ParamValues,
     Unit, Value,
@@ -15,14 +16,15 @@ use vulcan_graph::{
 
 use crate::editors::{
     EditorEnv, FieldValue, ParamEdit, Suffix, common_params, is_editable, names_its_axes,
-    show_field_with, take_cancelled_gestures,
+    show_field_axes, take_cancelled_gestures,
 };
 use crate::icons::ICON_FAMILY;
-use crate::lists::kind_is;
+use crate::lists::{is_kind, kind_is, model_of};
 use crate::panel_context::{follow_focus, scrolled_rows};
 use crate::property_heading::rows_by_property;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
+use crate::support::{edit_list, rule_cards};
 use crate::theme::{self, PANEL_MARGIN};
 use crate::units::{DECIMALS, display_number, suffix, to_display};
 use crate::{Icon, PanelContext, PanelView, Strings, Text};
@@ -36,6 +38,44 @@ define_texts! {
         /// Placeholder: `name`.
         ResetToResin => "properties.reset_to_resin" = "Reset {name} to the resin's value",
     }
+}
+
+define_texts! {
+    enum SupportsText {
+        FirstSets => "properties.first_supports_sets"
+            = "Lift, raft and braces are set by the first Supports step.",
+        SetInPlaceBefore => "properties.set_before_supports"
+            = "Set tilt, scale and height in the Place before the supports.",
+        SetWithTools => "properties.place_with_tools"
+            = "Change tilt, scale and height with the move, rotate and scale tools, which add a Place before the supports.",
+    }
+}
+
+/// The settings of a Place step after supports that would size the supports with the model.
+const SCALE_OF_PLACE: [&str; 4] = ["scale_x", "scale_y", "scale_z", "scale_linked"];
+
+/// The settings of a Supports step that only the first one of a model decides.
+const OF_FIRST_SUPPORTS: [&str; 6] = [
+    "lift",
+    "raft",
+    "raft_thickness",
+    "braces",
+    "brace_from",
+    "on_model",
+];
+
+/// Whether a Supports step that is on stands before `step` in the chain of `model`.
+fn supports_before(document: &Document, model: ObjectId, step: ObjectId) -> bool {
+    scene::steps_of(document, model)
+        .into_iter()
+        .take_while(|&earlier| earlier != step)
+        .any(|earlier| {
+            is_kind(document, earlier, SUPPORTS)
+                && document
+                    .object(earlier)
+                    .and_then(|object| object.value(&vulcan_graph::built_in_name("on")))
+                    != Some(&Value::Bool(false))
+        })
 }
 
 /// The plate of the project and its Slice step.
@@ -72,7 +112,7 @@ pub(crate) fn fill_in(ctx: &egui::Context, cx: &mut PanelContext<'_>, setting: P
 }
 
 /// The settings that have their own switches and commands, or that the program keeps for itself.
-const HIDDEN: [&str; 10] = [
+const HIDDEN: [&str; 11] = [
     "label",
     "on",
     "fold",
@@ -82,6 +122,7 @@ const HIDDEN: [&str; 10] = [
     "kept_meshes",
     "kept_frames",
     "kept_key",
+    "kept_roles",
     "offset",
 ];
 
@@ -262,7 +303,7 @@ fn fill_width(ui: &mut egui::Ui, ty: &ParamType, width: f32) {
 
 /// Draws the settings the objects `ids` share, and queues a command for each change.
 pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &[ObjectId]) {
-    let mut focus_wanted = cx.take_focus_request();
+    let focus_wanted = cx.take_focus_request();
     let session = cx.session();
     let strings = cx.strings();
     let document = session.editor().document();
@@ -281,13 +322,66 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
         strings.format(Text::PropertiesObjects, &[("count", &count)])
     };
     ui.heading(title);
+    // A Supports step shows its rules as cards above its other settings.
+    let supports = match existing[..] {
+        [step] if kind_is(first, SUPPORTS) => model_of(document, step).map(|model| (model, step)),
+        _ => None,
+    };
+    if let Some((model, step)) = supports {
+        rule_cards(ui, cx, model, step);
+    }
+    // An Edit supports step shows its hand edits.
+    if let [step] = existing[..]
+        && kind_is(first, EDIT_SUPPORTS)
+        && let Some(model) = model_of(document, step)
+    {
+        edit_list(ui, cx, model, &[step]);
+    }
+    setting_rows(ui, cx, &existing, focus_wanted);
+}
+
+/// Draws a field for each setting the objects `ids` share, and queues a command for each change.
+/// `focus_wanted` puts the keyboard focus on the first of them that can be changed.
+pub(crate) fn setting_rows(
+    ui: &mut egui::Ui,
+    cx: &mut PanelContext<'_>,
+    ids: &[ObjectId],
+    mut focus_wanted: bool,
+) {
+    let session = cx.session();
+    let strings = cx.strings();
+    let document = session.editor().document();
+    let objects: Vec<&Object> = ids.iter().filter_map(|id| document.object(*id)).collect();
+    let existing: Vec<ObjectId> = objects.iter().map(|object| object.id()).collect();
+    let Some(first) = objects.first() else {
+        return;
+    };
+    let catalog = session.registry().catalog();
+    let kind = catalog.kind(first.kind());
     let is_step = first.kind().to_string().starts_with("step.");
+    let supports = match existing[..] {
+        [step] if kind_is(first, SUPPORTS) => model_of(document, step).map(|model| (model, step)),
+        _ => None,
+    };
+    let later = supports.is_some_and(|(model, step)| supports_before(document, model, step));
+    // The model of a Place step after supports, which takes no tilt, scale or height.
+    let on_supports = match existing[..] {
+        [step] if kind_is(first, PLACE) => {
+            model_of(document, step).filter(|&model| scene::follows_supports(document, model, step))
+        }
+        _ => None,
+    };
     let shown: Vec<&ParamDef> = common_params(&objects, catalog)
         .into_iter()
         .filter(|def| {
             let name = def.name.as_str();
             // A step's colour has its own command; an object's is set here.
-            is_editable(&def.ty) && !HIDDEN.contains(&name) && !(is_step && name == "colour")
+            is_editable(&def.ty)
+                && !HIDDEN.contains(&name)
+                && !(is_step && name == "colour")
+                && !(supports.is_some() && name == "rule_list")
+                && !(later && OF_FIRST_SUPPORTS.contains(&name))
+                && !(on_supports.is_some() && SCALE_OF_PLACE.contains(&name))
         })
         .collect();
     let properties = kind
@@ -346,7 +440,14 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
                 ui.allocate_ui_with_layout(egui::vec2(columns.field, height), down, |ui| {
                     ui.set_width(columns.field);
                     fill_width(ui, &def.ty, columns.field);
-                    let (change, response) = show_field_with(ui, def, &value, &env, Suffix::Hidden);
+                    // A tilt is a turn about X or Y, a height a move along Z.
+                    let open = match def.name.as_str() {
+                        "turn" if on_supports.is_some() => [false, false, true],
+                        "move" if on_supports.is_some() => [true, true, false],
+                        _ => [true; 3],
+                    };
+                    let (change, response) =
+                        show_field_axes(ui, def, &value, &env, Suffix::Hidden, open);
                     if !names_its_axes(&def.ty) {
                         response.clone().labelled_by(label.id).accessible_name(name);
                     }
@@ -392,6 +493,16 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
                 }
             });
         }
+    }
+    if later {
+        ui.label(strings.text(SupportsText::FirstSets));
+    }
+    if let Some(model) = on_supports {
+        let note = match place_target(session, model) {
+            PlaceTarget::Edit(_) => SupportsText::SetInPlaceBefore,
+            PlaceTarget::NewAfter(_) => SupportsText::SetWithTools,
+        };
+        ui.label(strings.text(note));
     }
     if resin.is_some() && ui.button(strings.text(SliceText::SaveToResin)).clicked() {
         cx.invoke(command_id("profile.save_from_project"));

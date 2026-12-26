@@ -1,0 +1,24 @@
+[package]
+name = "vulcan-support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vulcan Slicer the description of a model's supports"
+
+[lib]
+doctest = false
+
+[features]
+# Records scope times. Off in every shipping build.
+profile = ["vulcan-prof/profile", "vulcan-task/profile", "vulcan-geom/profile"]
+
+[dependencies]
+vulcan-prof = { workspace = true }
+vulcan-task = { workspace = true }
+vulcan-geom = { workspace = true }
+glam = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

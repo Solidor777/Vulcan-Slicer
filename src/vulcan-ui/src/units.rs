@@ -22,7 +22,9 @@ fn shown_per_stored(unit: Unit) -> f64 {
         | Unit::Second
         | Unit::MillimetrePerSecond
         | Unit::Celsius
-        | Unit::GramPerMillilitre => 1.0,
+        | Unit::GramPerMillilitre
+        | Unit::Newton
+        | Unit::SquareMillimetre => 1.0,
         Unit::Radian => 180.0 / std::f64::consts::PI,
         Unit::Dimensionless => 100.0,
     }
@@ -48,6 +50,8 @@ pub(crate) fn suffix(unit: Unit) -> &'static str {
         Unit::MillimetrePerSecond => "mm/s",
         Unit::Celsius => "°C",
         Unit::GramPerMillilitre => "g/ml",
+        Unit::Newton => "N",
+        Unit::SquareMillimetre => "mm²",
         Unit::Dimensionless => "%",
     }
 }

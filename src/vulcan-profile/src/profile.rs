@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value as Json, json};
-use vulcan_graph::{ParamName, ParamType, ParamValues, SchemaError, Value};
+use vulcan_graph::{Item, ItemKind, ParamName, ParamType, ParamValues, SchemaError, Value};
 
 use crate::{Field, Kind, ProfileError, fields};
 
@@ -14,7 +14,7 @@ mod tests;
 /// The version of the profile file this program writes and the newest it reads.
 const VERSION: u64 = 1;
 
-/// The settings of one machine or one resin.
+/// The settings of one machine, resin, support type or rule list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
     /// What the profile describes.
@@ -50,11 +50,10 @@ impl Profile {
     /// starting value otherwise.
     pub fn from_text(text: &str) -> Result<Profile, ProfileError> {
         let file: Json = serde_json::from_str(text).map_err(|_| ProfileError::NotAProfile)?;
-        let kind = match file["vulcan"].as_str() {
-            Some("machine") => Kind::Machine,
-            Some("resin") => Kind::Resin,
-            _ => return Err(ProfileError::NotAProfile),
-        };
+        let kind = Kind::ALL
+            .into_iter()
+            .find(|kind| file["vulcan"].as_str() == Some(kind.token()))
+            .ok_or(ProfileError::NotAProfile)?;
         match file["version"].as_u64() {
             Some(VERSION) => {}
             Some(newer) if newer > VERSION => return Err(ProfileError::Newer),
@@ -72,9 +71,9 @@ impl Profile {
             .ok_or(ProfileError::NotAProfile)?;
         for (name, json) in values {
             let field = named(kind, name)?;
-            let value = value_of(field, json).ok_or_else(|| ProfileError::Field {
+            let value = value_of(&field.def.ty, json).map_err(|reason| ProfileError::Field {
                 label: field.def.label.clone(),
-                reason: "holds the wrong kind of value".to_owned(),
+                reason,
             })?;
             profile.set(&field.def.name, value)?;
         }
@@ -200,13 +199,54 @@ fn reason_of(error: &SchemaError) -> String {
         }
         SchemaError::UnknownChoice { found, .. } => format!("has no option called {found}"),
         SchemaError::NotFinite { .. } => "must be a finite number".to_owned(),
-        _ => "holds the wrong kind of value".to_owned(),
+        SchemaError::Item { number, fault } => format!("item {number} {}", reason_of(fault)),
+        _ => WRONG_KIND.to_owned(),
     }
 }
 
-/// The value a file's plain JSON gives `field`, when it has the right form.
-fn value_of(field: &Field, json: &Json) -> Option<Value> {
-    Some(match &field.def.ty {
+/// What is wrong with a value of another type than the setting's.
+const WRONG_KIND: &str = "holds the wrong kind of value";
+
+/// The value a file's plain JSON gives a setting of type `ty`, or what is wrong with it, to follow
+/// the setting's label.
+fn value_of(ty: &ParamType, json: &Json) -> Result<Value, String> {
+    if let ParamType::Items { kinds, .. } = ty {
+        return items_of(ty, kinds, json);
+    }
+    plain_value_of(ty, json).ok_or_else(|| WRONG_KIND.to_owned())
+}
+
+/// The list of items of the file's JSON, numbered from 1 in the file's order.
+fn items_of(ty: &ParamType, kinds: &[ItemKind], json: &Json) -> Result<Value, String> {
+    let wrong = || WRONG_KIND.to_owned();
+    let mut items: Vec<Item> = Vec::new();
+    for json in json.as_array().ok_or_else(wrong)? {
+        let kind = kinds
+            .iter()
+            .find(|kind| json["kind"].as_str() == Some(kind.id.as_str()))
+            .ok_or_else(wrong)?;
+        let mut given = ParamValues::new();
+        for (name, json) in json["values"].as_object().ok_or_else(wrong)? {
+            let def = kind
+                .params
+                .defs()
+                .iter()
+                .find(|def| def.name.as_str() == name)
+                .ok_or_else(wrong)?;
+            given.insert(def.name.clone(), value_of(&def.ty, json)?);
+        }
+        let mut item = ty
+            .new_item(&kind.id, &given, &items)
+            .map_err(|error| reason_of(&error))?;
+        item.on = json["on"].as_bool().ok_or_else(wrong)?;
+        items.push(item);
+    }
+    Ok(Value::Items(items))
+}
+
+/// The value of a setting that holds no items, when the JSON has the right form.
+fn plain_value_of(ty: &ParamType, json: &Json) -> Option<Value> {
+    Some(match ty {
         ParamType::Bool => Value::Bool(json.as_bool()?),
         ParamType::Int { .. } => Value::Int(json.as_i64()?),
         ParamType::Number { unit, .. } => Value::Number {
@@ -233,6 +273,17 @@ fn json_of(value: &Value) -> Option<Json> {
         Value::Number { value, .. } => json!(value),
         Value::Text(text) | Value::Choice(text) => json!(text),
         Value::Point3(at) => json!(at.to_array()),
+        Value::Items(items) => items
+            .iter()
+            .map(|item| {
+                let values: Map<String, Json> = item
+                    .values
+                    .iter()
+                    .filter_map(|(name, value)| Some((name.as_str().to_owned(), json_of(value)?)))
+                    .collect();
+                json!({"kind": item.kind.as_str(), "on": item.on, "values": values})
+            })
+            .collect(),
         _ => return None,
     })
 }

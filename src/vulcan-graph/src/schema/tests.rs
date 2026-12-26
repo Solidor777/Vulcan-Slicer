@@ -654,3 +654,79 @@ fn a_list_may_hold_point3_and_rotation_items() {
         assert_eq!(def.check(&Value::List(vec![value.clone(), value])), Ok(()));
     }
 }
+
+/// A list of items of one kind, with a spacing from 1 mm to 50 mm.
+fn item_list() -> ParamDef {
+    let spacing = ParamDef {
+        name: n("spacing"),
+        label: "Spacing".into(),
+        ty: ParamType::Number {
+            unit: Unit::Millimetre,
+            min: 1.0,
+            max: 50.0,
+        },
+        default: Some(Value::mm(4.0)),
+        help: String::new(),
+    };
+    let kind = ItemKind {
+        id: n("islands"),
+        label: "Islands".into(),
+        params: ParamSchema::new(vec![spacing]).unwrap(),
+    };
+    ParamDef {
+        name: n("rules"),
+        label: "Rules".into(),
+        ty: ParamType::Items {
+            kinds: vec![kind],
+            max_len: 8,
+        },
+        default: None,
+        help: String::new(),
+    }
+}
+
+/// `count` new items added one after another.
+fn items(def: &ParamDef, count: usize) -> Vec<Item> {
+    let mut list = Vec::new();
+    for _ in 0..count {
+        let item = def.ty.new_item(&n("islands"), &ParamValues::new(), &list);
+        list.push(item.unwrap());
+    }
+    list
+}
+
+#[test]
+fn an_item_keeps_its_number_when_the_list_is_reordered() {
+    let def = item_list();
+    let mut list = items(&def, 3);
+    list.rotate_right(1);
+    list.remove(1);
+    let added = def.ty.new_item(&n("islands"), &ParamValues::new(), &list);
+    list.push(added.unwrap());
+
+    let numbers: Vec<u32> = list.iter().map(|item| item.number).collect();
+    assert_eq!(numbers, [3, 2, 4]);
+    assert_eq!(def.check(&Value::Items(list)), Ok(()));
+}
+
+#[test]
+fn an_item_with_a_wrong_value_is_refused_by_number() {
+    let def = item_list();
+    let mut list = items(&def, 2);
+    list[1].values.insert(n("spacing"), Value::mm(80.0));
+
+    let error = def.check(&Value::Items(list)).unwrap_err();
+
+    assert_eq!(
+        error,
+        SchemaError::Item {
+            number: 2,
+            fault: Box::new(SchemaError::OutOfRange {
+                name: n("spacing"),
+                value: 80.0,
+                min: 1.0,
+                max: 50.0,
+            }),
+        }
+    );
+}

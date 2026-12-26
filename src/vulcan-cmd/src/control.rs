@@ -13,13 +13,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use glam::DVec3;
+use vulcan_geom::Spot;
 use vulcan_graph::history_list::HistoryRow;
 use vulcan_graph::{
     Document, KindId, Message, Object, ObjectId, ParamDef, ParamSchema, ParamValues,
 };
 use vulcan_profile::Profile;
 
+use crate::checks::ModelChecks;
 use crate::slice::SliceInfo;
+use crate::supports::read::SupportsInfo;
 use crate::{CommandId, JobInfo, KeyChord, Modifiers, PanelId, Problem, Registry};
 
 pub mod json;
@@ -122,6 +126,29 @@ pub enum ControlRequest {
         layer: u32,
         /// The dots along the longer side of the picture.
         longest_side: u32,
+    },
+    /// Reads the loose islands and suction cups of a supported model.
+    ReadChecks {
+        /// The model.
+        model: ObjectId,
+    },
+    /// Finds the spot that a ray meets first on a model.
+    FindSpot {
+        /// The model.
+        model: ObjectId,
+        /// Where the ray starts, world millimetres.
+        from: DVec3,
+        /// Which way it goes.
+        direction: DVec3,
+    },
+    /// Reads the supports of a model.
+    ReadSupports {
+        /// The model.
+        model: ObjectId,
+        /// The step whose result to read; `None` for the last step.
+        step: Option<ObjectId>,
+        /// Whether to list every tip.
+        with_tips: bool,
     },
 }
 
@@ -281,6 +308,12 @@ pub enum ControlAnswer {
     },
     /// The answer to `ControlRequest::ReadSlice`.
     Slice(Box<SliceInfo>, Texts),
+    /// The answer to `ControlRequest::ReadChecks`.
+    Checks(ModelChecks),
+    /// The answer to `ControlRequest::FindSpot`; none where the ray meets no model.
+    Spot(Option<Spot>),
+    /// The answer to `ControlRequest::ReadSupports`.
+    Supports(SupportsInfo),
 }
 
 /// What is known about the result of a model at one step.

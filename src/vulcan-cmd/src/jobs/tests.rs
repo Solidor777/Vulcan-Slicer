@@ -7,7 +7,7 @@ use glam::DAffine3;
 use vulcan_geom::Box3;
 use vulcan_graph::eval::MeshSource;
 use vulcan_graph::eval::ShapeKey;
-use vulcan_graph::{Bodies, KindId, ObjectId, ParamValues};
+use vulcan_graph::{Bodies, BodyRole, KindId, ObjectId, ParamValues, Supports};
 use vulcan_task::PoolConfig;
 
 use super::*;
@@ -46,7 +46,14 @@ impl Shapes for NoShapes {
         &self,
         _model: ObjectId,
         _step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
+    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message> {
+        Err(Message::new(qn("geo.refused")))
+    }
+    fn supports(
+        &self,
+        _model: ObjectId,
+        _step: Option<ObjectId>,
+    ) -> Result<Option<Supports>, Message> {
         Err(Message::new(qn("geo.refused")))
     }
 }

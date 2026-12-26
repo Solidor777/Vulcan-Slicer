@@ -84,6 +84,7 @@ impl ShapeStep for Toy {
         Ok(StepOutput {
             bodies: Bodies {
                 bodies: vec![body],
+                supports: None,
                 frame: DAffine3::IDENTITY,
             },
             facts: String::new(),
@@ -139,7 +140,9 @@ fn types() -> StepTypes {
     let mesh = def("mesh", "Mesh", ParamType::Mesh, None, "The mesh.");
     let mut types = StepTypes::new();
     types.add(toy(SOURCE, vec![mesh], Vec::new()));
-    types.add(toy(PLACE, placing, vec![input]));
+    types.add(toy(PLACE, placing, vec![input.clone()]));
+    // Frames pass a shape step by, as they do a Place with no settings.
+    types.add(toy(SUPPORTS, Vec::new(), vec![input]));
     types
 }
 
@@ -368,4 +371,31 @@ fn removing_the_first_model_keeps_the_copy() {
     assert_eq!(set_of(document, copy), [copy]);
     assert_eq!(target(document, copy, &param("copy_of")), None);
     assert_eq!(rig.world_box(copy), before);
+}
+
+#[test]
+fn adding_supports_to_one_model_splits_its_place_and_moves_nothing() {
+    let mut rig = Rig::new();
+    let (model, place) = (rig.model, rig.place);
+    rig.edit(|edit| {
+        let turn = Value::Rotation(DVec3::new(0.3, 0.4, 0.5));
+        edit.set(place, &param("turn"), turn)?;
+        let shift = Value::Point3(DVec3::new(10.0, 20.0, 5.0));
+        edit.set(place, &param("move"), shift)?;
+        edit.set(
+            place,
+            &param("pivot"),
+            Value::Point3(DVec3::new(1.0, 2.0, 3.0)),
+        )
+    });
+    let end = |rig: &Rig| Frames::of(rig.editor.document(), &rig.types).end(model);
+    let before = end(&rig);
+    let supports = rig.edit(|edit| add_supports(edit, model, ParamValues::new()));
+    assert!(end(&rig).abs_diff_eq(before, 1e-9));
+    let document = rig.editor.document();
+    let chain = steps_of(document, model);
+    let own = chain[3];
+    assert_eq!(chain[1..], [place, supports, own]);
+    assert_eq!(own_place(document, model), Some(own));
+    assert_eq!(shared_place(document, model), Some(place));
 }

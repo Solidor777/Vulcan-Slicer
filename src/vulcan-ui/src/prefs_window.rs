@@ -8,10 +8,11 @@
 use std::net::SocketAddr;
 
 use vulcan_cmd::control::server::{RemoteServerError, endpoint_url};
-use vulcan_cmd::{Action, Key, KeyChord};
+use vulcan_cmd::{Action, Key, KeyChord, KeyLimit, Registry};
 use vulcan_graph::{ParamDef, ParamType};
 
 use crate::panel_context::PanelEnv;
+use crate::shell_mod::{CMD_WORKSPACE, command_id};
 use crate::shortcuts::{plain, press_of};
 use crate::strings::define_texts;
 use crate::{Preferences, RemotePreferences, Strings, ThemeChoice, labels};
@@ -40,7 +41,8 @@ define_texts! {
         Replace => "prefs.replace" = "Replace",
         Cancel => "prefs.cancel" = "Cancel",
         RemoveShortcut => "prefs.remove_shortcut" = "Remove {chord} from {action}",
-        ShortcutInPanel => "prefs.shortcut_in_panel" = "{chord} in {panel}",
+        /// Placeholders: `chord`, `place`.
+        ShortcutLimited => "prefs.shortcut_limited" = "{chord} in {place}",
         AddShortcut => "prefs.add_shortcut" = "Add a key for {action}",
         AddShortcutFace => "prefs.add_shortcut_face" = "Add",
         LimitMemory => "prefs.limit_memory" = "Set a memory limit",
@@ -438,20 +440,18 @@ impl PrefsWindow {
         let strings = env.strings;
         ui.label(label);
         let limit = env.session().keymap().limit_of(action);
-        let panel = limit.map(|id| match env.session().registry().panel(id) {
-            Some(def) => def.label.clone(),
-            None => id.to_string(),
-        });
+        let place = limit.map(|limit| limit_name(env.session().registry(), limit));
         ui.horizontal(|ui| {
             for chord in env.session().keymap().chords_for(action) {
                 let shown = chord.label(env.platform);
                 let args = [("chord", shown.as_str()), ("action", label)];
                 let remove = strings.format(PrefsText::RemoveShortcut, &args);
-                // A limited chord shows its panel on its face; every chord is named by its removal.
-                let face = match &panel {
-                    Some(panel) => {
-                        let args = [("chord", shown.as_str()), ("panel", panel.as_str())];
-                        strings.format(PrefsText::ShortcutInPanel, &args)
+                // A limited chord shows where it works on its face; every chord is named by its
+                // removal.
+                let face = match &place {
+                    Some(place) => {
+                        let args = [("chord", shown.as_str()), ("place", place.as_str())];
+                        strings.format(PrefsText::ShortcutLimited, &args)
                     }
                     None => shown.clone(),
                 };
@@ -470,6 +470,29 @@ impl PrefsWindow {
         if button.on_hover_text(&add).clicked() {
             self.end_capture();
             self.capture = Some(action.clone());
+        }
+    }
+}
+
+/// The name of the panel or workspace of `limit`: the panel's label, or the label of the
+/// workspace command's choice.
+fn limit_name(registry: &Registry, limit: &KeyLimit) -> String {
+    match limit {
+        KeyLimit::Panel(id) => match registry.panel(id) {
+            Some(def) => def.label.clone(),
+            None => id.to_string(),
+        },
+        KeyLimit::Workspace(key) => {
+            let command = registry.command(&command_id(CMD_WORKSPACE));
+            let defs = command.into_iter().flat_map(|def| def.params.defs());
+            let mut options = defs
+                .filter_map(|def| match &def.ty {
+                    ParamType::Choice { options } => Some(options),
+                    _ => None,
+                })
+                .flatten();
+            let option = options.find(|option| option.id == *key);
+            option.map_or_else(|| key.clone(), |option| option.label.clone())
         }
     }
 }

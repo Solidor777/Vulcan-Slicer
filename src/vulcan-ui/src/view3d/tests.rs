@@ -2,16 +2,21 @@
 use std::f64::consts::FRAC_PI_2;
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::mpsc;
+use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use eframe::egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration};
+use eframe::egui::mutex::RwLock;
+use eframe::egui::{Event, Modifiers, PointerButton, Pos2, Shape};
+use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions, WgpuConfiguration};
 use egui_kittest::kittest::{NodeT, Queryable};
 use glam::{DQuat, DVec2, DVec3};
+use vulcan_cmd::engine::Engine;
 use vulcan_cmd::{Mod, Value};
-use vulcan_graph::{KindId, ObjectId, scene};
+use vulcan_graph::{KindId, ObjectId, Unit, built_in_name, scene};
 use vulcan_render::Camera;
+use vulcan_task::Queue;
 
 use super::view::{View3dView, plate_point};
 use super::{Tool, View3dUiMod, lock};
@@ -29,12 +34,22 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// A graphics device as the window makes one, without a surface.
+/// A graphics device as the window makes one, without a surface, and a renderer of its own. A
+/// graphics driver can fail while it opens a device, so the tests share one.
 fn graphics() -> RenderState {
-    let config = WgpuConfiguration::default();
-    let instance = block_on(config.wgpu_setup.new_instance());
+    static SHARED: LazyLock<RenderState> = LazyLock::new(|| {
+        let config = WgpuConfiguration::default();
+        let instance = block_on(config.wgpu_setup.new_instance());
+        let options = RendererOptions::default();
+        block_on(RenderState::create(&config, &instance, None, options)).unwrap()
+    });
+    let shared = SHARED.clone();
     let options = RendererOptions::default();
-    block_on(RenderState::create(&config, &instance, None, options)).unwrap()
+    let renderer = Renderer::new(&shared.device, shared.target_format, options);
+    RenderState {
+        renderer: Arc::new(RwLock::new(renderer)),
+        ..shared
+    }
 }
 
 /// The 3D view over an engine of its own.
@@ -555,4 +570,416 @@ fn showing_a_step_keeps_the_picture_still() {
     bench.harness.get_by_label("Show final").click();
     bench.harness.run();
     assert!(bench.engine().session().shown().is_empty());
+}
+
+/// Draws frame after frame until `done`, which `what` names.
+fn frames_until(bench: &mut PanelBench, what: &str, done: impl Fn(&Engine) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done(bench.engine()) {
+        assert!(Instant::now() < deadline, "{what}");
+        bench.harness.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The view with commands in the Support workspace, with a picture, over the tetrahedron.
+fn view_of_supports() -> (PanelBench, View3dUiMod, ObjectId) {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.harness.state_mut().gpu = Some(graphics());
+    let model = bench.import();
+    bench.wait_for_steps();
+    ui_mod.set_in_support(true);
+    bench.draw();
+    (bench, ui_mod, model)
+}
+
+/// The spots of the tips of `model`.
+fn tips(engine: &Engine, model: ObjectId) -> Vec<DVec3> {
+    let supports = engine.evaluator().supports(model, None).ok().flatten();
+    supports.map_or_else(Vec::new, |supports| {
+        supports.set.tips.iter().map(|tip| tip.spot.at).collect()
+    })
+}
+
+/// Puts a support under the flat bottom of the tetrahedron, at `at`.
+fn support_under(bench: &mut PanelBench, model: ObjectId, at: DVec3) {
+    let spot = Value::Spot {
+        at,
+        facing: DVec3::NEG_Z,
+    };
+    bench.run("support.place", &[("spot", spot)]);
+    frames_until(bench, "the support is made", |engine| {
+        tips(engine, model).len() == 1 && engine.evaluator().is_settled()
+    });
+}
+
+/// Where `at`, in the imported coordinates of `model`, is in the world, raised by the supports.
+fn lifted(bench: &PanelBench, model: ObjectId, at: DVec3) -> DVec3 {
+    let supports = bench.engine().evaluator().supports(model, None);
+    let lift_mm = supports.unwrap().map_or(0.0, |held| held.set.base.lift_mm);
+    placed(bench, model, at) + DVec3::Z * f64::from(lift_mm)
+}
+
+fn on_screen(ui_mod: &View3dUiMod, world: DVec3) -> Pos2 {
+    ui_mod
+        .screen_point(world)
+        .expect("the point is in the view")
+}
+
+/// Drags the primary button from `from` to `to` over a few frames.
+fn drag(bench: &mut PanelBench, from: Pos2, to: Pos2) {
+    bench.harness.drag_at(from);
+    bench.harness.step();
+    bench.harness.hover_at(from.lerp(to, 0.5));
+    bench.harness.step();
+    bench.harness.hover_at(to);
+    bench.harness.step();
+    bench.harness.drop_at(to);
+    bench.harness.step();
+}
+
+fn look_from(bench: &mut PanelBench, side: &str) {
+    bench.run("view.side", &[("side", Value::Choice(side.to_owned()))]);
+    bench.draw();
+}
+
+#[test]
+fn a_click_adds_a_support_where_the_ghost_stands() {
+    let (mut bench, ui_mod, model) = view_of_supports();
+    let add = Value::Choice("add".to_owned());
+    bench.run("view.support_tool", &[("tool", add)]);
+    look_from(&mut bench, "bottom");
+    let at = on_screen(&ui_mod, placed(&bench, model, DVec3::new(3.0, 3.0, 0.0)));
+    bench.harness.hover_at(at);
+    frames_until(&mut bench, "the ghost stands", |engine| {
+        engine.ghost().is_some_and(|ghost| ghost.made.is_ok())
+    });
+    let ghost = bench.engine().ghost().unwrap();
+    let spot = ghost.edit.as_ref().unwrap();
+    let Some(&Value::Spot { at: stood, .. }) = spot.values.get(&built_in_name("spot")) else {
+        panic!("the ghost has a spot");
+    };
+    assert!(tips(bench.engine(), model).is_empty());
+
+    bench.harness.drag_at(at);
+    bench.harness.step();
+    bench.harness.drop_at(at);
+    frames_until(&mut bench, "the click added nothing", |engine| {
+        !tips(engine, model).is_empty()
+    });
+    let made = tips(bench.engine(), model);
+    assert_eq!(made.len(), 1);
+    assert!(made[0].distance(stood) < 1e-6, "{stood} {}", made[0]);
+}
+
+#[test]
+fn a_box_takes_supports_behind_the_model() {
+    let (mut bench, ui_mod, model) = view_of_supports();
+    support_under(&mut bench, model, DVec3::new(3.0, 3.0, 0.0));
+    // From above the model hides its support.
+    look_from(&mut bench, "top");
+    let low = on_screen(&ui_mod, lifted(&bench, model, DVec3::new(-2.0, -2.0, 0.0)));
+    let high = on_screen(&ui_mod, lifted(&bench, model, DVec3::new(11.0, 11.0, 0.0)));
+    assert!(bench.engine().session().supports().spots.is_empty());
+
+    drag(&mut bench, low, high);
+    frames_until(&mut bench, "the box took nothing", |engine| {
+        !engine.session().supports().spots.is_empty()
+    });
+    let chosen = bench.engine().session().supports();
+    assert_eq!(chosen.model, Some(model));
+    assert_eq!(chosen.spots.len(), 1);
+}
+
+#[test]
+fn a_dragged_tip_is_one_edit() {
+    let (mut bench, ui_mod, model) = view_of_supports();
+    let start = DVec3::new(2.0, 2.0, 0.0);
+    support_under(&mut bench, model, start);
+    let spot = Value::Spot {
+        at: start,
+        facing: DVec3::NEG_Z,
+    };
+    bench.run("support.select", &[("spots", Value::List(vec![spot]))]);
+    // From below and in front, the tip is clear of its foot.
+    let target = lifted(&bench, model, DVec3::new(3.0, 3.0, 0.0));
+    let degrees = |value: f64| Value::Number {
+        value: value.to_radians(),
+        unit: Unit::Radian,
+    };
+    bench.run(
+        "camera.set",
+        &[
+            ("camera", Value::Choice("free".to_owned())),
+            ("eye", Value::Point3(target + DVec3::new(0.0, -30.0, -25.0))),
+            ("target", Value::Point3(target)),
+            ("up", Value::Point3(DVec3::Z)),
+            ("projection", Value::Choice("perspective".to_owned())),
+            ("fov", degrees(30.0)),
+        ],
+    );
+    bench.draw();
+    let from = on_screen(&ui_mod, lifted(&bench, model, start));
+    let to = on_screen(&ui_mod, lifted(&bench, model, DVec3::new(5.0, 3.0, 0.0)));
+
+    drag(&mut bench, from, to);
+    frames_until(&mut bench, "the drag moved nothing", |engine| {
+        tips(engine, model)
+            .iter()
+            .any(|tip| tip.distance(start) > 1.0)
+    });
+    for _ in 0..20 {
+        bench.harness.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    bench.wait_for_steps();
+    let document = bench.engine().session().editor().document();
+    let edits: Vec<String> = scene::steps_of(document, model)
+        .into_iter()
+        .filter_map(|step| document.object(step))
+        .filter_map(|step| match step.value(&built_in_name("edits")) {
+            Some(Value::Items(edits)) => Some(edits),
+            _ => None,
+        })
+        .flatten()
+        .map(|item| item.kind.as_str().to_owned())
+        .collect();
+    assert_eq!(edits, ["add", "move_tip"]);
+    bench.run("edit.undo", &[]);
+    frames_until(&mut bench, "one undo takes the drag back", |engine| {
+        let made = tips(engine, model);
+        made.len() == 1 && made[0].distance(start) < 1e-6
+    });
+}
+
+/// Looks from `side` in the Support workspace with the Add tool.
+fn add_from(bench: &mut PanelBench, side: &str) {
+    let add = Value::Choice("add".to_owned());
+    bench.run("view.support_tool", &[("tool", add)]);
+    look_from(bench, side);
+}
+
+/// Cuts the models open along `axis` at `at_mm`.
+fn cut(bench: &mut PanelBench, axis: &str, at_mm: f64) {
+    bench.run(
+        "view.section",
+        &[
+            ("on", Value::Choice("on".to_owned())),
+            ("axis", Value::Choice(axis.to_owned())),
+            ("position", Value::List(vec![Value::mm(at_mm)])),
+        ],
+    );
+    bench.draw();
+}
+
+fn click(bench: &mut PanelBench, at: Pos2) {
+    bench.harness.drag_at(at);
+    bench.harness.step();
+    bench.harness.drop_at(at);
+    bench.harness.step();
+}
+
+/// Draws long enough for a pick to be answered and a ghost to be worked out.
+fn settle(bench: &mut PanelBench) {
+    for _ in 0..40 {
+        bench.harness.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn what_the_cross_section_takes_away_is_neither_picked_nor_given_a_support() {
+    let (mut bench, ui_mod, model) = view_of_supports();
+    let kept = DVec3::new(1.5, 2.0, 0.0);
+    let gone = DVec3::new(6.0, 2.0, 0.0);
+    support_under(&mut bench, model, kept);
+    let spot = Value::Spot {
+        at: gone,
+        facing: DVec3::NEG_Z,
+    };
+    bench.run("support.place", &[("spot", spot)]);
+    frames_until(&mut bench, "the second support is made", |engine| {
+        tips(engine, model).len() == 2 && engine.evaluator().is_settled()
+    });
+    look_from(&mut bench, "bottom");
+    let at = lifted(&bench, model, DVec3::new(4.0, 2.0, 0.0)).x;
+    cut(&mut bench, "x", at);
+
+    let on_gone = on_screen(&ui_mod, lifted(&bench, model, gone));
+    bench.harness.hover_at(on_gone);
+    settle(&mut bench);
+    click(&mut bench, on_gone);
+    settle(&mut bench);
+    let chosen = &bench.engine().session().supports().spots;
+    assert!(
+        chosen.is_empty(),
+        "a cut away support was picked: {chosen:?}"
+    );
+
+    let low = on_screen(&ui_mod, lifted(&bench, model, DVec3::new(-2.0, -2.0, 0.0)));
+    let high = on_screen(&ui_mod, lifted(&bench, model, DVec3::new(11.0, 11.0, 0.0)));
+    drag(&mut bench, low, high);
+    settle(&mut bench);
+    let chosen = &bench.engine().session().supports().spots;
+    assert_eq!(chosen.len(), 1, "{chosen:?}");
+
+    // Seen from above, the pointer is on the face of the cut: the slope is taken away, and the
+    // bottom behind the face does not show.
+    add_from(&mut bench, "top");
+    let height = lifted(&bench, model, DVec3::new(0.0, 0.0, 2.0)).z;
+    cut(&mut bench, "layers", height);
+    let over = on_screen(&ui_mod, lifted(&bench, model, DVec3::new(2.0, 2.0, 2.0)));
+    bench.harness.hover_at(over);
+    settle(&mut bench);
+    let ghost = bench.engine().ghost().expect("a ghost was asked for");
+    assert!(ghost.edit.is_none(), "{:?}", ghost.edit);
+}
+
+/// Whether a text holding `words` is painted.
+fn painted(bench: &PanelBench, words: &str) -> bool {
+    fn holds(shape: &Shape, words: &str) -> bool {
+        match shape {
+            Shape::Text(text) => text.galley.text().contains(words),
+            Shape::Vec(shapes) => shapes.iter().any(|shape| holds(shape, words)),
+            _ => false,
+        }
+    }
+    let shapes = &bench.harness.output().shapes;
+    shapes.iter().any(|shape| holds(&shape.shape, words))
+}
+
+/// Keeps both workers busy until what is returned is dropped, so that no step gets done.
+fn hold_workers(bench: &mut PanelBench) -> impl Sized + use<> {
+    let held: Vec<_> = (0..2)
+        .map(|_| {
+            let (release, wait) = mpsc::channel::<()>();
+            let task = bench
+                .engine()
+                .pool()
+                .submit(Queue::Interface, "test.hold", move |_| {
+                    wait.recv().ok();
+                });
+            (release, task)
+        })
+        .collect();
+    bench.wait_until("both workers are held", |engine| {
+        let workers = engine.pool().stats().workers;
+        workers.iter().all(|&work| work == Some("test.hold"))
+    });
+    held
+}
+
+#[test]
+fn a_click_while_the_step_runs_says_why_nothing_was_added() {
+    let (mut bench, ui_mod, model) = view_of_supports();
+    support_under(&mut bench, model, DVec3::new(2.0, 2.0, 0.0));
+    add_from(&mut bench, "bottom");
+    let at = on_screen(&ui_mod, lifted(&bench, model, DVec3::new(5.0, 3.0, 0.0)));
+    let held = hold_workers(&mut bench);
+    let document = bench.engine().session().editor().document();
+    let step = scene::steps_of(document, model)
+        .into_iter()
+        .find(|&step| {
+            let object = document.object(step);
+            object.is_some_and(|step| step.kind().to_string() == scene::SUPPORTS)
+        })
+        .expect("the model has a Supports step");
+    bench.run(
+        "step.set",
+        &[
+            ("step", Value::Ref(Some(step))),
+            ("name", Value::Text("lift".to_owned())),
+            ("value", Value::mm(8.0)),
+        ],
+    );
+    assert!(bench.engine().evaluator().supports(model, None).is_err());
+
+    bench.harness.hover_at(at);
+    bench.harness.step();
+    click(&mut bench, at);
+    bench.harness.hover_at(at);
+    settle(&mut bench);
+    assert!(painted(&bench, "This step has no result yet."));
+
+    // The words go when the pointer moves on.
+    bench.harness.hover_at(at + eframe::egui::vec2(100.0, 0.0));
+    settle(&mut bench);
+    assert!(!painted(&bench, "This step has no result yet."));
+    drop(held);
+    bench.wait_for_steps();
+}
+
+#[test]
+fn a_click_once_the_step_is_done_is_taken_where_the_pointer_stayed() {
+    let (mut bench, ui_mod, model) = view_of_supports();
+    add_from(&mut bench, "bottom");
+    let at = on_screen(&ui_mod, lifted(&bench, model, DVec3::new(5.0, 3.0, 0.0)));
+    let held = hold_workers(&mut bench);
+    let add = [
+        ("model", Value::Ref(Some(model))),
+        ("kind", Value::Text("step.repair".to_owned())),
+    ];
+    bench.run("step.add", &add);
+    assert!(bench.engine().evaluator().supports(model, None).is_err());
+    bench.harness.hover_at(at);
+    bench.harness.step();
+    drop(held);
+    bench.wait_for_steps();
+
+    // The button goes down and up with the pointer staying over the view.
+    for pressed in [true, false] {
+        bench.harness.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        bench.harness.step();
+    }
+    frames_until(&mut bench, "the support is made", |engine| {
+        tips(engine, model).len() == 1
+    });
+}
+
+#[test]
+fn ctrl_click_takes_a_chosen_support_out_and_adds_another() {
+    let (mut bench, ui_mod, model) = view_of_supports();
+    let spots = [DVec3::new(2.0, 2.0, 0.0), DVec3::new(6.0, 2.0, 0.0)];
+    support_under(&mut bench, model, spots[0]);
+    let spot = Value::Spot {
+        at: spots[1],
+        facing: DVec3::NEG_Z,
+    };
+    bench.run("support.place", &[("spot", spot)]);
+    frames_until(&mut bench, "the second support is made", |engine| {
+        tips(engine, model).len() == 2 && engine.evaluator().is_settled()
+    });
+    look_from(&mut bench, "bottom");
+    let [first, second] = spots.map(|spot| on_screen(&ui_mod, lifted(&bench, model, spot)));
+    let chosen = |bench: &PanelBench| -> Vec<DVec3> {
+        let chosen = &bench.engine().session().supports().spots;
+        chosen.iter().map(|spot| spot.at).collect()
+    };
+    let press = |bench: &mut PanelBench, at: Pos2, command: bool| {
+        bench.harness.hover_at(at);
+        settle(bench);
+        let held = if command {
+            Modifiers::COMMAND
+        } else {
+            Modifiers::NONE
+        };
+        bench.harness.event(Event::ModifiersChanged(held));
+        click(bench, at);
+        settle(bench);
+    };
+    press(&mut bench, first, false);
+    assert_eq!(chosen(&bench).len(), 1);
+    press(&mut bench, second, true);
+    assert_eq!(chosen(&bench).len(), 2);
+    press(&mut bench, first, true);
+    let left = chosen(&bench);
+    assert!(
+        left.len() == 1 && left[0].distance(spots[1]) < 1e-6,
+        "{left:?}"
+    );
 }

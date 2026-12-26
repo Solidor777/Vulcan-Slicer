@@ -58,7 +58,7 @@ impl Areas {
         );
         let mut seen = Vec::new();
         let mut waiting = false;
-        for (mesh, placement) in &model.parts {
+        for (mesh, placement) in &model.parts[..model.own] {
             let key = (model.id, Arc::as_ptr(mesh).addr());
             let shape = placement.matrix3;
             if self.held.get(&key).is_none_or(|held| held.shape != shape) {

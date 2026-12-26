@@ -6,17 +6,20 @@ use std::time::Instant;
 
 use glam::DAffine3;
 use vulcan_geom::Mesh;
+use vulcan_geom::surface::SurfaceCache;
 use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_task::TaskContext;
 
+use super::SavedSupports;
 use super::key::snap;
 use super::store::Stored;
 use crate::step::{StepCall, StepError, StepType, Work};
-use crate::{Bodies, Body, ParamValues, Value};
+use crate::{Bodies, Body, ParamValues, Supports, Value};
 
 vulcan_prof::group!(pub(super) EVAL, "eval");
 
-/// `bodies` with the plate-to-plate matrix `matrix` applied to every body and to the frame.
+/// `bodies` with the plate-to-plate matrix `matrix` applied to every body, to the supports'
+/// description and to the frame.
 pub(super) fn moved(matrix: DAffine3, bodies: &Bodies) -> Bodies {
     Bodies {
         bodies: bodies
@@ -28,7 +31,19 @@ pub(super) fn moved(matrix: DAffine3, bodies: &Bodies) -> Bodies {
                 role: body.role,
             })
             .collect(),
+        supports: bodies
+            .supports
+            .as_ref()
+            .map(|supports| moved_supports(matrix, supports)),
         frame: matrix * bodies.frame,
+    }
+}
+
+/// `supports` with the plate-to-plate matrix `matrix` applied.
+pub(super) fn moved_supports(matrix: DAffine3, supports: &Supports) -> Supports {
+    Supports {
+        set: Arc::clone(&supports.set),
+        placement: matrix * supports.placement,
     }
 }
 
@@ -39,6 +54,8 @@ pub(super) fn run_step(
     settings: &ParamValues,
     inputs: &[Option<(Arc<Bodies>, DAffine3)>],
     meshes: &MeshStore,
+    surfaces: &SurfaceCache,
+    saved: Option<&SavedSupports>,
     context: &TaskContext,
 ) -> Result<Stored, StepError> {
     let _scope = vulcan_prof::ScopeGuard::enter_named(&EVAL, || step.schema().id.to_string());
@@ -55,6 +72,9 @@ pub(super) fn run_step(
                 for body in &mut placed.bodies {
                     body.placement = snap(body.placement);
                 }
+                if let Some(supports) = &mut placed.supports {
+                    supports.placement = snap(supports.placement);
+                }
                 Arc::new(placed)
             })
         })
@@ -63,7 +83,9 @@ pub(super) fn run_step(
         settings,
         inputs: &inputs,
         meshes,
+        surfaces,
         context,
+        saved,
     })?;
     // A mesh that a setting names, as that of an import does, has its hash already.
     let hash = |mesh: &Arc<Mesh>| {
@@ -84,6 +106,7 @@ pub(super) fn run_step(
         .map(|body| (hash(&body.mesh), body.placement, body.role))
         .collect();
     let mut stored = Stored::dropped(output.bodies.frame, parts);
+    stored.supports.clone_from(&output.bodies.supports);
     stored.held = Some(Arc::new(output.bodies));
     stored.facts = output.facts;
     stored.warnings = output.warnings;
@@ -107,6 +130,7 @@ pub(super) fn read_back(stored: &Stored, meshes: &MeshStore) -> Result<Bodies, M
         .collect::<Result<_, _>>()?;
     Ok(Bodies {
         bodies,
+        supports: stored.supports.clone(),
         frame: stored.frame,
     })
 }

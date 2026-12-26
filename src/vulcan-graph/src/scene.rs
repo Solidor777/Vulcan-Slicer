@@ -31,6 +31,10 @@ pub const PLACE: &str = "step.place";
 
 /// The kind of the step that cuts a plate into layers.
 pub const SLICE: &str = "step.slice";
+/// The kind of the step that puts supports under a model by a list of rules.
+pub const SUPPORTS: &str = "step.supports";
+/// The kind of the step that changes supports by hand.
+pub const EDIT_SUPPORTS: &str = "step.edit_supports";
 
 /// The English text of each message of this module, by key. `{name}` stands for an argument.
 pub const TEXTS: [(&str, &str); 4] = [
@@ -313,6 +317,67 @@ pub fn steps_of(document: &Document, model: ObjectId) -> Vec<ObjectId> {
     steps
 }
 
+/// The `version` each of `step` and the steps it takes bodies from is to record, so that their
+/// results are those of the versions of their types that `catalog` names.
+pub fn current_versions(
+    document: &Document,
+    catalog: &Catalog,
+    step: ObjectId,
+) -> Vec<(ObjectId, Value)> {
+    let version = param("version");
+    let mut found = BTreeMap::new();
+    let mut left = vec![step];
+    while let Some(id) = left.pop() {
+        let Some(object) = document.object(id) else {
+            continue;
+        };
+        // Only steps have a version, so links to anything else end here.
+        let current = catalog
+            .kind(object.kind())
+            .and_then(|kind| kind.params.get(&version))
+            .and_then(|def| def.default.clone());
+        let Some(current) = current else {
+            continue;
+        };
+        if found.insert(id, current).is_none() {
+            left.extend(object.values().values().filter_map(|value| match value {
+                Value::Ref(target) => *target,
+                _ => None,
+            }));
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// Whether `step` is one that stands a model on supports: a Supports step, or an Edit supports step
+/// that adds one by hand, which it does also where no Supports step is on.
+pub fn stands_on_supports(document: &Document, step: ObjectId) -> bool {
+    let Some(object) = document.object(step) else {
+        return false;
+    };
+    let adds = || match object.value(&param("edits")) {
+        Some(Value::Items(edits)) => edits
+            .iter()
+            .any(|edit| edit.on && edit.kind.as_str() == "add"),
+        _ => false,
+    };
+    *object.kind() == kind(SUPPORTS) || (*object.kind() == kind(EDIT_SUPPORTS) && adds())
+}
+
+/// Whether a step that is on and stands `model` on supports comes before `step` in its chain.
+pub fn follows_supports(document: &Document, model: ObjectId, step: ObjectId) -> bool {
+    steps_of(document, model)
+        .into_iter()
+        .take_while(|&earlier| earlier != step)
+        .any(|earlier| {
+            stands_on_supports(document, earlier)
+                && document
+                    .object(earlier)
+                    .and_then(|object| object.value(&param("on")))
+                    != Some(&Value::Bool(false))
+        })
+}
+
 /// The models and groups directly under `parent`; with `None`, those without a parent.
 pub fn members(document: &Document, parent: Option<ObjectId>) -> Vec<ObjectId> {
     let (model, group, name) = (kind(MODEL), kind(GROUP), param("parent"));
@@ -422,8 +487,8 @@ fn keep_other_chains(
 /// Puts `step` into the steps of the model or plate `model`, after `after` or first. A step that
 /// is already linked is taken from its old place, so this also moves a step.
 ///
-/// The own Place of a model with copies stays last: it does not move, a step put after it goes
-/// before it, and a step put before it goes before the own Place of every copy.
+/// The own Place of a model (see [`own_place`]) stays last: it does not move, a step put after it
+/// goes before it, and a step put before it goes before the own Place of every copy.
 pub fn insert_step(
     edit: &mut Transaction<'_>,
     model: ObjectId,

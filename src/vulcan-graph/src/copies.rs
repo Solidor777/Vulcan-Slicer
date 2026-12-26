@@ -3,14 +3,18 @@
 //!
 //! Every copy names the first model of its set in `copy_of`. The steps of the models of a set are
 //! the same up to the last one, a Place that holds where that model stands: its position and its
-//! turn about the vertical.
+//! turn about the vertical. A model with a Supports step has such a Place of its own also without
+//! copies, so that its supports are not made again when it moves or turns on the plate.
 
 use std::collections::BTreeMap;
 
 use glam::DVec3;
 
 use crate::frames::vector;
-use crate::scene::{MODEL, PLACE, copy_step, kind, param, steps_of, target};
+use crate::scene::{
+    MODEL, PLACE, SUPPORTS, copy_step, insert_step, kind, param, stands_on_supports, steps_of,
+    target,
+};
 use crate::{Document, EditError, ObjectId, ParamValues, Transaction, Value};
 
 #[cfg(test)]
@@ -43,32 +47,54 @@ pub fn set_of(document: &Document, model: ObjectId) -> Vec<ObjectId> {
     set
 }
 
-fn is_place(document: &Document, step: ObjectId) -> bool {
+fn is_kind_of(document: &Document, step: ObjectId, id: &str) -> bool {
     document
         .object(step)
-        .is_some_and(|object| *object.kind() == kind(PLACE))
+        .is_some_and(|object| *object.kind() == kind(id))
 }
 
-/// The Place that only `model` has, the last of its steps, when the model has copies.
+fn is_place(document: &Document, step: ObjectId) -> bool {
+    is_kind_of(document, step, PLACE)
+}
+
+/// The Place that only `model` has, the last of its steps, when the model has copies or the Place
+/// comes after a step that stands the model on supports.
 pub fn own_place(document: &Document, model: ObjectId) -> Option<ObjectId> {
     let set = set_of(document, model);
-    if set.len() < 2 {
+    let chain = steps_of(document, model);
+    let (&last, before) = chain.split_last()?;
+    if set.len() < 2
+        && !before
+            .iter()
+            .any(|&step| stands_on_supports(document, step))
+    {
         return None;
     }
-    let &last = steps_of(document, model).last()?;
     let shared = set
         .iter()
         .any(|&other| other != model && steps_of(document, other).contains(&last));
     (is_place(document, last) && !shared).then_some(last)
 }
 
-/// The last Place that `model` shares with its copies, when it has copies and there is one.
+/// The last Place that `model` shares with its copies, when it has copies and there is one. For a
+/// model that stands on supports, the last Place before the first step that makes them, with or
+/// without copies.
 pub fn shared_place(document: &Document, model: ObjectId) -> Option<ObjectId> {
+    let chain = steps_of(document, model);
+    if let Some(first) = chain
+        .iter()
+        .position(|&step| stands_on_supports(document, step))
+    {
+        return chain[..first]
+            .iter()
+            .copied()
+            .rfind(|&step| is_place(document, step));
+    }
     if set_of(document, model).len() < 2 {
         return None;
     }
     let own = own_place(document, model);
-    steps_of(document, model)
+    chain
         .into_iter()
         .rfind(|&step| Some(step) != own && is_place(document, step))
 }
@@ -176,6 +202,37 @@ fn split(edit: &mut Transaction<'_>, model: ObjectId) -> Result<(), EditError> {
     append_place(edit, model, own)
 }
 
+/// Adds a Supports step with `settings` to `model`, just before its own Place, and returns it. A
+/// model without an own Place first gets one; copies share the step.
+pub fn add_supports(
+    edit: &mut Transaction<'_>,
+    model: ObjectId,
+    settings: ParamValues,
+) -> Result<ObjectId, EditError> {
+    let set = set_of(edit.document(), model);
+    if set.len() < 2 {
+        if own_place(edit.document(), model).is_none() {
+            split(edit, model)?;
+        }
+    } else {
+        // The step goes before the own Place of every copy, so each needs one.
+        for member in set {
+            if own_place(edit.document(), member).is_none() {
+                let values = still_place(edit.document(), member);
+                append_place(edit, member, values)?;
+            }
+        }
+    }
+    let before = steps_of(edit.document(), model)
+        .iter()
+        .rev()
+        .nth(1)
+        .copied();
+    let step = edit.insert(&kind(SUPPORTS), settings)?;
+    insert_step(edit, model, step, before)?;
+    Ok(step)
+}
+
 /// Adds a copy of `model` at each of `spots` and returns the new models. A model without copies
 /// first gets its own Place.
 pub fn add_copies(
@@ -185,11 +242,13 @@ pub fn add_copies(
 ) -> Result<Vec<ObjectId>, EditError> {
     let set = set_of(edit.document(), model);
     let first = set[0];
-    if set.len() < 2 {
-        split(edit, first)?;
-    } else if own_place(edit.document(), first).is_none() {
-        let values = still_place(edit.document(), first);
-        append_place(edit, first, values)?;
+    if own_place(edit.document(), first).is_none() {
+        if set.len() < 2 {
+            split(edit, first)?;
+        } else {
+            let values = still_place(edit.document(), first);
+            append_place(edit, first, values)?;
+        }
     }
     let document = edit.document();
     let last = steps_of(document, first).last().copied();

@@ -1,6 +1,6 @@
 ---
 name: vulcan-codebase-window
-description: Use before reading, planning, writing or reviewing code under src/vulcan-ui/ (other than the 3D view) or src/vulcan/, or any work on Vulcan Slicer panels, menus, docking, dialogs, settings, the Preview workspace, the Profiles window, the machine and resin bar, the graph workspace, strings, themes, the profiler panel or simulated input. Says what lives where, the rules that bite and how to add a panel.
+description: Use before reading, planning, writing or reviewing code under src/vulcan-ui/ (other than the 3D view) or src/vulcan/, or any work on Vulcan Slicer panels, menus, docking, dialogs, settings, the Support and Preview workspaces, rule cards, the Profiles window, the machine and resin bar, the graph workspace, strings, themes, the profiler panel or simulated input. Says what lives where, the rules that bite and how to add a panel.
 ---
 
 # Vulcan codebase: the window
@@ -14,11 +14,12 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 | `app.rs` | `ShellApp`, `ShellConfig`, `run`, `default_slots`; applies what panels ask |
 | `ui_registry.rs` | `UiMod`, `UiRegistrar`, `UiRegistry`, `PanelView` |
 | `panel_context.rs` | `PanelContext` (what a panel reads and asks), `PanelEffect` |
-| `dock.rs` | The Prepare, Preview and Graph workspaces and their saved layouts |
+| `dock.rs` | The Prepare, Support, Preview and Graph workspaces and their saved layouts |
 | `shell_mod.rs`, `shell_ui_mod.rs` | Window commands (`workspace`, `layout`, `app` namespaces), panel show and hide, the Settings panel |
 | `builtin_tree.rs`, `menu_skeleton.rs`, `menu.rs`, `sections.rs` | Menus |
 | `lists/` | Objects, Steps, History, Problems, Tasks (`ListsUiMod`); `fix_button` draws a `Fix` |
 | `preview/` | `PreviewUiMod`: the layer, Slice settings and summary panels; `Follow` asks for the layer picture |
+| `support/` | `SupportUiMod`: the Rules panel and its cards, the Islands and Hand edits panels |
 | `profiles/` | The machine and resin bar (`plate_bar`, not in Graph) and `ProfilesWindow` (`app.profiles`) |
 | `pictures.rs` | `ViewPictures`, the preview pictures of print files |
 | `graph.rs`, `graph/` | The graph workspace (`GraphUiMod`) |

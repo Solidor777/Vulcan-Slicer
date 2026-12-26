@@ -39,6 +39,14 @@ define_texts! {
         ImportResin => "profiles.import_resin" = "Import a resin",
         NewResin => "profiles.new_resin" = "New resin",
         NewMachine => "profiles.new_machine" = "New machine",
+        NewSupportType => "profiles.new_support_type" = "New support type",
+        SupportTypes => "profiles.support_types" = "Support types",
+        RuleLists => "profiles.rule_lists" = "Rule lists",
+        Copy => "profiles.copy" = "Copy",
+        /// Placeholders: `number`, `sentence`.
+        ListRule => "profiles.list_rule" = "{number}. {sentence}",
+        /// Placeholders: `number`, `sentence`.
+        ListRuleOff => "profiles.list_rule_off" = "{number}. {sentence} (off)",
         Open => "profiles.open" = "Profiles...",
         /// Placeholder: `count`.
         Changes => "profiles.changes" = "*{count}",
@@ -67,6 +75,9 @@ define_texts! {
         Movement => "profiles.movement" = "Movement",
         AntiAliasing => "profiles.anti_aliasing" = "Anti-aliasing",
         ResinGroup => "profiles.resin_group" = "Resin",
+        Size => "profiles.size" = "Size",
+        More => "profiles.more" = "More",
+        Limits => "profiles.limits" = "Limits",
         ChooseResin => "profiles.choose_resin" = "Choose a resin",
         /// Placeholder: `name`.
         Missing => "profiles.missing" = "The resin {name} is not among the saved resins.",
@@ -108,6 +119,8 @@ fn kind_value(kind: Kind) -> Value {
     let id = match kind {
         Kind::Machine => "machine",
         Kind::Resin => "resin",
+        Kind::SupportType => "support_type",
+        Kind::SupportRules => "support_rules",
     };
     Value::Choice(id.to_owned())
 }

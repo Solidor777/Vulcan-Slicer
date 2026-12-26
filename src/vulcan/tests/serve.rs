@@ -176,7 +176,8 @@ impl Served {
     /// Sends Ctrl+C, waits until the program has ended in order and returns what it printed then.
     fn stop(mut self) -> Vec<String> {
         interrupt(self.program.0.id());
-        let until = Instant::now() + Duration::from_secs(30);
+        // The operating system can take most of a minute to free the graphics device.
+        let until = Instant::now() + Duration::from_secs(120);
         loop {
             if let Some(status) = self.program.0.try_wait().unwrap() {
                 assert!(status.success(), "{status}");
@@ -343,6 +344,37 @@ async fn the_whole_session_runs_over_mcp() {
         .run("slice.save", json!({ "path": { "path": print } }))
         .await;
     assert!(print.is_file());
+
+    // Supports by rules, one more by hand between them, and what there is to read about both.
+    let model = json!({ "refs": [5] });
+    served.run("support.add", json!({ "models": model })).await;
+    let tips = json!({ "model": 5, "with_tips": true });
+    let ruled = served.call("read_supports", tips).await;
+    assert!(ruled["supports"].as_u64().unwrap() > 0, "{ruled}");
+    let [x, y] = [0, 1].map(|axis| {
+        let tips = ruled["tips"].as_array().unwrap().iter();
+        let sum: f64 = tips.map(|tip| tip["at_mm"][axis].as_f64().unwrap()).sum();
+        sum / ruled["supports"].as_f64().unwrap()
+    });
+    let ray = json!({ "model": 5, "from": [x, y, -1.0], "direction": [0.0, 0.0, 1.0] });
+    let spot = served.call("find_spot", ray).await["spot"].clone();
+    let place = json!({ "model": { "ref": 5 }, "spot": spot });
+    served.run("support.place", place).await;
+    let after = served.call("read_supports", json!({ "model": 5 })).await;
+    assert_eq!(
+        after["supports"].as_u64(),
+        ruled["supports"].as_u64().map(|n| n + 1)
+    );
+    assert_eq!(after["edits"][0]["state"], "held", "{after}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let checks = loop {
+        let checks = served.call("read_checks", json!({ "model": 5 })).await;
+        if checks["state"] == "ready" {
+            break checks;
+        }
+        assert!(Instant::now() < deadline, "{checks}");
+    };
+    assert_eq!(checks["islands"], json!([]), "{checks}");
 
     // With nothing unsaved, closing keeps nothing and says nothing.
     served

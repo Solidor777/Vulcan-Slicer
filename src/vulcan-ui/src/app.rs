@@ -21,7 +21,8 @@ use vulcan_cmd::{
     Action, CommandError, CommandId, JobId, JobState, Key, Keymap, Mod, PanelId, Platform,
 };
 use vulcan_graph::{
-    ChoiceOption, ObjectId, ParamDef, ParamName, ParamType, ParamValues, Value, built_in_name,
+    ChoiceOption, Message, ObjectId, ParamDef, ParamName, ParamType, ParamValues, Value,
+    built_in_name,
 };
 use vulcan_profile::Kind;
 use vulcan_task::PoolConfig;
@@ -57,6 +58,7 @@ use crate::shell_ui_mod::ShellUiMod;
 use crate::shortcuts::{plain, press_of, take_escape_claim};
 use crate::status::{self, file_title};
 use crate::strings::define_texts;
+use crate::support::{SupportUiMod, supports_line};
 use crate::theme::apply_theme;
 use crate::{
     GraphUiMod, ListsUiMod, PanelContext, Strings, Text, UiMod, UiRegistry, UiRegistryError,
@@ -78,6 +80,14 @@ define_texts! {
         Save => "shell.unsaved_save" = "Save",
         Discard => "shell.unsaved_discard" = "Don't save",
         Cancel => "shell.unsaved_cancel" = "Cancel",
+        LostTitle => "shell.lost_edits_title" = "Save print file",
+        LostOne => "shell.lost_edit"
+            = "1 hand edit lost its place. The print file will not have it.",
+        /// Placeholder: `count`.
+        LostMany => "shell.lost_edits"
+            = "{count} hand edits lost their place. The print file will not have them.",
+        SaveAnyway => "shell.save_anyway" = "Save anyway",
+        ShowLost => "shell.show_lost_edits" = "Show them",
         RunningTitle => "shell.running_title" = "Still running",
         /// Placeholders: `name`.
         StillRunning => "shell.still_running" = "{name} is still running. Closing stops it.",
@@ -86,6 +96,10 @@ define_texts! {
         SelectHint => "shell.select_hint" = "Click a model to select it.",
         HandleHint => "shell.handle_hint" = "Drag a handle. Ctrl: snap. Esc: cancel.",
         FaceHint => "shell.face_hint" = "Click a flat area to put it on the plate.",
+        SelectSupportHint => "shell.select_support_hint"
+            = "Click a support to select it. Drag its tip or foot to move it.",
+        AddSupportHint => "shell.add_support_hint" = "Click the model to add a support there.",
+        BraceHint => "shell.brace_hint" = "Click two supports to brace them. Esc: stop.",
         ClearTitle => "shell.clear_title" = "Clear history",
         /// Placeholders: `size`.
         ClearAsk => "shell.clear_ask" = "This removes every earlier state for good and frees {size} of disk space. The project stays as it is now.",
@@ -116,6 +130,8 @@ const CMD_TOOL: &str = "view.tool";
 const CMD_CLEAR_HISTORY: &str = "history.clear";
 const CMD_SLICE: &str = "slice.run";
 const CMD_SAVE_PRINT: &str = "slice.save";
+/// The panel that lists the hand edits.
+const EDITS_PANEL: &str = "support.edits";
 /// The panel that draws the 3D view.
 const VIEW_PANEL: &str = "view.view3d";
 
@@ -295,6 +311,11 @@ pub struct ShellApp {
     view: View3dUiMod,
     /// The files the window starts with, until the first frame has taken them.
     start_files: Vec<PathBuf>,
+    /// The settings of a save of a print file and the number of hand edits it would leave out,
+    /// while the question about them is open.
+    lost_save: Option<(ParamValues, i64)>,
+    /// Whether the last frame ended in the Support workspace.
+    in_support: bool,
     /// The bytes the question whether to clear the history names, while it is open.
     clearing: Option<u64>,
     dialogs: Option<Box<dyn FileDialogs>>,
@@ -339,8 +360,14 @@ impl ShellApp {
         let strings = Strings::new(Arc::clone(engine.session().registry()));
 
         let graph = GraphUiMod::default();
-        let mut ui_mods: Vec<&dyn UiMod> =
-            vec![&ShellUiMod, &ListsUiMod, &view, &graph, &PreviewUiMod];
+        let mut ui_mods: Vec<&dyn UiMod> = vec![
+            &ShellUiMod,
+            &ListsUiMod,
+            &view,
+            &graph,
+            &PreviewUiMod,
+            &SupportUiMod,
+        ];
         #[cfg(feature = "profile")]
         ui_mods.push(&crate::ProfilerUiMod);
         ui_mods.extend(config.ui_mods.iter().map(|a_mod| a_mod.as_ref()));
@@ -411,6 +438,8 @@ impl ShellApp {
             view,
             start_files: config.files,
             clearing: None,
+            lost_save: None,
+            in_support: false,
             dialogs: config.file_dialogs,
             control,
             driver: Driver::new(queue),
@@ -476,14 +505,41 @@ impl ShellApp {
             self.apply(effect);
         }
         self.take_requests();
+        self.keep_re_place(&ctx);
         let preview = self.dock.workspace() == Workspace::Preview;
         self.view.set_in_preview(preview);
+        self.view
+            .set_in_support(self.dock.workspace() == Workspace::Support);
         if preview && self.follow.look(&mut self.core.engine) {
             ctx.request_repaint();
         }
         if self.quitting {
             ctx.request_repaint();
         }
+    }
+
+    /// Takes a request to put a hand edit anew to the Support workspace, where the click that
+    /// answers it counts. The request ends when its edit or project is gone, and when the person
+    /// leaves that workspace.
+    fn keep_re_place(&mut self, ctx: &egui::Context) {
+        let in_support = self.dock.workspace() == Workspace::Support;
+        let left = std::mem::replace(&mut self.in_support, in_support) && !in_support;
+        let Some(wanted) = crate::support::asked_re_place(ctx) else {
+            return;
+        };
+        if left || !wanted.stands(self.core.engine.session()) {
+            crate::support::ask_re_place(ctx, None);
+        } else if !in_support {
+            self.dock.show_workspace(Workspace::Support);
+            // The list says where to click, so it is in sight too.
+            self.dock
+                .show_panel(&PanelId::parse(EDITS_PANEL).expect("a built-in panel id is valid"));
+            self.in_support = true;
+        } else {
+            return;
+        }
+        // What the request says and where it shows are drawn again.
+        ctx.request_repaint();
     }
 
     /// The open project, the selection and the registry.
@@ -624,6 +680,7 @@ impl ShellApp {
             PanelEffect::CancelJob(id) => {
                 self.core.engine.cancel_job(id);
             }
+            PanelEffect::AskGhost(model, ask) => self.core.engine.ask_ghost(model, ask),
         }
     }
 
@@ -673,6 +730,11 @@ impl ShellApp {
                 if [CMD_OPEN, CMD_RECOVER].contains(&command.to_string().as_str()) {
                     self.opening = Some((job, command, params));
                 }
+            }
+            Err(CommandError::Failed(why))
+                if command.to_string() == CMD_SAVE_PRINT && lost_edits(&why).is_some() =>
+            {
+                self.lost_save = lost_edits(&why).map(|count| (params, count));
             }
             Err(CommandError::UnsavedChanges) => {
                 self.closing = Some(Closing::Asking(Then::Run { command, params }));
@@ -924,6 +986,7 @@ impl ShellApp {
             || self.closing.is_some()
             || self.offers_recovery()
             || self.clearing.is_some()
+            || self.lost_save.is_some()
             || self.settings.is_some()
     }
 
@@ -958,10 +1021,11 @@ impl ShellApp {
                 continue;
             }
             let panel = self.dock.key_panel(pointer);
+            let workspace = self.dock.workspace().key();
             let found = self
                 .session()
                 .keymap()
-                .lookup(&chord, panel.as_ref())
+                .lookup(&chord, panel.as_ref(), Some(workspace))
                 .cloned();
             match found {
                 Some(Action::Command(command)) => self.invoke(&command),
@@ -1013,15 +1077,29 @@ impl ShellApp {
                 None => {}
             }
         }
-        // The tools act in the 3D view of the Prepare workspace.
-        let hint = match (self.dock.workspace(), self.view.tool()) {
-            (Workspace::Prepare, "select") => Some(ShellText::SelectHint),
-            (Workspace::Prepare, "lay_on_face") => Some(ShellText::FaceHint),
-            (Workspace::Prepare, _) => Some(ShellText::HandleHint),
-            (Workspace::Preview, _) => Some(ShellText::PreviewHint),
-            (Workspace::Graph, _) => None,
+        // The 3D view has the model's tools in Prepare and those of supports in Support.
+        // While an item waits for its new place, what a click does is said beside the item.
+        let re_placing = crate::support::asked_re_place(ui.ctx()).is_some();
+        let hint = match self.dock.workspace() {
+            Workspace::Support if re_placing => None,
+            Workspace::Prepare => Some(match self.view.tool() {
+                "select" => ShellText::SelectHint,
+                "lay_on_face" => ShellText::FaceHint,
+                _ => ShellText::HandleHint,
+            }),
+            Workspace::Support => Some(match self.view.support_tool() {
+                "add" => ShellText::AddSupportHint,
+                "brace" => ShellText::BraceHint,
+                _ => ShellText::SelectSupportHint,
+            }),
+            Workspace::Preview => Some(ShellText::PreviewHint),
+            Workspace::Graph => None,
         };
+        let supports = (self.dock.workspace() == Workspace::Support)
+            .then(|| supports_line(env))
+            .flatten();
         let told = status::Told {
+            supports: supports.as_deref(),
             message: self.message.as_deref(),
             offer_save_as: self.message.is_some() && self.message == self.failed_save,
             hint: hint.map(|text| env.strings.text(text)),
@@ -1103,6 +1181,66 @@ impl ShellApp {
         }
         self.draw_unsaved(ctx);
         self.draw_clear_history(ctx);
+        self.draw_lost_save(ctx);
+    }
+
+    /// The question before a print file leaves out hand edits, while it is asked.
+    fn draw_lost_save(&mut self, ctx: &egui::Context) {
+        let Some((params, count)) = &self.lost_save else {
+            return;
+        };
+        let strings = &self.core.strings;
+        let line = if *count == 1 {
+            strings.text(ShellText::LostOne).to_owned()
+        } else {
+            strings.format(ShellText::LostMany, &[("count", &count.to_string())])
+        };
+        let buttons = [
+            ShellText::SaveAnyway,
+            ShellText::ShowLost,
+            ShellText::Cancel,
+        ]
+        .map(|text| strings.text(text));
+        let title = strings.text(ShellText::LostTitle);
+        // Saving leaves the lost edits out of the print, so Enter answers as Cancel does unless
+        // a button has the keyboard.
+        let enter = ctx.memory(|memory| memory.focused().is_none())
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let answer = show_dialog(ctx, "lost_edits_dialog", title, &[line], &buttons, Some(2));
+        let answer = if enter {
+            DialogAnswer::Button(2)
+        } else {
+            answer
+        };
+        match answer {
+            DialogAnswer::Open => {}
+            DialogAnswer::Button(0) => {
+                let mut params = params.clone();
+                params.insert(built_in_name("lost_edits"), Value::Int(*count));
+                self.lost_save = None;
+                self.run(shell_mod::command_id(CMD_SAVE_PRINT), params, None);
+            }
+            DialogAnswer::Button(1) => {
+                self.lost_save = None;
+                self.show_lost_edits();
+            }
+            DialogAnswer::Button(_) => self.lost_save = None,
+        }
+    }
+
+    /// Goes to the Hand edits of the Support workspace, with the first step selected that has a
+    /// lost hand edit.
+    fn show_lost_edits(&mut self) {
+        self.dock.show_workspace(Workspace::Support);
+        self.dock
+            .show_panel(&PanelId::parse(EDITS_PANEL).expect("a built-in panel id is valid"));
+        if let Some(lost) = self.core.engine.lost_edits().first() {
+            let settings = ParamValues::from([
+                (built_in_name("objects"), Value::RefList(vec![lost.model])),
+                (built_in_name("step"), Value::Ref(Some(lost.step))),
+            ]);
+            self.run(shell_mod::command_id("select.set"), settings, None);
+        }
     }
 
     /// The question before the history is cleared, while it is asked.
@@ -1559,6 +1697,19 @@ fn hold_open(ctx: &egui::Context) {
     restore(ctx);
 }
 
+/// How many hand edits a refused save of a print file would leave out, when `why` refused it for
+/// that.
+fn lost_edits(why: &Message) -> Option<i64> {
+    match why.key().to_string().as_str() {
+        "slice.lost_edit" => Some(1),
+        "slice.lost_edits" => match why.args().get(&built_in_name("count")) {
+            Some(&Value::Int(count)) => Some(count),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// A number of bytes in the largest decimal unit that keeps it at one or more.
 fn size_text(bytes: u64) -> String {
     let bytes = bytes as f64;
@@ -1578,7 +1729,7 @@ fn save_settings(file: &SettingsFile, body: serde_json::Map<String, serde_json::
 }
 
 /// The default layout of each workspace.
-fn default_slots() -> [Slots; 3] {
+fn default_slots() -> [Slots; 4] {
     let panel = |id: &str| PanelId::parse(id).expect("a built-in panel id is valid");
     let mut bottom = vec![panel("lists.problems"), panel("lists.tasks")];
     if cfg!(feature = "profile") {
@@ -1593,6 +1744,24 @@ fn default_slots() -> [Slots; 3] {
             vec![panel("lists.steps")],
             vec![panel(shell_mod::PANEL_PROPERTIES)],
         ],
+        shares: [0.0, 0.74, 0.26],
+    };
+    let mut support_bottom = vec![
+        panel("support.islands"),
+        panel("support.edits"),
+        panel("lists.problems"),
+    ];
+    if cfg!(feature = "profile") {
+        support_bottom.push(panel("profiler.main"));
+    }
+    let support = Slots {
+        left: Vec::new(),
+        centre: vec![panel(VIEW_PANEL)],
+        bottom: support_bottom,
+        right: vec![vec![
+            panel("support.rules"),
+            panel(shell_mod::PANEL_PROPERTIES),
+        ]],
         shares: [0.0, 0.74, 0.26],
     };
     let preview = Slots {
@@ -1612,7 +1781,7 @@ fn default_slots() -> [Slots; 3] {
         right: vec![vec![panel(shell_mod::PANEL_PROPERTIES)]],
         shares: [0.26, 0.48, 0.26],
     };
-    [prepare, preview, graph]
+    [prepare, support, preview, graph]
 }
 
 /// The window eframe runs.

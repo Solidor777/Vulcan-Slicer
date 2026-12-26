@@ -8,9 +8,11 @@ use vulcan_geom::{Box3, Mesh};
 use vulcan_graph::eval::MeshSource;
 use vulcan_graph::eval::{Evaluator, ShapeKey, StepState};
 use vulcan_graph::project::ViewState;
-use vulcan_graph::scene::{self, IMPORT, MODEL, PLACE, PLATE};
+use vulcan_graph::scene::{self, EDIT_SUPPORTS, IMPORT, MODEL, PLACE, PLATE, SUPPORTS};
 use vulcan_graph::step::StepTypes;
-use vulcan_graph::{Bodies, Catalog, Editor, KindId, Message, ObjectId, ParamValues, Value};
+use vulcan_graph::{
+    Bodies, BodyRole, Catalog, Editor, KindId, Message, ObjectId, ParamValues, Supports, Value,
+};
 use vulcan_io::MeshStore;
 use vulcan_task::{Pool, PoolConfig};
 
@@ -69,7 +71,14 @@ impl Shapes for NoShapes {
         &self,
         _model: ObjectId,
         _step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3)>, Message> {
+    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message> {
+        Err(Message::parse("step.no_step").unwrap())
+    }
+    fn supports(
+        &self,
+        _model: ObjectId,
+        _step: Option<ObjectId>,
+    ) -> Result<Option<Supports>, Message> {
         Err(Message::parse("step.no_step").unwrap())
     }
 }
@@ -130,6 +139,77 @@ fn a_step_shown_puts_the_next_new_step_after_it() {
     let second = add();
     let chain = scene::steps_of(session.editor().document(), model);
     assert_eq!(chain, [import, first, second, place]);
+}
+
+#[test]
+fn a_step_added_to_a_supported_model_goes_before_its_supports() {
+    let (mut session, model, [import, place]) = session();
+    let added = |session: &mut Session, kind: &str| {
+        run(
+            session,
+            "step.add",
+            &[("kind", Value::Text(kind.to_owned()))],
+        );
+        session.selected_step().unwrap()
+    };
+    let supports = added(&mut session, SUPPORTS);
+    let repair = added(&mut session, "step.repair");
+    let edits = added(&mut session, EDIT_SUPPORTS);
+    let chain = scene::steps_of(session.editor().document(), model);
+    assert_eq!(chain, [import, place, repair, supports, edits]);
+}
+
+#[test]
+fn a_place_after_supports_takes_no_tilt_scale_or_height() {
+    let (mut session, model, [_, place]) = session();
+    let kind = |kind: &str| Value::Text(kind.to_owned());
+    run(&mut session, "step.add", &[("kind", kind(SUPPORTS))]);
+    let supports = session.selected_step().unwrap();
+    let after = Value::Ref(Some(supports));
+    run(
+        &mut session,
+        "step.add",
+        &[("kind", kind(PLACE)), ("after", after)],
+    );
+    let later = session.selected_step().unwrap();
+    let meshes = Arc::new(MeshStore::new(
+        std::env::temp_dir().join("vulcan-steps-test"),
+    ));
+    let set = |session: &mut Session, setting: &str, value: Value| {
+        let params = ParamValues::from([
+            (name("step"), Value::Ref(Some(later))),
+            (name("name"), Value::Text(setting.to_owned())),
+            (name("value"), value),
+        ]);
+        session
+            .run(&cmd("step.set"), &params, None, &NoShapes, &meshes)
+            .map(drop)
+    };
+    let refusals = [
+        ("turn", Value::Rotation(DVec3::X)),
+        ("move", Value::Point3(DVec3::Z)),
+        ("scale_x", Value::number(2.0)),
+    ];
+    let refused = |session: &mut Session, key: &str| {
+        for (setting, value) in refusals.clone() {
+            let Some(CommandError::Failed(message)) = set(session, setting, value).err() else {
+                panic!("{setting} is refused with a sentence");
+            };
+            assert_eq!(message.key().to_string(), key, "{setting}");
+        }
+    };
+    refused(&mut session, "step.set_before_supports");
+    set(&mut session, "turn", Value::Rotation(DVec3::Z)).unwrap();
+    set(&mut session, "move", Value::Point3(DVec3::X)).unwrap();
+
+    run(
+        &mut session,
+        "step.remove",
+        &[("step", Value::Ref(Some(place)))],
+    );
+    refused(&mut session, "step.place_with_tools");
+    let chain = scene::steps_of(session.editor().document(), model);
+    assert_eq!(chain.last(), Some(&later));
 }
 
 #[test]

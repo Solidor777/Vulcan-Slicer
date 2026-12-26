@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use vulcan_geom::outlines::{CutPlan, Outlines};
 use vulcan_graph::{ObjectId, ParamValues};
+use vulcan_resin::checks::cure;
 use vulcan_resin::print::{LayerFile, PackedLayer, PrintError, pack};
 use vulcan_resin::raster::{LayerRuns, Rings, draw};
 use vulcan_task::{Cancelled, Queue, TaskContext};
@@ -28,9 +29,8 @@ pub(super) fn look(prepared: Arc<Prepared>, layer: u32, task: &TaskContext) -> L
     let plan = prepared.plan(task)?;
     task.check()?;
     let (runs, _) = drawn(&prepared, &plan, layer);
-    let [width, depth] = prepared.screen.size_mm;
-    let [across, along] = prepared.screen.pixels;
-    let pixel_mm2 = (width / f64::from(across)) * (depth / f64::from(along));
+    let [across, along] = pixel_mm(&prepared);
+    let pixel_mm2 = across * along;
     let seen = SeenLayer {
         index: layer,
         z_mm: (f64::from(layer) + 0.5) * prepared.layer_mm,
@@ -39,6 +39,13 @@ pub(super) fn look(prepared: Arc<Prepared>, layer: u32, task: &TaskContext) -> L
         old: false,
     };
     Ok((prepared, seen))
+}
+
+/// The width and depth of one pixel of the screen, millimetres.
+fn pixel_mm(prepared: &Prepared) -> [f64; 2] {
+    let [width, depth] = prepared.screen.size_mm;
+    let [across, along] = prepared.screen.pixels;
+    [width / f64::from(across), depth / f64::from(along)]
 }
 
 /// The pixels of layer `layer`, with the gaps closed in the outlines of each model.
@@ -118,24 +125,35 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
     })
 }
 
+/// One layer as a worker hands it to the file.
+struct Drawn {
+    packed: PackedLayer,
+    gaps: BTreeMap<ObjectId, usize>,
+    /// What the whole layer pulls on the film, newtons.
+    pull_n: f64,
+}
+
 /// The file of layers as it grows: layers go in from the bottom, early ones wait.
 struct Writer {
     file: LayerFile,
-    waiting: BTreeMap<u32, (PackedLayer, BTreeMap<ObjectId, usize>)>,
+    waiting: BTreeMap<u32, Drawn>,
     next: u32,
     fault: Option<PrintError>,
     gaps: BTreeMap<ObjectId, LayerGaps>,
+    /// The pull of each layer written, newtons.
+    pulls_n: Vec<f64>,
 }
 
 impl Writer {
     /// Takes layer `layer` and writes every layer whose turn has come.
-    fn take(&mut self, layer: u32, packed: PackedLayer, gaps: BTreeMap<ObjectId, usize>) {
-        self.waiting.insert(layer, (packed, gaps));
+    fn take(&mut self, layer: u32, drawn: Drawn) {
+        self.waiting.insert(layer, drawn);
         while self.fault.is_none()
-            && let Some((packed, gaps)) = self.waiting.remove(&self.next)
+            && let Some(drawn) = self.waiting.remove(&self.next)
         {
-            self.fault = self.file.add(packed).err();
-            for (model, count) in gaps {
+            self.fault = self.file.add(drawn.packed).err();
+            self.pulls_n.push(drawn.pull_n);
+            for (model, count) in drawn.gaps {
                 let held = self.gaps.entry(model).or_insert(LayerGaps {
                     model,
                     count,
@@ -176,6 +194,7 @@ fn slice(
         next: 0,
         fault: None,
         gaps: BTreeMap::new(),
+        pulls_n: Vec::new(),
     });
     let layers: Vec<u32> = (0..prepared.layers).collect();
     task.map_chunks(&layers, 1, |_, chunk| {
@@ -185,12 +204,21 @@ fn slice(
                 return;
             }
             let (runs, gaps) = drawn(&prepared, &plan, layer);
+            let pull_n = {
+                vulcan_prof::scope!(crate::CMD, "slice.measure");
+                cure(&runs, prepared.screen.pixels, pixel_mm(&prepared)).pull_n()
+            };
             let packed = {
                 vulcan_prof::scope!(crate::CMD, "slice.pack");
                 pack(layer, &runs, &prepared.screen)
             };
             let mut writer = writing();
-            writer.take(layer, packed, gaps);
+            let drawn = Drawn {
+                packed,
+                gaps,
+                pull_n,
+            };
+            writer.take(layer, drawn);
             done.store(writer.next, Ordering::Relaxed);
             task.set_progress(writer.next as f32 / prepared.layers as f32);
         }
@@ -203,6 +231,7 @@ fn slice(
     Ok(Made {
         layers: writer.file.finish().map_err(failed)?,
         gaps: writer.gaps.into_values().collect(),
+        pulls_n: writer.pulls_n,
         prepared,
         _file: guard,
     })

@@ -14,6 +14,9 @@ use crate::{PanelContext, PanelView};
 #[cfg(test)]
 mod tests;
 
+/// The command a fix turns the camera with.
+const CMD_GO_TO: &str = "camera.go_to";
+
 /// The Problems panel.
 pub(super) struct ProblemsPanel;
 
@@ -71,14 +74,29 @@ fn problems(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
                     .fixes
                     .iter()
                     .any(|fix| matches!(fix.act, FixAct::Select { .. } | FixAct::ShowLayer(_)));
+                // A fix that turns the camera to the trouble is done by the panel's own button,
+                // so one button goes there.
+                let turn = problem.fixes.iter().find_map(|fix| match &fix.act {
+                    FixAct::Run { command, params } if command.to_string() == CMD_GO_TO => {
+                        Some((command, params))
+                    }
+                    _ => None,
+                });
                 if let Some(model) = model
                     && !leads
                     && ui.button(cx.strings().text(ListText::GoTo)).clicked()
                 {
                     select(cx, vec![model], problem.step);
+                    if let Some((command, params)) = turn {
+                        cx.run_command(command.clone(), params.clone(), None);
+                    }
                 }
+                let drawn_above = model.is_some() && !leads;
                 for fix in &problem.fixes {
-                    fix_button(ui, cx, fix);
+                    let turns = matches!(&fix.act, FixAct::Run { command, .. } if command.to_string() == CMD_GO_TO);
+                    if !(turns && drawn_above) {
+                        fix_button(ui, cx, fix);
+                    }
                 }
             });
         }

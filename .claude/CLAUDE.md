@@ -5,7 +5,7 @@
 - Every operation is an editable step in a graph. Any step can be changed, re-ordered or previewed later.
 - Built to be driven by others: everything a person can do in the window, a script, a test or an MCP client can do too.
 - Stack: Rust, wgpu, egui. Licence: AGPL-3.0-only.
-- State: milestones 0 to 2 done. A model file becomes a resin print file: import, repair, placement, profiles, slicing, preview and saving, in the window and over MCP. Milestone 3 (resin supports) is next.
+- State: milestones 0 to 3 done. A model file becomes a resin print file: import, repair, placement, supports by rules and by hand, island and cup checks, profiles, slicing, preview and saving, in the window and over MCP. Milestone 4 (changing the shape) is next.
 
 ## Reference Docs
 | Doc | Role |

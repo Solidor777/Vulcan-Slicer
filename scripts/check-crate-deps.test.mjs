@@ -10,7 +10,7 @@ const meta = (names, members, edges, kind = null) => ({
   resolve: { nodes: names.map((n) => ({ id: `${n} 0.1.0`, deps: (edges[n] ?? []).map((d) => ({ pkg: `${d} 0.1.0`, dep_kinds: [{ kind }] })) })) },
 });
 const MEMBERS = ["vulcan-graph", "vulcan-render", "vulcan-ui", "vulcan"];
-const ALL = ["vulcan-prof", "vulcan-task", "vulcan-geom", "vulcan-io", "vulcan-graph", "vulcan-ops", "vulcan-resin", "vulcan-profile", "vulcan-cmd", "vulcan-mcp", "vulcan-render", "vulcan-ui", "vulcan"];
+const ALL = ["vulcan-prof", "vulcan-task", "vulcan-geom", "vulcan-support", "vulcan-io", "vulcan-graph", "vulcan-ops", "vulcan-resin", "vulcan-profile", "vulcan-cmd", "vulcan-mcp", "vulcan-render", "vulcan-ui", "vulcan"];
 
 test("toolkit names are recognised and the GPU crates are not", () => {
   for (const n of ["egui", "egui_tiles", "egui-winit", "eframe", "winit", "sdl2"]) expect(isInterfaceToolkit(n)).toBe(true);
@@ -103,7 +103,7 @@ test("runGate prints a result line that counts the workspace members", () => {
   const logs = [];
   const code = runGate({ loadMetadata: () => ({ ok: true, metadata: meta(ALL, ALL, {}) }), log: (m) => logs.push(m), error: () => {} });
   expect(code).toBe(0);
-  expect(logs.at(-1)).toMatch(/^lint:crate-deps: ruleset [0-9a-f]{8}; 13 file\(s\) scanned; 0 violation\(s\)$/);
+  expect(logs.at(-1)).toMatch(/^lint:crate-deps: ruleset [0-9a-f]{8}; 14 file\(s\) scanned; 0 violation\(s\)$/);
 });
 
 test("self-test specimens are judged as labelled and cover both outcomes", () => {

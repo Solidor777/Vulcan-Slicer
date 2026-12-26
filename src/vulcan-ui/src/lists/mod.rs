@@ -223,7 +223,7 @@ pub(crate) fn kind_is(object: &Object, kind: &str) -> bool {
 }
 
 /// The model whose chain holds `step`.
-fn model_of(document: &Document, step: ObjectId) -> Option<ObjectId> {
+pub(crate) fn model_of(document: &Document, step: ObjectId) -> Option<ObjectId> {
     document
         .objects()
         .map(|object| object.id())

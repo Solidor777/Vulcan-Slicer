@@ -15,7 +15,7 @@ use vulcan_resin::print::{Moves, PrintFile};
 
 pub(crate) use crate::command::{command_id, schema};
 use crate::command::{plain, setting};
-use crate::plate::{self, slice_step};
+use crate::plate::{self, PlateProfile, slice_step};
 use crate::steps::register_messages;
 use crate::{CommandContext, CommandDef, CommandError, Mod, Registrar, RegistryError};
 
@@ -172,14 +172,20 @@ fn picking_plate_setting() -> ParamDef {
 }
 
 fn kind_setting(default: Option<Value>) -> ParamDef {
-    let options = [("machine", "Machine"), ("resin", "Resin")]
-        .map(|(id, label)| vulcan_graph::ChoiceOption {
-            id: id.to_owned(),
-            label: label.to_owned(),
-        })
-        .to_vec();
+    let options = [
+        ("machine", "Machine"),
+        ("resin", "Resin"),
+        ("support_type", "Support type"),
+        ("support_rules", "Rule list"),
+    ]
+    .map(|(id, label)| vulcan_graph::ChoiceOption {
+        id: id.to_owned(),
+        label: label.to_owned(),
+    })
+    .to_vec();
     let ty = ParamType::Choice { options };
-    setting("kind", "Kind", ty, default, "A machine or a resin.")
+    let help = "A machine, a resin, a support type or a rule list.";
+    setting("kind", "Kind", ty, default, help)
 }
 
 fn values_setting() -> ParamDef {
@@ -223,6 +229,8 @@ pub(crate) fn plate_of(params: &ParamValues) -> Result<ObjectId, CommandError> {
 fn kind_of(params: &ParamValues) -> Kind {
     match text(params, "kind") {
         "machine" => Kind::Machine,
+        "support_type" => Kind::SupportType,
+        "support_rules" => Kind::SupportRules,
         _ => Kind::Resin,
     }
 }
@@ -258,6 +266,8 @@ pub(crate) fn found(library: &Library, kind: Kind, wanted: &str) -> Result<Profi
         let what = match kind {
             Kind::Machine => "machine",
             Kind::Resin => "resin",
+            Kind::SupportType => "support type",
+            Kind::SupportRules => "rule list",
         };
         refusal(format!("There is no {what} called {wanted}."))
     })
@@ -461,20 +471,29 @@ fn save_from_project(
     params: &ParamValues,
 ) -> Result<(), CommandError> {
     let (kind, wanted) = (kind_of(params), new_name(params, "name")?);
+    let held_as = match kind {
+        Kind::Machine => PlateProfile::Machine,
+        Kind::Resin => PlateProfile::Resin,
+        Kind::SupportType | Kind::SupportRules => {
+            return Err(refusal(
+                "A plate holds only a machine and a resin.".to_owned(),
+            ));
+        }
+    };
     let at = plate_of(params)?;
     let document = context.session().editor().document();
-    let held = match kind {
-        Kind::Machine => plate::machine(document, at),
-        Kind::Resin => plate::picked_resin(document, at),
+    let held = match held_as {
+        PlateProfile::Machine => plate::machine(document, at),
+        PlateProfile::Resin => plate::picked_resin(document, at),
     };
-    let profile = match kind {
-        Kind::Machine => {
+    let profile = match held_as {
+        PlateProfile::Machine => {
             let mut machine =
                 held.ok_or_else(|| refusal("The plate has no machine.".to_owned()))?;
             machine.name = wanted.to_owned();
             machine
         }
-        Kind::Resin => {
+        PlateProfile::Resin => {
             let step = slice_step(document, at)
                 .ok_or_else(|| refusal("The plate has no Slice step.".to_owned()))?;
             let saved = lock(library).get(kind, wanted).cloned();

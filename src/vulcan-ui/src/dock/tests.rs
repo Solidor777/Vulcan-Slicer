@@ -8,11 +8,17 @@ fn p(id: &str) -> PanelId {
     PanelId::parse(id).unwrap()
 }
 
-fn slots() -> [Slots; 3] {
+fn slots() -> [Slots; 4] {
     let prepare = Slots {
         centre: vec![p("t.view")],
         bottom: vec![p("t.problems")],
         right: vec![vec![p("t.objects"), p("t.history")], vec![p("t.settings")]],
+        shares: [0.2, 0.6, 0.2],
+        ..Slots::default()
+    };
+    let support = Slots {
+        centre: vec![p("t.view")],
+        right: vec![vec![p("t.settings")]],
         shares: [0.2, 0.6, 0.2],
         ..Slots::default()
     };
@@ -29,7 +35,7 @@ fn slots() -> [Slots; 3] {
         shares: [0.35, 0.45, 0.2],
         ..Slots::default()
     };
-    [prepare, preview, graph]
+    [prepare, support, preview, graph]
 }
 
 fn fresh() -> (ScratchDir, PathBuf, Dock) {

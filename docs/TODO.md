@@ -7,7 +7,9 @@ Remove an entry when it is done.
 - **A hand-made project file can hang the program.** Steps or groups that refer to each other in a loop are not refused when the file is opened. Vulcan never writes such a file.
 - **An opened step that is frozen shows no triangle count and no time** until it is worked out again.
 - **Three commands are offered when they cannot run:** "Ungroup", "Replace file" and "Fold" are not greyed when the selection does not allow them. The last two say why after the click; "Ungroup" does nothing.
-- **Opening the graphics card can hang on Windows with an NVIDIA card.** The graphics tests stopped for good in 4 of about 440 runs that ran one at a time, and in none of 756 that ran six at a time. The stuck call is Direct3D 12 device creation inside the NVIDIA driver, in a debug build. The cause is not known. Whether Vulcan itself can hang this way when it starts has not been measured.
+- **Opening the graphics card can hang on Windows with an NVIDIA card.** The graphics tests stopped for good in 4 of about 440 runs that ran one at a time, and in none of 756 that ran six at a time. The stuck call is Direct3D 12 device creation inside the NVIDIA driver, in a debug build. The cause is not known. The tests of the 3D view, while each opened a device of its own, stopped for good 2 times in about 40 runs at six at a time; with one shared device, in none of 91. Whether Vulcan itself can hang this way when it starts has not been measured.
+- **The tests of the 3D view crashed once on Linux** with a memory fault, on a computer that draws in software, while several of them opened a graphics device at once. The next run passed. They share one device now. Whether that was the cause is not known; a second such crash needs a reading of its stacks.
+- **Closing can be slow on Windows after a slice.** Vulcan frees the graphics device that drew the preview pictures of the print file. That took 0.1 to 0.5 seconds on a calm machine and up to 27 seconds when Windows was stalling other programs too. Nothing is lost by it: the project and the recovery copy are written before.
 - **Ctrl+C while `vulcan serve` is still opening a project** ends it the way a crash would.
 - **An import that ends while a handle is dragged splits the drag** into two history entries, so Esc takes back only the second part.
 - **A Place step with a pivot set by hand can shift the model** when an earlier step is turned. The axis and the angle are right.
@@ -20,6 +22,25 @@ Remove an entry when it is done.
 - **Parts that cut holes in a 3MF or AMF file are not used.** The import says how many. They can be used once booleans exist.
 - **Copies are exported as separate meshes,** so a 3MF file does not keep that they are copies.
 - **A profile brought back by a failed move to the recycle bin** shows again at the next start.
+
+## Resin supports
+
+- **A change by hand to a support that a rule placed can move to a neighbour** when the rules run again, as after a tilt or a changed spacing. It shows as moved, with the distance, until it is confirmed.
+- **A speck of the model's own ceiling can be listed as an island.** A strip thinner than a pixel at its ends looks loose for one layer, though it is joined. Seen once: 0.02 mm² on a tilted test model.
+- **A sliver of a foot, less than 0.1 mm wide, can still hang past an edge,** because the ground is checked in eight places round the end of the foot.
+- **Small helpers stand in several places:** whether a step is on, the support types a model knows, the names of support shapes, and test shapes. One of each would do.
+- **Tip strength by height is not built:** every tip of a type is as strong at the bottom of a tall model as at its top.
+- **Sizes, spacing, peel force and suction limits are not calibrated.** Test prints settle them.
+- **A few trunks stand nearer to the model than their own radius** (3 of 816 on one test model, 23 of 4,479 on the large job). None crosses the model.
+- **Our supports have not been compared with another slicer's.** No file at hand holds supports made by the same rules. What is shown is that a supported model and its exported copy give the same number of layers and the same resin.
+- **Supports made by hand are not checked for islands and cups** when the Supports step is off or deleted.
+- **After a check that failed, the islands of the earlier shape stay in the list,** below the line that says the check failed.
+- **Supports after a frozen step can be marked as made by an older version** though nothing they depend on changed. They stay as they are until "Work it out again" is pressed.
+- **Two identical supported models can end up with the same supports** when only one of them was worked out again after an update.
+
+## Outside control
+
+- **An error about a setting names its type, not the word to write:** it says `ref_list` where the call needs `{"refs": [5]}`. `list_commands` shows the right form for every setting.
 
 ## Not proven
 

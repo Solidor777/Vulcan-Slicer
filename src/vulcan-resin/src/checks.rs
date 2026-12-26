@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Encrust contributors
+//! What can go wrong in drawn layers: loose islands, suction cups and the peel force.
+//!
+//! The layers are read as drawn, from the lowest up, so what is found does not depend on how the
+//! model or its supports were made. Positions are on the screen's picture: a mirrored screen's
+//! are mirrored.
+
+mod contact;
+mod cups;
+mod pieces;
+mod pull;
+
+pub use cups::Cup;
+pub use pieces::{Cured, cure};
+
+use contact::{MIN_ISLAND_MM2, held};
+use cups::Cups;
+
+/// A piece of a layer that touches nothing below it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LooseIsland {
+    /// The layer it is on, counted from 0 at the lowest.
+    pub layer: u32,
+    /// A pixel of the piece near its middle, millimetres from the screen's lower left corner.
+    pub at_mm: [f64; 2],
+    /// Its cured area, square millimetres.
+    pub area_mm2: f64,
+}
+
+/// What the layers of a print hold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Findings {
+    /// The loose islands, from the lowest layer up.
+    pub islands: Vec<LooseIsland>,
+    /// The suction cups holding 20 mm3 or more, however hard they pull.
+    pub cups: Vec<Cup>,
+}
+
+/// Takes layers from the lowest up and reads each against the one before it, the only one kept.
+#[derive(Debug, Default)]
+pub struct Climb {
+    layers: u32,
+    below: Option<Cured>,
+    islands: Vec<LooseIsland>,
+    cups: Cups,
+}
+
+impl Climb {
+    /// A climb that has taken no layer yet.
+    pub fn new() -> Climb {
+        Climb::default()
+    }
+
+    /// Takes the next layer, `thickness_mm` millimetres thick. The first one lies on the plate.
+    pub fn push(&mut self, layer: Cured, thickness_mm: f64) {
+        self.cups
+            .push(self.layers, &layer, self.below.as_ref(), thickness_mm);
+        if let Some(below) = &self.below {
+            for (piece, (shape, held)) in (0..).zip(layer.pieces().iter().zip(held(&layer, below)))
+            {
+                if !held && shape.area_mm2 >= MIN_ISLAND_MM2 {
+                    self.islands.push(LooseIsland {
+                        layer: self.layers,
+                        at_mm: layer.lower_left(layer.pixel_near_middle(piece)),
+                        area_mm2: shape.area_mm2,
+                    });
+                }
+            }
+        }
+        self.layers += 1;
+        self.below = Some(layer);
+    }
+
+    /// What the layers taken hold.
+    pub fn finish(self) -> Findings {
+        Findings {
+            islands: self.islands,
+            cups: self.cups.found(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

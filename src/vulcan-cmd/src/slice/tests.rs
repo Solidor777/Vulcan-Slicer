@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Mesh;
+use vulcan_graph::scene::EDIT_SUPPORTS;
 use vulcan_graph::scene::{self, MODEL, PLATE, SLICE};
 use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
 use vulcan_io::write_stl;
@@ -12,6 +13,7 @@ use vulcan_profile::{Kind, Profile};
 use vulcan_task::PoolConfig;
 
 use super::{SliceInfo, SliceState, lock};
+use crate::CommandError;
 use crate::engine::{Engine, EngineConfig, Ran};
 use crate::fixtures::cmd;
 use crate::mesh_facts::Lookup;
@@ -45,12 +47,23 @@ struct Plate {
     model: ObjectId,
 }
 
-/// Writes a box with sides of 10 millimetres to `path`.
-fn box_file(path: &Path) {
-    let corners = (0..8)
-        .map(|corner: u32| {
-            let side = |bit: u32| if corner & bit == 0 { 0.0 } else { 10.0 };
-            Vec3::new(side(1), side(2), side(4))
+/// A box with sides of 10 millimetres, as its lowest and highest corner.
+const CUBE: (Vec3, Vec3) = (Vec3::ZERO, Vec3::splat(10.0));
+
+/// Writes the boxes, each from its lowest to its highest corner in millimetres, to `path` as one
+/// mesh.
+fn box_file(path: &Path, boxes: &[(Vec3, Vec3)]) {
+    let corners = boxes
+        .iter()
+        .flat_map(|&(low, high)| {
+            (0..8).map(move |corner: u32| {
+                let side = |bit: u32, low, high| if corner & bit == 0 { low } else { high };
+                Vec3::new(
+                    side(1, low.x, high.x),
+                    side(2, low.y, high.y),
+                    side(4, low.z, high.z),
+                )
+            })
         })
         .collect();
     let faces = [
@@ -61,9 +74,13 @@ fn box_file(path: &Path) {
         [0, 4, 6, 2],
         [1, 3, 7, 5],
     ];
-    let triangles = faces
-        .into_iter()
-        .flat_map(|[a, b, c, d]| [[a, b, c], [a, c, d]])
+    let triangles = (0..boxes.len() as u32)
+        .flat_map(|index| {
+            faces.into_iter().flat_map(move |face| {
+                let [a, b, c, d] = face.map(|corner| index * 8 + corner);
+                [[a, b, c], [a, c, d]]
+            })
+        })
         .collect();
     let mesh = Mesh::new(corners, triangles);
     write_stl(path, &[(mesh.into(), DAffine3::IDENTITY)], &mut |_| true).unwrap();
@@ -114,6 +131,11 @@ fn settings(settings: &[(&str, Value)]) -> ParamValues {
 
 impl Plate {
     fn new(folder: &Folder, workers: usize, resin: &Profile) -> Plate {
+        Plate::holding(folder, workers, resin, &[CUBE])
+    }
+
+    /// An engine with the `boxes` as one model in the middle of the plate.
+    fn holding(folder: &Folder, workers: usize, resin: &Profile, boxes: &[(Vec3, Vec3)]) -> Plate {
         let mut engine = Engine::new(EngineConfig {
             data: folder.0.join(format!("data-{workers}")),
             pool: PoolConfig {
@@ -127,7 +149,7 @@ impl Plate {
         })
         .unwrap();
         let stl = folder.0.join("box.stl");
-        box_file(&stl);
+        box_file(&stl, boxes);
         let paths = Value::List(vec![Value::Path(stl)]);
         let import = engine
             .run(&cmd("file.import"), &settings(&[("paths", paths)]), None)
@@ -141,26 +163,8 @@ impl Plate {
         made.finish(import);
         made.model = first(&made.engine, MODEL);
 
-        let document = made.engine.session().editor().document();
-        let machine = ParamName::new("machine").unwrap();
-        let Some(Value::Text(text)) = document.object(plate).unwrap().value(&machine) else {
-            panic!("the plate has no machine");
-        };
-        let mut machine = Profile::from_text(text).unwrap();
-        for pixels in ["pixels_x", "pixels_y"] {
-            let pixels = ParamName::new(pixels).unwrap();
-            machine.set(&pixels, Value::Int(200)).unwrap();
-        }
-        for (setting, text) in [("machine", machine.to_text()), ("resin", resin.to_text())] {
-            made.run(
-                "object.set",
-                &[
-                    ("objects", Value::RefList(vec![plate])),
-                    ("name", Value::Text(setting.to_owned())),
-                    ("value", Value::Text(text)),
-                ],
-            );
-        }
+        made.set_machine(&[("pixels_x", Value::Int(200)), ("pixels_y", Value::Int(200))]);
+        made.set_plate("resin", resin.to_text());
         let step = first(&made.engine, SLICE);
         for (setting, value) in &resin.values {
             made.set_step(step, setting.as_str(), value.clone());
@@ -173,6 +177,34 @@ impl Plate {
         self.engine
             .run(&cmd(command), &settings(given), None)
             .unwrap()
+    }
+
+    fn set_plate(&mut self, setting: &str, text: String) {
+        let plate = self.plate;
+        self.run(
+            "object.set",
+            &[
+                ("objects", Value::RefList(vec![plate])),
+                ("name", Value::Text(setting.to_owned())),
+                ("value", Value::Text(text)),
+            ],
+        );
+    }
+
+    /// Changes settings of the machine the plate holds.
+    fn set_machine(&mut self, changes: &[(&str, Value)]) {
+        let document = self.engine.session().editor().document();
+        let machine = ParamName::new("machine").unwrap();
+        let held = document.object(self.plate).unwrap().value(&machine);
+        let Some(Value::Text(text)) = held else {
+            panic!("the plate has no machine");
+        };
+        let mut machine = Profile::from_text(text).unwrap();
+        for (setting, value) in changes {
+            let setting = ParamName::new(setting).unwrap();
+            machine.set(&setting, value.clone()).unwrap();
+        }
+        self.set_plate("machine", machine.to_text());
     }
 
     fn set_step(&mut self, step: ObjectId, setting: &str, value: Value) {
@@ -484,4 +516,96 @@ fn a_layer_too_thick_for_the_machine_is_not_sliced() {
     );
     let setting = ParamName::new("layer_height").unwrap();
     assert_eq!(refusal.fix.unwrap().act, FixAct::FillIn { setting });
+}
+
+#[test]
+fn a_wide_layer_is_reported_with_its_force() {
+    let folder = Folder::new("peel");
+    let slab = (Vec3::ZERO, Vec3::new(100.0, 100.0, 2.0));
+    let cube = (Vec3::new(40.0, 40.0, 2.0), Vec3::new(60.0, 60.0, 22.0));
+    let mut plate = Plate::holding(&folder, 2, &resin(""), &[slab, cube]);
+    let limit = Value::Number {
+        value: 5.0,
+        unit: vulcan_graph::Unit::Newton,
+    };
+    plate.set_machine(&[("peel_limit", limit)]);
+    plate.slice();
+    let peel = plate.info().numbers.unwrap().peel.unwrap();
+    // The slab is the 20 layers from 0, and the cube on it is small enough to stay under.
+    assert_eq!(peel.over, std::iter::once(0..20).collect::<Vec<_>>());
+    assert!(peel.layer < 20, "{peel:?}");
+    assert!(peel.force_n > 5.0, "{peel:?}");
+    let problems = plate.engine.problems();
+    let [problem] = &problems[..] else {
+        panic!("{problems:?}");
+    };
+    let want = format!(
+        "Layer {} pulls with about {:.0} N, over the limit of 5 N. Not calibrated for your printer.",
+        peel.layer + 1,
+        peel.force_n
+    );
+    assert_eq!(plate.text(&problem.text), want);
+    let [fix] = &problem.fixes[..] else {
+        panic!("{problem:?}");
+    };
+    assert_eq!(fix.act, FixAct::ShowLayer(peel.layer));
+}
+
+#[test]
+fn saving_with_a_lost_edit_asks_first() {
+    let folder = Folder::new("lost");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    let spot = Value::Spot {
+        at: DVec3::new(5.0, 5.0, 0.0),
+        facing: -DVec3::Z,
+    };
+    let model = Value::Ref(Some(plate.model));
+    let ran = plate.run(
+        "support.place",
+        &[("model", model.clone()), ("spot", spot.clone())],
+    );
+    plate.finish(ran);
+    let spots = Value::List(vec![spot]);
+    let ran = plate.run("support.remove", &[("model", model), ("spots", spots)]);
+    plate.finish(ran);
+    // Without the edit that added the support, the edit that removes it has nothing to remove.
+    let step = first(&plate.engine, EDIT_SUPPORTS);
+    plate.run(
+        "step.switch_item",
+        &[
+            ("step", Value::Ref(Some(step))),
+            ("setting", Value::Text("edits".to_owned())),
+            ("item", Value::Int(1)),
+            ("on", Value::Bool(false)),
+        ],
+    );
+    plate.settle();
+    plate.slice();
+    let problems = plate.engine.problems();
+    let lost = problems
+        .iter()
+        .find(|problem| plate.text(&problem.text).contains("lost"))
+        .expect("the lost edit is a problem");
+    assert_eq!(plate.text(&lost.text), "box: 1 support lost its place.");
+    let labels: Vec<String> = lost
+        .fixes
+        .iter()
+        .map(|fix| plate.text(&fix.label))
+        .collect();
+    assert_eq!(labels, ["Go to", "Remove"]);
+
+    let file = folder.0.join("kit.pp1m");
+    let mut given = vec![("path", Value::Path(file.clone()))];
+    let refused = plate
+        .engine
+        .run(&cmd("slice.save"), &settings(&given), None);
+    let Err(CommandError::Failed(why)) = refused else {
+        panic!("the save was not refused: {refused:?}");
+    };
+    assert_eq!(plate.text(&why), "1 hand edit lost its place. Save anyway?");
+    assert!(!file.exists());
+    given.push(("lost_edits", Value::Int(1)));
+    let ran = plate.run("slice.save", &given);
+    assert_eq!(plate.finish(ran), Some(JobState::Done));
+    assert!(file.exists());
 }

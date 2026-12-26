@@ -19,6 +19,7 @@ profile = [
     "vulcan-graph/profile",
     "vulcan-geom/profile",
     "vulcan-task/profile",
+    "vulcan-support/profile",
     "dep:profiling",
     "dep:tracing-subscriber",
 ]
@@ -30,6 +31,7 @@ vulcan-profile = { workspace = true }
 vulcan-render = { workspace = true }
 vulcan-graph = { workspace = true }
 vulcan-geom = { workspace = true }
+vulcan-support = { workspace = true }
 vulcan-task = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }

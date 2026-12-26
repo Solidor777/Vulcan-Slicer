@@ -1,6 +1,6 @@
 ---
 name: vulcan-codebase-cmd
-description: Use before reading, planning, writing or reviewing code under src/vulcan-cmd/ or src/vulcan-mcp/, or the vulcan serve program, or any work on Vulcan Slicer commands, mods, the registry, the session, jobs, the engine, slicing and saving print files, plates and profile commands, problems and fixes, import and export, placing, copying and arranging models, outside control or MCP. Says what lives where, the rules that bite and how to add a command.
+description: Use before reading, planning, writing or reviewing code under src/vulcan-cmd/ or src/vulcan-mcp/, or the vulcan serve program, or any work on Vulcan Slicer commands, mods, the registry, the session, jobs, the engine, slicing and saving print files, supports, island and cup checks, plates and profile commands, problems and fixes, import and export, placing, copying and arranging models, outside control or MCP. Says what lives where, the rules that bite and how to add a command.
 ---
 
 # Vulcan codebase: commands, engine and outside control
@@ -18,6 +18,8 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 | `vulcan-cmd/src/jobs.rs` | `Jobs`, `JobStart`, `JobWork`, `JobKind`, `JobFinish` |
 | `vulcan-cmd/src/{objects,steps,files.rs,files,camera.rs}` | History, selection, object (move, lay, drop, copy, arrange), step, graph, file (import, export) and camera commands |
 | `vulcan-cmd/src/slice.rs`, `slice/` | The slice of each plate: `SliceInfo`, `Refusal`, `look_at`, `slice.run`, `slice.save`, `PlatePictures` |
+| `vulcan-cmd/src/supports.rs`, `supports/` | `support.` commands: `rules` (add, rule lists and types to and from profiles), `hand` (place, move, remove, brace, islands), `ghost` (the support a click would make), `read` (`read_supports`, `find_spot`) |
+| `vulcan-cmd/src/checks.rs` | `ModelChecks`: each supported model drawn alone and checked in the background; `CheckState` |
 | `vulcan-cmd/src/plate.rs`, `profiles.rs` | The machine and resin of a plate (`print_settings`, `plate.` commands), `profile.` commands |
 | `vulcan-cmd/src/shapes.rs`, `mesh_facts.rs`, `problems.rs` | `Shapes`, `Problem`, `Fix`, `FixAct`; `MeshFacts` (hull, open edges, inward shells); problem texts and buttons |
 | `vulcan-cmd/src/control`, `answers.rs` | `ControlRequest`, `ControlAnswer`, their JSON form, the server trait; `Engine::answer` |
@@ -35,6 +37,10 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 
 ## Rules that bite
 
+- Items of a list (rules, support types, hand edits) are changed by the `step.*_item` commands. A new list needs no commands of its own.
+- A hand edit is tried on a worker on the supports as they are (`try_edit`) before it is recorded, so one that cannot be done is refused with its reason and leaves no history entry.
+- A shortcut can be limited to a workspace or a panel (`KeyLimit`): B and Delete act on supports in the Support workspace only.
+- A check that failed is `CheckState::Failed` and says so; it never reads as "no islands".
 - A mod registers ids only in its own namespace (the part before the dot), for kinds, commands, panels and messages alike.
 - Every command or kind with settings must have them grouped (`ParamSchema::with_groups` or `grouped_as_options`), else registration fails with `UngroupedParams`.
 - A command's id is also a message key and its label the English, so no message may share it. Labels are also history labels.

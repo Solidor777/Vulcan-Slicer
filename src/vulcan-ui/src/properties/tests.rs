@@ -89,6 +89,38 @@ fn a_changed_value_shows_its_default_and_an_arrow_that_reverts_it() {
 }
 
 #[test]
+fn a_place_after_supports_offers_no_tilt_scale_or_height() {
+    let (mut bench, model, _) = place_step();
+    let supports = ("kind", Value::Text("step.supports".to_owned()));
+    bench.run("step.add", &[("model", Value::Ref(Some(model))), supports]);
+    let last = *steps_of(bench.engine().session().editor().document(), model)
+        .last()
+        .unwrap();
+    let kind = ("kind", Value::Text("step.place".to_owned()));
+    let after = ("after", Value::Ref(Some(last)));
+    bench.run(
+        "step.add",
+        &[("model", Value::Ref(Some(model))), kind, after],
+    );
+
+    let disabled = |label: &str| {
+        let field = bench.harness.get_by_label(label);
+        field.accesskit_node().is_disabled()
+    };
+    for label in ["Turn X", "Turn Y", "Move Z"] {
+        assert!(disabled(label), "{label}");
+    }
+    for label in ["Turn Z", "Move X", "Move Y"] {
+        assert!(!disabled(label), "{label}");
+    }
+    for label in ["Scale X", "Scale Y", "Scale Z", "Keep proportions"] {
+        assert!(bench.harness.query_by_label(label).is_none(), "{label}");
+    }
+    let note = "Set tilt, scale and height in the Place before the supports.";
+    assert!(bench.harness.query_by_label(note).is_some());
+}
+
+#[test]
 fn a_number_drag_is_one_history_entry() {
     let (mut bench, _, step) = place_step();
     let before = point(&bench, step);

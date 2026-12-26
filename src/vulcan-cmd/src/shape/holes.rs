@@ -2,8 +2,8 @@
 //! Adding drain holes and making their plugs, which are one model beside the part.
 
 use vulcan_graph::built_in_name as name;
-use vulcan_graph::scene::{self, HOLES};
-use vulcan_graph::{Item, ParamDef, ParamType, ParamValues, Value};
+use vulcan_graph::scene::{self, HOLES, MODEL};
+use vulcan_graph::{Item, ObjectId, ParamDef, ParamType, ParamValues, Transaction, Value};
 
 use super::cut::SpareModel;
 use super::{
@@ -19,7 +19,66 @@ use crate::{CommandContext, CommandError, Registrar, RegistryError};
 const PLUGS: &str = "plugs";
 
 fn plugged(item: &Item) -> bool {
-    item.values.get(&name("plug")) == Some(&Value::Bool(true))
+    item.on && item.values.get(&name("plug")) == Some(&Value::Bool(true))
+}
+
+/// What a change to the holes of a Drain holes step does to the model of its plugs: it is made when
+/// the first hole that is on and has a plug comes, and deleted with the last.
+pub(crate) struct Plugs {
+    step: ObjectId,
+    made: Option<SpareModel>,
+    removed: Option<Removal>,
+}
+
+impl Plugs {
+    /// What giving `step` the list `items` takes, or `None` for another step. No items stand for a
+    /// step that goes.
+    pub(crate) fn of(
+        context: &CommandContext<'_>,
+        step: ObjectId,
+        items: &[Item],
+    ) -> Result<Option<Plugs>, CommandError> {
+        let session = context.session();
+        let document = session.editor().document();
+        let drills = document
+            .object(step)
+            .is_some_and(|object| object.kind().to_string() == HOLES);
+        if !drills {
+            return Ok(None);
+        }
+        let others = scene::other_models(document, step);
+        let (mut made, mut removed) = (None, None);
+        if !items.iter().any(plugged) {
+            if !others.is_empty() {
+                removed = Some(Removal::of(context, others));
+            }
+        } else if others.is_empty() && !items_of(document, step, "holes").iter().any(plugged) {
+            // The plugs stand beside the model that is selected, when the step is one of its own.
+            let holds = |&model: &ObjectId| scene::steps_of(document, model).contains(&step);
+            let model = session.selection().primary().filter(holds).or_else(|| {
+                let kind = kind_id(MODEL);
+                let mut models = document.objects_of_kind(&kind).map(|model| model.id());
+                models.find(holds)
+            });
+            made = model
+                .map(|model| SpareModel::of(context, model, PLUGS))
+                .transpose()?;
+        }
+        Ok(Some(Plugs {
+            step,
+            made,
+            removed,
+        }))
+    }
+
+    /// Makes or deletes the model as part of `edit`.
+    pub(crate) fn apply(self, edit: &mut Transaction<'_>) -> Result<(), CommandError> {
+        if let Some(removed) = self.removed {
+            removed.apply(edit)?;
+        }
+        let step = self.step;
+        self.made.map_or(Ok(()), |plugs| plugs.make(edit, step))
+    }
 }
 
 /// Adds a hole to the last Drain holes step before the supports, which is added when there is none.
@@ -39,10 +98,9 @@ fn add_hole(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<()
         .copied();
     let mut items = step.map_or_else(Vec::new, |step| items_of(document, step, "holes"));
     let hole = new_item(context, HOLES, "holes", "hole", params, &items)?;
-    let plug = plugged(&hole);
+    let first_plug = plugged(&hole) && !items.iter().any(plugged);
     items.push(hole);
-    let has_plugs = step.is_some_and(|step| !scene::other_models(document, step).is_empty());
-    let plugs = (plug && !has_plugs)
+    let plugs = first_plug
         .then(|| SpareModel::of(context, model, PLUGS))
         .transpose()?;
     let holes = Value::Items(items);
@@ -78,19 +136,10 @@ fn set_plug(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<()
         .find(|item| params.get(&name("item")) == Some(&Value::Int(i64::from(item.number))))
         .ok_or_else(|| refusal(NO_ITEM))?;
     hole.values.insert(name("plug"), Value::Bool(on));
-    let others = scene::other_models(document, step);
-    let (mut made, mut removed) = (None, None);
-    if on && others.is_empty() {
-        made = Some(SpareModel::of(context, model, PLUGS)?);
-    } else if !on && !others.is_empty() && !items.iter().any(plugged) {
-        removed = Some(Removal::of(context, others));
-    }
+    let plugs = Plugs::of(context, step, &items)?;
     context.edit(|edit| {
         edit.set(step, &name("holes"), Value::Items(items))?;
-        if let Some(removed) = removed {
-            removed.apply(edit)?;
-        }
-        made.map_or(Ok(()), |plugs| plugs.make(edit, step))
+        plugs.map_or(Ok(()), |plugs| plugs.apply(edit))
     })
 }
 

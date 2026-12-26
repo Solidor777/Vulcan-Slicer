@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The step that takes the spare pieces of the step before it as the model.
+//! The step that takes the spare pieces of the step before it as the model. The model is empty
+//! while that step leaves none, as when it is switched off.
 
 use vulcan_graph::scene::OTHER_PIECE;
 use vulcan_graph::step::{
@@ -9,11 +10,6 @@ use vulcan_graph::step::{
 use vulcan_graph::{Bodies, KindSchema, ParamValues};
 
 use crate::made;
-
-/// The English text of each message of this module, by key.
-pub(crate) const TEXTS: [(&str, &str); 1] = [(NO_OTHER, "The step before gives no other piece.")];
-
-const NO_OTHER: &str = "ops.no_other_piece";
 
 /// The Other piece step.
 pub(crate) struct OtherPiece {
@@ -62,9 +58,6 @@ impl ShapeStep for OtherPiece {
             .as_ref()
             .expect("a step runs only with its needed inputs");
         call.context.check()?;
-        if input.spare.is_empty() {
-            return Err(StepError::Failed(made::message(NO_OTHER)));
-        }
         call.context.set_progress(1.0);
         Ok(StepOutput {
             bodies: Bodies {

@@ -59,3 +59,4 @@ pub use vulcan_graph::{ParamName, ParamValues, Value};
 pub use vulcan_io::Format;
 /// Moves a file or a folder to the recycle bin.
 pub use vulcan_io::recycle;
+pub use vulcan_ops::paint_marks;

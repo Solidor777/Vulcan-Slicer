@@ -10,6 +10,8 @@ mod places;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use holes::Plugs;
+
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::{self, HOLES, MODEL, SKIN};
 use vulcan_graph::step::StepTypes;

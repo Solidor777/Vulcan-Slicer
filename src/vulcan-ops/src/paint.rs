@@ -3,8 +3,8 @@
 
 use glam::DVec3;
 use vulcan_geom::Spot;
-use vulcan_geom::anchor::{AnchorState, Surface};
-use vulcan_geom::paint::{PaintMark, Painted, find_paint};
+use vulcan_geom::anchor::{Found, Surface};
+use vulcan_geom::paint::{PaintMark, Painted, fared, find_paint};
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::step::PlaceFound;
 use vulcan_graph::{ItemKind, ParamDef, ParamSchema, ParamType, ParamValues, Unit, Value};
@@ -108,7 +108,7 @@ pub(crate) fn paint_setting() -> ParamDef {
 }
 
 /// The marks of the items of `paint` in `settings` that are on, each with the item's number.
-pub(crate) fn paint_marks(settings: &ParamValues) -> Vec<(u32, PaintMark)> {
+pub fn paint_marks(settings: &ParamValues) -> Vec<(u32, PaintMark)> {
     let Some(Value::Items(items)) = settings.get(&name("paint")) else {
         return Vec::new();
     };
@@ -146,36 +146,41 @@ pub(crate) fn paint_marks(settings: &ParamValues) -> Vec<(u32, PaintMark)> {
 }
 
 /// The painted area that `marks` leave on each of `surfaces`, the parts of one model, whose
-/// sized coordinates are imported ones times `size`, and how each mark fared: as it did on the
-/// part that holds it best.
+/// sized coordinates are imported ones times `size`, and how each mark fared: each of its places
+/// counted on the part that holds it best.
 pub(crate) fn find_on(
     marks: &[(u32, PaintMark)],
     surfaces: &[Surface<'_>],
     size: DVec3,
     task: &TaskContext,
 ) -> Result<(Vec<Painted>, Vec<PlaceFound>), Cancelled> {
-    let off_mm = |state: AnchorState| match state {
-        AnchorState::Held => 0.0,
-        AnchorState::Moved { by_mm } => by_mm,
-        AnchorState::Lost => f32::INFINITY,
-    };
-    let mut places: Vec<PlaceFound> = marks
-        .iter()
-        .map(|&(item, _)| PlaceFound {
-            item,
-            state: AnchorState::Lost,
-            to: None,
-        })
-        .collect();
+    let off_mm = |found: &Option<Found>| found.map_or(f64::INFINITY, |found| found.off_mm);
+    let mut best: Vec<Vec<Option<Found>>> = Vec::new();
     let mut painted = Vec::with_capacity(surfaces.len());
     for surface in surfaces {
-        let (area, states) = find_paint(marks, surface, size, task)?;
-        for (place, (_, state)) in places.iter_mut().zip(states) {
-            if off_mm(state) < off_mm(place.state) {
-                place.state = state;
+        let (area, found) = find_paint(marks, surface, size, task)?;
+        if best.is_empty() {
+            best = found.into_iter().map(|(_, found)| found).collect();
+        } else {
+            for (best, (_, found)) in best.iter_mut().zip(found) {
+                for (best, found) in best.iter_mut().zip(found) {
+                    if off_mm(&found) < off_mm(best) {
+                        *best = found;
+                    }
+                }
             }
         }
         painted.push(area);
     }
+    // No surface to look on loses every mark.
+    best.resize_with(marks.len(), Vec::new);
+    let places = marks
+        .iter()
+        .zip(best)
+        .map(|(&(item, _), found)| {
+            let (state, to) = fared(&found);
+            PlaceFound { item, state, to }
+        })
+        .collect();
     Ok((painted, places))
 }

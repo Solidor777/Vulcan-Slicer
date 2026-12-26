@@ -4,7 +4,7 @@
 
 use std::f64::consts::PI;
 
-use glam::{DQuat, DVec2, DVec3};
+use glam::{DQuat, DVec3};
 use vulcan_geom::{Box3, Mesh};
 use vulcan_task::TaskContext;
 
@@ -13,6 +13,7 @@ use crate::ShapeError;
 mod carve;
 mod grid;
 mod hive;
+mod lattice;
 mod scaffold;
 #[cfg(test)]
 mod tests;
@@ -89,14 +90,6 @@ impl InfillSettings {
     }
 }
 
-/// A wall between two cells of an upright pattern.
-struct Wall {
-    /// The middle of the wall on the level plane, mm.
-    middle: DVec2,
-    /// The unit direction through the wall.
-    normal: DVec2,
-}
-
 /// The pattern `settings` ask for in the space `cavity` bounds, in the coordinates of `cavity`.
 ///
 /// The mesh is closed and may have several shells: a stretch of the pattern that the cavity's
@@ -130,26 +123,6 @@ pub fn infill(
         *corner = ((back * corner.as_dvec3()) / size).as_vec3();
     }
     Ok(mesh)
-}
-
-/// Adds to `mesh` the convex prism from `ring` to `ring` moved by `along`. The corners of `ring` go
-/// round counterclockwise as seen against `along`.
-fn prism(mesh: &mut Mesh, ring: &[DVec3], along: DVec3) {
-    let base = mesh.vertices.len() as u32;
-    let n = ring.len() as u32;
-    let corners = [DVec3::ZERO, along]
-        .into_iter()
-        .flat_map(|end| ring.iter().map(move |&at| (at + end).as_vec3()));
-    mesh.vertices.extend(corners);
-    let caps = (1..n - 1).flat_map(|i| [[0, i + 1, i], [n, n + i, n + i + 1]]);
-    let sides = (0..n).flat_map(|i| {
-        let j = (i + 1) % n;
-        [[i, j, n + j], [i, n + j, n + i]]
-    });
-    let faces = caps
-        .chain(sides)
-        .map(|face| face.map(|corner| base + corner));
-    mesh.faces.extend(faces);
 }
 
 /// The sides of a circle of `radius` millimetres that sags no more than 0.02 mm off the true one:

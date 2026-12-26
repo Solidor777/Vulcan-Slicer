@@ -31,6 +31,8 @@ pub enum AnchorState {
     },
     /// Its surface has nothing within reach that faces as it does.
     Lost,
+    /// Of the places of one stroke, some are found and some are lost.
+    Partly,
 }
 
 /// One mesh to look on, in imported coordinates.

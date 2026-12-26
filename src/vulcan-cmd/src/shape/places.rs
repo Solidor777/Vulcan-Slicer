@@ -5,11 +5,11 @@
 use std::sync::Arc;
 
 use glam::DVec3;
-use vulcan_geom::Spot;
 use vulcan_geom::anchor::{self, Surface};
 use vulcan_geom::surface::SurfaceTree;
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::eval::ShapeKey;
+use vulcan_graph::frames::size_of;
 use vulcan_graph::scene;
 use vulcan_graph::{Bodies, BodyRole, Item, ObjectId, ParamType, ParamValues, Value};
 use vulcan_task::{Cancelled, Queue, TaskContext};
@@ -41,12 +41,7 @@ impl Look {
         step: ObjectId,
         value: &'static str,
     ) -> Result<Look, CommandError> {
-        let frame = shapes.end_frame(model).matrix3;
-        let size = DVec3::new(
-            frame.x_axis.length(),
-            frame.y_axis.length(),
-            frame.z_axis.length(),
-        );
+        let size = size_of(shapes.end_frame(model).matrix3);
         Ok(Look {
             value,
             bodies: shapes
@@ -56,9 +51,10 @@ impl Look {
         })
     }
 
-    /// Writes into `item` each place where it is found on the parts. A place of a list that is
-    /// not found leaves the list, and a single one stays as it is.
-    fn confirm(&self, item: &mut Item, task: &TaskContext) -> Result<(), Cancelled> {
+    /// `item` with each place written where it is found on the parts. A single place that is not
+    /// found stays as it is. A list is cut at each place that is not found, into one item for each
+    /// run that is left, so that nothing joins across the gap.
+    fn confirm(&self, mut item: Item, task: &TaskContext) -> Result<Vec<Item>, Cancelled> {
         let parts: Vec<_> = self
             .bodies
             .bodies
@@ -78,15 +74,24 @@ impl Look {
             })
             .collect();
         let found = |value: &Value| {
-            let &Value::Spot { at, facing, origin } = value else {
-                return None;
-            };
-            let spot = Spot { at, facing, origin };
-            let Spot { at, facing, origin } = anchor::find(&surfaces, &spot, self.size)?.spot;
+            let spot = value.as_spot()?;
+            let vulcan_geom::Spot { at, facing, origin } =
+                anchor::find(&surfaces, &spot, self.size)?.spot;
             Some(Value::Spot { at, facing, origin })
         };
         match item.values.get_mut(&name(self.value)) {
-            Some(Value::List(spots)) => *spots = spots.iter().filter_map(found).collect(),
+            Some(Value::List(spots)) => {
+                let found: Vec<_> = spots.iter().map(found).collect();
+                let runs = found.split(Option::is_none).filter(|run| !run.is_empty());
+                return Ok(runs
+                    .map(|run| {
+                        let mut piece = item.clone();
+                        let spots = run.iter().flatten().cloned().collect();
+                        piece.values.insert(name(self.value), Value::List(spots));
+                        piece
+                    })
+                    .collect());
+            }
             Some(value) => {
                 if let Some(new) = found(value) {
                     *value = new;
@@ -94,7 +99,7 @@ impl Look {
             }
             None => {}
         }
-        Ok(())
+        Ok(vec![item])
     }
 }
 
@@ -171,14 +176,28 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
         queue: Queue::LivePreview,
         parts: Vec::new(),
         work: Box::new(move |_, task| {
-            let mut confirmed = items.clone();
-            for item in &mut confirmed {
-                if i64::from(item.number) == number {
-                    for look in &looks {
-                        // A cancelled job's error is dropped with it.
-                        look.confirm(item, task).map_err(|_| refusal(CHANGED))?;
-                    }
+            let mut highest = items.iter().map(|item| item.number).max().unwrap_or(0);
+            let mut confirmed = Vec::with_capacity(items.len());
+            for item in &items {
+                if i64::from(item.number) != number {
+                    confirmed.push(item.clone());
+                    continue;
                 }
+                let mut pieces = vec![item.clone()];
+                for look in &looks {
+                    let mut looked = Vec::new();
+                    for piece in pieces {
+                        // A cancelled job's error is dropped with it.
+                        looked.extend(look.confirm(piece, task).map_err(|_| refusal(CHANGED))?);
+                    }
+                    pieces = looked;
+                }
+                // The first piece keeps the number, the others are new items.
+                for piece in pieces.iter_mut().skip(1) {
+                    highest += 1;
+                    piece.number = highest;
+                }
+                confirmed.extend(pieces);
             }
             let finish: JobFinish = Box::new(move |context| {
                 let document = context.session().editor().document();

@@ -76,6 +76,8 @@ enum Sort {
     Measure,
     /// Gives a skin, a cavity, infill and a spare piece.
     Pieces,
+    /// Takes the spare pieces of its input.
+    Piece,
 }
 
 /// The description of one tree with one tip.
@@ -224,6 +226,10 @@ impl ShapeStep for Toy {
             }
             bodies.spare = vec![part];
             bodies
+        } else if self.sort == Sort::Piece {
+            let mut bodies = Bodies::clone(call.inputs[0].as_ref().unwrap());
+            bodies.bodies = std::mem::take(&mut bodies.spare);
+            bodies
         } else if self.sort == Sort::Prop {
             let mut bodies = Bodies::clone(call.inputs[0].as_ref().unwrap());
             bodies.bodies.push(Body {
@@ -280,7 +286,10 @@ impl ShapeStep for Toy {
             }
             bodies
         };
-        let top = bodies.bodies[0].mesh.vertices[0].z;
+        let top = bodies
+            .bodies
+            .first()
+            .map_or(0.0, |body| body.mesh.vertices[0].z);
         Ok(StepOutput {
             bodies,
             facts: format!("top {top}"),
@@ -311,7 +320,7 @@ fn toy(id: &str, sort: Sort, reads: PlacementUse, probe: &Arc<Probe>) -> Arc<Toy
             };
             vec![def("lift", "Lift", ty, Some(Value::mm(5.0)), "How far.")]
         }
-        Sort::Prop | Sort::Join | Sort::Measure | Sort::Pieces => Vec::new(),
+        Sort::Prop | Sort::Join | Sort::Measure | Sort::Pieces | Sort::Piece => Vec::new(),
         Sort::Source => vec![def("mesh", "Mesh", ParamType::Mesh, None, "The mesh.")],
         Sort::Grow | Sort::Save => vec![
             def(
@@ -405,6 +414,7 @@ fn toy_types_with(probe: &Arc<Probe>, saving_version: u32, earlier_version: u32)
         (scene::BOOLEAN, Sort::Join, PlacementUse::Nothing),
         ("test.measure", Sort::Measure, PlacementUse::Size),
         ("test.pieces", Sort::Pieces, PlacementUse::Nothing),
+        (scene::OTHER_PIECE, Sort::Piece, PlacementUse::Nothing),
         (scene::SUPPORTS, Sort::Prop, PlacementUse::TurnScaleHeight),
     ] {
         let mut earlier = toy(id, sort, reads, probe);
@@ -1228,4 +1238,35 @@ fn a_place_before_the_supports_only_scales_an_attached_model() {
     let after = rig.evaluator.frames().end(child);
     assert!(after.matrix3.abs_diff_eq(before.matrix3 * 2.0, 1e-9));
     assert_touching(&rig, child);
+}
+
+#[test]
+fn a_step_that_is_off_hands_no_earlier_spare_piece_to_an_other_piece() {
+    let mut rig = rig(&["test.pieces", "test.pieces", scene::OTHER_PIECE]);
+    let [_, first, second, _] = rig.steps[..] else {
+        unreachable!()
+    };
+    // Another Other piece, of the first step's spare piece.
+    let plate = rig.editor.document().object(rig.model).unwrap();
+    let plate = plate.value(&param("plate")).unwrap().clone();
+    let other = rig
+        .editor
+        .edit(&message("test.edit"), None, |edit| {
+            let values = ParamValues::from([(param("input"), Value::Ref(Some(first)))]);
+            let piece = edit.insert(&KindId::parse(scene::OTHER_PIECE).unwrap(), values)?;
+            let values = ParamValues::from([
+                (param("plate"), plate),
+                (param("last"), Value::Ref(Some(piece))),
+            ]);
+            edit.insert(&KindId::parse(MODEL).unwrap(), values)
+        })
+        .unwrap();
+    rig.settle();
+    let count = |rig: &Rig, model| rig.evaluator.bodies(model, None).unwrap().bodies.len();
+    assert_eq!(count(&rig, rig.model), 1);
+
+    rig.set(second, "on", Value::Bool(false));
+    rig.settle();
+    assert_eq!(count(&rig, rig.model), 0);
+    assert_eq!(count(&rig, other), 1);
 }

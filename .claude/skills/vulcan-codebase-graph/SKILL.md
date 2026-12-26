@@ -1,9 +1,9 @@
 ---
 name: vulcan-codebase-graph
-description: Use before reading, planning, writing or reviewing code under src/vulcan-graph/, src/vulcan-ops/, src/vulcan-io/, src/vulcan-geom/, src/vulcan-task/, src/vulcan-resin/, src/vulcan-support/ or src/vulcan-profile/, or any work on Vulcan Slicer steps, supports, records, history, evaluation, linked copies, meshes and their repair, outlines, arranging, model file formats, layers, print files, machine and resin profiles, the project file or the worker pool. Says what lives where, the rules that bite and how to add a step.
+description: Use before reading, planning, writing or reviewing code under src/vulcan-graph/, src/vulcan-ops/, src/vulcan-shape/, src/vulcan-io/, src/vulcan-geom/, src/vulcan-task/, src/vulcan-resin/, src/vulcan-support/ or src/vulcan-profile/, or any work on Vulcan Slicer steps, supports, records, history, evaluation, linked copies, hollowing, drain holes, booleans, cuts, attachments, skins, painted areas, places on a surface, meshes and their repair, outlines, arranging, model file formats, layers, print files, machine and resin profiles, the project file or the worker pool. Says what lives where, the rules that bite and how to add a step.
 ---
 
-# Vulcan codebase: graph, steps, meshes, layers, profiles and workers
+# Vulcan codebase: graph, steps, shapes, meshes, layers, profiles and workers
 
 None of these crates uses egui. Load `vulcan-codebase-cmd` for the commands that edit the graph.
 
@@ -11,10 +11,11 @@ None of these crates uses egui. Load `vulcan-codebase-cmd` for the commands that
 
 | Crate | Holds |
 |---|---|
-| `vulcan-graph` | Records and history (`Document`, `Object`, `Editor`, `Transaction`, `History`), schemas (`Catalog`, `KindSchema`, `ParamSchema`, `ParamDef`, `Value`, `Unit`, `Message`), and the modules `scene`, `step`, `copies`, `frames`, `eval`, `project`, `working_folder`, `layout`, `history_list` |
-| `vulcan-ops` | The step types (Import, Place, Repair, Supports, Edit supports, Slice), `register`, `new_project` and the message texts `TEXTS` |
+| `vulcan-graph` | Records and history (`Document`, `Object`, `Editor`, `Transaction`, `History`), schemas (`Catalog`, `KindSchema`, `ParamSchema`, `ParamDef`, `Value`, `Unit`, `Message`), and the modules `scene`, `step`, `bodies`, `copies`, `frames`, `eval`, `project`, `working_folder`, `layout`, `history_list` |
+| `vulcan-ops` | The step types (Import, Place, Repair, Hollow, Drain holes, Boolean, Cut, Other piece, Skin, Supports, Edit supports, Slice), what the shape steps share (`made`), the painted area as a setting (`paint`), `register`, `new_project` and the message texts `TEXTS` |
+| `vulcan-shape` | Closed solids and their booleans (`solid`, on the Manifold library), `hollow`, `infill` patterns, `holes` and plugs, `plane` cut, `larger` (a cutter with clearance), `rebuild`, `distance` grids. It reads no records |
 | `vulcan-io` | STL, OBJ, PLY, 3MF, AMF and FBX (`Format`, `read_models`, `write_models`), `read_stl`, `write_stl`, the mesh files (`MeshStore`), `write_beside`, `recycle` |
-| `vulcan-geom` | `Mesh`, `MeshHash`, `Box3`, `weld`, `repair` (`repair`, `open_edges`, `flaws`), `hull` (`convex_hull`, `flat_areas`), `outlines` (`CutPlan`), `arrange` (`Footprint`, `arrange`), `surface` (`SurfaceTree`, `SurfaceCache`: rays and nearest points), `spot` (finding a place on a surface again), camera types in `view` |
+| `vulcan-geom` | `Mesh`, `MeshHash`, `Box3`, `weld`, `repair` (`repair`, `open_edges`, `flaws`), `hull` (`convex_hull`, `flat_areas`), `outlines` (`CutPlan`), `arrange` (`Footprint`, `arrange`), `surface` (`SurfaceTree`, `SurfaceCache`: rays and nearest points), `anchor` (finding a place on a surface again), `paint` (painted areas), `skin` (the texture and the refined mesh), `FaceSet`, camera types in `view` |
 | `vulcan-resin` | `raster` (rings to `LayerRuns` pixels), `print` (`PrintSettings`, layer packing, `write_pp1m`, the reader `PrintFile`), `estimate` (time, resin), `compare` (two print files, pixel by pixel), `checks` (loose islands, suction cups, peel force, read from drawn layers) |
 | `vulcan-support` | `SupportSet` (the description of all supports of a body: tips, trees, braces, results of rules and edits), `find` (spots that want support), `rules` (`run`), `branch` (trees), `column` (heads, landings), `edit` (changes by hand), `mesher`, `pick`, `placed` (the model the supports meet) |
 | `vulcan-profile` | `Profile`, `Library` (saved and built-in), `fields` (the settings of a machine or resin), `photon_p1_max`, `MachineValues` |
@@ -24,20 +25,34 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
 
 ## Model
 
-- Everything in a project is a record (`Object`) of a kind, holding named `Value`s. Kind ids are in `scene`: `MODEL`, `GROUP`, `PLATE`, `FOLD`, `IMPORT`, `PLACE`, `SLICE`, `SUPPORTS`, `EDIT_SUPPORTS`.
+- Everything in a project is a record (`Object`) of a kind, holding named `Value`s. Kind ids are in `scene`: `MODEL`, `GROUP`, `PLATE`, `FOLD`, `IMPORT`, `PLACE`, `SLICE`, `SUPPORTS`, `EDIT_SUPPORTS`, `HOLLOW`, `HOLES`, `BOOLEAN`, `CUT`, `OTHER_PIECE`, `REPAIR`, `SKIN`.
 - A model names its last step. Each step names the one before it in its `input` setting. Read a chain with `scene::steps_of`; change it with `scene::insert_step` and `scene::remove_step`; ask `check_move_step`, `check_connect` or `check_parent` before a move or a link.
 - Linked copies are models that name the first of their set in `copy_of` and share their steps, all but a last Place of their own (`copies`: `add_copies`, `separate`, and `hand_over` before the first model is removed).
 - The plate of a new project (`new_project`) has a Slice step. It is `Work::OnCommand`: the evaluator leaves it alone and `slice.run` does its work. Its settings are the resin fields of `vulcan_profile::fields`.
 - `Editor::edit` runs a closure over a `Transaction` and records it as one history entry. Edits that share a `GestureId` join one entry. History branches: undo followed by an edit keeps the old branch.
 - `Evaluator` takes the document and the shown steps (`update`), runs shape steps on the pool, and takes results in on `pump`. Read them with `drawn`, `state`, `bodies`, `frames`.
 - `Evaluator::parts` names a mesh that is not in memory (`MeshSource::Stored`) without reading it. `shape_key` tells one shape of a model from another, whatever its placement.
-- `Bodies` is what flows between steps: meshes, each with a placement and a `BodyRole`, plus the frame from imported coordinates to the plate.
+- `Bodies` is what flows between steps: meshes, each with a placement, a `BodyRole` and maybe a skin, the spare pieces, and the frame from imported coordinates to the plate. Roles: `Part` is printed; `Cavity` is a closed shell that faces inwards and takes a hollow out of the parts; `Infill` adds material inside a cavity; `Support`. A step that makes the shape anew passes the support bodies on (`made::passed_on`).
 - `Bodies::supports` carries the `SupportSet` beside the meshes, in coordinates of its own with a placement. Edit supports changes the description and meshes it again; it never edits the support mesh.
 - A step that `saves` (Supports) has its result written with the project (`SavedSupports`). Edit supports is worked out again on it. A project made by an older version keeps those supports, marked, until `step.update`.
 - A tilt goes to the Place before the supports (`copies`, `stands_on_supports`), so the rules run again on the tilted model.
+- Steps that change the shape (`SHAPE_KINDS` in `scene`) go before the support steps; `scene` refuses the other order.
 - A project file is a ZIP written by `project::save` and read by `project::open`. `write_small_files` and `read_small_files` do the same for the working folder of a run (`WorkingFolder`).
 
+## Changing the shape
+
+- **Where a face came from.** `Mesh::origins` holds a number per face: 0 for the imported surface, else the `mark` of the step that made it (`scene::insert_step` sets it to the step's id). The bit `INSIDE` says the face lies on the wall of a hollow. `made::bodies` carries the numbers, and the skin, over to a result.
+- **Places.** A `Value::Spot` holds a point, a facing and that face number. `anchor::find` looks for it on faces with the same number, so a place beside a new hole does not slide onto the hole's wall. `AnchorState`: `Held` (where it was put), `Moved` (found elsewhere within reach), `Lost` (nothing fits), `Partly` (some places of one stroke are found, some not). A step says how its places fared in `StepOutput::places`.
+- **Spare pieces.** Cut (the other half) and Drain holes (the plugs) put what is no longer the model in `Bodies::spare`. Other piece takes it: the first own step of a second model that shares the steps before (`scene::split_off`), so one plane moves both halves. While the step it takes from leaves none, as when that is switched off, the second model is empty.
+- **Reading another model.** A Boolean's second input is `InputFrom::Model`: the evaluator takes that model as it stands before its supports, placed relative to this one by `Frames::level`. For Subtract `scene::read_end` goes back over the Hollow and Drain holes steps at the end of the cutter's shape steps, so the socket is the same with them or without; Places and steps that are off are passed over, and any other step ends the way back. A missing model fails the step. `check_reads` refuses loops; `scene::tools` names the models that are cutters.
+- **Attachments** are settings of a model (`parent`, `attach`), not a step. `Frames` holds the model to its place on the parent (`attached_end`), and `Frames::level` leaves out what a supported parent raises it by.
+- **Skin** changes no mesh: `Body::skin` describes it. Slicing, the checks and the support rules push the outlines (`outlines::CutPlan`); the view and export refine a copy of the mesh (`skin::refine::skinned`). Supports fades the skin out round its tips.
+- **Painted areas** are a list of strokes and fills in the setting `paint` (Skin, Supports). `paint::find_paint` works them out on the mesh on each run.
+- **Closed solids.** `solid::Solid::of` takes the bodies of one model and sorts their shells by how they lie; `pieces` gives back parts and cavities (`sort_shells`: a closed inward shell inside the part is a cavity). A step that needs a closed mesh wraps its work in `made::or_repaired`. A cutter of at most `EXACT_MOST_FACES` faces is made larger by a swept ball, a bigger one from a distance grid.
+
 ## Rules that bite
+
+- The cutting library (`manifold-csg`) answers a failed operation with a solid that carries a bad status, not with an error. Ask the status of every answer, as `evaluate` in `solid` does (it also honours a cancel), and turn an error into `ShapeError`.
 
 - A step is a pure function: the same inputs and settings give the same bytes on any worker count. Anything random takes a saved seed. A step never changes its input.
 - A result's key hashes the step type's id, `StepType::version`, the type's own settings, the input keys and the part of the placement that `ShapeStep::reads` declares. Anything a result depends on must be one of these. Raise `version` when the same settings would give another result.
@@ -64,8 +79,15 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
    - `Work::OnCommand`: a command does the work. `Slice` is the example.
 2. Add it in `vulcan_ops::register`. `StepTypes::add_kinds` then adds the settings every step has (name, colour, on, fold, node, version, frozen and the kept result) and one link per input; do not declare those yourself.
 3. A new message needs a key `ops.<name>` and its English in `vulcan_ops::TEXTS` (the array length is part of its type).
-4. Nothing else is wired by hand for a built-in step: `StepMod` registers the kind, the evaluator gets the type from `Engine::new`, the Steps panel's "Add step" menu offers every `step.` kind that has an `input` except Slice, and the settings form is drawn from the schema. A step type from another mod goes in `EngineConfig::steps`, and that mod registers its kind.
+4. Nothing else is wired by hand for a built-in step: `StepMod` registers the kind, the evaluator gets the type from `Engine::new`, the Steps panel's "Add step" menu offers every `step.` kind that has an `input` except Slice, Boolean and Other piece, and the settings form is drawn from the schema. A step type from another mod goes in `EngineConfig::steps`, and that mod registers its kind.
 5. Tests go in `<name>/tests.rs`, declared with `#[cfg(test)] mod tests;`.
+
+## Add a shape step
+
+1. Put new geometry in `vulcan-shape`, working on meshes and returning `Piece`s with their `FaceFrom`.
+2. In the step's file use `made`: `kind` with `mark_def`, `input`, `shape_bodies`, `or_repaired`, `bodies`, `passed_on`, `failed`. Keep the frame and the supports' description of the input. Lengths are millimetres on the plate: declare `PlacementUse::Size` and use `StepCall::size`.
+3. Add its kind to `scene` and to `SHAPE_KINDS`, the type to `register`, its texts to `TEXTS`.
+4. A step that takes a link, a place or a list needs commands (`vulcan-cmd/src/shape`); a list a person edits is a `ParamType::Items`.
 
 ## Workers and timers
 

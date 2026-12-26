@@ -7,14 +7,15 @@
 //! remeshed. A distance field is chosen over offsetting the triangles because its surfaces never
 //! cross themselves.
 
-use glam::{DVec3, Vec3};
+use glam::DVec3;
 use vulcan_geom::Mesh;
 use vulcan_geom::repair::Shells;
 use vulcan_geom::surface::SurfaceTree;
-use vulcan_task::{Cancelled, TaskContext};
+use vulcan_task::TaskContext;
 
 use crate::distance::DistanceGrid;
 use crate::solid::Solid;
+use crate::stand_off::{Brought, stand_off};
 use crate::{FaceFrom, PieceKind, ShapeError};
 
 mod kept;
@@ -39,19 +40,6 @@ const MOST_SQUARES: f64 = 7.0e6;
 /// How far past the wall the cavity is cut, in cells. Drawing the surface moves a corner by up to
 /// half a cell, so this keeps the wall asked for the thinnest one.
 const WALL_MARGIN_CELLS: f64 = 0.5;
-
-/// How near its distance a corner is brought, mm.
-const SETTLED_MM: f64 = 1e-6;
-
-/// The most steps that bring one corner to its distance. In an inner corner each step goes to one
-/// of the walls, and the distance to the other shrinks by the square of the cosine between them.
-const STEPS: usize = 12;
-
-/// The times the faces that pass too near are moved off.
-const PASSES: usize = 6;
-
-/// The corners and faces one piece of a parallel loop takes.
-const PIECE: usize = 2048;
 
 /// The cavity of a model, and its outside where that had to be made anew.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,7 +96,15 @@ pub fn hollow(
     drop(grid);
 
     let mut cavity = kept::kept(surface, task)?;
-    stand_off(&mut cavity, &sized(&solid, size), wall_mm, level, task)?;
+    let model = sized(&solid, size);
+    // The surface drawn from the grid rounds an inner corner of the model, so it is set against
+    // the model itself: no nearer than the level at its corners, the wall between them.
+    {
+        vulcan_prof::scope!(HOLLOW, "shape.hollow.stand_off");
+        let tree = SurfaceTree::new(&model, task)?;
+        let lack = |distance| wall_mm - distance;
+        stand_off(&mut cavity, &model, &tree, level, Brought::Out, lack, task)?;
+    }
     for corner in &mut cavity.vertices {
         *corner = (corner.as_dvec3() / size).as_vec3();
     }
@@ -139,94 +135,6 @@ fn sized(meshes: &[&Mesh], size: DVec3) -> Mesh {
             .extend(faces.map(|face| face.map(|corner| first + corner)));
     }
     whole
-}
-
-/// Moves the corners of `cavity` away from `model` until none stands nearer than `level_mm` and
-/// the looked-at points of no face are nearer than `wall_mm`.
-///
-/// The surface drawn from the grid rounds an inner corner of the model with flat triangles, whose
-/// corners the drawing moves and whose middles cut toward the model. So each corner is set against
-/// the triangles of the model themselves, and where a face still passes too near, at the middle of
-/// a side or at its centre, its corners go out by what it lacks.
-fn stand_off(
-    cavity: &mut Mesh,
-    model: &Mesh,
-    wall_mm: f64,
-    level_mm: f64,
-    task: &TaskContext,
-) -> Result<(), Cancelled> {
-    vulcan_prof::scope!(HOLLOW, "shape.hollow.stand_off");
-    let tree = SurfaceTree::new(model, task)?;
-    // Nothing further off than this is too near.
-    let nearest = |point: DVec3| tree.nearest(model, point, level_mm, None, None);
-    let settle = |corner: Vec3, target: f64| {
-        let mut point = corner.as_dvec3();
-        for _ in 0..STEPS {
-            let Some(hit) = tree.nearest(model, point, target, None, None) else {
-                break;
-            };
-            let off = point - hit.at;
-            let distance = off.length();
-            if distance >= target - SETTLED_MM || distance <= SETTLED_MM {
-                break;
-            }
-            point = hit.at + off * (target / distance);
-        }
-        point.as_vec3()
-    };
-
-    let mut targets = vec![level_mm; cavity.vertices.len()];
-    // For each corner, how much further off it has to go. The first pass looks at all of them.
-    let mut lack = vec![0.0_f64; cavity.vertices.len()];
-    for pass in 0..=PASSES {
-        task.for_chunks_mut(&mut cavity.vertices, PIECE, |piece, corners| {
-            let at = piece * PIECE;
-            let asked = targets[at..].iter().zip(&lack[at..]);
-            for (corner, (&target, &lack)) in corners.iter_mut().zip(asked) {
-                if pass == 0 || lack > 0.0 {
-                    *corner = settle(*corner, target);
-                }
-            }
-        })?;
-        if pass == PASSES {
-            break;
-        }
-        let missing = task.map_chunks(&cavity.faces, PIECE, |_, faces| {
-            faces
-                .iter()
-                .map(|face| {
-                    // A face none of whose corners has moved was found to pass far enough off.
-                    if pass > 0 && face.iter().all(|&corner| lack[corner as usize] <= 0.0) {
-                        return 0.0;
-                    }
-                    let [a, b, c] = face.map(|corner| cavity.vertices[corner as usize].as_dvec3());
-                    [
-                        (a + b) / 2.0,
-                        (b + c) / 2.0,
-                        (c + a) / 2.0,
-                        (a + b + c) / 3.0,
-                    ]
-                    .into_iter()
-                    .filter_map(nearest)
-                    .map(|hit| wall_mm - hit.distance_mm)
-                    .fold(0.0, f64::max)
-                })
-                .collect::<Vec<_>>()
-        })?;
-        lack.fill(0.0);
-        for (face, &missing) in cavity.faces.iter().zip(missing.iter().flatten()) {
-            for &corner in face {
-                lack[corner as usize] = lack[corner as usize].max(missing);
-            }
-        }
-        if lack.iter().all(|&lack| lack <= 0.0) {
-            break;
-        }
-        for (target, &lack) in targets.iter_mut().zip(&lack) {
-            *target += lack;
-        }
-    }
-    Ok(())
 }
 
 /// Bodies whose shells overlapped, joined.

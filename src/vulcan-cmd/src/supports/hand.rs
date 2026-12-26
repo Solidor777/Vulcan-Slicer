@@ -305,17 +305,10 @@ fn given_spots(params: &ParamValues) -> Vec<Spot> {
     let Some(Value::List(spots)) = params.get(&name("spots")) else {
         return Vec::new();
     };
-    spots.iter().filter_map(spot_of).collect()
+    spots.iter().filter_map(Value::as_spot).collect()
 }
 
-/// The spot `value` holds.
-fn spot_of(value: &Value) -> Option<Spot> {
-    match value {
-        &Value::Spot { at, facing, origin } => Some(Spot { at, facing, origin }),
-        _ => None,
-    }
-}
-
+/// `spot` as a value of a setting.
 fn spot_value(spot: Spot) -> Value {
     Value::Spot {
         at: spot.at,
@@ -883,7 +876,7 @@ fn confirm(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
 /// Gives an edit that lost its place a new one.
 fn re_place(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
     let target = Target::of(context, params)?;
-    let Some(new) = params.get(&name("spot")).and_then(spot_of) else {
+    let Some(new) = params.get(&name("spot")).and_then(Value::as_spot) else {
         return Ok(());
     };
     // The first part of the edit that was not done.

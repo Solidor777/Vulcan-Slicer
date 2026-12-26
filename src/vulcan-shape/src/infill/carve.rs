@@ -9,7 +9,8 @@ use vulcan_geom::surface::SurfaceTree;
 use vulcan_geom::{Box3, Mesh};
 use vulcan_task::TaskContext;
 
-use super::{InfillPattern, InfillSettings, Wall, grid, grown, hive, prism, scaffold, segments};
+use super::lattice::{self, Layout};
+use super::{InfillPattern, InfillSettings, grid, grown, hive, scaffold, segments};
 use crate::ShapeError;
 use crate::distance::DistanceGrid;
 use crate::solid::Solid;
@@ -29,6 +30,9 @@ pub(super) const HOLE_SHARE: f64 = 0.4;
 const HOLE_TOP_SHARE: f64 = 0.8;
 pub(super) const ROW_SPACING_SHARE: f64 = 1.25;
 
+/// How far from the ends of its wall an opening stays, mm.
+const END_MM: f64 = 0.01;
+
 /// The upright lines along a wall that are looked at for where the cavity lies under it.
 const SAMPLES: u32 = 16;
 
@@ -43,26 +47,17 @@ pub(super) fn carved(
     let (cell, wall) = (settings.cell_mm, settings.wall_mm());
     let around = grown(bounds, cell + wall);
     let pattern = match settings.pattern {
-        InfillPattern::Struts => Solid::of(0, &[&scaffold::struts(cell, wall, &around)], task)?,
+        InfillPattern::Struts => scaffold::struts(cell, wall, &around),
         InfillPattern::Honeycomb | InfillPattern::Grid => {
-            let (mut voids, walls) = match settings.pattern {
-                InfillPattern::Grid => grid::cells(cell, wall, &around),
-                _ => hive::cells(cell, wall, &around),
+            let layout = match settings.pattern {
+                InfillPattern::Grid => grid::layout(cell, wall, &around),
+                _ => hive::layout(cell, wall, &around),
             };
-            openings(&mut voids, &walls, upright, bounds, settings, task)?;
-            let mut block = Mesh::default();
-            let (low, high) = (around.min, around.max);
-            let ring = [
-                low,
-                DVec3::new(high.x, low.y, low.z),
-                DVec3::new(high.x, high.y, low.z),
-                DVec3::new(low.x, high.y, low.z),
-            ];
-            prism(&mut block, &ring, DVec3::Z * (high.z - low.z));
-            let voids = Solid::of(0, &[&voids], task)?;
-            Solid::of_closed(0, &block, task)?.subtract(&voids, task)?
+            let holes = openings(&layout, upright, bounds, settings, task)?;
+            lattice::mesh(&layout, [around.min.z, around.max.z], &holes, task)?
         }
     };
+    let pattern = Solid::of_closed(0, &pattern, task)?;
     let cavity = larger_cavity(upright, task)?;
     Ok(pattern.intersect(&cavity, task)?.mesh().0)
 }
@@ -77,28 +72,28 @@ fn larger_cavity(upright: &Mesh, task: &TaskContext) -> Result<Solid, ShapeError
     Solid::of_closed(0, &grid.surface(OVERLAP_MM, task)?, task)
 }
 
-/// Adds to `voids` the openings through `walls`.
+/// For each wall of `layout`, the outlines of its openings: how far along the wall from its middle,
+/// and how high.
 ///
 /// The first opening of a wall starts under the floor, which is where the cavity begins under that
 /// wall, so that no resin stands behind a sill. It has a round top, which prints without a
 /// support. Round openings follow in rows above. A wall that the cavity holds only a part of is
 /// opened within that part, so that no piece of a cell is shut off at the side of the cavity.
 fn openings(
-    voids: &mut Mesh,
-    walls: &[Wall],
+    layout: &Layout,
     upright: &Mesh,
     bounds: &Box3,
     settings: &InfillSettings,
     task: &TaskContext,
-) -> Result<(), ShapeError> {
+) -> Result<Vec<Vec<Vec<[f64; 2]>>>, ShapeError> {
     let tree = SurfaceTree::new(upright, task)?;
-    let (cell, thick, clear) = (settings.cell_mm, settings.wall_mm(), settings.opening_mm());
+    let cell = settings.cell_mm;
     let length = settings.side_mm();
     let step = length / f64::from(SAMPLES);
-    // An opening reaches a quarter of a cell's width into the cells on both sides, so that none of
-    // its ends lies on the face of a wall.
-    let half_depth = thick / 2.0 + clear / 4.0;
-    for wall in walls {
+    // An opening stays this far inside the ends of its wall, so that the ends stay whole.
+    let reach = length / 2.0 - END_MM;
+    let mut holes = Vec::with_capacity(layout.walls.len());
+    for wall in &layout.walls {
         task.check()?;
         let along = wall.normal.perp();
         // Where along the wall the cavity lies under it, and the floors there.
@@ -109,49 +104,42 @@ fn openings(
                 (!floors.is_empty()).then_some((offset, floors))
             })
             .collect();
-        let (Some(first), Some(last)) = (under.first(), under.last()) else {
-            continue;
-        };
-        // The cavity's edge lies less than a step beyond the outermost line that meets it.
-        let from = (first.0 - step).max(-length / 2.0);
-        let to = (last.0 + step).min(length / 2.0);
-        let radius = (cell * HOLE_SHARE).min(to - from) / 2.0;
-        // The middle of the wall, or as near to it as the part in the cavity allows.
-        let offset = 0.0_f64.max(from + radius).min(to - radius);
-        let Some((_, floors)) = under
-            .iter()
-            .min_by(|a, b| (a.0 - offset).abs().total_cmp(&(b.0 - offset).abs()))
-        else {
-            continue;
-        };
+        let mut outlines: Vec<Vec<[f64; 2]>> = Vec::new();
+        if let (Some(first), Some(last)) = (under.first(), under.last()) {
+            // The cavity's edge lies less than a step beyond the outermost line that meets it.
+            let from = (first.0 - step).max(-reach);
+            let to = (last.0 + step).min(reach);
+            let radius = (cell * HOLE_SHARE).min(to - from) / 2.0;
+            // The middle of the wall, or as near to it as the part in the cavity allows.
+            let offset = 0.0_f64.max(from + radius).min(to - radius);
+            let half = segments(radius).div_ceil(2);
+            // The point of the round outline about the height `z`, `turn` half sides from level.
+            let arc = |z: f64, turn: u32| {
+                let (sin, cos) = (PI * f64::from(turn) / f64::from(half)).sin_cos();
+                [offset + radius * cos, z + radius * sin]
+            };
 
-        let half = segments(radius).div_ceil(2);
-        let middle = wall.middle + along * offset - wall.normal * half_depth;
-        let across = along.extend(0.0);
-        let through = (wall.normal * (2.0 * half_depth)).extend(0.0);
-        // The point of the round outline about the height `z`, `turn` half sides round from level.
-        let arc = |z: f64, turn: u32| {
-            let (sin, cos) = (PI * f64::from(turn) / f64::from(half)).sin_cos();
-            middle.extend(z) + across * (radius * cos) + DVec3::Z * (radius * sin)
-        };
+            let nearest = under
+                .iter()
+                .min_by(|a, b| (a.0 - offset).abs().total_cmp(&(b.0 - offset).abs()));
+            for &floor in nearest.map_or(&[][..], |(_, floors)| floors) {
+                let bottom = floor - cell;
+                let centre = floor + cell * HOLE_TOP_SHARE - radius;
+                let mut ring = vec![[offset - radius, bottom], [offset + radius, bottom]];
+                ring.extend((0..=half).map(|i| arc(centre, i)));
+                outlines.push(ring);
+            }
 
-        for &floor in floors {
-            let bottom = middle.extend(floor - cell);
-            let centre = floor + cell * HOLE_TOP_SHARE - radius;
-            let mut ring = vec![bottom - across * radius, bottom + across * radius];
-            ring.extend((0..=half).map(|i| arc(centre, i)));
-            prism(voids, &ring, through);
+            let spacing = cell * ROW_SPACING_SHARE;
+            let mut z = bounds.min.z + cell * (HOLE_TOP_SHARE - HOLE_SHARE / 2.0) + spacing;
+            while z - radius < bounds.max.z {
+                outlines.push((0..2 * half).map(|i| arc(z, i)).collect());
+                z += spacing;
+            }
         }
-
-        let spacing = cell * ROW_SPACING_SHARE;
-        let mut z = bounds.min.z + cell * (HOLE_TOP_SHARE - HOLE_SHARE / 2.0) + spacing;
-        while z - radius < bounds.max.z {
-            let ring: Vec<DVec3> = (0..2 * half).map(|i| arc(z, i)).collect();
-            prism(voids, &ring, through);
-            z += spacing;
-        }
+        holes.push(outlines);
     }
-    Ok(())
+    Ok(holes)
 }
 
 /// The heights at which the upright line through `at` enters the cavity, from the lowest.

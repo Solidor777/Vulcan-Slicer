@@ -2,18 +2,21 @@
 //! Laying a model on a face and dropping models to the plate. Both read the bodies as they are
 //! drawn and write plain numbers into the placement settings.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DAffine3, DMat3, DQuat, DVec3};
 use vulcan_graph::scene::{self, MODEL};
-use vulcan_graph::{BodyRole, ObjectId, ParamDef, ParamType, ParamValues, Value};
+use vulcan_graph::{
+    BodyRole, Message, ObjectId, ParamDef, ParamType, ParamValues, QualifiedName, Value,
+};
 
 use super::object::{NOTHING, chosen, reference, refusal, topmost};
 use super::place::{self, Motion, Transform, models_under};
-use super::{followers, given_ref, is_attached, is_kind, name, setting};
+use super::{followers, given_ref, is_attached, is_kind, name, setting, users};
 use crate::{CommandContext, CommandError};
 
 pub(super) const NO_DIRECTION: &str = "object.direction_empty";
+pub(super) const HOLES_CHANGED: &str = "object.lay_holes_changed";
 
 /// How high the lowest model under `node` hangs, after `by`, over the height it comes to rest at:
 /// the plate, or where its supports lift it to. `None` when there is nothing to measure. Supports
@@ -93,7 +96,8 @@ pub(super) fn lay_flat(
     lay_down(context, model, direction)
 }
 
-/// Turns `direction`, in the own coordinates of `model`, down and drops the model.
+/// Turns `direction`, in the own coordinates of `model`, down and drops the model. The models that
+/// cut it first go along, so that its shape stays; what else they cut is named to the caller.
 pub(crate) fn lay_down(
     context: &mut CommandContext<'_>,
     model: ObjectId,
@@ -117,11 +121,52 @@ pub(crate) fn lay_down(
         centre: Some(centre),
         shift: DVec3::new(0.0, 0.0, -height),
     };
-    place::transform(
-        context,
-        &[model],
-        &Transform::Each(BTreeMap::from([(model, motion)])),
-    )
+    // Booleans compare models without what supports raise them by, so a tool turns about the
+    // centre as it is below that.
+    let level = centre - DVec3::Z * place::lift_mm(context.session(), model);
+    let along = Motion {
+        centre: Some(level),
+        ..motion
+    };
+    let tools = context.shapes().tools();
+    let document = context.session().editor().document();
+    let laid = models_under(document, &[model]);
+    let mut motions = BTreeMap::from([(model, motion)]);
+    motions.extend(
+        followers(document, &tools)
+            .into_iter()
+            .filter(|(node, user)| laid.contains(user) && !laid.contains(node))
+            .map(|(node, _)| (node, along)),
+    );
+    let nodes: Vec<ObjectId> = motions.keys().copied().collect();
+    // The other models that are cut by a tool that goes along.
+    let along_with: Vec<ObjectId> = nodes
+        .iter()
+        .copied()
+        .filter(|&node| node != model)
+        .collect();
+    let moved = models_under(document, &nodes);
+    let changed: BTreeSet<ObjectId> = models_under(document, &along_with)
+        .into_iter()
+        .flat_map(|tool| users(document, tool))
+        .filter(|user| !moved.contains(user))
+        .collect();
+    let names: Vec<&str> = changed
+        .iter()
+        .filter_map(|&id| match document.object(id)?.value(&name("name"))? {
+            Value::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let said = (!names.is_empty()).then(|| {
+        let key = QualifiedName::parse(HOLES_CHANGED).expect("a built-in message key is valid");
+        Message::new(key).with_arg(name("models"), Value::Text(names.join(", ")))
+    });
+    place::transform(context, &nodes, &Transform::Each(motions))?;
+    if let Some(said) = said {
+        context.say(said);
+    }
+    Ok(())
 }
 
 /// Sets the height of each chosen node so that its lowest point is on the plate, or at the height
@@ -152,8 +197,19 @@ pub(super) fn drop_to_plate(
             motions.insert(node, motion);
         }
     }
+    let moved: Vec<(Vec<ObjectId>, Motion)> = motions
+        .iter()
+        .map(|(&node, &motion)| (models_under(document, &[node]), motion))
+        .collect();
+    let holding = |model| moved.iter().find(|(models, _)| models.contains(&model));
     for (node, user) in followers {
-        if let Some(&motion) = motions.get(&user) {
+        // A tool that stands under a dropped node has moved with it.
+        let carried = models_under(document, &[node])
+            .into_iter()
+            .any(|tool| holding(tool).is_some());
+        if let Some(&(_, motion)) = holding(user)
+            && !carried
+        {
             motions.insert(node, motion);
             top.push(node);
         }

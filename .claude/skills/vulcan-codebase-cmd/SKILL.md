@@ -1,6 +1,6 @@
 ---
 name: vulcan-codebase-cmd
-description: Use before reading, planning, writing or reviewing code under src/vulcan-cmd/ or src/vulcan-mcp/, or the vulcan serve program, or any work on Vulcan Slicer commands, mods, the registry, the session, jobs, the engine, slicing and saving print files, supports, island and cup checks, plates and profile commands, problems and fixes, import and export, placing, copying and arranging models, outside control or MCP. Says what lives where, the rules that bite and how to add a command.
+description: Use before reading, planning, writing or reviewing code under src/vulcan-cmd/ or src/vulcan-mcp/, or the vulcan serve program, or any work on Vulcan Slicer commands, mods, the registry, the shape commands, attaching, ghosts, the session, jobs, the engine, slicing and saving print files, supports, island and cup checks, plates and profile commands, problems and fixes, import and export, placing, copying and arranging models, outside control or MCP. Says what lives where, the rules that bite and how to add a command.
 ---
 
 # Vulcan codebase: commands, engine and outside control
@@ -16,10 +16,12 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 | `vulcan-cmd/src/session.rs` | `Session`: project, selection, shown steps, view state, keymap |
 | `vulcan-cmd/src/engine.rs` | `Engine`: session, evaluator, jobs, autosave; the built-in mods |
 | `vulcan-cmd/src/jobs.rs` | `Jobs`, `JobStart`, `JobWork`, `JobKind`, `JobFinish` |
-| `vulcan-cmd/src/{objects,steps,files.rs,files,camera.rs}` | History, selection, object (move, lay, drop, copy, arrange), step, graph, file (import, export) and camera commands |
+| `vulcan-cmd/src/{objects,steps,files.rs,files,camera.rs}` | History, selection, object (move, lay, drop, copy, arrange, attach), step, graph, file (import, export) and camera commands |
 | `vulcan-cmd/src/slice.rs`, `slice/` | The slice of each plate: `SliceInfo`, `Refusal`, `look_at`, `slice.run`, `slice.save`, `PlatePictures` |
 | `vulcan-cmd/src/supports.rs`, `supports/` | `support.` commands: `rules` (add, rule lists and types to and from profiles), `hand` (place, move, remove, brace, islands), `ghost` (the support a click would make), `read` (`read_supports`, `find_spot`) |
-| `vulcan-cmd/src/checks.rs` | `ModelChecks`: each supported model drawn alone and checked in the background; `CheckState` |
+| `vulcan-cmd/src/shape.rs`, `shape/` | `ShapeMod`: `shape.join`, `subtract`, `intersect`, `set_tool`, `print_too`, `cut`, `set_cut`, `lay_on_cut`, `add_hole`, `set_plug`, `paint`, `fill`, `clear_paint`, and `confirm_place` (a moved place is written where it is found) |
+| `vulcan-cmd/src/ghosts.rs`, `skinned.rs`, `attached.rs` | The drain hole and attach ghosts and `Engine::tools`; the meshes with their skin that the view draws; how the places of attachments fared |
+| `vulcan-cmd/src/checks.rs` | `ModelChecks`: each supported or hollow model drawn alone and checked in the background for islands, cups and trapped resin; `CheckState` |
 | `vulcan-cmd/src/plate.rs`, `profiles.rs` | The machine and resin of a plate (`print_settings`, `plate.` commands), `profile.` commands |
 | `vulcan-cmd/src/shapes.rs`, `mesh_facts.rs`, `problems.rs` | `Shapes`, `Problem`, `Fix`, `FixAct`; `MeshFacts` (hull, open edges, inward shells); problem texts and buttons |
 | `vulcan-cmd/src/control`, `answers.rs` | `ControlRequest`, `ControlAnswer`, their JSON form, the server trait; `Engine::answer` |
@@ -34,6 +36,15 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 - `EngineConfig::pictures` draws the preview pictures of print files; the window and `vulcan serve` pass `ViewPictures` of `vulcan-ui`.
 - A job command returns `Ran::Job`. Its `JobWork` runs on a worker and yields a `JobFinish` that edits on the session's thread. A finish for a project that is no longer open changes nothing. `JobKind` says how jobs run beside each other: a new `Replace` cancels the one before, and `Save`s run one at a time.
 - Every command is reachable from outside through `ControlRequest::RunCommand`, internal ones included. `Engine::answer` serves the requests that need no window, among them `ReadProfiles`, `ReadSlice` and `ReadLayer` (a layer picture drawn on a worker and sent from a later `pump`).
+
+## Changing the shape
+
+- A step with only an input and settings, such as Hollow or Skin, is added with `step.add` and set with `step.set`. Join, Subtract, Intersect and Cut come from `shape.` commands, which also see to what belongs to them: the loop check, the second model of a cut. Attaching is `object.attach`, `set_attach` and `detach`.
+- Holes are items of the Drain holes step, changed by the `step.*_item` commands too. The plugs of a step are one model beside the part, made with the first plug and deleted with the last (`Plugs`): a new way to change that list goes through it.
+- A **tool** is a model that a Boolean which is on cuts with (`scene::tools`). It is not printed: slicing, the checks and arranging leave it out, and export writes it only when it is named or selected. Lay, drop and arrange move a tool along with the model that uses it (`followers`), so that the cut stays; where a moved tool cuts other models too, the person is told they changed.
+- Work that follows the pointer or the picture runs one at a time, and only the newest ask waits (`Latest`): the hole ghost, the skinned meshes. The last answer stays meanwhile.
+- Problems lists trapped resin (`FoundPocket`, where offered with a button that adds a hole) and places that moved or were lost, from the steps' `StepOutput::places` and from attachments.
+- `Engine::skinned` gives none for a body until its mesh is made; export makes its own, with its own face limit.
 
 ## Rules that bite
 
@@ -62,7 +73,7 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 
 ## Add a command
 
-1. Pick the mod of its namespace: `object`, `edit`, `history`, `select` in `objects/`, `step` and `graph` in `steps/` (`step.replace_file` in `files.rs`), `file` in `files.rs`, `slice` in `slice.rs`, `profile` in `profiles.rs`, `plate` in `plate.rs` (`plate.arrange` in `objects/arrange.rs`). A new namespace is a new `Mod`, added to the list in `Engine::new`; a window-only command belongs to a mod in `vulcan-ui` (see `vulcan-codebase-window`).
+1. Pick the mod of its namespace: `object`, `edit`, `history`, `select` in `objects/`, `step` and `graph` in `steps/` (`step.replace_file` in `files.rs`), `file` in `files.rs`, `slice` in `slice.rs`, `shape` in `shape/`, `profile` in `profiles.rs`, `plate` in `plate.rs` (`plate.arrange` in `objects/arrange.rs`). A new namespace is a new `Mod`, added to the list in `Engine::new`; a window-only command belongs to a mod in `vulcan-ui` (see `vulcan-codebase-window`).
 2. Build a `CommandDef` with `CommandDef::new(id, label, run)`, or `CommandDef::job` for slow work (check `JobStart`, return `JobWork` with its `Queue`). Add `with_params`, `with_enabled` or `with_enabled_because`, `with_shortcut`, `internal` as needed. A default on a `ParamDef` means the prompt does not ask for it.
 3. Register it with `Registrar::command`, and its messages with `Registrar::message`.
 4. Place a built-in command in a menu in `register_builtin_tree` (`src/vulcan-ui/src/builtin_tree.rs`). A command that no mod placed and that is not internal shows in a namespace submenu of the Object menu.

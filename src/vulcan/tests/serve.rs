@@ -15,7 +15,7 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
 
-use crate::common::{Folder, assert_corners, write_stl};
+use crate::common::{Folder, assert_corners, write_box, write_stl};
 
 /// The size of the mesh that replaces the first one.
 const REPLACEMENT: [f64; 3] = [4.0, 6.0, 8.0];
@@ -65,6 +65,116 @@ fn find(root: &Path, name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// The commands that give plate 2 a machine with few pixels, so a slice takes little time, and a
+/// resin with layers of `layer_mm`.
+fn printer(folder: &Folder, layer_mm: f64) -> Vec<(&'static str, Value)> {
+    let machine = folder.file("small.json");
+    let small = json!({
+        "vulcan": "machine",
+        "version": 1,
+        "name": "Small",
+        "values": { "size": [60, 40, 40], "pixels_x": 600, "pixels_y": 400 },
+    });
+    std::fs::write(&machine, small.to_string()).unwrap();
+    let values = json!({
+        "layer_height": layer_mm, "exposure": 2.5, "bottom_exposure": 30,
+        "bottom_lift_1": 6, "bottom_lift_1_speed": 1, "bottom_return_1_speed": 1,
+        "normal_lift_1": 6, "normal_lift_1_speed": 1, "normal_return_1_speed": 1,
+    });
+    let text = |text: &str| json!({ "text": text });
+    let resin = json!({ "choice": "resin" });
+    vec![
+        ("profile.import", json!({ "path": { "path": machine } })),
+        (
+            "plate.set_machine",
+            json!({ "plate": { "ref": 2 }, "name": text("Small") }),
+        ),
+        (
+            "profile.new",
+            json!({ "kind": resin, "name": text("Grey") }),
+        ),
+        (
+            "profile.set",
+            json!({ "kind": resin, "name": text("Grey"), "values": text(&values.to_string()) }),
+        ),
+        (
+            "plate.set_resin",
+            json!({ "plate": { "ref": 2 }, "name": text("Grey") }),
+        ),
+    ]
+}
+
+/// A spot of the imported surface of a model, as a command takes it.
+fn spot(at_mm: [f64; 3], facing: [f64; 3]) -> Value {
+    json!({ "spot": { "at_mm": at_mm, "facing": facing, "origin": 0 } })
+}
+
+/// Makes a model with each of the new steps: hollow with a drilled hole and its plug, joined, cut
+/// in two, skinned where painted, attached and rebuilt. The boxes are imported first; what the
+/// project held then is returned.
+async fn every_new_step(served: &Served, folder: &Folder) -> Value {
+    for (command, params) in printer(folder, 0.1) {
+        served.run(command, params).await;
+    }
+    let size = [8.0, 8.0, 8.0];
+    let mut boxes = Vec::new();
+    for name in ["drilled", "joined", "halved", "skinned", "rider", "rebuilt"] {
+        boxes.push(served.import_box(folder, name, size).await);
+    }
+    let [drilled, joined, halved, skinned, rider, rebuilt] = boxes[..] else {
+        unreachable!("six boxes were imported");
+    };
+    let peg = served.import_box(folder, "peg", [3.0, 3.0, 12.0]).await;
+    let imported = served.shapes().await;
+
+    let model = |id: u64| json!({ "ref": id });
+    let step = |id: u64, kind: &str| json!({ "model": model(id), "kind": { "text": kind } });
+    let side = spot([0.0, 4.0, 4.0], [-1.0, 0.0, 0.0]);
+    let top = spot([4.0, 4.0, 8.0], [0.0, 0.0, 1.0]);
+    served.run("step.add", step(drilled, "step.hollow")).await;
+    let hole = json!({ "model": model(drilled), "spot": side, "plug": { "bool": true } });
+    served.run("shape.add_hole", hole).await;
+    let join = json!({ "model": model(joined), "with": model(peg) });
+    served.run("shape.join", join).await;
+    let cut = json!({
+        "model": model(halved),
+        "at": { "point3_mm": [4.0, 4.0, 4.0] },
+        "normal": { "point3_mm": [0.0, 0.0, 1.0] },
+    });
+    served.run("shape.cut", cut).await;
+    let fill = json!({ "model": model(skinned), "spot": top });
+    served.run("shape.fill", fill).await;
+    let attach = json!({
+        "model": model(rider), "here": side, "to": model(drilled), "there": top,
+    });
+    served.run("object.attach", attach).await;
+    served.run("step.add", step(rebuilt, "step.repair")).await;
+    let repair = served.step("step.repair").await;
+    let rebuild = json!({
+        "step": model(repair), "name": { "text": "rebuild" }, "value": { "bool": true },
+    });
+    served.run("step.set", rebuild).await;
+    served.run("plate.arrange", json!({})).await;
+
+    // The plugs and the other half are models of their own.
+    assert_eq!(served.models().await.len(), 9);
+    for kind in [
+        "step.hollow",
+        "step.holes",
+        "step.boolean",
+        "step.cut",
+        "step.skin",
+        "step.repair",
+    ] {
+        served.step(kind).await;
+    }
+    for model in served.models().await {
+        let result = served.call("read_result", json!({ "model": model })).await;
+        assert_eq!(result["error"], Value::Null, "{model}: {result}");
+    }
+    imported
 }
 
 /// A running `vulcan serve`.
@@ -144,15 +254,21 @@ impl Served {
         let arguments = json!({ "command": command, "params": params });
         let ran = self.call("run_command", arguments).await;
         if let Some(job) = ran["job"].as_u64() {
-            self.call("wait", json!({ "until": { "job_done": job } }))
-                .await;
+            self.wait(json!({ "job_done": job })).await;
             let jobs = self.call("list_jobs", json!({})).await;
             let mut rows = jobs["jobs"].as_array().unwrap().iter();
             let row = rows.find(|row| row["job"] == job).unwrap();
             assert_eq!(row["state"], "done", "{command}: {row}");
         }
-        let waited = self.call("wait", json!({ "until": "steps_ready" })).await;
-        assert_eq!(waited["reached"], true);
+        self.wait(json!("steps_ready")).await;
+    }
+
+    /// Waits for `until`, past the limit of one call on a busy machine.
+    async fn wait(&self, until: Value) {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while self.call("wait", json!({ "until": until })).await["reached"] != true {
+            assert!(Instant::now() < deadline, "not reached: {until}");
+        }
     }
 
     /// Recovers the first run the program offers.
@@ -171,6 +287,63 @@ impl Served {
 
     async fn history(&self) -> Value {
         self.call("read_history", json!({})).await
+    }
+
+    /// The islands, cups and pockets of `model`, once its layers are checked.
+    async fn checks(&self, model: u64) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let checks = self.call("read_checks", json!({ "model": model })).await;
+            if checks["state"] == "ready" {
+                return checks;
+            }
+            assert!(Instant::now() < deadline, "{checks}");
+        }
+    }
+
+    /// The ids of the models, in the order of the project's objects.
+    async fn models(&self) -> Vec<u64> {
+        let project = self.project().await;
+        let objects = project["objects"].as_array().unwrap().iter();
+        let models = objects.filter(|object| object["kind"] == "scene.model");
+        models.map(|model| model["id"].as_u64().unwrap()).collect()
+    }
+
+    /// Imports a closed box of `size` from a new file named `name` and returns its model.
+    async fn import_box(&self, folder: &Folder, name: &str, size: [f64; 3]) -> u64 {
+        let path = folder.file(&format!("{name}.stl"));
+        write_box(&path, size);
+        let paths = json!({ "list": [{ "path": path }] });
+        self.run("file.import", json!({ "paths": paths })).await;
+        *self.models().await.last().unwrap()
+    }
+
+    /// The id of the first step of the kind `kind`.
+    async fn step(&self, kind: &str) -> u64 {
+        let project = self.project().await;
+        let mut objects = project["objects"].as_array().unwrap().iter();
+        let step = objects.find(|object| object["kind"] == kind).expect(kind);
+        step["id"].as_u64().unwrap()
+    }
+
+    /// Slices the plate, saves the print file as `path` and reads the layers it holds.
+    async fn print(&self, path: &Path) -> Vec<u8> {
+        self.run("slice.run", json!({})).await;
+        self.run("slice.save", json!({ "path": { "path": path } }))
+            .await;
+        std::fs::read(path).unwrap()
+    }
+
+    /// Every object, the step each model shows and the size, triangles and facts of each model.
+    async fn shapes(&self) -> Value {
+        let project = self.project().await;
+        let mut results = Vec::new();
+        for model in self.models().await {
+            let mut result = self.call("read_result", json!({ "model": model })).await;
+            result.as_object_mut().unwrap().remove("time_ms");
+            results.push(result);
+        }
+        json!({ "objects": project["objects"], "shown": project["shown"], "results": results })
     }
 
     /// Sends Ctrl+C, waits until the program has ended in order and returns what it printed then.
@@ -294,46 +467,12 @@ async fn the_whole_session_runs_over_mcp() {
     assert_eq!(served.call("run_command", save).await["status"], "");
 
     // Slice on a machine with few pixels, so it takes little time, and save the print file.
-    let machine = folder.file("small.json");
-    let small = json!({
-        "vulcan": "machine",
-        "version": 1,
-        "name": "Small",
-        "values": { "size": [60, 40, 40], "pixels_x": 600, "pixels_y": 400 },
-    });
-    std::fs::write(&machine, small.to_string()).unwrap();
-    let values = json!({
-        "layer_height": 0.1, "exposure": 2.5, "bottom_exposure": 30,
-        "bottom_lift_1": 6, "bottom_lift_1_speed": 1, "bottom_return_1_speed": 1,
-        "normal_lift_1": 6, "normal_lift_1_speed": 1, "normal_return_1_speed": 1,
-    });
-    let text = |text: &str| json!({ "text": text });
-    let resin = json!({ "choice": "resin" });
     let print = folder.file("kit.pp1m");
-    let steps = [
-        ("profile.import", json!({ "path": { "path": machine } })),
-        (
-            "plate.set_machine",
-            json!({ "plate": { "ref": 2 }, "name": text("Small") }),
-        ),
-        (
-            "profile.new",
-            json!({ "kind": resin, "name": text("Grey") }),
-        ),
-        (
-            "profile.set",
-            json!({ "kind": resin, "name": text("Grey"), "values": text(&values.to_string()) }),
-        ),
-        (
-            "plate.set_resin",
-            json!({ "plate": { "ref": 2 }, "name": text("Grey") }),
-        ),
-        ("plate.arrange", json!({})),
-        ("slice.run", json!({})),
-    ];
-    for (command, params) in steps {
+    for (command, params) in printer(&folder, 0.1) {
         served.run(command, params).await;
     }
+    served.run("plate.arrange", json!({})).await;
+    served.run("slice.run", json!({})).await;
     let slice = served.call("read_slice", json!({})).await;
     assert!(slice["layers"].as_u64().unwrap() > 0, "{slice}");
     assert!(
@@ -366,14 +505,7 @@ async fn the_whole_session_runs_over_mcp() {
         ruled["supports"].as_u64().map(|n| n + 1)
     );
     assert_eq!(after["edits"][0]["state"], "held", "{after}");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let checks = loop {
-        let checks = served.call("read_checks", json!({ "model": 5 })).await;
-        if checks["state"] == "ready" {
-            break checks;
-        }
-        assert!(Instant::now() < deadline, "{checks}");
-    };
+    let checks = served.checks(5).await;
     assert_eq!(checks["islands"], json!([]), "{checks}");
 
     // With nothing unsaved, closing keeps nothing and says nothing.
@@ -428,4 +560,91 @@ async fn a_killed_program_is_recovered_at_the_next_start() {
         0,
         "the recovered copy and this run's folder are gone"
     );
+}
+
+#[tokio::test]
+async fn hollow_drill_and_save() {
+    let folder = Folder::new("serve-hollow");
+    let served = Served::start(&folder, None).await;
+    for (command, params) in printer(&folder, 0.1) {
+        served.run(command, params).await;
+    }
+    let cube = served.import_box(&folder, "cube", [10.0, 10.0, 10.0]).await;
+    served.run("slice.run", json!({})).await;
+    let resin_ml = |slice: Value| slice["numbers"]["resin_ml"].as_f64().unwrap();
+    let solid = resin_ml(served.call("read_slice", json!({})).await);
+
+    let hollow = json!({ "model": { "ref": cube }, "kind": { "text": "step.hollow" } });
+    served.run("step.add", hollow).await;
+    assert_eq!(
+        served.checks(cube).await["pockets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let problems = served.project().await["problems"].to_string();
+    assert!(problems.contains("Resin stays inside"), "{problems}");
+
+    let side = spot([0.0, 5.0, 5.0], [-1.0, 0.0, 0.0]);
+    let hole = json!({ "model": { "ref": cube }, "spot": side });
+    served.run("shape.add_hole", hole).await;
+    assert_eq!(served.checks(cube).await["pockets"], json!([]));
+    let problems = served.project().await["problems"].to_string();
+    assert!(!problems.contains("Resin stays inside"), "{problems}");
+
+    served.run("slice.run", json!({})).await;
+    let hollowed = resin_ml(served.call("read_slice", json!({})).await);
+    assert!(hollowed < solid, "{hollowed} of {solid}");
+    let print = folder.file("cube.pp1m");
+    served
+        .run("slice.save", json!({ "path": { "path": print } }))
+        .await;
+    assert!(print.is_file());
+    served.stop();
+}
+
+#[tokio::test]
+async fn a_project_with_every_new_step_opens_as_it_was_saved() {
+    let folder = Folder::new("serve-steps");
+    let served = Served::start(&folder, None).await;
+    every_new_step(&served, &folder).await;
+    let shapes = served.shapes().await;
+    let print = served.print(&folder.file("before.pp1m")).await;
+
+    let path = json!({ "path": { "path": folder.file("steps.vulcan") } });
+    served.run("file.save_as", path.clone()).await;
+    served.run("file.new", json!({})).await;
+    served.run("file.open", path).await;
+    assert_eq!(served.shapes().await, shapes);
+    let again = served.print(&folder.file("after.pp1m")).await;
+    assert!(again == print, "the opened project slices to other layers");
+    served.stop();
+}
+
+#[tokio::test]
+async fn undo_walks_back_through_all_of_it() {
+    let folder = Folder::new("serve-undo");
+    let served = Served::start(&folder, None).await;
+    let imported = every_new_step(&served, &folder).await;
+    let done = served.shapes().await;
+    let print = served.print(&folder.file("before.pp1m")).await;
+
+    let mut walked = 0;
+    while served.project().await["objects"] != imported["objects"] {
+        assert!(walked < 40, "undo does not arrive at the import");
+        served.run("edit.undo", json!({})).await;
+        walked += 1;
+    }
+    assert_eq!(served.shapes().await, imported);
+    for _ in 0..walked {
+        served.run("edit.redo", json!({})).await;
+    }
+    assert_eq!(served.shapes().await, done);
+    let again = served.print(&folder.file("after.pp1m")).await;
+    assert!(
+        again == print,
+        "the walk back and forth slices to other layers"
+    );
+    served.stop();
 }

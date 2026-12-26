@@ -20,6 +20,8 @@ mod skin;
 mod slice;
 pub mod supports;
 
+pub use holes::HoleWalls;
+pub use paint::paint_marks;
 pub use slice::new_project;
 
 /// The English text of each message of this crate by key, one list per module. `{name}` stands for
@@ -31,7 +33,6 @@ pub const TEXTS: &[&[(&str, &str)]] = &[
     &holes::TEXTS,
     &boolean::TEXTS,
     &cut::TEXTS,
-    &other_piece::TEXTS,
     &repair::TEXTS,
     &supports::TEXTS,
     &edit_supports::TEXTS,

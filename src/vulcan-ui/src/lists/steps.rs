@@ -10,8 +10,8 @@ use vulcan_graph::{Document, ObjectId, Value, scene};
 
 use super::problems::fix_button;
 use super::{
-    ListText, MODEL, glyph, icon_text, is_kind, mark, message, model_of, refusal_at_pointer,
-    row_menu, run, select, switch, text_of, value,
+    ListText, MODEL, command_id, glyph, icon_text, is_kind, mark, message, model_of,
+    refusal_at_pointer, row_menu, run, select, switch, text_of, value,
 };
 use crate::asks::addable_kinds;
 use crate::panel_context::{follow_focus, scrolled_rows};
@@ -425,6 +425,10 @@ fn add_step(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
     let text = cx.strings().text(ListText::AddStep);
     ui.menu_button(text, |ui| {
         for kind in addable_kinds(catalog) {
+            // Join, Subtract and Intersect stand before Skin; each asks for the other model.
+            if kind.id.to_string() == scene::SKIN {
+                combine_entries(ui, cx);
+            }
             if ui.button(&kind.label).clicked() {
                 let settings = [
                     ("model", Value::Ref(Some(model))),
@@ -434,6 +438,19 @@ fn add_step(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
             }
         }
     });
+}
+
+/// The entries of the three commands that add a Boolean step.
+fn combine_entries(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+    let registry = cx.session().registry();
+    for command in ["shape.join", "shape.subtract", "shape.intersect"] {
+        let id = command_id(command);
+        if let Some(def) = registry.command(&id)
+            && ui.button(&def.label).clicked()
+        {
+            cx.invoke(id);
+        }
+    }
 }
 
 /// While a step is dragged, marks where it would go or says at the pointer why it cannot; on

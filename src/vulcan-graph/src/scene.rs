@@ -59,7 +59,7 @@ pub const HAND_LIFT_MM: f64 = 5.0;
 const SHAPE_KINDS: [&str; 7] = [HOLLOW, HOLES, BOOLEAN, CUT, OTHER_PIECE, REPAIR, SKIN];
 
 /// The English text of each message of this module, by key. `{name}` stands for an argument.
-pub const TEXTS: [(&str, &str); 6] = [
+pub const TEXTS: [(&str, &str); 7] = [
     (
         IMPORT_FIRST,
         "Import must stay first: it has nothing before it.",
@@ -75,6 +75,11 @@ pub const TEXTS: [(&str, &str); 6] = [
         PIECE_STAYS,
         "Other piece stays right behind the steps the two models share.",
     ),
+    (
+        OTHER_HALF,
+        "The other half takes its shape from this one, so no step can move into or out of the \
+         steps they share.",
+    ),
 ];
 
 const IMPORT_FIRST: &str = "graph.import_first";
@@ -83,6 +88,7 @@ const CARRIES: &str = "graph.carries";
 const SLICE_STAYS: &str = "graph.slice_stays";
 const SHAPE_FIRST: &str = "graph.shape_first";
 const PIECE_STAYS: &str = "graph.piece_stays";
+const OTHER_HALF: &str = "graph.other_half";
 
 /// The most characters of the text of a profile file that a plate holds.
 const PROFILE_CHARS: usize = 1 << 20;
@@ -406,11 +412,6 @@ pub fn current_versions(
         let Some(object) = document.object(id) else {
             continue;
         };
-        // A model that a step reads counts with the steps whose result is read.
-        if *object.kind() == kind(MODEL) {
-            left.extend(shape_end(document, id));
-            continue;
-        }
         // Only steps have a version, so links to anything else end here.
         let current = catalog
             .kind(object.kind())
@@ -421,6 +422,10 @@ pub fn current_versions(
         };
         if found.insert(id, current).is_none() {
             left.extend(object.values().values().filter_map(|value| match value {
+                // A model that a step reads counts with the steps whose result is read.
+                Value::Ref(Some(model)) if is_kind(document, *model, MODEL) => {
+                    read_end(document, id, *model)
+                }
                 Value::Ref(target) => *target,
                 _ => None,
             }));
@@ -465,6 +470,37 @@ pub fn shape_end(document: &Document, model: ObjectId) -> Option<ObjectId> {
         .into_iter()
         .take_while(|&step| !is_support_step(document, step))
         .last()
+}
+
+/// The step of `model` whose result `step`, a step that reads that model, takes: its
+/// [`shape_end`]. A Boolean that subtracts takes the shape as it is before the Hollow and Drain holes
+/// steps at the end of it, so that the whole room the model takes is cut and its drain holes leave
+/// nothing standing. Steps that are off and Places between them do not end the way back.
+pub fn read_end(document: &Document, step: ObjectId, model: ObjectId) -> Option<ObjectId> {
+    let end = shape_end(document, model)?;
+    let subtracts = is_kind(document, step, BOOLEAN)
+        && !matches!(
+            document.object(step).and_then(|step| step.value(&param("do"))),
+            Some(Value::Choice(operation)) if operation == "join" || operation == "intersect"
+        );
+    if !subtracts {
+        return Some(end);
+    }
+    let passed_over = |id: ObjectId| {
+        [HOLLOW, HOLES, PLACE]
+            .iter()
+            .any(|&name| is_kind(document, id, name))
+            || document
+                .object(id)
+                .is_some_and(|step| step.value(&param("on")) == Some(&Value::Bool(false)))
+    };
+    let steps = steps_of(document, model);
+    let shape = steps.iter().take_while(|&&id| id != end).chain([&end]);
+    shape
+        .copied()
+        .filter(|&id| !passed_over(id))
+        .last()
+        .or(Some(end))
 }
 
 fn is_kind(document: &Document, id: ObjectId, name: &str) -> bool {
@@ -515,8 +551,9 @@ pub fn other_models(document: &Document, step: ObjectId) -> Vec<ObjectId> {
 }
 
 /// A new model called `name` that takes the spare pieces of `step`, a step of `model`: it shares
-/// the steps of `model` up to `step`, then has an Other piece and its own Place, which moves it by
-/// `shift`, in millimetres. Its colour, parent, offset and plate are those of `model`.
+/// the steps of `model` up to `step`, then has an Other piece, copies of the Places that `model`
+/// has behind `step`, so that it has that one's place, turn and size, and its own Place, which
+/// moves it by `shift`, in millimetres. Its colour, parent, offset and plate are those of `model`.
 pub fn split_off(
     edit: &mut Transaction<'_>,
     model: ObjectId,
@@ -536,7 +573,19 @@ pub fn split_off(
     let mut place = still_place(edit.document(), model);
     let input = ParamValues::from([(param("input"), Value::Ref(Some(step)))]);
     let piece = edit.insert(&kind(OTHER_PIECE), input)?;
-    place.insert(param("input"), Value::Ref(Some(piece)));
+    let later: Vec<ObjectId> = steps_of(edit.document(), model)
+        .into_iter()
+        .skip_while(|&id| id != step)
+        .skip(1)
+        .filter(|&id| is_kind(edit.document(), id, PLACE))
+        .collect();
+    let mut last = piece;
+    for original in later {
+        let before = target(edit.document(), original, &param("input"));
+        let copies = before.into_iter().map(|before| (before, last)).collect();
+        last = copy_step(edit, original, &copies)?;
+    }
+    place.insert(param("input"), Value::Ref(Some(last)));
     place.insert(param("move"), Value::Point3(shift));
     let place = edit.insert(&kind(PLACE), place)?;
     values.insert(param("name"), Value::Text(name.to_owned()));
@@ -969,7 +1018,46 @@ pub fn check_move_step(
     if *object.kind() == kind(OTHER_PIECE) && target(document, step, &param("input")) != after {
         return Err(refusal(PIECE_STAYS));
     }
+    check_move_halves(document, step, after)?;
     check_move_reads(document, step, after)
+}
+
+/// Refuses a move of `step` to behind `after` that changes which steps an Other piece takes its
+/// shape from: the other model would lose a step, gain one, or end up feeding its own source.
+fn check_move_halves(
+    document: &Document,
+    step: ObjectId,
+    after: Option<ObjectId>,
+) -> Result<(), Message> {
+    let (models, input) = (kind(MODEL), param("input"));
+    let sources = document
+        .objects_of_kind(&models)
+        .flat_map(|model| steps_of(document, model.id()))
+        .filter(|&id| is_kind(document, id, OTHER_PIECE))
+        .filter_map(|piece| target(document, piece, &input));
+    for source in sources {
+        let shared: BTreeSet<ObjectId> = upstream(document, source).collect();
+        let kept = if step == source {
+            // The Other piece follows its source, which keeps the same steps before it.
+            let before = after
+                .into_iter()
+                .flat_map(|after| upstream(document, after));
+            let others = |&id: &ObjectId| id != step;
+            before
+                .filter(others)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .eq(shared.iter().copied().filter(others))
+        } else {
+            // A step behind the source is not among those the other model has.
+            let among = after.is_some_and(|after| after != source && shared.contains(&after));
+            shared.contains(&step) == among
+        };
+        if !kept {
+            return Err(refusal(OTHER_HALF));
+        }
+    }
+    Ok(())
 }
 
 /// Whether a new step of the kind `new` may go behind `after`, or first. Ask before

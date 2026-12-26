@@ -6,17 +6,16 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use glam::{DAffine3, DVec3};
-use vulcan_geom::anchor::{Surface, find};
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_geom::{Mesh, Spot};
 use vulcan_graph::eval::MeshSource;
-use vulcan_graph::frames::attached_end;
+use vulcan_graph::frames::{attached_end, size_of};
 use vulcan_graph::scene::{self, HOLES};
-use vulcan_graph::{BodyRole, ObjectId};
+use vulcan_graph::{Bodies, Body, BodyRole, ObjectId};
 use vulcan_io::MeshStore;
-use vulcan_shape::holes::{Hole, drill};
-use vulcan_shape::solid::Solid;
-use vulcan_shape::{PieceKind, ShapeError};
+use vulcan_ops::HoleWalls;
+use vulcan_shape::ShapeError;
+use vulcan_shape::holes::Hole;
 use vulcan_task::{Cancelled, Queue, Task, TaskContext, TaskEnd};
 
 use crate::engine::Engine;
@@ -24,7 +23,7 @@ use crate::objects::least_turn;
 use crate::slice::mesh_of;
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
 
 /// Work of which one run is under way at a time. What is asked meanwhile waits, and only the
 /// newest of it.
@@ -95,15 +94,20 @@ pub struct HoleGhost {
     /// The body the hole takes away, in imported coordinates; none where there is no cavity
     /// behind the place.
     pub drill: Option<Arc<Mesh>>,
+    /// Whether holes can be drilled: the model is closed, or a repaired copy of it is.
+    pub closed: bool,
     /// What takes the drill to the plate.
     pub to_plate: DAffine3,
 }
 
-/// The cavity of one set of walls, which is worked out once and kept while the pointer moves.
+/// What one set of bodies is drilled into, which is worked out once and kept while the pointer
+/// moves.
 #[derive(Clone)]
-struct Cavity {
-    walls: Vec<Arc<Mesh>>,
-    mesh: Option<Arc<Mesh>>,
+struct Prepared {
+    meshes: Vec<Arc<Mesh>>,
+    /// None for a model that cannot be drilled.
+    walls: Option<Arc<HoleWalls>>,
+    closed: bool,
 }
 
 /// The hole ghost of the open project.
@@ -111,8 +115,8 @@ struct Cavity {
 pub(crate) struct HoleGhosts {
     model: Option<ObjectId>,
     shown: Option<Arc<HoleGhost>>,
-    latest: Latest<HoleAsk, Option<(HoleGhost, Cavity)>>,
-    cavity: Option<Cavity>,
+    latest: Latest<HoleAsk, Option<(HoleGhost, Prepared)>>,
+    prepared: Option<Prepared>,
     surfaces: Arc<SurfaceCache>,
 }
 
@@ -128,12 +132,12 @@ impl HoleGhosts {
 
 /// The model a hole is drilled into, for work on a worker.
 struct Walls {
-    parts: Vec<(BodyRole, MeshSource)>,
+    parts: Vec<(BodyRole, MeshSource, DAffine3)>,
     size: DVec3,
     to_plate: DAffine3,
     meshes: Arc<MeshStore>,
     surfaces: Arc<SurfaceCache>,
-    cavity: Option<Cavity>,
+    prepared: Option<Prepared>,
 }
 
 impl Engine {
@@ -159,9 +163,9 @@ impl Engine {
             return false;
         };
         let changed = match end {
-            TaskEnd::Done(Some((ghost, cavity))) => {
+            TaskEnd::Done(Some((ghost, prepared))) => {
                 self.holes.shown = Some(Arc::new(ghost));
-                self.holes.cavity = Some(cavity);
+                self.holes.prepared = Some(prepared);
                 true
             }
             TaskEnd::Done(None) | TaskEnd::Cancelled | TaskEnd::Panicked(_) => false,
@@ -180,12 +184,7 @@ impl Engine {
         there: &Spot,
     ) -> DAffine3 {
         let frames = self.evaluator().frames();
-        let own = frames.end(model).matrix3;
-        let size = DVec3::new(
-            own.x_axis.length(),
-            own.y_axis.length(),
-            own.z_axis.length(),
-        );
+        let size = size_of(frames.end(model).matrix3);
         let turn = least_turn(&self.shapes(), model, to, here, there);
         let level = attached_end(frames.level(to), there, here, size, turn, 0.0);
         // An attached model is drawn as high above its parent's frame as the parent is.
@@ -234,14 +233,8 @@ impl Engine {
         let from = *steps.get(next.checked_sub(1)?)?;
         let parts = self.evaluator().parts(model, Some(from)).ok()?;
         let frames = self.evaluator().frames();
-        let frame = steps
-            .get(next)
-            .map_or_else(|| frames.end(model), |&step| frames.before(model, step));
-        let size = DVec3::new(
-            frame.matrix3.x_axis.length(),
-            frame.matrix3.y_axis.length(),
-            frame.matrix3.z_axis.length(),
-        );
+        // The size the model ends with, which a step's widths and depths are measured at.
+        let size = size_of(frames.end(model).matrix3);
         let drawn = self.evaluator().drawn(model).and_then(|drawn| {
             let bodies = &drawn.bodies.bodies;
             let part = bodies.iter().find(|body| body.role == BodyRole::Part)?;
@@ -252,103 +245,91 @@ impl Engine {
             parts: parts
                 .into_iter()
                 .filter(|part| matches!(part.role, BodyRole::Part | BodyRole::Cavity))
-                .map(|part| (part.role, part.mesh))
+                .map(|part| (part.role, part.mesh, part.placement))
                 .collect(),
             size,
             to_plate,
             meshes: Arc::clone(&self.meshes),
             surfaces: Arc::clone(&self.holes.surfaces),
-            cavity: self.holes.cavity.clone(),
+            prepared: self.holes.prepared.clone(),
         })
     }
 }
 
-/// The ghost that `ask` gets on `walls`, with the cavity it was worked out with; none when a mesh
-/// cannot be read.
+/// The ghost that `ask` gets on `walls`, with what it was worked out on; none when a mesh cannot
+/// be read.
 fn hole_ghost(
     model: ObjectId,
     ask: HoleAsk,
     walls: Walls,
     task: &TaskContext,
-) -> Result<Option<(HoleGhost, Cavity)>, Cancelled> {
+) -> Result<Option<(HoleGhost, Prepared)>, Cancelled> {
     let Some(bodies) = walls
         .parts
         .iter()
-        .map(|(role, source)| Some((*role, mesh_of(source, &walls.meshes).ok()?)))
+        .map(|(role, source, placement)| {
+            Some(Body {
+                mesh: mesh_of(source, &walls.meshes).ok()?,
+                placement: *placement,
+                role: *role,
+                skin: None,
+            })
+        })
         .collect::<Option<Vec<_>>>()
     else {
         return Ok(None);
     };
-    let meshes: Vec<Arc<Mesh>> = bodies.iter().map(|(_, mesh)| Arc::clone(mesh)).collect();
-    let cavity = match walls.cavity {
-        Some(cavity)
-            if cavity.walls.len() == meshes.len()
-                && cavity
-                    .walls
+    let meshes: Vec<Arc<Mesh>> = bodies.iter().map(|body| Arc::clone(&body.mesh)).collect();
+    let prepared = match walls.prepared {
+        Some(prepared)
+            if prepared.meshes.len() == meshes.len()
+                && prepared
+                    .meshes
                     .iter()
                     .zip(&meshes)
                     .all(|(a, b)| Arc::ptr_eq(a, b)) =>
         {
-            cavity
+            prepared
         }
-        _ => Cavity {
-            mesh: cavity_of(&meshes, task)?,
-            walls: meshes,
-        },
+        _ => {
+            let frame = bodies
+                .first()
+                .map_or(DAffine3::IDENTITY, |body| body.placement);
+            let input = Bodies {
+                bodies,
+                spare: Vec::new(),
+                supports: None,
+                frame,
+            };
+            let (walls, closed) = match HoleWalls::of(&input, &walls.surfaces, task) {
+                Ok(walls) => (Some(Arc::new(walls)), true),
+                Err(ShapeError::Cancelled) => return Err(Cancelled),
+                Err(ShapeError::NotClosed) => (None, false),
+                Err(_) => (None, true),
+            };
+            Prepared {
+                meshes,
+                walls,
+                closed,
+            }
+        }
     };
-    let parts: Vec<&Arc<Mesh>> = bodies
-        .iter()
-        .filter(|(role, _)| *role == BodyRole::Part)
-        .map(|(_, mesh)| mesh)
-        .collect();
-    let trees = parts
-        .iter()
-        .map(|mesh| walls.surfaces.of(mesh, task))
-        .collect::<Result<Vec<_>, _>>()?;
-    let surfaces: Vec<Surface<'_>> = parts
-        .iter()
-        .zip(&trees)
-        .map(|(mesh, tree)| Surface { mesh, tree })
-        .collect();
-    let hollow_tree = cavity
-        .mesh
+    let hole = Hole {
+        spot: ask.spot,
+        width_mm: ask.width_mm,
+        sides: ask.sides,
+        plug: false,
+    };
+    let drill = prepared
+        .walls
         .as_ref()
-        .map(|mesh| walls.surfaces.of(mesh, task))
-        .transpose()?;
-    let hollow = cavity
-        .mesh
-        .as_ref()
-        .zip(hollow_tree.as_ref())
-        .map(|(mesh, tree)| Surface { mesh, tree });
-    let drill = find(&surfaces, &ask.spot, walls.size).and_then(|found| {
-        let hole = Hole {
-            spot: found.spot,
-            width_mm: ask.width_mm,
-            sides: ask.sides,
-            plug: false,
-        };
-        drill(&hole, &surfaces[found.body], hollow.as_ref(), walls.size)
-    });
+        .and_then(|drilled| drilled.drill(hole, walls.size).1);
     let ghost = HoleGhost {
         model,
         ask,
-        drill: drill.map(|drill| Arc::new(drill.mesh)),
+        drill: drill.map(|(_, drill)| Arc::new(drill.mesh)),
+        closed: prepared.closed,
         to_plate: walls.to_plate,
     };
-    Ok(Some((ghost, cavity)))
-}
-
-/// All cavities of the model with the walls `walls` as one mesh, as the Drain holes step takes
-/// them; none without a cavity and for walls that are not closed.
-fn cavity_of(walls: &[Arc<Mesh>], task: &TaskContext) -> Result<Option<Arc<Mesh>>, Cancelled> {
-    let walls: Vec<&Mesh> = walls.iter().map(|mesh| &**mesh).collect();
-    let pieces = match Solid::of(0, &walls, task).and_then(|solid| solid.pieces(task)) {
-        Ok(pieces) => pieces,
-        Err(ShapeError::Cancelled) => return Err(Cancelled),
-        Err(_) => return Ok(None),
-    };
-    let cavity = pieces
-        .into_iter()
-        .find(|piece| piece.kind == PieceKind::Cavity);
-    Ok(cavity.map(|piece| Arc::new(piece.mesh)))
+    Ok(Some((ghost, prepared)))
 }

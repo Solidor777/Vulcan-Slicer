@@ -129,8 +129,8 @@ const SLACK_MM: f64 = 1e-6;
 
 /// Whether a box of `size` with its near left corner at `at` keeps the gap to every box of
 /// `taken`.
-fn clear(at: DVec2, size: DVec2, taken: &[Box3]) -> bool {
-    let room = GAP_MM - SLACK_MM;
+fn clear(at: DVec2, size: DVec2, taken: &[Box3], gap: f64) -> bool {
+    let room = gap - SLACK_MM;
     taken.iter().all(|other| {
         at.x >= other.max.x + room
             || at.y >= other.max.y + room
@@ -140,12 +140,12 @@ fn clear(at: DVec2, size: DVec2, taken: &[Box3]) -> bool {
 }
 
 /// The near left corner of a free place for a box of `size` on a plate `plate` wide and deep,
-/// or none. Of the places that touch the gap round a box of `taken`, it is the one nearest
+/// or none. Of the places that touch the gap `gap` round a box of `taken`, it is the one nearest
 /// `wanted`, those in the row to the right of `wanted` first.
-fn free_place(taken: &[Box3], size: DVec2, wanted: DVec2, plate: DVec2) -> Option<DVec2> {
+fn free_place(taken: &[Box3], size: DVec2, wanted: DVec2, plate: DVec2, gap: f64) -> Option<DVec2> {
     let beside = taken.iter().flat_map(|other| {
-        let (low, high) = (other.min.truncate(), other.max.truncate() + GAP_MM);
-        let before = low - size - GAP_MM;
+        let (low, high) = (other.min.truncate(), other.max.truncate() + gap);
+        let before = low - size - gap;
         [
             DVec2::new(high.x, wanted.y),
             DVec2::new(wanted.x, high.y),
@@ -164,7 +164,7 @@ fn free_place(taken: &[Box3], size: DVec2, wanted: DVec2, plate: DVec2) -> Optio
         .into_iter()
         .chain(beside)
         .filter(|at| at.cmpge(DVec2::splat(-SLACK_MM)).all() && at.cmple(room).all())
-        .filter(|&at| clear(at, size, taken))
+        .filter(|&at| clear(at, size, taken, gap))
         .min_by(|a, b| {
             let (a, b) = (rank(a), rank(b));
             a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
@@ -172,7 +172,7 @@ fn free_place(taken: &[Box3], size: DVec2, wanted: DVec2, plate: DVec2) -> Optio
 }
 
 /// The width and depth of the plate of `node`, or of the first plate.
-fn plate_size(document: &Document, node: ObjectId) -> Option<DVec2> {
+pub(crate) fn plate_size(document: &Document, node: ObjectId) -> Option<DVec2> {
     let kind = KindId::parse(PLATE).expect("a built-in kind id is valid");
     let plate = link(document, node, "plate")
         .and_then(|plate| document.object(plate))
@@ -184,15 +184,22 @@ fn plate_size(document: &Document, node: ObjectId) -> Option<DVec2> {
 }
 
 /// How far each of `count` copies of a piece that fills `bounds` moves: to a free place on the
-/// plate, and where none is left, past its right edge. Each place joins `taken`.
-fn places(bounds: Box3, count: i64, plate: DVec2, taken: &mut Vec<Box3>) -> Vec<DVec3> {
+/// plate with the room `gap`, millimetres, to the boxes of `taken`, and where none is left, past
+/// its right edge. Each place joins `taken`.
+pub(crate) fn places(
+    bounds: Box3,
+    count: i64,
+    plate: DVec2,
+    taken: &mut Vec<Box3>,
+    gap: f64,
+) -> Vec<DVec3> {
     let (corner, size) = (bounds.min.truncate(), bounds.size().truncate());
-    let wanted = corner + DVec2::new(size.x + GAP_MM, 0.0);
+    let wanted = corner + DVec2::new(size.x + gap, 0.0);
     let mut room = true;
     (0..count)
         .map(|_| {
             let found = room
-                .then(|| free_place(taken, size, wanted, plate))
+                .then(|| free_place(taken, size, wanted, plate, gap))
                 .flatten();
             // Places only fill up, so a plate with none has none for the copies after.
             room = found.is_some();
@@ -201,7 +208,7 @@ fn places(bounds: Box3, count: i64, plate: DVec2, taken: &mut Vec<Box3>) -> Vec<
                     .iter()
                     .map(|other| other.max.x)
                     .fold(plate.x, f64::max);
-                DVec2::new(right + GAP_MM, 0.0)
+                DVec2::new(right + gap, 0.0)
             });
             let shift = (at - corner).extend(0.0);
             taken.push(Box3 {
@@ -210,6 +217,15 @@ fn places(bounds: Box3, count: i64, plate: DVec2, taken: &mut Vec<Box3>) -> Vec<
             });
             shift
         })
+        .collect()
+}
+
+/// The box round each model of `document`.
+pub(crate) fn model_boxes(context: &CommandContext<'_>, document: &Document) -> Vec<Box3> {
+    let kind = KindId::parse(MODEL).expect("a built-in kind id is valid");
+    document
+        .objects_of_kind(&kind)
+        .filter_map(|model| context.shapes().world_box(model.id()))
         .collect()
 }
 
@@ -224,11 +240,7 @@ pub(super) fn copy(
         _ => 1,
     };
     let document = context.session().editor().document();
-    let model_kind = KindId::parse(MODEL).expect("a built-in kind id is valid");
-    let mut taken: Vec<Box3> = document
-        .objects_of_kind(&model_kind)
-        .filter_map(|model| context.shapes().world_box(model.id()))
-        .collect();
+    let mut taken = model_boxes(context, document);
     let mut copies = Vec::new();
     for node in topmost(document, &nodes) {
         // An attachment would hold the copy on the same place, so the copy of an attached model
@@ -241,7 +253,7 @@ pub(super) fn copy(
             .filter_map(|(mesh, placement)| context.shapes().bounds(mesh, placement))
             .reduce(Box3::union);
         if let (Some(bounds), Some(plate)) = (bounds, plate_size(document, node)) {
-            copies.push((node, free, places(bounds, count, plate, &mut taken)));
+            copies.push((node, free, places(bounds, count, plate, &mut taken, GAP_MM)));
         }
     }
     context.edit(|edit| {

@@ -9,6 +9,7 @@ use vulcan_geom::anchor::{AnchorState, Surface, find, state};
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_geom::{Mesh, Spot};
 use vulcan_graph::eval::{Evaluator, MeshSource, ShapeKey, visible};
+use vulcan_graph::frames::{attachment, size_of};
 use vulcan_graph::scene::{self, MODEL};
 use vulcan_graph::{BodyRole, Document, KindId, ObjectId, Value, built_in_name as name};
 use vulcan_io::MeshStore;
@@ -81,16 +82,14 @@ impl Attachments {
             let Some(asked) = asked(document, evaluator, model) else {
                 continue;
             };
-            let held = before.remove(&model);
-            if let Some(held) = held.as_ref().filter(|held| held.asked == asked) {
-                let held = Held {
-                    asked,
-                    task: None,
-                    fared: held.fared,
-                };
-                self.held.insert(model, held);
-                continue;
-            }
+            let held = match before.remove(&model) {
+                // Also a look under way goes on: dropping its task would cancel it.
+                Some(held) if held.asked == asked => {
+                    self.held.insert(model, held);
+                    continue;
+                }
+                held => held,
+            };
             // While a shape is worked out, what was found stays.
             let shapes = [model, asked.parent].map(|model| shape(document, evaluator, model));
             let fared = held.as_ref().and_then(|held| held.fared);
@@ -145,38 +144,18 @@ impl Attachments {
     }
 }
 
-fn spot(value: Option<&Value>) -> Option<Spot> {
-    match value {
-        Some(&Value::Spot { at, facing, origin }) => Some(Spot { at, facing, origin }),
-        _ => None,
-    }
-}
-
 /// What the attachment of `model` is looked for from; none while a model can have no result.
 fn asked(document: &Document, evaluator: &Evaluator, model: ObjectId) -> Option<Asked> {
     let object = document.object(model)?;
     let &Value::Ref(Some(parent)) = object.value(&name("parent"))? else {
         return None;
     };
-    let Value::Items(items) = object.value(&name("attach"))? else {
-        return None;
-    };
-    let item = items.iter().find(|item| item.on)?;
-    let size = |model| {
-        let end = evaluator.frames().end(model).matrix3;
-        DVec3::new(
-            end.x_axis.length(),
-            end.y_axis.length(),
-            end.z_axis.length(),
-        )
-    };
+    let held = attachment(document, object)?;
+    let size = |model| size_of(evaluator.frames().end(model).matrix3);
     Some(Asked {
         parent,
         shapes: [evaluator.shape_key(model)?, evaluator.shape_key(parent)?],
-        spots: [
-            spot(item.values.get(&name("here")))?,
-            spot(item.values.get(&name("there")))?,
-        ],
+        spots: [held.here, held.there],
         sizes: [size(model), size(parent)],
     })
 }
@@ -227,7 +206,9 @@ fn look(
         }
     }
     let state = match states {
-        [AnchorState::Lost, _] | [_, AnchorState::Lost] => AnchorState::Lost,
+        // A single place is never found partly.
+        [AnchorState::Lost | AnchorState::Partly, _]
+        | [_, AnchorState::Lost | AnchorState::Partly] => AnchorState::Lost,
         [
             AnchorState::Moved { by_mm: a },
             AnchorState::Moved { by_mm: b },

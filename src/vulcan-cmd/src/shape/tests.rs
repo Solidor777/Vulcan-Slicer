@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Mesh;
 use vulcan_geom::anchor::AnchorState;
-use vulcan_graph::scene::{self, MODEL};
+use vulcan_graph::scene;
 use vulcan_graph::step::{
     Carries, InputDef, InputFrom, PlacementUse, ShapeStep, StepCall, StepError, StepOutput,
     StepType, StepTypes, Work,
@@ -15,167 +13,36 @@ use vulcan_graph::{
     Bodies, BodyRole, Catalog, GestureId, Item, KindId, KindSchema, ObjectId, ParamSchema,
     ParamValues, Value, built_in_name as name, copies,
 };
-use vulcan_io::write_stl;
-use vulcan_task::PoolConfig;
 
-use crate::engine::{Engine, EngineConfig};
+use crate::fixtures::{Scene, link, spot};
 use crate::steps::register_kind;
-use crate::{CommandError, CommandId, JobState, Mod, Registrar, RegistryError};
-
-/// A folder of one test, recycled when the test ends.
-struct Folder(PathBuf);
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        // A panic here would hide the failure of a test that is already unwinding.
-        if let Err(error) = vulcan_io::recycle(&self.0) {
-            eprintln!("{} stays: {error}", self.0.display());
-        }
-    }
-}
-
-/// An engine with one imported model for each box, in the order given.
-struct Scene {
-    engine: Engine,
-    models: Vec<ObjectId>,
-    _folder: Folder,
-}
-
-/// A box of `size` millimetres with a corner at the origin.
-fn block(size: Vec3) -> Mesh {
-    let corners = (0..8)
-        .map(|at: u32| Vec3::new((at & 1) as f32, (at >> 1 & 1) as f32, (at >> 2) as f32) * size)
-        .collect();
-    let sides = [
-        [0, 2, 3, 1],
-        [4, 5, 7, 6],
-        [0, 1, 5, 4],
-        [2, 6, 7, 3],
-        [0, 4, 6, 2],
-        [1, 3, 7, 5],
-    ];
-    let faces = sides
-        .into_iter()
-        .flat_map(|[a, b, c, d]| [[a, b, c], [a, c, d]])
-        .collect();
-    Mesh::new(corners, faces)
-}
+use crate::{CommandId, Mod, Registrar, RegistryError};
 
 fn point(x: f64, y: f64, z: f64) -> Value {
     Value::Point3(DVec3::new(x, y, z))
-}
-
-fn link(model: ObjectId) -> Value {
-    Value::Ref(Some(model))
 }
 
 fn one(value: Value) -> Value {
     Value::List(vec![value])
 }
 
-/// The place `at` of an imported surface that faces `facing`.
-fn spot(at: Vec3, facing: DVec3) -> Value {
-    Value::Spot {
-        at: at.as_dvec3(),
-        facing,
-        origin: 0,
-    }
+/// What the tests of the shape commands ask of a scene besides.
+trait ShapeScene {
+    fn refused(&mut self, command: &str, params: &[(&str, Value)]) -> String;
+    fn entries(&self) -> usize;
+    fn end(&self, model: ObjectId) -> DAffine3;
+    fn value(&self, record: ObjectId, setting: &str) -> Option<Value>;
+    fn volume(&self, model: ObjectId) -> f64;
+    fn put(&mut self, model: ObjectId, other: ObjectId, from: DVec3);
+    fn close(self);
 }
 
-impl Scene {
-    fn new(test: &str, sizes: &[Vec3]) -> Scene {
-        Scene::with(test, sizes, Vec::new(), Vec::new())
-    }
-
-    /// The same, in an engine that has the mods and step types given besides its own.
-    fn with(
-        test: &str,
-        sizes: &[Vec3],
-        mods: Vec<Box<dyn Mod>>,
-        steps: Vec<Arc<dyn StepType>>,
-    ) -> Scene {
-        let name = format!("vulcan-shape-{test}-{}", std::process::id());
-        let folder = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        let folder = Folder(folder);
-        let engine = Engine::new(EngineConfig {
-            data: folder.0.join("data"),
-            pool: PoolConfig {
-                workers: 2,
-                screen_workers: 0,
-            },
-            memory_limit_bytes: None,
-            mods,
-            steps,
-            pictures: None,
-        })
-        .unwrap();
-        let mut scene = Scene {
-            engine,
-            models: Vec::new(),
-            _folder: folder,
-        };
-        for (index, &size) in sizes.iter().enumerate() {
-            let path = scene._folder.0.join(format!("box{index}.stl"));
-            let parts = [(block(size).into(), DAffine3::IDENTITY)];
-            write_stl(&path, &parts, &mut |_| true).unwrap();
-            let paths = Value::List(vec![Value::Path(path)]);
-            scene.run("file.import", &[("paths", paths)]);
-            let made = scene
-                .all()
-                .into_iter()
-                .find(|model| !scene.models.contains(model));
-            scene.models.push(made.unwrap());
-        }
-        scene
-    }
-
-    fn start(&mut self, command: &str, params: &[(&str, Value)]) -> Result<(), CommandError> {
-        let params = params
-            .iter()
-            .map(|(id, value)| (name(id), value.clone()))
-            .collect();
-        let command = CommandId::parse(command).unwrap();
-        self.engine.run(&command, &params, None).map(drop)
-    }
-
-    /// Runs a command and pumps until its job and all steps have ended.
-    fn run(&mut self, command: &str, params: &[(&str, Value)]) {
-        self.start(command, params).unwrap();
-        self.settle();
-    }
-
+impl ShapeScene for Scene {
     /// The sentence with which the command is refused.
     fn refused(&mut self, command: &str, params: &[(&str, Value)]) -> String {
         let error = self.start(command, params).unwrap_err();
         let registry = self.engine.session().registry();
         registry.text(&error.message())
-    }
-
-    fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            self.engine.pump();
-            let running = self
-                .engine
-                .jobs()
-                .iter()
-                .any(|job| job.state == JobState::Running);
-            if !running && self.engine.is_settled() {
-                return;
-            }
-            assert!(Instant::now() < deadline, "the work did not end");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn all(&self) -> Vec<ObjectId> {
-        let kind = KindId::parse(MODEL).unwrap();
-        let document = self.engine.session().editor().document();
-        document
-            .objects_of_kind(&kind)
-            .map(|model| model.id())
-            .collect()
     }
 
     fn entries(&self) -> usize {
@@ -189,15 +56,6 @@ impl Scene {
     fn value(&self, record: ObjectId, setting: &str) -> Option<Value> {
         let document = self.engine.session().editor().document();
         document.object(record)?.value(&name(setting)).cloned()
-    }
-
-    fn last_of(&self, model: ObjectId, kind: &str) -> ObjectId {
-        let document = self.engine.session().editor().document();
-        scene::steps_of(document, model)
-            .into_iter()
-            .rev()
-            .find(|&step| document.object(step).unwrap().kind().to_string() == kind)
-            .unwrap()
     }
 
     /// The volume the parts of the model enclose, mm3 in its own coordinates.
@@ -251,7 +109,7 @@ fn subtract_then_print_too_leaves_a_block_a_tool_and_a_copy() {
     );
     // The peg reaches 20 mm of the block, which is all of its height.
     assert!((scene.volume(block) - (8000.0 - 36.0 * 20.0)).abs() < 1.0);
-    let step = scene.last_of(block, scene::BOOLEAN);
+    let step = scene.step(block, scene::BOOLEAN);
     scene.run(
         "shape.print_too",
         &[("model", link(block)), ("step", link(step))],
@@ -302,7 +160,7 @@ fn a_model_cannot_cut_itself_through_another() {
     for command in ["shape.join", "shape.intersect", "shape.subtract"] {
         assert_eq!(scene.refused(command, &back), loops);
     }
-    let step = scene.last_of(block, scene::BOOLEAN);
+    let step = scene.step(block, scene::BOOLEAN);
     let retool = [
         ("model", link(block)),
         ("step", link(step)),
@@ -333,7 +191,7 @@ fn keep_both_then_one_then_both() {
     assert!((scene.volume(model) - 3200.0).abs() < 1.0);
     assert!((scene.volume(other) - 4800.0).abs() < 1.0);
 
-    let step = scene.last_of(model, scene::CUT);
+    let step = scene.step(model, scene::CUT);
     let keep = |choice: &str| {
         [
             ("model", link(model)),
@@ -485,7 +343,7 @@ fn the_first_hole_makes_its_step_and_the_second_joins_it() {
     scene.run("shape.add_hole", &hole(top(14.0, 14.0)));
 
     assert_eq!(count_of(&scene, model, scene::HOLES), 1);
-    let holes = items(&scene, scene.last_of(model, scene::HOLES), "holes");
+    let holes = items(&scene, scene.step(model, scene::HOLES), "holes");
     assert_eq!(holes.len(), 2);
     assert_eq!((holes[0].number, holes[1].number), (1, 2));
     assert_eq!(scene.entries(), before + 2);
@@ -501,7 +359,7 @@ fn a_plug_makes_one_model_beside_the_part() {
     for at in [top(6.0, 6.0), top(14.0, 14.0)] {
         scene.run("shape.add_hole", &[("model", link(model)), ("spot", at)]);
     }
-    let step = scene.last_of(model, scene::HOLES);
+    let step = scene.step(model, scene::HOLES);
     let plug = |item, on| {
         [
             ("model", link(model)),
@@ -531,6 +389,70 @@ fn a_plug_makes_one_model_beside_the_part() {
 }
 
 #[test]
+fn the_model_of_the_plugs_follows_the_plugs_whatever_takes_them() {
+    let mut scene = Scene::new("plugs-follow", &[Vec3::splat(20.0)]);
+    let model = scene.models[0];
+    let hollow = Value::Text("step.hollow".to_owned());
+    scene.run("step.add", &[("model", link(model)), ("kind", hollow)]);
+    let hole = [
+        ("model", link(model)),
+        ("spot", top(6.0, 6.0)),
+        ("plug", Value::Bool(true)),
+    ];
+    scene.run("shape.add_hole", &hole);
+    let step = scene.step(model, scene::HOLES);
+    assert_eq!(scene.all().len(), 2);
+    let text = |text: &str| Value::Text(text.to_owned());
+    let holes = |more: &[(&'static str, Value)]| {
+        let mut params = vec![("step", link(step)), ("setting", text("holes"))];
+        params.extend_from_slice(more);
+        params
+    };
+    let one_item = ("item", Value::Int(1));
+
+    let before = scene.entries();
+    scene.run("step.remove_item", &holes(std::slice::from_ref(&one_item)));
+    assert_eq!(scene.all(), [model], "removing the hole");
+    assert_eq!(scene.entries(), before + 1);
+    scene.run("edit.undo", &[]);
+    assert_eq!(scene.all().len(), 2);
+
+    for (command, setting) in [("step.set_item", "plug"), ("step.switch_item", "")] {
+        let change = |on| {
+            let mut params = vec![one_item.clone()];
+            if setting.is_empty() {
+                params.push(("on", Value::Bool(on)));
+            } else {
+                params.push(("name", text(setting)));
+                params.push(("value", Value::Bool(on)));
+            }
+            holes(&params)
+        };
+        scene.run(command, &change(false));
+        assert_eq!(scene.all(), [model], "{command} off");
+        scene.run(command, &change(true));
+        assert_eq!(scene.all().len(), 2, "{command} on");
+    }
+
+    scene.run(
+        "step.set",
+        &[
+            ("step", link(step)),
+            ("name", text("holes")),
+            ("value", Value::Items(Vec::new())),
+        ],
+    );
+    assert_eq!(scene.all(), [model], "setting no holes");
+    scene.run("edit.undo", &[]);
+
+    let before = scene.entries();
+    scene.run("step.remove", &[("step", link(step))]);
+    assert_eq!(scene.all(), [model], "removing the step");
+    assert_eq!(scene.entries(), before + 1);
+    scene.close();
+}
+
+#[test]
 fn painting_a_model_without_a_skin_adds_one() {
     let mut scene = Scene::new("paint", &[Vec3::splat(20.0)]);
     let model = scene.models[0];
@@ -551,7 +473,7 @@ fn painting_a_model_without_a_skin_adds_one() {
     }
 
     assert_eq!(count_of(&scene, model, scene::SKIN), 1);
-    let skin = scene.last_of(model, scene::SKIN);
+    let skin = scene.step(model, scene::SKIN);
     let painted = Value::Choice("painted".to_owned());
     assert_eq!(scene.value(skin, "where"), Some(painted));
     let paint = items(&scene, skin, "paint");
@@ -661,8 +583,8 @@ fn a_place_that_moved_can_be_confirmed() {
     let model = scene.models[0];
     let hole = [("model", link(model)), ("spot", top(10.0, 10.0))];
     scene.run("shape.add_hole", &hole);
-    let step = scene.last_of(model, scene::HOLES);
-    let import = scene.last_of(model, scene::IMPORT);
+    let step = scene.step(model, scene::HOLES);
+    let import = scene.step(model, scene::IMPORT);
     let raise = [
         ("model", link(model)),
         ("kind", Value::Text("test.raise".to_owned())),
@@ -682,5 +604,216 @@ fn a_place_that_moved_can_be_confirmed() {
     ];
     scene.run("shape.confirm_place", &confirm);
     assert_eq!(state(&scene), AnchorState::Held);
+    scene.close();
+}
+
+#[test]
+fn a_plug_made_after_a_scale_has_the_parts_size_and_a_place_of_its_own() {
+    let mut scene = Scene::new("late-plug", &[Vec3::splat(20.0), Vec3::splat(20.0)]);
+    let [model, wall] = scene.models[..] else {
+        unreachable!("two boxes are two models");
+    };
+    // Where the plugs would go by the width of the part alone.
+    scene.put(wall, model, DVec3::new(46.0, 0.0, 0.0));
+    let hollow = Value::Text("step.hollow".to_owned());
+    scene.run("step.add", &[("model", link(model)), ("kind", hollow)]);
+    let hole = [("model", link(model)), ("spot", top(6.0, 6.0))];
+    scene.run("shape.add_hole", &hole);
+    let factors = ["x", "y", "z"].map(|axis| (axis, Value::number(2.0)));
+    let mut scale = vec![("objects", Value::RefList(vec![model]))];
+    scale.extend(factors);
+    scene.run("object.scale", &scale);
+    let step = scene.step(model, scene::HOLES);
+    let plug = [
+        ("model", link(model)),
+        ("step", link(step)),
+        ("item", Value::Int(1)),
+        ("on", Value::Bool(true)),
+    ];
+    scene.run("shape.set_plug", &plug);
+
+    let plugs = scene.all()[2];
+    let (part, made) = (scene.end(model), scene.end(plugs));
+    assert!(made.matrix3.abs_diff_eq(part.matrix3, 1e-9), "{made:?}");
+    assert!((made.translation.z - part.translation.z).abs() < 1e-9);
+    let drawn = |id| scene.engine.world_box(id).unwrap();
+    for other in [model, wall] {
+        assert!(
+            drawn(plugs).min.x >= drawn(other).max.x + 5.0,
+            "{:?} {:?}",
+            drawn(plugs),
+            drawn(other)
+        );
+    }
+    scene.close();
+}
+
+#[test]
+fn a_deleted_half_stays_deleted_while_the_plane_moves() {
+    let mut scene = Scene::new("deleted-half", &[Vec3::splat(20.0)]);
+    let model = scene.models[0];
+    let cut = [
+        ("model", link(model)),
+        ("at", point(10.0, 10.0, 8.0)),
+        ("normal", point(0.0, 0.0, 1.0)),
+    ];
+    scene.run("shape.cut", &cut);
+    let other = scene.all()[1];
+    scene.run("object.delete", &[("objects", Value::RefList(vec![other]))]);
+
+    let step = scene.step(model, scene::CUT);
+    let moved = [
+        ("model", link(model)),
+        ("step", link(step)),
+        ("at", one(point(10.0, 10.0, 12.0))),
+    ];
+    scene.run("shape.set_cut", &moved);
+    assert_eq!(scene.all(), [model]);
+    scene.close();
+}
+
+#[test]
+fn laying_a_part_flat_takes_its_tools_along() {
+    let (mut scene, block, peg) = pegged("lay-tool");
+    scene.run(
+        "shape.subtract",
+        &[("model", link(block)), ("with", link(peg))],
+    );
+    let beside = |scene: &Scene| scene.end(block).inverse() * scene.end(peg);
+    let (volume, apart, stood) = (scene.volume(block), beside(&scene), scene.end(block));
+    let lay = [("object", link(block)), ("direction", point(1.0, 0.0, 0.0))];
+    scene.run("object.lay_flat", &lay);
+    assert!(
+        !scene.end(block).abs_diff_eq(stood, 1.0),
+        "nothing was turned"
+    );
+    assert!(beside(&scene).abs_diff_eq(apart, 1e-6));
+    assert!((scene.volume(block) - volume).abs() < 1e-3);
+    scene.close();
+}
+
+#[test]
+fn confirming_a_stroke_with_a_lost_part_paints_nothing_across_the_gap() {
+    let mut scene = Scene::new("confirm-stroke", &[Vec3::splat(20.0)]);
+    let model = scene.models[0];
+    // The middle place is 10 mm over the top, where there is no surface.
+    let broken = vec![
+        top(2.0, 10.0),
+        spot(Vec3::new(10.0, 10.0, 30.0), DVec3::Z),
+        top(18.0, 10.0),
+    ];
+    for spots in [broken, vec![top(10.0, 2.0)]] {
+        let params = [("model", link(model)), ("spots", Value::List(spots))];
+        scene.run("shape.paint", &params);
+    }
+    let step = scene.step(model, scene::SKIN);
+    let before = scene.entries();
+    let confirm = [
+        ("model", link(model)),
+        ("step", link(step)),
+        ("item", one(Value::Int(1))),
+    ];
+    scene.run("shape.confirm_place", &confirm);
+
+    let strokes: Vec<(u32, Value)> = items(&scene, step, "paint")
+        .into_iter()
+        .map(|item| (item.number, item.values[&name("spots")].clone()))
+        .collect();
+    let want = [
+        (1, one(top(2.0, 10.0))),
+        (3, one(top(18.0, 10.0))),
+        (2, one(top(10.0, 2.0))),
+    ];
+    assert_eq!(strokes.len(), 3, "{strokes:?}");
+    for ((number, spots), (wanted, at)) in strokes.iter().zip(&want) {
+        let (Value::List(spots), Value::List(at)) = (spots, at) else {
+            panic!("{spots:?}");
+        };
+        assert_eq!((number, spots.len()), (wanted, at.len()));
+        let (found, at) = (spots[0].as_spot().unwrap(), at[0].as_spot().unwrap());
+        assert!(found.at.distance(at.at) < 1e-6, "{found:?}");
+    }
+    assert_eq!(scene.entries(), before + 1);
+    scene.close();
+}
+
+#[test]
+fn deleted_plugs_stay_deleted_while_the_holes_change() {
+    let mut scene = Scene::new("deleted-plugs", &[Vec3::splat(20.0)]);
+    let model = scene.models[0];
+    let hollow = Value::Text("step.hollow".to_owned());
+    scene.run("step.add", &[("model", link(model)), ("kind", hollow)]);
+    let hole = |at| {
+        [
+            ("model", link(model)),
+            ("spot", at),
+            ("plug", Value::Bool(true)),
+        ]
+    };
+    scene.run("shape.add_hole", &hole(top(6.0, 6.0)));
+    let plugs = scene.all()[1];
+    scene.run("object.delete", &[("objects", Value::RefList(vec![plugs]))]);
+
+    let step = scene.step(model, scene::HOLES);
+    let moved = [
+        ("step", link(step)),
+        ("setting", Value::Text("holes".to_owned())),
+        ("item", Value::Int(1)),
+        ("name", Value::Text("spot".to_owned())),
+        ("value", top(9.0, 9.0)),
+    ];
+    scene.run("step.set_item", &moved);
+    assert_eq!(scene.all(), [model], "moving the hole");
+    scene.run("shape.add_hole", &hole(top(14.0, 14.0)));
+    assert_eq!(scene.all(), [model], "adding a plugged hole");
+    scene.close();
+}
+
+#[test]
+fn laying_a_part_flat_takes_a_tool_of_its_group_along() {
+    let (mut scene, block, peg) = pegged("lay-grouped-tool");
+    let both = [("objects", Value::RefList(vec![block, peg]))];
+    scene.run("object.group", &both);
+    scene.run(
+        "shape.subtract",
+        &[("model", link(block)), ("with", link(peg))],
+    );
+    let beside = |scene: &Scene| scene.end(block).inverse() * scene.end(peg);
+    let (apart, stood) = (beside(&scene), scene.end(block));
+    let lay = [("object", link(block)), ("direction", point(1.0, 0.0, 0.0))];
+    scene.run("object.lay_flat", &lay);
+    assert!(
+        !scene.end(block).abs_diff_eq(stood, 1.0),
+        "nothing was turned"
+    );
+    assert!(beside(&scene).abs_diff_eq(apart, 1e-6));
+
+    // The part alone, then with the cutter: each time the cutter goes along once.
+    for dropped in [vec![block], vec![block, peg]] {
+        let lift = [
+            ("objects", Value::RefList(vec![block, peg])),
+            ("by", point(0.0, 0.0, 30.0)),
+        ];
+        scene.run("object.move", &lift);
+        let lifted = scene.end(block);
+        scene.run("object.drop", &[("objects", Value::RefList(dropped))]);
+        assert!(
+            !scene.end(block).abs_diff_eq(lifted, 1.0),
+            "nothing dropped"
+        );
+        assert!(beside(&scene).abs_diff_eq(apart, 1e-6));
+    }
+    // The group as one piece.
+    let group = scene.value(block, "parent").unwrap();
+    let Value::Ref(Some(group)) = group else {
+        panic!("{group:?}");
+    };
+    let objects = ("objects", Value::RefList(vec![group]));
+    scene.run(
+        "object.move",
+        &[objects.clone(), ("by", point(0.0, 0.0, 30.0))],
+    );
+    scene.run("object.drop", &[objects]);
+    assert!(beside(&scene).abs_diff_eq(apart, 1e-6));
     scene.close();
 }

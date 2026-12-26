@@ -49,6 +49,7 @@ const STROKE_MOVED: &str = "problem.stroke_moved";
 const FILL_MOVED: &str = "problem.fill_moved";
 const HOLE_LOST: &str = "problem.hole_lost";
 const STROKE_LOST: &str = "problem.stroke_lost";
+const STROKE_PARTLY: &str = "problem.stroke_partly";
 const FILL_LOST: &str = "problem.fill_lost";
 const ATTACHMENT_MOVED: &str = "problem.attachment_moved";
 const ATTACHMENT_LOST: &str = "problem.attachment_lost";
@@ -58,12 +59,13 @@ pub(crate) const ARRANGE: &str = "problem.arrange";
 const DROP: &str = "problem.drop";
 const SHOW: &str = "problem.show";
 
-const TEXTS: [(&str, &str); 40] = [
+const TEXTS: [(&str, &str); 41] = [
     (HOLE_MOVED, "Hole {number} moved by {distance} mm."),
     (STROKE_MOVED, "Stroke {number} moved by {distance} mm."),
     (FILL_MOVED, "Fill {number} moved by {distance} mm."),
     (HOLE_LOST, "Hole {number} has lost its place."),
     (STROKE_LOST, "Stroke {number} has lost its place."),
+    (STROKE_PARTLY, "Part of stroke {number} is gone."),
     (FILL_LOST, "Fill {number} has lost its place."),
     (
         ATTACHMENT_MOVED,
@@ -402,6 +404,16 @@ pub(crate) struct ItemOf {
 }
 
 impl ItemOf {
+    /// The button that writes the item's places where they are found.
+    fn confirm(&self) -> Fix {
+        let number = Value::Int(self.number.into());
+        let params = ParamValues::from([
+            (name("step"), Value::Ref(Some(self.step))),
+            (name("item"), Value::List(vec![number])),
+        ]);
+        confirm(params, self.model)
+    }
+
     /// The button that takes the item out of its list.
     fn remove(&self) -> Fix {
         let params = ParamValues::from([
@@ -446,11 +458,7 @@ pub(crate) fn place_moved(item: &ItemOf, what: Placed, by_mm: f32, at: DVec3) ->
         Placed::Stroke => STROKE_MOVED,
         Placed::Fill => FILL_MOVED,
     };
-    let params = ParamValues::from([
-        (name("step"), Value::Ref(Some(item.step))),
-        (name("item"), Value::Int(item.number.into())),
-    ]);
-    let fixes = vec![go_to(at), confirm(params, item.model)];
+    let fixes = vec![go_to(at), item.confirm()];
     item.problem(moved_by(message(key), by_mm), fixes)
 }
 
@@ -463,6 +471,12 @@ pub(crate) fn place_lost(item: &ItemOf, what: Placed) -> Problem {
     };
     let again = place_again(item.model, Some(item.step), what.tool());
     item.problem(message(key), vec![again, item.remove()])
+}
+
+/// The problem of the stroke `item` of which some places are gone.
+pub(crate) fn place_partly(item: &ItemOf) -> Problem {
+    let fixes = vec![item.confirm(), item.remove()];
+    item.problem(message(STROKE_PARTLY), fixes)
 }
 
 /// The problem of the hole `item` that meets no cavity, as `warning` says it, at `at`.

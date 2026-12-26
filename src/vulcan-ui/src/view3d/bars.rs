@@ -63,6 +63,30 @@ define_texts! {
         Layers => "view3d.layers" = "Layers",
         AxisX => "view3d.axis_x" = "X",
         AxisY => "view3d.axis_y" = "Y",
+        Cut => "view3d.cut" = "Cut",
+        Attach => "view3d.attach" = "Attach",
+        DrainHole => "view3d.drain_hole" = "Drain hole",
+        Paint => "view3d.paint" = "Paint",
+        Keep => "view3d.keep" = "Keep",
+        KeepThis => "view3d.keep_this" = "This side",
+        KeepOther => "view3d.keep_other" = "Other side",
+        KeepBoth => "view3d.keep_both" = "Both",
+        CutNow => "view3d.cut_now" = "Cut",
+        NoCavity => "view3d.no_cavity" = "No cavity here",
+        OpenModel => "view3d.open_model" = "This model is not closed.",
+        SupportsApart => "view3d.supports_apart"
+            = "Supports do not avoid each other. Join the two to support them as one.",
+        Join => "view3d.join" = "Join",
+        Fill => "view3d.fill" = "Fill",
+        Erase => "view3d.erase" = "Erase",
+        Clear => "view3d.clear" = "Clear",
+        /// Placeholder: `step`.
+        PaintingStep => "view3d.painting_step" = "Painting: {step}",
+        PaintingNewSkin => "view3d.painting_new_skin" = "Painting a new skin",
+        DeleteModel => "view3d.delete_model" = "Delete model",
+        ClickToCut => "view3d.click_to_cut" = "Click the model to cut with",
+        ClickToJoin => "view3d.click_to_join" = "Click the model to join",
+        ClickToIntersect => "view3d.click_to_intersect" = "Click the model to intersect",
     }
 }
 
@@ -324,7 +348,12 @@ fn numbers(
     drag: &mut Option<NumberDrag>,
 ) {
     let (label, unit, held) = match tool {
-        Tool::Select | Tool::LayOnFace => return,
+        Tool::Select
+        | Tool::LayOnFace
+        | Tool::Cut
+        | Tool::Attach
+        | Tool::DrainHole
+        | Tool::Paint => return,
         Tool::Move => (View3dText::Move, Unit::Millimetre, target.moved),
         Tool::Turn => (View3dText::Turn, Unit::Radian, target.turn),
         Tool::Scale => (View3dText::Scale, Unit::Dimensionless, target.scale),
@@ -391,7 +420,12 @@ fn numbers(
     }
     let nodes = &target.nodes;
     let (command, values) = match tool {
-        Tool::Select | Tool::LayOnFace => return,
+        Tool::Select
+        | Tool::LayOnFace
+        | Tool::Cut
+        | Tool::Attach
+        | Tool::DrainHole
+        | Tool::Paint => return,
         Tool::Move => (
             "object.move",
             settings(nodes, vec![("by", Value::Point3(wanted - now))]),

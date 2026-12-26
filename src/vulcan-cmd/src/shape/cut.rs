@@ -11,11 +11,11 @@ use super::{
     step_of,
 };
 use crate::command::setting;
-use crate::objects::{Removal, is_attached, kept_offset, lay_down, optional};
+use crate::objects::{Removal, free_offset, lay_down, model_boxes, optional, places, plate_size};
 use crate::steps::add_step;
 use crate::{CommandContext, CommandError, Registrar, RegistryError};
 
-/// The room between the two halves of a cut model, millimetres.
+/// The room between a model that takes spare pieces and the models round it, millimetres.
 const APART_MM: f64 = 5.0;
 
 /// What the name of the second model of a cut ends with.
@@ -32,7 +32,8 @@ pub(super) struct SpareModel {
 }
 
 impl SpareModel {
-    /// The second model of `model`, called after it and `what`, which goes beside it along X.
+    /// The second model of `model`, called after it and `what`, which goes to a free place beside
+    /// it.
     pub(super) fn of(
         context: &CommandContext<'_>,
         model: ObjectId,
@@ -40,25 +41,23 @@ impl SpareModel {
     ) -> Result<SpareModel, CommandError> {
         let shapes = context.shapes();
         let document = context.session().editor().document();
-        let bounds = shapes.world_box(model).ok_or_else(|| refusal(NO_SHAPE))?;
-        let object = document.object(model);
-        let value = |id: &str| object.and_then(|object| object.value(&name(id)));
-        let called = match value("name") {
+        let bounds = shapes.world_box(model).zip(plate_size(document, model));
+        let (bounds, plate) = bounds.ok_or_else(|| refusal(NO_SHAPE))?;
+        // The spare pieces lie within the box of `model`, so that box finds them a free place.
+        let mut taken = model_boxes(context, document);
+        let shift = places(bounds, 1, plate, &mut taken, APART_MM)[0];
+        let called = match document
+            .object(model)
+            .and_then(|object| object.value(&name("name")))
+        {
             Some(Value::Text(text)) => text.as_str(),
             _ => "",
         };
-        let offset = is_attached(document, model).then(|| {
-            let passed = match value("parent") {
-                Some(&Value::Ref(Some(parent))) => Some(shapes.passed_frame(parent)),
-                _ => None,
-            };
-            kept_offset(passed, shapes.start_frame(model))
-        });
         Ok(SpareModel {
             model,
             name: format!("{called}, {what}"),
-            shift: DVec3::new(bounds.size().x + APART_MM, 0.0, 0.0),
-            offset,
+            shift,
+            offset: free_offset(shapes, document, model),
         })
     }
 
@@ -135,11 +134,14 @@ fn set_cut(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
         }
     }
     let document = context.session().editor().document();
+    let was = document
+        .object(step)
+        .and_then(|step| step.value(&name("keep")));
     let keep = changes
         .iter()
         .find(|(id, _)| *id == "keep")
         .map(|(_, value)| value)
-        .or_else(|| document.object(step)?.value(&name("keep")));
+        .or(was);
     let others = scene::other_models(document, step);
     // The model that keeps this side, from which the other half is split off.
     let first = document
@@ -150,7 +152,7 @@ fn set_cut(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
     if let Some(first) = first {
         if !keeps_both(keep) {
             removed = Some(Removal::of(context, others));
-        } else if others.is_empty() {
+        } else if !keeps_both(was) && others.is_empty() {
             made = Some(SpareModel::of(context, first, OTHER_HALF)?);
         }
     }

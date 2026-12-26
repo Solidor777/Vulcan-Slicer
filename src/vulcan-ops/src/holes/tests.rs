@@ -165,3 +165,30 @@ fn the_plugs_are_the_other_piece() {
     let plug = volume(&rig.bodies(plug, last));
     assert!((10.0..16.0).contains(&plug), "{plug}");
 }
+
+#[test]
+fn a_hole_is_drilled_where_the_space_behind_the_wall_is_open() {
+    let mut rig = Rig::new();
+    let (model, import) = cube(&mut rig);
+    let hollow = rig.step(model, import, HOLLOW, &[]);
+    let first = drain(&mut rig, model, hollow, vec![top(1, false)]);
+    let side = hole(2, DVec3::new(20.0, 10.0, 10.0), DVec3::X, false);
+    let second = drain(&mut rig, model, first, vec![side]);
+
+    // The lower half of a hollow cube is a cup: a hole in its floor leads to its open mouth.
+    let (cup, import) = cube(&mut rig);
+    let hollow = rig.step(cup, import, HOLLOW, &[]);
+    let at = Value::Point3(DVec3::new(0.0, 0.0, 10.0));
+    let keep = Value::Choice("this".to_owned());
+    let cut = rig.step(cup, hollow, CUT, &[("at", at), ("keep", keep)]);
+    let floor = hole(3, DVec3::new(10.0, 10.0, 0.0), DVec3::NEG_Z, false);
+    let vent = drain(&mut rig, cup, cut, vec![floor]);
+
+    for (model, before, after) in [(model, first, second), (cup, cut, vent)] {
+        let state = rig.evaluator.state(model, after);
+        assert!(state.warnings.is_empty(), "{:?}", state.warnings);
+        assert_eq!(state.facts, "1 hole");
+        let gone = volume(&rig.bodies(model, before)) - volume(&rig.bodies(model, after));
+        assert!((10.0..20.0).contains(&gone), "{gone}");
+    }
+}

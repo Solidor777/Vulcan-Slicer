@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Mesh;
+use vulcan_geom::paint::{FoundMark, Painted};
 use vulcan_task::{Pool, PoolConfig, Queue, TaskEnd};
 
 use super::*;
@@ -249,4 +250,43 @@ fn the_area_of_an_overhang_is_that_of_its_whole_face() {
     assert!(!some.is_empty());
     assert!(some.iter().all(|spot| spot.area_mm2 > 150.0), "{some:?}");
     assert!(none.is_empty(), "{none:?}");
+}
+
+#[test]
+fn a_painted_island_is_supported() {
+    // The paint covers the point of the table's pin and nothing else.
+    let paint = Painted {
+        marks: vec![FoundMark::Balls {
+            balls: vec![(Vec3::new(1.0, 1.0, 8.0), Vec3::NEG_Z)],
+            radius_mm: 0.8,
+            erase: false,
+        }],
+    };
+    let mesh = Arc::new(table());
+    let pool = Pool::new(PoolConfig {
+        workers: 2,
+        screen_workers: 0,
+    });
+    let task = pool.submit(Queue::Background, "find", move |context| {
+        let solid = Solid {
+            mesh: &mesh,
+            to_plate: DAffine3::IDENTITY,
+            skin: None,
+            paint: Some(&paint),
+            size: DVec3::ONE,
+        };
+        find(&[solid], 0.05, &[ask(Where::Painted)], context)
+    });
+    let TaskEnd::Done(Ok(finds)) = task.wait() else {
+        panic!("the search was neither cancelled nor broken");
+    };
+    let [spot] = &finds.by_ask[0][..] else {
+        panic!("one spot: {:?}", finds.by_ask[0]);
+    };
+    assert_eq!(spot.island, Some(0));
+    assert!(
+        spot.at.distance(Vec3::new(1.0, 1.0, 8.0)) < 0.2,
+        "{}",
+        spot.at
+    );
 }

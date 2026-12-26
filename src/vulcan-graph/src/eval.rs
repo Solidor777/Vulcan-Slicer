@@ -219,14 +219,17 @@ struct Source {
     slot: (Key, DAffine3),
     /// The frame after it.
     frame: DAffine3,
+    /// Whether the step is given the spare pieces of the result.
+    spare: bool,
 }
 
 /// How to make the result of one key.
 struct Job {
     step: Arc<dyn StepType>,
     settings: ParamValues,
-    /// The stored result of each input, and the matrix that takes it to where the step works.
-    inputs: Vec<Option<(Key, DAffine3)>>,
+    /// The stored result of each input, the matrix that takes it to where the step works, and
+    /// whether the step is given its spare pieces.
+    inputs: Vec<Option<(Key, DAffine3, bool)>>,
     /// The saved supports the step builds its bodies from.
     saved: Option<Arc<SavedSupports>>,
     /// The size and the way up the step is given.
@@ -716,7 +719,7 @@ impl Evaluator {
                 let end = self
                     .chains
                     .contains_key(&other)
-                    .then(|| scene::shape_end(document, other))
+                    .then(|| scene::read_end(document, step, other))
                     .flatten();
                 let Some(end) = end else {
                     node.problem = Some(StepState::Failed(message(MODEL_GONE)));
@@ -750,12 +753,25 @@ impl Evaluator {
                 frame * between * source.frame.inverse()
             });
             let keys = source.key.zip(source.plain).zip(source.slot);
+            // A step that is off passes its input on. The spare pieces in that are an earlier
+            // step's, which an Other piece of this one does not get, and its keys say so.
+            let spare = !(source.off
+                && !source.frozen
+                && *object.kind() == scene::kind(scene::OTHER_PIECE));
+            let keyed = |key: Key| {
+                if spare {
+                    key
+                } else {
+                    blake3::keyed_hash(key.as_bytes(), b"without spare pieces")
+                }
+            };
             inputs.push(Some(keys.map(|((key, plain), (slot, to_plate))| Source {
-                key,
-                plain,
+                key: keyed(key),
+                plain: keyed(plain),
                 lineage: source.lineage,
                 slot: (slot, onto * to_plate),
                 frame: onto * source.frame,
+                spare,
             })));
         }
         let blocked = node.problem.is_some() || inputs.contains(&Some(None));
@@ -872,7 +888,9 @@ impl Evaluator {
             settings: object.values().clone(),
             inputs: inputs
                 .iter()
-                .map(|input| input.map(|Source { slot, .. }| (slot.0, take_off * slot.1)))
+                .map(|input| {
+                    input.map(|Source { slot, spare, .. }| (slot.0, take_off * slot.1, spare))
+                })
                 .collect(),
             saved,
             measures: (size, up),
@@ -1123,7 +1141,7 @@ impl Evaluator {
         let mut pinned: HashSet<Key> = self.drawn.values().map(|(key, _)| *key).collect();
         for key in wanted.keys().filter(|key| self.store.get(key).is_none()) {
             if let Some(job) = self.jobs.get(key) {
-                pinned.extend(job.inputs.iter().flatten().map(|(input, _)| *input));
+                pinned.extend(job.inputs.iter().flatten().map(|&(input, ..)| input));
             }
         }
         let freed = self.store.trim(&pinned);
@@ -1167,7 +1185,7 @@ impl Evaluator {
             && !self.errors.contains_key(&key)
             && let Some(job) = self.jobs.get(&key)
         {
-            for &(input, _) in job.inputs.iter().flatten() {
+            for &(input, ..) in job.inputs.iter().flatten() {
                 self.want(wanted, input, live);
             }
         }
@@ -1221,11 +1239,14 @@ impl Evaluator {
                 let mut inputs = Vec::new();
                 for input in &job.inputs {
                     let held = match input {
-                        Some((from, matrix)) => {
+                        Some((from, matrix, spare)) => {
                             let held = self.store.get(from).and_then(|stored| stored.held.clone());
-                            let Some(held) = held else {
+                            let Some(mut held) = held else {
                                 return;
                             };
+                            if !spare {
+                                Arc::make_mut(&mut held).spare.clear();
+                            }
                             Some((held, *matrix))
                         }
                         None => None,

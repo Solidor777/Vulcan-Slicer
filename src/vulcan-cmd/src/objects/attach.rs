@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Attaching a model to a place on another one, and detaching it.
 
-use glam::{DMat3, DVec3};
+use glam::DMat3;
 use vulcan_geom::Spot;
-use vulcan_graph::frames::{attached_end, turn_of};
+use vulcan_graph::frames::{attached_end, size_of, turn_of};
 use vulcan_graph::scene::{self, MODEL};
 use vulcan_graph::{
     Document, EditError, Item, ObjectId, ParamDef, ParamType, ParamValues, Transaction, Unit, Value,
@@ -42,13 +42,6 @@ fn model_of(context: &CommandContext<'_>, params: &ParamValues) -> Result<Object
         .ok_or_else(|| refusal(NOTHING))
 }
 
-fn spot(value: Option<&Value>) -> Option<Spot> {
-    match value {
-        Some(&Value::Spot { at, facing, origin }) => Some(Spot { at, facing, origin }),
-        _ => None,
-    }
-}
-
 /// The turn about the parent's direction at `there`, in radians, with which `model` differs
 /// least from how it stands.
 pub(crate) fn least_turn(
@@ -59,11 +52,7 @@ pub(crate) fn least_turn(
     there: &Spot,
 ) -> f64 {
     let now = shapes.end_frame(model).matrix3;
-    let size = DVec3::new(
-        now.x_axis.length(),
-        now.y_axis.length(),
-        now.z_axis.length(),
-    );
+    let size = size_of(now);
     let parent_end = shapes.end_frame(parent);
     let unturned = attached_end(parent_end, there, here, size, 0.0, 0.0);
     let out = (parent_end.matrix3.inverse().transpose() * there.facing).normalize();
@@ -86,8 +75,8 @@ fn attach(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
         .ok_or_else(|| refusal(NOT_A_MODEL))?;
     scene::check_parent(document, model, Some(parent)).map_err(CommandError::Failed)?;
     let (Some(here), Some(there)) = (
-        spot(params.get(&name("here"))),
-        spot(params.get(&name("there"))),
+        params.get(&name("here")).and_then(Value::as_spot),
+        params.get(&name("there")).and_then(Value::as_spot),
     ) else {
         return Err(refusal(NOT_A_MODEL));
     };

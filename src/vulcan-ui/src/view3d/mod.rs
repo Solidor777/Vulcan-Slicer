@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The 3D view: its panel, its window commands and where a world point is on the screen.
 
+mod attach;
 mod bars;
+mod cut;
 mod drag;
+mod holes;
 mod lay;
 mod menu;
+mod paint;
 mod picture;
 mod scene;
 mod section;
@@ -19,24 +23,26 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use eframe::egui::{Pos2, Rect};
 
 use self::bars::View3dText;
+pub(crate) use self::holes::{HoleRef, keep_picked_hole, pick_hole, picked_hole};
 use crate::TextKey;
 use glam::{DVec2, DVec3};
 use vulcan_cmd::{
-    CommandDef, DockSide, Key, KeyChord, Mod, Modifiers, PanelDef, PanelId, Registrar,
-    RegistryError, Value,
+    CommandDef, DockSide, Key, KeyChord, MessageDef, Mod, Modifiers, PanelDef, PanelId, Registrar,
+    RegistryError, Session, Value,
 };
 use vulcan_geom::Box3;
 use vulcan_geom::view::ViewCamera;
 use vulcan_graph::project::{Section, SectionAxis};
 use vulcan_graph::{
-    ChoiceOption, ParamDef, ParamGroup, ParamSchema, ParamType, ParamValues, QualifiedName,
+    ChoiceOption, ObjectId, ParamDef, ParamGroup, ParamSchema, ParamType, ParamValues,
+    QualifiedName,
 };
 use vulcan_render::{Camera, CutPlane};
 use vulcan_support::Shape;
 
 use crate::sections::{VIEW_CAMERA, VIEW_MORE, VIEW_NAVIGATION};
 use crate::shell_mod::command_id;
-use crate::{UiMod, UiRegistrar, UiRegistryError};
+use crate::{UiMod, UiRegistrar, UiRegistryError, Workspace};
 use vulcan_graph::built_in_name as name;
 
 /// The namespace of the panel and the window commands.
@@ -63,16 +69,28 @@ enum Tool {
     Scale,
     /// The flat areas of the selected model, one of which a click lays it on.
     LayOnFace,
+    /// A plane that cuts the selected model.
+    Cut,
+    /// Attaching a part of one model to another.
+    Attach,
+    /// Holes that let the resin out of a hollow model.
+    DrainHole,
+    /// Painting areas of a model.
+    Paint,
 }
 
 impl Tool {
     /// Every tool with its choice id and name.
-    const ALL: [(Tool, &str, View3dText); 5] = [
+    const ALL: [(Tool, &str, View3dText); 9] = [
         (Tool::Select, "select", View3dText::Select),
         (Tool::Move, "move", View3dText::Move),
         (Tool::Turn, "turn", View3dText::Turn),
         (Tool::Scale, "scale", View3dText::Scale),
         (Tool::LayOnFace, "lay_on_face", View3dText::LayOnFace),
+        (Tool::Cut, "cut", View3dText::Cut),
+        (Tool::Attach, "attach", View3dText::Attach),
+        (Tool::DrainHole, "drain_hole", View3dText::DrainHole),
+        (Tool::Paint, "paint", View3dText::Paint),
     ];
 
     /// The choice id of this tool.
@@ -113,6 +131,49 @@ impl SupportTool {
     }
 }
 
+/// What the next click on another model does with the selected one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Combine {
+    Join,
+    Subtract,
+    Intersect,
+}
+
+impl Combine {
+    /// Every way with its choice id, its command, its name and what the bar says.
+    const ALL: [(Combine, &str, &str, &str, View3dText); 3] = [
+        (
+            Combine::Join,
+            "join",
+            "shape.join",
+            "Join",
+            View3dText::ClickToJoin,
+        ),
+        (
+            Combine::Subtract,
+            "subtract",
+            "shape.subtract",
+            "Subtract",
+            View3dText::ClickToCut,
+        ),
+        (
+            Combine::Intersect,
+            "intersect",
+            "shape.intersect",
+            "Intersect",
+            View3dText::ClickToIntersect,
+        ),
+    ];
+
+    /// The command that does it and what the bar says while the click is waited for.
+    fn parts(self) -> Option<(&'static str, View3dText)> {
+        Combine::ALL
+            .into_iter()
+            .find(|(known, ..)| *known == self)
+            .map(|(_, _, command, _, hint)| (command, hint))
+    }
+}
+
 /// Every camera with its name.
 const SIDES: [(ViewCamera, View3dText); 7] = [
     (ViewCamera::Free, View3dText::Free),
@@ -141,6 +202,11 @@ enum Request {
 #[derive(Debug)]
 struct Shared {
     tool: Tool,
+    /// The workspace the brush was started in; `None` until one is shown with it on.
+    brush_in: Option<Workspace>,
+    /// The model the wait for another one was started for, and the way the next click on another
+    /// model combines the two.
+    other: Option<(ObjectId, Combine)>,
     support_tool: SupportTool,
     /// The type and the shape of the supports the Add tool puts.
     add_type: String,
@@ -163,12 +229,17 @@ struct Shared {
     copy_asked: bool,
     /// The distance and the turn switch last set in the bar.
     arrange: bars::ArrangeBar,
+    /// The models the view drew last see-through.
+    #[cfg(test)]
+    faint: Vec<vulcan_graph::ObjectId>,
 }
 
 impl Default for Shared {
     fn default() -> Shared {
         Shared {
             tool: Tool::default(),
+            brush_in: None,
+            other: None,
             support_tool: SupportTool::default(),
             add_type: "Medium".to_owned(),
             add_shape: Shape::Tree,
@@ -188,6 +259,8 @@ impl Default for Shared {
             },
             copy_asked: false,
             arrange: bars::ArrangeBar::default(),
+            #[cfg(test)]
+            faint: Vec::new(),
         }
     }
 }
@@ -212,6 +285,15 @@ impl View3dUiMod {
         lock(&self.shared).support = support;
     }
 
+    /// Ends the brush when `shown` is not the workspace it was started in. A brush just turned on
+    /// belongs to the workspace shown next, since what turns it on may show that workspace first.
+    pub(crate) fn keep_brush(&self, shown: Workspace) {
+        let mut shared = lock(&self.shared);
+        if shared.tool == Tool::Paint && *shared.brush_in.get_or_insert(shown) != shown {
+            shared.tool = Tool::Select;
+        }
+    }
+
     /// The settings Arrange runs with: those last set in the bar of the view.
     pub(crate) fn arrange_settings(&self) -> ParamValues {
         lock(&self.shared).arrange.settings()
@@ -220,6 +302,16 @@ impl View3dUiMod {
     /// The choice id of the tool that is on.
     pub(crate) fn tool(&self) -> &'static str {
         lock(&self.shared).tool.id()
+    }
+
+    /// Whether the next click in the view chooses the other model of a combination.
+    pub(crate) fn picking(&self) -> bool {
+        lock(&self.shared).other.is_some()
+    }
+
+    /// Whether the brush takes the place of the support tools in the Support workspace.
+    pub(crate) fn paints_supports(&self, session: &Session) -> bool {
+        paints_supports(&self.shared, session)
     }
 
     /// The choice id of the support tool that is on in the Support workspace.
@@ -237,6 +329,18 @@ impl View3dUiMod {
         let at = rect.min + eframe::egui::vec2(at.x as f32, at.y as f32);
         rect.contains(at).then_some(at)
     }
+}
+
+/// The key of the message that says why a model cannot be combined while it is the only one.
+pub(crate) const NO_OTHER_MODEL: &str = "view.no_other_model";
+
+/// Whether the Paint tool is on and the selected step is one of supports: what lets the brush work
+/// in the Support workspace.
+fn paints_supports(shared: &Mutex<Shared>, session: &Session) -> bool {
+    let selected = session.selected_step();
+    let step = selected.and_then(|step| session.editor().document().object(step));
+    lock(shared).tool == Tool::Paint
+        && step.is_some_and(|step| step.kind().to_string() == vulcan_graph::scene::SUPPORTS)
 }
 
 fn panel_id() -> PanelId {
@@ -286,11 +390,16 @@ impl Mod for View3dUiMod {
     }
 
     fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+        let key = QualifiedName::parse(NO_OTHER_MODEL).expect("a built-in message key is valid");
+        registrar.message(MessageDef::new(key, "Add another model first."))?;
         let shared = Arc::clone(&self.shared);
         let mut tool = CommandDef::new(command_id("view.tool"), "Tool", move |_, params| {
             let id = chosen(params, "tool");
             if let Some((tool, ..)) = Tool::ALL.into_iter().find(|(_, known, _)| *known == id) {
-                lock(&shared).tool = tool;
+                let mut shared = lock(&shared);
+                shared.tool = tool;
+                shared.brush_in = None;
+                shared.other = None;
             }
             Ok(())
         })
@@ -311,12 +420,38 @@ impl Mod for View3dUiMod {
         }
         registrar.command(tool)?;
         let shared = Arc::clone(&self.shared);
+        let id = command_id("view.pick_other");
+        let other = CommandDef::new(id, "Pick another model", move |context, params| {
+            let id = chosen(params, "do");
+            let model = context.session().selection().primary();
+            if let Some((other, ..)) = Combine::ALL.into_iter().find(|(_, known, ..)| *known == id)
+            {
+                let mut shared = lock(&shared);
+                shared.other = model.map(|model| (model, other));
+                // The click that is waited for is no dab of the brush.
+                if shared.other.is_some() && shared.tool == Tool::Paint {
+                    shared.tool = Tool::Select;
+                }
+            }
+            Ok(())
+        });
+        registrar.command(other.with_params(choice(
+            "do",
+            "Do",
+            Combine::ALL.map(|(_, id, _, label, _)| (id, label)),
+        )))?;
+        let shared = Arc::clone(&self.shared);
         let id = command_id("view.support_tool");
         let mut tool = CommandDef::new(id, "Support tool", move |_, params| {
             let id = chosen(params, "tool");
             let known = SupportTool::ALL.into_iter();
             if let Some((tool, ..)) = known.into_iter().find(|(_, known, ..)| *known == id) {
-                lock(&shared).support_tool = tool;
+                let mut shared = lock(&shared);
+                shared.support_tool = tool;
+                // In the Support workspace the brush gives way to a support tool.
+                if shared.tool == Tool::Paint {
+                    shared.tool = Tool::Select;
+                }
             }
             Ok(())
         })

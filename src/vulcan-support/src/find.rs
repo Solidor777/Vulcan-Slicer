@@ -416,6 +416,12 @@ impl Climb<'_> {
             && (ask.place == Where::Lowest || within(area_mm2, ask.area_mm2))
     }
 
+    /// The height a ray for paint starts at and how far down it looks, for a surface that lies up
+    /// to `rise_mm` under `z`: from the middle of the layer at `z`, which is inside the solid.
+    fn paint_ray(&self, z: f32, rise_mm: f32) -> (f32, f32) {
+        (z + self.layer_mm / 2.0, rise_mm + self.layer_mm)
+    }
+
     /// Puts the low points in the lists of the asks for them.
     fn lowest(&self, lows: &[Vec3], by_ask: &mut [Vec<Candidate>]) {
         let order = |point: &Vec3| {
@@ -460,7 +466,7 @@ impl Climb<'_> {
                     Where::Overhangs { from_deg, to_deg } => {
                         (false, Some([from_deg, to_deg]), false)
                     }
-                    Where::Painted => (false, Some([PAINTED_FROM_DEG, 90.0]), false),
+                    Where::Painted => (true, Some([PAINTED_FROM_DEG, 90.0]), false),
                     Where::Edges {
                         overhangs,
                         islands,
@@ -517,13 +523,25 @@ impl Climb<'_> {
                 if of_islands {
                     for (index, piece) in begun {
                         let island = &islands[*index as usize];
-                        let cells = if piece.is_empty() {
+                        let painted = (ask.place == Where::Painted).then(|| {
+                            let (from_mm, reach_mm) = self.paint_ray(z, self.layer_mm);
+                            Brushed::of(&self.brushed, piece, from_mm, reach_mm)
+                        });
+                        let wanted = painted.as_ref().unwrap_or(piece);
+                        let cells = if wanted.is_empty() {
                             Vec::new()
                         } else {
-                            sample(piece, &piece.shrunk(inset))
+                            sample(wanted, &piece.shrunk(inset))
                         };
                         // An island between the middles of the cells is held at its own.
-                        if cells.is_empty() {
+                        let at_own = cells.is_empty()
+                            && (ask.place != Where::Painted || {
+                                let (from_mm, reach_mm) =
+                                    self.paint_ray(island.at.z, self.layer_mm);
+                                let from = island.at.truncate().extend(from_mm);
+                                self.brushed.iter().any(|one| one.under(from, reach_mm))
+                            });
+                        if at_own {
                             let cell = GRID.cell_of(island.at.truncate());
                             add(cell, island.at, island.area_mm2, Some(*index), None);
                         }
@@ -540,10 +558,7 @@ impl Climb<'_> {
                     let min_mm = tip_mm2.mul_add(2.9, 1.3) / 2.0;
                     let mut pieces = rise.overhangs(angles, min_mm);
                     if ask.place == Where::Painted {
-                        // From the middle of the layer, which is inside the solid, down to the
-                        // surface the layer overhangs by.
-                        let from_mm = z + self.layer_mm / 2.0;
-                        let reach_mm = rise.rise_mm + self.layer_mm;
+                        let (from_mm, reach_mm) = self.paint_ray(z, rise.rise_mm);
                         pieces = pieces
                             .iter()
                             .flat_map(|piece| {

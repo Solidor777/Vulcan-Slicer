@@ -57,14 +57,14 @@ fn empty_points(mesh: &Mesh, task: &TaskContext) -> Vec<bool> {
     let tree = SurfaceTree::new(mesh, task).expect("not cancelled");
     let mut empty = vec![true; COLUMNS * COLUMNS * LEVELS];
     // Off the middle between two columns, so that no line runs along an edge.
-    let place = |column: usize| -20.0 + (column as f64 + 0.5137) * SPACING_MM;
+    let place = |column: usize, off: f64| -20.0 + (column as f64 + off) * SPACING_MM;
     for row in 0..COLUMNS {
         for column in 0..COLUMNS {
             let mut crossings = Vec::new();
             let mut z = -21.0;
             while let Some(hit) = tree.first_hit(
                 mesh,
-                DVec3::new(place(column), place(row), z),
+                DVec3::new(place(column, 0.5137), place(row, 0.5071), z),
                 DVec3::Z,
                 42.0,
             ) {

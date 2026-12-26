@@ -12,6 +12,7 @@ pub mod larger;
 pub mod plane;
 pub mod rebuild;
 pub mod solid;
+mod stand_off;
 
 /// Why a shape could not be changed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

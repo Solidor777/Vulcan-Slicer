@@ -18,18 +18,22 @@ use vulcan_render::navigate::{orbit, pan, side_camera, zoom};
 use vulcan_render::screen::ScreenRect;
 use vulcan_render::{Camera, CutPlane, Gizmo, GizmoDrawing, GizmoMode, GizmoSnap};
 
+use super::attach::AttachTool;
 use super::bars::{
     NumberDrag, View3dText, empty_view, how_many, number_bar, step_bar, step_marks, tool_rail,
 };
+use super::cut::{CutDrag, CutTool, CutView};
 use super::drag::HandleDrag;
+use super::holes::HoleTool;
 use super::lay::{self, Areas};
 use super::menu::MenuFor;
+use super::paint::PaintTool;
 use super::picture::{Hit, Picture, Surroundings};
 use super::scene::{Bounds, Model, Target, models, plate_size, selected_nodes, target};
 use super::section::{self, Cut, SectionDrag};
 use super::slider;
 use super::supports::{self, Sight, SupportDrag, SupportView, Tooling};
-use super::{Request, Shared, SupportTool, Tool, command_id, lock, menu, name};
+use super::{Request, Shared, SupportTool, Tool, command_id, lock, menu, name, paints_supports};
 use crate::panel_context::right_clicked;
 use crate::support::shown_model;
 use crate::theme;
@@ -59,6 +63,10 @@ struct Content<'a> {
     models: &'a [Model],
     target: Option<&'a Target>,
     cut: Option<Cut>,
+    /// The plane of the Cut tool.
+    cutting: Option<CutView>,
+    /// The Drain hole tool is on.
+    drilling: bool,
     /// The tool of the Support workspace, while the view is in it.
     support: Option<&'a Tooling>,
 }
@@ -80,6 +88,14 @@ enum Drag {
     Section(SectionDrag),
     /// A tip or a foot of a support.
     Support(SupportDrag),
+    /// A handle of the Cut tool's plane.
+    Cut(Box<CutDrag>),
+    /// A drain hole over the surface.
+    Hole,
+    /// The mark of an attached model over its parent.
+    Attach,
+    /// A stroke of the brush.
+    Paint,
     /// Cancelled with Esc; nothing more until the button is let go.
     Cancelled,
 }
@@ -128,6 +144,10 @@ pub(super) struct View3dView {
     /// Where the open menu stands, and what it is for.
     menu: Option<(Pos2, MenuFor)>,
     support: SupportView,
+    cutter: CutTool,
+    holes: HoleTool,
+    attacher: AttachTool,
+    painter: PaintTool,
     /// The flat areas of the lay on face tool.
     areas: Areas,
     /// The number being typed while the bar asks how many copies to make.
@@ -273,6 +293,10 @@ impl View3dView {
             hover: None,
             hover_support: false,
             support: SupportView::default(),
+            cutter: CutTool::default(),
+            holes: HoleTool::default(),
+            attacher: AttachTool::default(),
+            painter: PaintTool::default(),
             asked: None,
             number: None,
             stored: None,
@@ -533,7 +557,12 @@ impl View3dView {
     /// The handles of the active tool on the selection.
     fn gizmo(tool: Tool, target: Option<&Target>) -> Option<Gizmo> {
         let mode = match tool {
-            Tool::Select | Tool::LayOnFace => return None,
+            Tool::Select
+            | Tool::LayOnFace
+            | Tool::Cut
+            | Tool::Attach
+            | Tool::DrainHole
+            | Tool::Paint => return None,
             Tool::Move => GizmoMode::Move,
             Tool::Turn => GizmoMode::Turn,
             Tool::Scale => GizmoMode::Scale,
@@ -551,32 +580,49 @@ impl View3dView {
         })
     }
 
-    /// The flat areas the lay on face tool offers on the selected model, and whether they are
-    /// still being worked out.
+    /// The flat areas the lay on face tool offers on the selected model, or the Cut tool on the
+    /// model its plane is over, and whether they are still being worked out.
     fn faces(
         &mut self,
         cx: &PanelContext<'_>,
         tool: Tool,
+        cutting: Option<CutView>,
         models: &[Model],
         rect: Rect,
     ) -> (Vec<lay::Seen>, bool) {
-        let selected = cx.session().selection().primary();
+        let selected = cutting.map_or_else(
+            || cx.session().selection().primary(),
+            |view| Some(view.model()),
+        );
         let model = models.iter().find(|model| Some(model.id) == selected);
         match (tool, model) {
-            (Tool::LayOnFace, Some(model)) => self.areas.seen(cx, model, &self.camera, rect),
+            (Tool::LayOnFace | Tool::Cut, Some(model)) => {
+                self.areas.seen(cx, model, &self.camera, rect)
+            }
             _ => (Vec::new(), false),
         }
     }
 
-    /// Leaves the lay on face tool on Esc.
-    fn leave_tool(&self, ui: &Ui, cx: &mut PanelContext<'_>, tool: Tool) {
-        if tool == Tool::LayOnFace
+    /// Leaves on Esc the wait for another model, else the first click of an attachment, else the
+    /// lay on face tool or the brush.
+    fn leave_tool(&mut self, ui: &Ui, cx: &mut PanelContext<'_>, tool: Tool) {
+        let waiting = lock(&self.shared).other.is_some();
+        let attaching = tool == Tool::Attach && self.attacher.waiting();
+        if (waiting || attaching || matches!(tool, Tool::Paint | Tool::LayOnFace))
             && self.drag.is_none()
             && self.menu.is_none()
             && !cx.keys_blocked()
             && !ui.ctx().text_edit_focused()
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
+            if waiting {
+                lock(&self.shared).other = None;
+                return;
+            }
+            if attaching {
+                self.attacher.leave();
+                return;
+            }
             let select = Value::Choice(Tool::Select.id().to_owned());
             let settings = ParamValues::from([(name("tool"), select)]);
             cx.run_command(command_id("view.tool"), settings, None);
@@ -594,9 +640,12 @@ impl View3dView {
         over: &Overlay,
     ) {
         let &Content {
+            tool,
             models,
             target,
             support,
+            cutting,
+            drilling,
             ..
         } = content;
         let handle = over.handle.as_ref();
@@ -607,13 +656,26 @@ impl View3dView {
 
         if matches!(
             self.drag,
-            Some(Drag::Handle(_) | Drag::Box(_) | Drag::Section(_) | Drag::Support(_))
+            Some(
+                Drag::Handle(_)
+                    | Drag::Box(_)
+                    | Drag::Section(_)
+                    | Drag::Support(_)
+                    | Drag::Cut(_)
+                    | Drag::Hole
+                    | Drag::Attach
+                    | Drag::Paint
+            )
         ) && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
             match self.drag.replace(Drag::Cancelled) {
                 Some(Drag::Handle(drag)) => drag.cancel(cx),
                 Some(Drag::Section(drag)) => drag.cancel(cx),
                 Some(Drag::Support(_)) => self.support.cancel(),
+                Some(Drag::Cut(drag)) => drag.cancel(&mut self.cutter, cx),
+                Some(Drag::Hole) => self.holes.cancel(cx),
+                Some(Drag::Attach) => self.attacher.cancel(cx),
+                Some(Drag::Paint) => self.painter.cancel(cx),
                 _ => {}
             }
         }
@@ -627,6 +689,27 @@ impl View3dView {
                 let held =
                     gizmo.and_then(|gizmo| Some((gizmo, gizmo.hit(&self.camera, viewport, from)?)));
                 self.drag = Some(match (held, target) {
+                    (Some((_, handle)), _) if cutting.is_some() => cutting
+                        .map_or(Drag::Cancelled, |view| {
+                            Drag::Cut(Box::new(CutDrag::new(&self.cutter, view, handle, from)))
+                        }),
+                    _ if drilling && self.holes.start_drag() => Drag::Hole,
+                    _ if tool == Tool::Attach
+                        && self
+                            .attacher
+                            .start_drag(cx, self.sight(rect), models, press) =>
+                    {
+                        Drag::Attach
+                    }
+                    _ if tool == Tool::Paint
+                        && handle.is_none_or(|handle| handle.press(press).is_none()) =>
+                    {
+                        if self.painter.start_drag(press, modifiers.shift) {
+                            Drag::Paint
+                        } else {
+                            Drag::Cancelled
+                        }
+                    }
                     (Some((gizmo, handle)), Some(target)) => {
                         Drag::Handle(Box::new(HandleDrag::new(gizmo, handle, from, target, cx)))
                     }
@@ -659,6 +742,38 @@ impl View3dView {
                     drag.step(point(pos, rect), ctrl, &self.camera, viewport, cx);
                 }
                 if !down(egui::PointerButton::Primary) {
+                    self.drag = None;
+                }
+            }
+            Some(Drag::Cut(drag)) => {
+                if let Some(pos) = pos {
+                    let to = point(pos, rect);
+                    let ctrl = modifiers.command;
+                    drag.step(to, ctrl, &self.camera, viewport, &mut self.cutter, cx);
+                }
+                if !down(egui::PointerButton::Primary) {
+                    self.drag = None;
+                }
+            }
+            Some(Drag::Hole) => {
+                if !down(egui::PointerButton::Primary) {
+                    if let Some(pos) = pos {
+                        self.holes.release(pos);
+                    }
+                    self.drag = None;
+                }
+            }
+            Some(Drag::Attach) => {
+                if !down(egui::PointerButton::Primary) {
+                    if let Some(pos) = pos {
+                        self.attacher.release(pos);
+                    }
+                    self.drag = None;
+                }
+            }
+            Some(Drag::Paint) => {
+                if !down(egui::PointerButton::Primary) {
+                    self.painter.release();
                     self.drag = None;
                 }
             }
@@ -745,18 +860,32 @@ impl View3dView {
                 {
                     self.wheel(ui, cx, at, viewport);
                 }
+                // The Cut tool's handles may cover a small model; a click there that drags
+                // nothing goes to the face under it.
+                let over_face = pos.is_some_and(|pos| lay::under(&over.faces, pos).is_some());
                 let on_handle = at.is_some_and(|at| {
-                    gizmo.is_some_and(|g| g.hit(&self.camera, viewport, at).is_some())
+                    !(cutting.is_some() && over_face)
+                        && gizmo.is_some_and(|g| g.hit(&self.camera, viewport, at).is_some())
                 }) || pos
                     .is_some_and(|pos| handle.is_some_and(|handle| handle.press(pos).is_some()));
                 if response.clicked_by(egui::PointerButton::Primary)
                     && !on_handle
                     && let (Some(pos), Some(at)) = (pos, at)
                 {
-                    let face = lay::under(&over.faces, pos);
+                    let waiting = lock(&self.shared).other.is_some();
+                    let face = lay::under(&over.faces, pos).filter(|_| !waiting);
                     let model = cx.session().selection().primary();
-                    if let (Some(face), Some(model)) = (face, model) {
+                    if let (Some(face), Some(view)) = (face, cutting) {
+                        let face = &over.faces[face];
+                        self.cutter.set(cx, &view, face.middle, face.normal, None);
+                    } else if let (Some(face), Some(model)) = (face, model) {
                         lay::lay(cx, model, over.faces[face].normal);
+                    } else if drilling && !waiting {
+                        self.holes.click(pos);
+                    } else if tool == Tool::Attach && !waiting {
+                        self.attacher.click(pos);
+                    } else if tool == Tool::Paint && !waiting {
+                        self.painter.click(pos, modifiers.shift);
                     } else {
                         let toggle = modifiers.command;
                         if let Some(tooling) = support
@@ -804,6 +933,25 @@ impl View3dView {
         })
     }
 
+    /// Combines the selected model with `hit` when that is another one, and ends the wait.
+    fn combine(shared: &Mutex<Shared>, cx: &mut PanelContext<'_>, hit: Option<ObjectId>) {
+        let waiting = lock(shared).other;
+        let Some((model, (command, _))) =
+            waiting.and_then(|(model, other)| Some((model, other.parts()?)))
+        else {
+            return;
+        };
+        let Some(with) = hit.filter(|&with| with != model) else {
+            return;
+        };
+        let settings = ParamValues::from([
+            (name("model"), Value::Ref(Some(model))),
+            (name("with"), Value::Ref(Some(with))),
+        ]);
+        cx.run_command(command_id(command), settings, None);
+        lock(shared).other = None;
+    }
+
     /// Takes the answer of the last pick and asks for the next.
     fn pick(
         &mut self,
@@ -825,6 +973,9 @@ impl View3dView {
                 Some(Pick::Hover) => {
                     self.hover = first;
                     self.hover_support = hits.first().is_some_and(|hit| hit.support);
+                }
+                Some(Pick::Click { .. }) if lock(&self.shared).other.is_some() => {
+                    Self::combine(&self.shared, cx, first.map(|(id, _)| id));
                 }
                 Some(Pick::Click { toggle, at }) => match support {
                     Some(tooling) => {
@@ -912,6 +1063,8 @@ impl View3dView {
             models,
             target,
             cut,
+            cutting,
+            drilling,
             support,
         } = content;
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
@@ -928,12 +1081,12 @@ impl View3dView {
         self.follow_session(cx);
         self.show_models_whole(models, plate, viewport);
         self.follow_requests(models, plate, viewport.x / viewport.y);
-        let gizmo = Self::gizmo(tool, target);
+        let gizmo = cutting.map_or_else(|| Self::gizmo(tool, target), |view| Some(view.gizmo()));
         let around = self.around(models, plate, false);
         let handle = cut.and_then(|cut| section::Handle::new(cut, &around, &self.camera, rect));
-        let (faces, facing) = self.faces(cx, tool, models, rect);
+        let (faces, facing) = self.faces(cx, tool, cutting, models, rect);
         let over = Overlay { handle, faces };
-        let plane = cut.map(|cut| cut.plane());
+        let plane = cutting.map_or_else(|| cut.map(|cut| cut.plane()), |view| Some(view.plane()));
         self.plane = plane;
         self.interact(ui, cx, &response, gizmo, content, &over);
         {
@@ -944,6 +1097,7 @@ impl View3dView {
 
         let (gizmo, highlighted) = match &self.drag {
             Some(Drag::Handle(drag)) => (Some(drag.gizmo()), Some(drag.handle)),
+            Some(Drag::Cut(drag)) => (Some(drag.shown()), Some(drag.handle)),
             _ => {
                 let at = ui.input(|input| input.pointer.hover_pos());
                 let under = gizmo
@@ -979,7 +1133,7 @@ impl View3dView {
         let ghost = self
             .support
             .ghost(ui, cx, (sight, models, support), pointer, held);
-        let extras = if support.is_some() {
+        let mut extras = if support.is_some() {
             let front = self.front();
             // While something is dragged, nothing else is pointed at.
             let at = ui.input(|input| input.pointer.hover_pos());
@@ -990,6 +1144,36 @@ impl View3dView {
         } else {
             Vec::new()
         };
+        if drilling {
+            let at = ui.input(|input| input.pointer.hover_pos());
+            let at =
+                at.filter(|at| rect.contains(*at) && matches!(self.drag, None | Some(Drag::Hole)));
+            let shown = self.holes.follow(ui, cx, models, sight, at, &mut handles);
+            extras.extend(shown.extras);
+        } else {
+            self.holes.leave(ui, cx);
+        }
+        let at = ui.input(|input| input.pointer.hover_pos());
+        let at = at.filter(|at| rect.contains(*at));
+        if tool == Tool::Attach {
+            let at = at.filter(|_| matches!(self.drag, None | Some(Drag::Attach)));
+            extras.extend(
+                self.attacher
+                    .follow(ui, cx, models, sight, at, &mut handles),
+            );
+        } else {
+            self.attacher.leave();
+        }
+        if tool == Tool::Paint {
+            let at = at.filter(|_| matches!(self.drag, None | Some(Drag::Paint)));
+            // In the Support workspace the brush stays on the model whose supports step it is.
+            let only = support.and_then(|_| cx.session().selection().primary());
+            let seen = (models, only);
+            self.painter.follow(ui, cx, seen, sight, at, &mut handles);
+        } else {
+            self.painter.leave();
+        }
+        extras.extend(self.painter.shown(ui, cx, models, tool == Tool::Paint));
         if let Some(state) = cx.gpu() {
             let picture = self.picture.get_or_insert_with(|| Picture::new(state));
             let scale = ui.ctx().pixels_per_point();
@@ -1007,6 +1191,8 @@ impl View3dView {
             };
             let (texture, waiting) = picture.draw(cx.pool(), models, hovered, &surroundings);
             behind |= waiting;
+            #[cfg(test)]
+            lock(&self.shared).faint.clone_from(&picture.faint);
             let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             painter.image(texture, rect, whole, Color32::WHITE);
         } else {
@@ -1024,7 +1210,14 @@ impl View3dView {
         }
         let pointer = ui.input(|input| input.pointer.hover_pos());
         let hovered = pointer.and_then(|at| lay::under(&over.faces, at));
-        lay::paint(&painter, &over.faces, hovered);
+        if cutting.is_some() {
+            // Only the face a click would take shows, so that the plane stays in sight.
+            if let Some(face) = hovered {
+                lay::paint(&painter, &over.faces[face..=face], Some(0));
+            }
+        } else {
+            lay::paint(&painter, &over.faces, hovered);
+        }
         if facing {
             ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
@@ -1049,6 +1242,13 @@ impl View3dView {
         }
         match (&self.drag, pointer) {
             (Some(Drag::Handle(drag)), Some(pos)) if !drag.readout.is_empty() => {
+                text(
+                    pos + egui::vec2(14.0, 14.0),
+                    Align2::LEFT_TOP,
+                    &drag.readout,
+                );
+            }
+            (Some(Drag::Cut(drag)), Some(pos)) if !drag.readout.is_empty() => {
                 text(
                     pos + egui::vec2(14.0, 14.0),
                     Align2::LEFT_TOP,
@@ -1104,6 +1304,7 @@ impl View3dView {
 impl PanelView for View3dView {
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let slice = cx.slice();
+        let painting = paints_supports(&self.shared, cx.session());
         let (tool, preview, section, topped, tooling) = {
             let mut shared = lock(&self.shared);
             if std::mem::take(&mut shared.copy_asked) {
@@ -1111,12 +1312,17 @@ impl PanelView for View3dView {
             }
             let section = section::shown(cx, &shared);
             let tooling = (shared.support && !shared.preview).then(|| Tooling {
-                tool: shared.support_tool,
+                tool: if painting {
+                    SupportTool::Select
+                } else {
+                    shared.support_tool
+                },
                 type_name: shared.add_type.clone(),
                 shape: shared.add_shape,
             });
-            // In the Support workspace the tools of supports take the place of the model's.
-            let tool = if tooling.is_some() {
+            // In the Support workspace the tools of supports take the place of the model's, but
+            // for the brush on a step of supports.
+            let tool = if tooling.is_some() && !painting {
                 Tool::Select
             } else {
                 shared.tool
@@ -1124,10 +1330,12 @@ impl PanelView for View3dView {
             (tool, shared.preview, section, shared.topped, tooling)
         };
         match &tooling {
-            Some(tooling) if self.drag.is_none() && self.menu.is_none() => {
-                self.support.leave(ui, cx, tooling.tool);
+            Some(tooling) => {
+                self.leave_tool(ui, cx, tool);
+                if self.drag.is_none() && self.menu.is_none() {
+                    self.support.leave(ui, cx, tooling.tool);
+                }
             }
-            Some(_) => {}
             None => {
                 self.support.cancel();
                 self.leave_tool(ui, cx, tool);
@@ -1151,12 +1359,15 @@ impl PanelView for View3dView {
             Some(top) if opening || follows => top,
             _ => view.layer.min(top.unwrap_or(u32::MAX)),
         };
+        // The Cut tool's plane takes the place of the cross-section.
+        let section = section.filter(|_| tool != Tool::Cut);
         let cut = section.and_then(|held| Cut::new(held, layer, preview, &slice));
         ui.horizontal_top(|ui| {
             theme::panel(ui, |ui| match &tooling {
                 Some(tooling) => {
                     let tools = SupportTool::ALL.map(|(_, id, label, _)| (id, label));
-                    tool_rail(ui, cx, "view.support_tool", &tools, tooling.tool.id());
+                    let on = if painting { "" } else { tooling.tool.id() };
+                    tool_rail(ui, cx, "view.support_tool", &tools, on);
                 }
                 None => {
                     let tools = Tool::ALL.map(|(_, id, label)| (id, label));
@@ -1164,7 +1375,29 @@ impl PanelView for View3dView {
                 }
             });
             ui.vertical(|ui| {
-                let models = models(cx.session(), cx.evaluator());
+                let mut models = models(cx.session(), cx.evaluator());
+                let tools = cx.tools();
+                // The wait for another model belongs to the model it was started for.
+                let selected = cx.session().selection().primary();
+                lock(&self.shared)
+                    .other
+                    .take_if(|(model, _)| Some(*model) != selected);
+                for model in &mut models {
+                    model.faint = tools.contains(&model.id);
+                    let skins = cx.skinned(model.id);
+                    model.dress(&skins);
+                }
+                let cutting = if tool == Tool::Cut {
+                    let bounds = &mut self.bounds;
+                    let middle = |parts: &_| bounds.around(parts).map(Box3::centre);
+                    self.cutter.follow(cx, &mut models, middle)
+                } else {
+                    self.cutter.leave();
+                    None
+                };
+                let other = lock(&self.shared)
+                    .other
+                    .and_then(|(_, other)| other.parts());
                 let target = target(cx.session(), cx.evaluator(), |id| cx.world_box(id));
                 if selected_nodes(cx.session()).is_empty() {
                     self.copies = None;
@@ -1176,12 +1409,22 @@ impl PanelView for View3dView {
                 } else {
                     // In a narrow panel the bar takes a second row rather than lose a control.
                     ui.horizontal_wrapped(|ui| {
-                        if let Some(tooling) = &tooling {
+                        if let Some((_, hint)) = other {
+                            ui.label(cx.strings().text(hint));
+                        } else if let Some(view) = &cutting {
+                            self.cutter.bar(ui, cx, view);
+                        } else if tool == Tool::DrainHole {
+                            self.holes.bar(ui, cx);
+                        } else if tool == Tool::Attach {
+                            self.attacher.bar(ui, cx);
+                        } else if tool == Tool::Paint {
+                            self.painter.bar(ui, cx);
+                        } else if let Some(tooling) = &tooling {
                             let next = self.support.bar(ui, cx, &models, tooling);
                             let mut shared = lock(&self.shared);
                             shared.add_type = next.type_name;
                             shared.add_shape = next.shape;
-                        } else if matches!(tool, Tool::Select | Tool::LayOnFace) {
+                        } else if !matches!(tool, Tool::Move | Tool::Turn | Tool::Scale) {
                             if preview {
                                 // Nothing is copied or arranged in Preview.
                                 return section::axis_choice(ui, cx, section);
@@ -1210,6 +1453,8 @@ impl PanelView for View3dView {
                         models: &models,
                         target: target.as_ref(),
                         cut,
+                        cutting,
+                        drilling: tool == Tool::DrainHole,
                         support: tooling.as_ref(),
                     };
                     self.view(ui, cx, &content, size);

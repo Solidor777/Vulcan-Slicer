@@ -17,6 +17,7 @@ use super::{
 use crate::control::StepKindInfo;
 use crate::objects::{FACTORS, PlaceTarget, before_supports, check_colour, place_target};
 use crate::session::Request;
+use crate::shape::Plugs;
 use crate::{
     CommandContext, CommandDef, CommandError, CommandId, KeyChord, Mod, Registrar, RegistryError,
     Session,
@@ -400,7 +401,14 @@ pub(crate) fn remove(
         let document = context.session().editor().document();
         scene::check_remove_step(document, step).map_err(CommandError::Failed)?;
     }
+    let mut plugs = Vec::new();
+    for &step in &steps {
+        plugs.extend(Plugs::of(context, step, &[])?);
+    }
     context.edit(|tx| {
+        for plugs in plugs {
+            plugs.apply(tx)?;
+        }
         for step in steps {
             scene::remove_step(tx, step)?;
         }
@@ -475,12 +483,16 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     };
     check_under_supports(context.session(), step, setting.as_str(), &value)?;
     let others = linked_factors(context, step, setting.as_str(), &value);
+    let plugs = match &value {
+        Value::Items(items) if setting.as_str() == "holes" => Plugs::of(context, step, items)?,
+        _ => None,
+    };
     context.edit(|tx| {
         tx.set(step, &setting, value)?;
         for (other, value) in others {
             tx.set(step, &name(other), value)?;
         }
-        Ok(())
+        plugs.map_or(Ok(()), |plugs| plugs.apply(tx))
     })
 }
 

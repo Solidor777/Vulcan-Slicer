@@ -133,6 +133,10 @@ impl ObjectsPanel {
                 mark(ui, glyph::LINK, &hint, colour);
             }
             let selected = session.selection().contains(node);
+            let tool = cx.tools().contains(&node);
+            if tool {
+                ui.weak(cx.strings().text(ListText::Tool));
+            }
             // The eyes of all rows stand in one column at the right.
             let room = (ui.available_width() - 18.0 - ui.spacing().item_spacing.x).max(0.0);
             let size = egui::vec2(room, ui.spacing().interact_size.y);
@@ -141,7 +145,7 @@ impl ObjectsPanel {
                 .allocate_ui_with_layout(size, side, |ui| {
                     ui.set_min_width(room);
                     ui.add(
-                        egui::Button::selectable(selected, name)
+                        egui::Button::selectable(selected, dimmed(name, tool))
                             .truncate()
                             .sense(egui::Sense::click_and_drag()),
                     )
@@ -193,6 +197,12 @@ impl ObjectsPanel {
             self.row(ui, cx, member, depth + 1, rows);
         }
     }
+}
+
+/// The name of a row, dimmed for a tool.
+fn dimmed(name: &str, tool: bool) -> egui::RichText {
+    let text = egui::RichText::new(name);
+    if tool { text.weak() } else { text }
 }
 
 /// A small square of the record's colour, when it has one.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! A mesh with its skin: the faces that have one split fine enough to show it, then the corners
-//! pushed sideways.
+//! A mesh with its skin: the places where the skin is wanted split fine enough to show it, then
+//! the corners pushed sideways.
 //!
 //! Each pass halves every edge that is too long, in both faces that share it, so that the mesh
 //! stays closed (the edge bisection of adaptive meshing). Chosen because it needs nothing but the
@@ -12,7 +12,7 @@ use glam::{DAffine3, DVec2, DVec3, Vec3};
 use vulcan_task::{Cancelled, TaskContext};
 
 use super::{Skin, level, sized_facing};
-use crate::{FaceSet, Mesh};
+use crate::Mesh;
 
 /// The faces, and the corners, one piece of a parallel loop takes.
 const PIECE: usize = 4096;
@@ -28,9 +28,10 @@ struct Split {
     source: Vec<u32>,
 }
 
-/// The mesh with its skin, in its own coordinates, and how long the edges of the faces that have
-/// one are at most, mm: the skin's step, or more to stay under `most_faces`. A mesh that has more
-/// faces than that already is not split.
+/// The mesh with its skin, in its own coordinates, and how long the edges of the triangles where
+/// the skin is wanted are at most, mm: the skin's step, or more to stay under `most_faces`. A mesh
+/// that has more faces than that already is not split. Level faces are split too, though only their
+/// rims move, so that the triangles at the rim do not fold over each other.
 ///
 /// `shape` takes the mesh's coordinates to millimetres on the plate, as for its outlines; corners
 /// under `smooth_below_mm` there are not pushed. A face keeps its number.
@@ -42,23 +43,22 @@ pub fn skinned(
     most_faces: usize,
     task: &TaskContext,
 ) -> Result<(Mesh, f32), Cancelled> {
-    // No fewer faces than equal-sided triangles of this length cover the area.
-    let mut area = 0.0;
-    for face in 0..mesh.faces.len() {
-        if skin.faces.contains(face as u32) {
-            let [a, b, c] = mesh
-                .corners(face)
-                .map(|corner| shape.transform_point3(corner.as_dvec3()));
-            area += (b - a).cross(c - a).length() / 2.0;
-        }
-    }
-    let least = (area / (most_faces as f64 * 3.0_f64.sqrt() / 4.0)).sqrt() as f32;
-    let mut length = skin.settings.step_mm().max(least);
+    let reach = skin.reach();
+    let wanted = |source: u32, corners: [Vec3; 3]| {
+        let sized = corners.map(|corner| (corner.as_dvec3() * skin.size).as_vec3());
+        let facing = sized_facing(mesh, source, skin.size);
+        skin.may_cover(reach.as_ref(), source, sized, facing)
+    };
+    let mut length = skin.settings.step_mm();
     let split = loop {
-        if let Some(split) = split(mesh, &skin.faces, shape, length, most_faces, task)? {
-            break split;
+        match split(mesh, &wanted, shape, length, most_faces, task)? {
+            Ok(split) => break split,
+            Err(area) => {
+                // No fewer faces than equal-sided triangles of this length cover the area.
+                let least = (area / (most_faces as f64 * 3.0_f64.sqrt() / 4.0)).sqrt() as f32;
+                length = least.max(length * LONGER);
+            }
         }
-        length *= LONGER;
     };
     let vertices = pushed(mesh, &split, skin, shape, smooth_below_mm, task)?;
     let origins = split
@@ -70,16 +70,17 @@ pub fn skinned(
     Ok((skinned, length))
 }
 
-/// The mesh split until no edge of a face of `set` is longer than `length`, mm; `None` when that
-/// takes more than `most_faces`.
+/// The mesh split until no edge of a triangle that is `wanted` is longer than `length`, mm.
+/// `wanted` is asked with the face of `mesh` a triangle is part of and its corners. When that takes more
+/// than `most_faces`, the area of the triangles that are `wanted` instead, square millimetres.
 fn split(
     mesh: &Mesh,
-    set: &FaceSet,
+    wanted: &impl Fn(u32, [Vec3; 3]) -> bool,
     shape: DAffine3,
     length: f32,
     most_faces: usize,
     task: &TaskContext,
-) -> Result<Option<Split>, Cancelled> {
+) -> Result<Result<Split, f64>, Cancelled> {
     let mut split = Split {
         vertices: mesh.vertices.clone(),
         faces: mesh.faces.clone(),
@@ -90,10 +91,14 @@ fn split(
         task.check()?;
         // The new corner in the middle of each edge that is too long, by the edge's two ends.
         let mut middles = HashMap::new();
+        let mut area = 0.0;
         for (face, &source) in split.faces.iter().zip(&split.source) {
-            if !set.contains(source) {
+            let corners = face.map(|corner| split.vertices[corner as usize]);
+            if !wanted(source, corners) {
                 continue;
             }
+            let [a, b, c] = corners.map(|corner| shape.transform_point3(corner.as_dvec3()));
+            area += (b - a).cross(c - a).length() / 2.0;
             for side in 0..3 {
                 let (a, b) = (face[side], face[(side + 1) % 3]);
                 let [from, to] = [a, b].map(|corner| split.vertices[corner as usize]);
@@ -110,7 +115,7 @@ fn split(
             }
         }
         if middles.is_empty() {
-            return Ok(Some(split));
+            return Ok(Ok(split));
         }
         let mut faces = Vec::with_capacity(split.faces.len() * 2);
         let mut source = Vec::with_capacity(split.faces.len() * 2);
@@ -118,7 +123,7 @@ fn split(
             cut_face(face, &middles, &split.vertices, shape, &mut faces);
             source.resize(faces.len(), from);
             if faces.len() > most_faces {
-                return Ok(None);
+                return Ok(Err(area));
             }
         }
         split.faces = faces;

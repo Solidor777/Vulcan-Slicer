@@ -137,15 +137,7 @@ pub(super) fn export(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWo
             colour: written_colour(&text("colour")),
             parts: Vec::new(),
         };
-        let layer_mm = match document
-            .object(object_id)
-            .and_then(|object| object.value(&name("plate")))
-        {
-            Some(&Value::Ref(Some(on))) => plate::print_settings(document, on),
-            _ => None,
-        }
-        // Without a resin no layer is the first one yet.
-        .map_or(0.0, |print| print.layer_mm);
+        let layer_mm = plate::layer_mm(document, object_id);
         written.push((model, (parts, layer_mm)));
     }
     if written.is_empty() {

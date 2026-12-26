@@ -1274,6 +1274,7 @@ fn place_json(place: &PlaceFound) -> Json {
         AnchorState::Held => json!("held"),
         AnchorState::Moved { by_mm } => json!({ "moved": { "by_mm": by_mm } }),
         AnchorState::Lost => json!("lost"),
+        AnchorState::Partly => json!("partly_lost"),
     };
     let to = place
         .to

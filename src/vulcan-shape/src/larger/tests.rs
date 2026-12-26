@@ -6,6 +6,7 @@ use vulcan_geom::Mesh;
 use vulcan_geom::repair::open_edges;
 use vulcan_geom::surface::SurfaceTree;
 
+use super::grid::kept_mm;
 use super::*;
 use crate::solid::crosses;
 use crate::solid::tests::{cuboid, run};
@@ -83,6 +84,13 @@ fn the_larger_cutter_from_the_grid_is_as_far_as_asked() {
         assert!(over_mm > 0.0 && over_mm <= 0.03, "{over_mm}");
         keeps_the_gap(&larger.solid.mesh().0, task);
     });
+}
+
+#[test]
+fn cells_too_large_for_the_distance_make_the_cutter_larger() {
+    assert_eq!(kept_mm(0.2, 0.05), 0.2);
+    assert_eq!(kept_mm(0.05, 0.03), 0.05);
+    assert!((kept_mm(0.05, 0.072) - 0.108).abs() < 1e-12);
 }
 
 #[test]

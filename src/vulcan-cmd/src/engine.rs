@@ -641,6 +641,7 @@ impl Engine {
                             found.push(problems::place_moved(&of, what, by_mm, at));
                         }
                         (AnchorState::Lost, _) => found.push(problems::place_lost(&of, what)),
+                        (AnchorState::Partly, _) => found.push(problems::place_partly(&of)),
                         _ => {}
                     }
                 }
@@ -682,7 +683,10 @@ impl Engine {
                         let at = self.on_plate(model, fared.here.at);
                         Some(problems::attachment_moved(model, &name_of, by_mm, at))
                     }
-                    AnchorState::Lost => Some(problems::attachment_lost(model, &name_of)),
+                    // An attachment has single places, which are never found partly.
+                    AnchorState::Lost | AnchorState::Partly => {
+                        Some(problems::attachment_lost(model, &name_of))
+                    }
                 }
             })
             .collect()

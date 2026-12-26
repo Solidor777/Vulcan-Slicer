@@ -47,6 +47,16 @@ pub fn turn_of(linear: DMat3) -> DMat3 {
     )
 }
 
+/// Plate millimetres per unit of each axis of a matrix made of a turn and a scale along its own
+/// axes.
+pub fn size_of(linear: DMat3) -> DVec3 {
+    DVec3::new(
+        linear.x_axis.length(),
+        linear.y_axis.length(),
+        linear.z_axis.length(),
+    )
+}
+
 /// The turn by `angles`, in radians, about X, then Y, then Z.
 pub fn turn_matrix(angles: DVec3) -> DMat3 {
     DMat3::from_euler(EulerRot::ZYX, angles.z, angles.y, angles.x)
@@ -220,12 +230,16 @@ impl Frames {
 }
 
 /// Where a model is held on its parent.
-#[derive(Clone, Copy)]
-struct Attachment {
-    here: Spot,
-    there: Spot,
-    turn: f64,
-    distance_mm: f64,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Attachment {
+    /// The place on the model.
+    pub here: Spot,
+    /// The place on the parent.
+    pub there: Spot,
+    /// The turn about the line through the two places, radians.
+    pub turn: f64,
+    /// The gap between the two places, mm.
+    pub distance_mm: f64,
 }
 
 /// How an attached model starts, and how far its parent raises it.
@@ -247,11 +261,7 @@ impl Attachment {
         raise_mm: f64,
     ) -> Held {
         let own = end_from(document, types, model, DAffine3::IDENTITY).matrix3;
-        let size = DVec3::new(
-            own.x_axis.length(),
-            own.y_axis.length(),
-            own.z_axis.length(),
-        );
+        let size = size_of(own);
         let level = attached_end(
             parent_level,
             &self.there,
@@ -271,7 +281,7 @@ impl Attachment {
 }
 
 /// The attachment of `object`, when it has one that is on and its parent is a model.
-fn attachment(document: &Document, object: &Object) -> Option<Attachment> {
+pub fn attachment(document: &Document, object: &Object) -> Option<Attachment> {
     let parent = target(document, object.id(), &param("parent"))?;
     if document.object(parent)?.kind().name().to_string() != MODEL {
         return None;
@@ -280,10 +290,7 @@ fn attachment(document: &Document, object: &Object) -> Option<Attachment> {
         return None;
     };
     let item = items.iter().find(|item| item.on)?;
-    let spot = |name: &str| match item.values.get(&param(name)) {
-        Some(&Value::Spot { at, facing, origin }) => Some(Spot { at, facing, origin }),
-        _ => None,
-    };
+    let spot = |name: &str| item.values.get(&param(name))?.as_spot();
     let number = |name: &str| match item.values.get(&param(name)) {
         Some(Value::Number { value, .. }) => *value,
         _ => 0.0,

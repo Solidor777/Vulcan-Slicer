@@ -58,14 +58,29 @@ fn mesh_vs(
 }
 
 // Lambert diffuse light at the eye with a 0.25 ambient floor. The face normal is the cross
-// product of the screen-space derivatives of the position, so both sides are lit alike. Outside
-// the build volume the colour is red with stripes fixed in the world, which tell it apart from a
-// red model.
+// product of the screen-space derivatives of the position, so both sides are lit alike.
+fn light(world: vec3<f32>) -> f32 {
+    let normal = normalize(cross(dpdx(world), dpdy(world)));
+    let to_eye = normalize(view.toward_eye.xyz - world * view.toward_eye.w);
+    return 0.25 + 0.75 * abs(dot(normal, to_eye));
+}
+
+// A marking keeps its colour everywhere: it stands a little off the face it lies on, so on the
+// bottom of a model that rests on the plate it is below the build volume though the model is not.
+@fragment
+fn marking_fs(in: MeshVertex) -> @location(0) vec4<f32> {
+    let shade = light(in.world);
+    if cut_away(in.world) {
+        discard;
+    }
+    return vec4<f32>(in.colour.rgb * shade, in.colour.a);
+}
+
+// Outside the build volume the colour is red with stripes fixed in the world, which tell it apart
+// from a red model.
 @fragment
 fn shade_fs(in: MeshVertex) -> @location(0) vec4<f32> {
-    let normal = normalize(cross(dpdx(in.world), dpdy(in.world)));
-    let to_eye = normalize(view.toward_eye.xyz - in.world * view.toward_eye.w);
-    let shade = 0.25 + 0.75 * abs(dot(normal, to_eye));
+    let shade = light(in.world);
     if cut_away(in.world) {
         discard;
     }

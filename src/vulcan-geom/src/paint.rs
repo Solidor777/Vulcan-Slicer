@@ -7,7 +7,7 @@ use glam::{DVec3, Vec2, Vec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 use vulcan_task::{Cancelled, TaskContext};
 
-use crate::anchor::{self, AnchorState, Surface};
+use crate::anchor::{self, AnchorState, Found, Surface};
 use crate::{Buckets, FaceSet, Spot};
 
 #[cfg(test)]
@@ -71,21 +71,23 @@ pub enum FoundMark {
     },
 }
 
-/// The painted area that `marks`, each with its number, leave on `body`, and how each mark fared.
-/// `size` takes imported coordinates to sized ones, axis by axis. A stroke is lost when all its
-/// spots are, and has moved by the most any found spot is off. A stroke is cut where a spot of it
-/// is lost, so that nothing is painted across the gap.
+/// Where each place of a mark was found, with the mark's number.
+pub type MarkPlaces = (u32, Vec<Option<Found>>);
+
+/// The painted area that `marks`, each with its number, leave on `body`, and where each place of
+/// each mark was found, for [`fared`]. `size` takes imported coordinates to sized ones, axis by
+/// axis. A stroke is cut where a spot of it is lost, so that nothing is painted across the gap.
 pub fn find_paint(
     marks: &[(u32, PaintMark)],
     body: &Surface<'_>,
     size: DVec3,
     task: &TaskContext,
-) -> Result<(Painted, Vec<(u32, AnchorState)>), Cancelled> {
+) -> Result<(Painted, Vec<MarkPlaces>), Cancelled> {
     let mut painted = Painted::default();
-    let mut states = Vec::with_capacity(marks.len());
+    let mut places = Vec::with_capacity(marks.len());
     for (number, mark) in marks {
         task.check()?;
-        let state = match mark {
+        let found = match mark {
             PaintMark::Stroke {
                 spots,
                 radius_mm,
@@ -110,8 +112,7 @@ pub fn find_paint(
                         erase: *erase,
                     });
                 }
-                let furthest = found.iter().flatten();
-                anchor::state(furthest.max_by(|a, b| a.off_mm.total_cmp(&b.off_mm)))
+                found
             }
             PaintMark::Fill {
                 spot,
@@ -125,12 +126,27 @@ pub fn find_paint(
                         erase: *erase,
                     });
                 }
-                anchor::state(found.as_ref())
+                vec![found]
             }
         };
-        states.push((*number, state));
+        places.push((*number, found));
     }
-    Ok((painted, states))
+    Ok((painted, places))
+}
+
+/// How a mark fared whose places were found as `found` has them, and where the one of them is that
+/// is furthest off.
+pub fn fared(found: &[Option<Found>]) -> (AnchorState, Option<Spot>) {
+    let furthest = found
+        .iter()
+        .flatten()
+        .max_by(|a, b| a.off_mm.total_cmp(&b.off_mm));
+    let state = match anchor::state(furthest) {
+        AnchorState::Lost => AnchorState::Lost,
+        _ if found.iter().any(Option::is_none) => AnchorState::Partly,
+        state => state,
+    };
+    (state, furthest.map(|furthest| furthest.spot))
 }
 
 /// The faces joined to `start` over edges, each turned at most `angle_deg` from the way `start`
@@ -240,6 +256,50 @@ impl Painted {
         })
     }
 
+    /// Whether [`Painted::covers`] may hold anywhere on the triangle `corners` of face `face`,
+    /// which faces `facing`; in sized coordinates, `reach` made of this area. It errs towards yes:
+    /// a stroke is measured against the sphere round the triangle, and what a stroke takes away
+    /// is not counted.
+    pub(crate) fn may_cover(
+        &self,
+        reach: &Reach,
+        face: u32,
+        corners: [Vec3; 3],
+        facing: Vec3,
+    ) -> bool {
+        let [a, b, c] = corners;
+        let middle = (a + b + c) / 3.0;
+        let round = corners
+            .iter()
+            .fold(0.0_f32, |far, corner| far.max(corner.distance(middle)));
+        let wide = Vec2::splat(round);
+        self.marks
+            .iter()
+            .zip(&reach.marks)
+            .rev()
+            .find_map(|(mark, buckets)| match mark {
+                FoundMark::Balls {
+                    balls,
+                    radius_mm,
+                    erase,
+                } => {
+                    let near = |&ball: &u32| {
+                        let ball = ball as usize;
+                        let ((a, from), (b, to)) = (balls[ball], balls[next(balls, ball)]);
+                        let nearest = a.lerp(b, share(a, b, middle));
+                        middle.distance(nearest) <= radius_mm + round
+                            && (from.dot(facing) >= 0.0 || to.dot(facing) >= 0.0)
+                    };
+                    let mut balls_near = buckets
+                        .iter()
+                        .flat_map(|held| held.within(middle.xy() - wide, middle.xy() + wide));
+                    (!erase && balls_near.any(near)).then_some(true)
+                }
+                FoundMark::Faces { faces, erase } => faces.contains(face).then_some(!erase),
+            })
+            .unwrap_or(false)
+    }
+
     /// What the last mark that reaches a point on `face` says; `stroke` tells whether the stroke
     /// of the mark with its number does.
     fn decide(&self, face: u32, stroke: impl Fn(usize, &[(Vec3, Vec3)], f32) -> bool) -> bool {
@@ -280,16 +340,21 @@ fn next(balls: &[(Vec3, Vec3)], ball: usize) -> usize {
     (ball + 1).min(balls.len() - 1)
 }
 
+/// How far along the way from `a` to `b` the point of it nearest to `at` lies, from 0 to 1.
+fn share(a: Vec3, b: Vec3, at: Vec3) -> f32 {
+    let along = b - a;
+    match along.length_squared() {
+        0.0 => 0.0,
+        length => ((at - a).dot(along) / length).clamp(0.0, 1.0),
+    }
+}
+
 /// Whether a stroke covers the point `at` of a surface facing `facing` from `ball` to the next:
 /// between them lies a capsule, and it covers what faces within 90 degrees of the direction of
 /// the stroke there.
 fn reaches(balls: &[(Vec3, Vec3)], ball: usize, radius_mm: f32, at: Vec3, facing: Vec3) -> bool {
     let ((a, from), (b, to)) = (balls[ball], balls[next(balls, ball)]);
-    let along = b - a;
-    let share = match along.length_squared() {
-        0.0 => 0.0,
-        length => ((at - a).dot(along) / length).clamp(0.0, 1.0),
-    };
-    at.distance_squared(a + along * share) <= radius_mm * radius_mm
+    let share = share(a, b, at);
+    at.distance_squared(a.lerp(b, share)) <= radius_mm * radius_mm
         && from.lerp(to, share).dot(facing) >= 0.0
 }

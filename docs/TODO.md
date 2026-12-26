@@ -4,6 +4,7 @@ Remove an entry when it is done.
 
 ## Bugs
 
+- **A downloaded hollow model that cuts with its drain holes already in the file leaves its inside standing in the hole it cuts,** held by pins where the drain holes are. Only the Hollow and Drain holes steps made in Vulcan are left out of the cutter.
 - **A hand-made project file can hang the program.** Steps or groups that refer to each other in a loop are not refused when the file is opened. Vulcan never writes such a file.
 - **An opened step that is frozen shows no triangle count and no time** until it is worked out again.
 - **Three commands are offered when they cannot run:** "Ungroup", "Replace file" and "Fold" are not greyed when the selection does not allow them. The last two say why after the click; "Ungroup" does nothing.

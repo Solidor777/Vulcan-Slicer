@@ -36,6 +36,7 @@ mod property_heading;
 mod recovery_ui;
 pub mod sections;
 mod settings_file;
+mod shape;
 mod shell_mod;
 mod shell_ui_mod;
 mod shortcuts;

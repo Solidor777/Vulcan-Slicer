@@ -17,7 +17,7 @@ use vulcan_graph::{
 };
 use vulcan_shape::hollow::{Hollowed, hollow};
 use vulcan_shape::infill::{InfillPattern, InfillSettings, infill};
-use vulcan_shape::{Piece, PieceKind};
+use vulcan_shape::{Piece, PieceKind, ShapeError};
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::made;
@@ -167,6 +167,13 @@ impl ShapeStep for Hollow {
         let wall_mm = made::number(call.settings, "wall", WALL_MM);
         let (hollowed, used) = made::or_repaired(input, call.context, |input| {
             let meshes: Vec<&Mesh> = made::shape_bodies(input).map(|body| &*body.mesh).collect();
+            // The wall is measured from an open surface too, and the cavity runs out of the
+            // opening, so an open shell is refused here.
+            for mesh in &meshes {
+                if Shells::of(mesh, call.context)?.closed.contains(&false) {
+                    return Err(ShapeError::NotClosed);
+                }
+            }
             hollow(&meshes, call.size, wall_mm, call.context)
         })
         .map_err(|error| made::failed(error, NOT_CLOSED))?;

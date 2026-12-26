@@ -21,7 +21,7 @@ use super::{
 use crate::steps;
 use crate::{
     CommandContext, CommandDef, CommandError, Key, KeyChord, MessageDef, Mod, Modifiers, Registrar,
-    RegistryError, Selection,
+    RegistryError, Selection, Shapes,
 };
 
 pub(super) const NOTHING: &str = "object.nothing_chosen";
@@ -33,7 +33,7 @@ const BAD_PARENT: &str = "object.parent_form";
 const NOT_SETTABLE: &str = "object.not_settable";
 const PLATE_SIZE: &str = "object.plate_size";
 
-const TEXTS: [(&str, &str); 13] = [
+const TEXTS: [(&str, &str); 14] = [
     (NOTHING, "Select a model or group first."),
     (NO_NAME, "A name needs at least one character."),
     (BAD_COLOUR, "A colour is written as #rrggbb."),
@@ -43,6 +43,10 @@ const TEXTS: [(&str, &str); 13] = [
     (NOT_SETTABLE, "This setting cannot be set this way."),
     (PLATE_SIZE, "The plate takes its size from the machine."),
     (lay::NO_DIRECTION, "A direction needs a length above zero."),
+    (
+        lay::HOLES_CHANGED,
+        "The cutter moved along, so the holes of {models} changed.",
+    ),
     (
         arrange::CHANGED,
         "A model changed while arranging, so nothing was moved.",
@@ -104,6 +108,19 @@ fn offset_value(offset: DAffine3) -> Value {
 /// The offset that keeps a node starting at `start` in place under a parent passing `passed`.
 pub(crate) fn kept_offset(passed: Option<DAffine3>, start: DAffine3) -> Value {
     offset_value(passed.map_or(start, |passed| passed.inverse() * start))
+}
+
+/// The offset with which a node that takes the parent of `node` starts where that one does without
+/// being held on a place of it; none while `node` is not attached.
+pub(crate) fn free_offset(
+    shapes: &dyn Shapes,
+    document: &Document,
+    node: ObjectId,
+) -> Option<Value> {
+    is_attached(document, node).then(|| {
+        let passed = link(document, node, "parent").map(|parent| shapes.passed_frame(parent));
+        kept_offset(passed, shapes.start_frame(node))
+    })
 }
 
 /// A node that gets a new parent and stays in place.

@@ -8,12 +8,12 @@ use glam::{DAffine3, DVec3};
 use vulcan_geom::Mesh;
 use vulcan_geom::skin::{Skin, skinned};
 use vulcan_graph::eval::{Evaluator, visible};
-use vulcan_graph::{Body, BodyRole, Document, ObjectId, Value, built_in_name as name};
+use vulcan_graph::{Body, BodyRole, Document, ObjectId};
 use vulcan_task::{Queue, TaskEnd};
 
 use crate::engine::Engine;
 use crate::ghosts::Latest;
-use crate::plate;
+use crate::plate::layer_mm;
 use crate::slice::smooth_below_mm;
 
 #[cfg(test)]
@@ -76,7 +76,15 @@ type Made = Option<(Key, Arc<Mesh>)>;
 pub(crate) struct Skins {
     made: Vec<(Key, Arc<Mesh>)>,
     /// The mesh being made for each model, and the one that waits.
-    work: BTreeMap<ObjectId, Latest<Key, Made>>,
+    work: BTreeMap<ObjectId, Work>,
+}
+
+/// The work for one model.
+#[derive(Default)]
+struct Work {
+    /// What the run under way makes its mesh from.
+    making: Option<Key>,
+    latest: Latest<Key, Made>,
 }
 
 impl Skins {
@@ -110,23 +118,27 @@ impl Skins {
     }
 }
 
-/// The layer height of the plate that `model` stands on, mm; 0 on a plate without a resin.
-fn layer_mm(document: &Document, model: ObjectId) -> f64 {
-    let on = document
-        .object(model)
-        .and_then(|model| model.value(&name("plate")));
-    let Some(&Value::Ref(Some(on))) = on else {
-        return 0.0;
-    };
-    plate::print_settings(document, on).map_or(0.0, |print| print.layer_mm)
-}
-
 impl Engine {
     /// For each body drawn of `model`, in the order of [`Evaluator::drawn`], its mesh with the
     /// skin; none while it is made, and for a body without a skin.
     pub fn skinned(&mut self, model: ObjectId) -> Vec<Option<Arc<Mesh>>> {
+        let (meshes, wanted) = self.looked_up(model);
+        if wanted.is_some() {
+            self.skins.work.entry(model).or_default().latest.ask(wanted);
+            self.start_skin(model);
+        }
+        meshes
+    }
+
+    /// What [`skinned`](Engine::skinned) gives, without asking for what is not made yet.
+    pub fn made_skins(&self, model: ObjectId) -> Vec<Option<Arc<Mesh>>> {
+        self.looked_up(model).0
+    }
+
+    /// The meshes made for the bodies of `model`, and what the first body still lacks one from.
+    fn looked_up(&self, model: ObjectId) -> (Vec<Option<Arc<Mesh>>>, Option<Key>) {
         let Some(drawn) = self.evaluator().drawn(model) else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let layer_mm = layer_mm(self.session().editor().document(), model);
         let mut wanted = None;
@@ -143,11 +155,7 @@ impl Engine {
                 made
             })
             .collect();
-        if wanted.is_some() {
-            self.skins.work.entry(model).or_default().ask(wanted);
-            self.start_skin(model);
-        }
-        meshes
+        (meshes, wanted)
     }
 
     /// Takes in the meshes that are ready and starts the next. True when there is a new one.
@@ -156,7 +164,11 @@ impl Engine {
             .skins
             .work
             .iter_mut()
-            .filter_map(|(&model, latest)| Some((model, latest.ended()?)))
+            .filter_map(|(&model, work)| {
+                let end = work.latest.ended()?;
+                work.making = None;
+                Some((model, end))
+            })
             .collect();
         let mut changed = false;
         for (model, end) in ended {
@@ -175,18 +187,26 @@ impl Engine {
 
     /// Whether no mesh with a skin is being made.
     pub(crate) fn skins_are_settled(&self) -> bool {
-        self.skins.work.values().all(Latest::is_idle)
+        self.skins.work.values().all(|work| work.latest.is_idle())
     }
 
     /// Starts on the mesh that waits for `model`, when none is being made for it.
     fn start_skin(&mut self, model: ObjectId) {
-        let Some(key) = self.skins.work.get_mut(&model).and_then(Latest::due) else {
+        let Some(key) = self
+            .skins
+            .work
+            .get_mut(&model)
+            .and_then(|work| work.latest.due())
+        else {
             return;
         };
-        // It may have been made while it waited.
-        if self.skins.made(&key).is_some() {
+        // It may have been made while it waited, or be under way for a linked copy.
+        let mut others = self.skins.work.values();
+        if self.skins.made(&key).is_some() || others.any(|work| work.making.as_ref() == Some(&key))
+        {
             return;
         }
+        let making = key.clone();
         let task = self
             .pool
             .submit(Queue::Background, "engine.skinned", move |task| {
@@ -201,8 +221,9 @@ impl Engine {
                 .ok()?;
                 Some((key, Arc::new(mesh)))
             });
-        if let Some(latest) = self.skins.work.get_mut(&model) {
-            latest.run(task);
+        if let Some(work) = self.skins.work.get_mut(&model) {
+            work.making = Some(making);
+            work.latest.run(task);
         }
     }
 }

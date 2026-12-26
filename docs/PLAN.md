@@ -27,6 +27,8 @@ Rules for every milestone:
 ## Milestone 5: Advanced resin
 
 - Support fins for resin. The source project's sizes are for FDM and its authors have not tested its resin mode, so starting sizes come from our normal supports and are marked untested until milestone 11.
+  - Tines can be switched off. The fins then touch the model and join to it. In the source project, fins without tines end short of the model and hold nothing.
+  - With tines on, the gap between the fins and the model is a setting.
 - Other resin files: older Anycubic, `.goo`, plain `.ctb`, `.sl1`. Tested by reading them back and with UVtools, since those printers are not here.
 
 **Done when:** fins hold every overhang they claim to in the test models, and each file format reads back unchanged.

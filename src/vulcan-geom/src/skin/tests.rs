@@ -290,3 +290,87 @@ fn every_pattern_keeps_to_its_depth_and_repeats() {
         }
     }
 }
+
+#[test]
+fn a_painted_patch_is_refined_alone_and_without_gaps() {
+    run(3, |task| {
+        let mesh = prism(&square(20.0), 40.0);
+        let mut skin = perlin(FaceSet::of(0..mesh.faces.len() as u32));
+        skin.settings.detail = 1;
+        let skinned = |skin: &Skin| {
+            skinned(&mesh, skin, DAffine3::IDENTITY, 0.0, usize::MAX, task).expect("not stopped")
+        };
+        let (all, _) = skinned(&skin);
+        let middle = Vec3::new(0.0, -20.0, 20.0);
+        skin.paint = Some(crate::paint::Painted {
+            marks: vec![FoundMark::Balls {
+                balls: vec![(middle, Vec3::NEG_Y)],
+                radius_mm: 3.0,
+                erase: false,
+            }],
+        });
+        let (patch, length) = skinned(&skin);
+        assert_eq!(length, skin.settings.step_mm());
+        assert!(patch.faces.len() * 20 < all.faces.len());
+        assert!(open_edges(&patch, task).expect("not stopped").is_empty());
+        // Every triangle that reaches into the paint is as fine as the skin asks.
+        for face in 0..patch.faces.len() {
+            let [a, b, c] = patch.corners(face);
+            if ((a + b + c) / 3.0).distance(middle) < 3.0 {
+                for (from, to) in [(a, b), (b, c), (c, a)] {
+                    assert!(from.distance(to) <= length + 2.0 * DEPTH_MM, "{from} {to}");
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn level_faces_are_split_where_the_paint_is_also_below_the_first_layer() {
+    run(3, |task| {
+        let mesh = prism(&square(20.0), 40.0);
+        let mut skin = perlin(FaceSet::all(mesh.faces.len()));
+        let middles = [(0.0, Vec3::NEG_Z), (40.0, Vec3::Z)].map(|(z, way)| (Vec3::Z * z, way));
+        for (middle, way) in middles {
+            skin.paint = Some(Painted {
+                marks: vec![FoundMark::Balls {
+                    balls: vec![(middle, way)],
+                    radius_mm: 2.5,
+                    erase: false,
+                }],
+            });
+            let (refined, length) = skinned(&mesh, &skin, DAffine3::IDENTITY, 1.0, 2_000_000, task)
+                .expect("not stopped");
+            // A triangle whose middle is painted is small enough to show the brush's outline.
+            let painted: Vec<[Vec3; 3]> = (0..refined.faces.len())
+                .map(|face| refined.corners(face))
+                .filter(|[a, b, c]| ((*a + *b + *c) / 3.0).distance(middle) < 2.5)
+                .collect();
+            assert!(!painted.is_empty(), "{middle}");
+            for [a, b, c] in painted {
+                for (from, to) in [(a, b), (b, c), (c, a)] {
+                    assert!(from.distance(to) <= length, "{middle}: {from} {to}");
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn the_rim_of_a_long_level_face_does_not_fold() {
+    let turned = run(3, |task| {
+        let ring = [[0.0, 0.0], [50.0, 0.0], [50.0, 3.0], [0.0, 3.0]].map(Vec2::from);
+        let mesh = prism(&ring, 2.0);
+        let mut skin = perlin(FaceSet::all(mesh.faces.len()));
+        skin.settings.pattern = Pattern::Classic;
+        let (refined, _) =
+            skinned(&mesh, &skin, DAffine3::IDENTITY, 0.05, 2_000_000, task).expect("not stopped");
+        // The area of the triangles of the top that look down.
+        (0..refined.faces.len())
+            .map(|face| refined.corners(face))
+            .filter(|corners| corners.iter().all(|corner| corner.z == 2.0))
+            .map(|[a, b, c]| (-(b - a).cross(c - a).z / 2.0).max(0.0))
+            .sum::<f32>()
+    });
+    assert!(turned < 5.0, "{turned} mm2");
+}

@@ -357,3 +357,50 @@ fn both_halves_follow_when_the_cut_is_moved() {
         assert_eq!(other_models(document, cut), [other]);
     }
 }
+
+/// A model with steps of `kinds` after its Import, cut off into a second model at its Cut, and
+/// that model.
+fn halves(kinds: &[&str]) -> (Chains, ObjectId) {
+    let mut rig = chains(kinds);
+    let cut = rig.steps[kinds.iter().position(|&id| id == CUT).unwrap() + 1];
+    let model = rig.model;
+    let other = rig
+        .editor
+        .edit(&refusal("test.edit"), None, |edit| {
+            split_off(edit, model, cut, "Other half", DVec3::X)
+        })
+        .unwrap();
+    (rig, other)
+}
+
+#[test]
+fn a_cut_does_not_move_behind_the_half_that_takes_from_it() {
+    let (rig, other) = halves(&[PLACE, CUT]);
+    let cut = rig.steps[2];
+    let (document, catalog) = (rig.editor.document(), rig.editor.catalog());
+    for &after in &steps_of(document, other)[3..] {
+        assert_eq!(
+            check_move_step(document, catalog, cut, Some(after)),
+            Err(refusal("graph.other_half"))
+        );
+    }
+}
+
+#[test]
+fn a_move_leaves_the_steps_of_the_other_half_as_they_are() {
+    let (rig, _) = halves(&[HOLLOW, CUT, REPAIR]);
+    let [import, hollow, cut, repair] = rig.steps[..] else {
+        unreachable!()
+    };
+    let (document, catalog) = (rig.editor.document(), rig.editor.catalog());
+    let refused = Err(refusal("graph.other_half"));
+    let moved = |step, after| check_move_step(document, catalog, step, Some(after));
+    // Out of the steps both halves have, and into them.
+    assert_eq!(moved(hollow, cut), refused);
+    assert_eq!(moved(cut, import), refused);
+    assert_eq!(moved(repair, hollow), refused);
+    // Where they were, and among what only one half has.
+    assert_eq!(moved(hollow, import), Ok(()));
+    assert_eq!(moved(cut, hollow), Ok(()));
+    assert_eq!(moved(repair, cut), Ok(()));
+}

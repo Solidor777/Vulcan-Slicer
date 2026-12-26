@@ -113,6 +113,9 @@ pub(crate) fn fix_button(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, fix: &Fix
         FixAct::Select { model, step } => select(cx, vec![*model], *step),
         FixAct::Replace { model, step, tool } => {
             select(cx, vec![*model], *step);
+            // The tools that put a place anew belong to the Prepare workspace.
+            let prepare = Value::Choice("prepare".to_owned());
+            run(cx, CMD_WORKSPACE, &[("workspace", prepare)]);
             run(cx, "view.tool", &[("tool", Value::Choice(tool.clone()))]);
         }
         FixAct::FillIn { setting } => fill_in(ui.ctx(), cx, setting.clone()),

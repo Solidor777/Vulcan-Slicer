@@ -14,6 +14,8 @@ use vulcan_graph::step::{
 use vulcan_graph::{Bodies, ChoiceOption, KindSchema, ParamType, ParamValues, Unit, Value};
 use vulcan_shape::larger::larger;
 use vulcan_shape::solid::{Solid, crosses};
+use vulcan_shape::{PieceKind, ShapeError};
+use vulcan_task::TaskContext;
 
 use crate::made;
 
@@ -158,7 +160,10 @@ impl ShapeStep for Boolean {
         call.context.set_progress(0.2);
         let ((theirs_sized, cutter, over_mm), other_used) =
             made::or_repaired(other, call.context, |other| {
-                let theirs = brought(&input_used, other);
+                let mut theirs = brought(&input_used, other);
+                if operation == Operation::Subtract {
+                    theirs = outer(&theirs, call.context)?;
+                }
                 let theirs_sized: Vec<Mesh> =
                     theirs.iter().map(|mesh| scaled(mesh, size)).collect();
                 let (cutter, over_mm) = if clearance > 0.0 {
@@ -259,6 +264,18 @@ fn brought(input: &Bodies, other: &Bodies) -> Vec<Mesh> {
             mesh
         })
         .collect()
+}
+
+/// The outward shells of a cutter, without its cavities and what stands in them, so that the whole
+/// room it takes is cut.
+fn outer(cutter: &[Mesh], task: &TaskContext) -> Result<Vec<Mesh>, ShapeError> {
+    let meshes: Vec<&Mesh> = cutter.iter().collect();
+    let pieces = Solid::of(1, &meshes, task)?.pieces(task)?;
+    Ok(pieces
+        .into_iter()
+        .filter(|piece| piece.kind == PieceKind::Part)
+        .map(|piece| piece.mesh)
+        .collect())
 }
 
 /// The mesh in sized coordinates.

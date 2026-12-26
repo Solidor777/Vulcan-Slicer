@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The larger cutter drawn from the grid of distances.
 
-use glam::{DVec3, Vec3};
-use manifold_csg::Manifold;
+use glam::DVec3;
+use manifold_csg::{CsgError, Manifold};
 use vulcan_geom::surface::SurfaceTree;
 use vulcan_geom::{Box3, Mesh};
 use vulcan_task::{Cancelled, TaskContext};
@@ -10,7 +10,8 @@ use vulcan_task::{Cancelled, TaskContext};
 use super::{Larger, sized};
 use crate::ShapeError;
 use crate::distance::DistanceGrid;
-use crate::solid::Solid;
+use crate::solid::{Solid, refusal};
+use crate::stand_off::{Brought, SETTLED_MM, stand_off};
 
 /// The largest cell of the grid, mm. An inner corner of the cutter makes a crease in the larger
 /// surface, and a face across it lies further from the cutter the wider it is: with this cell an
@@ -19,8 +20,16 @@ use crate::solid::Solid;
 /// make that model in half the time and the L 0.04 mm further.
 const CELL_MM: f64 = 0.05;
 
-/// The cells across the distance, at least.
-const CELLS_ACROSS: f64 = 4.0;
+/// The cells across the distance that are asked of the grid. Four cells across 0.1 mm need more
+/// than 4 GB of memory on a model of 23,428 faces.
+const CELLS_ACROSS: f64 = 2.0;
+
+/// The fewest cells across the distance the surface is made at. The grid takes larger cells than
+/// asked where [`MOST_CELLS`](crate::distance::MOST_CELLS) makes it, and the surface is then made
+/// further out. On a model of 23,428 faces, 200 mm long, asked for 0.1 mm, cells of 0.077 mm (1.3
+/// across) brought parts of the surface onto the cutter; at 1.5 across no point of it came nearer
+/// than asked.
+const LEAST_CELLS_ACROSS: f64 = 1.5;
 
 /// The cells the grid reaches, and the box it is made for, beyond the distance.
 const BEYOND_CELLS: f64 = 3.0;
@@ -34,16 +43,6 @@ const SPLIT_MM: f64 = 0.001;
 /// 23,428 faces made 0.2 mm larger came 0.001 mm too near.
 const MARGIN_MM: f64 = 0.002;
 
-/// How near its distance a corner is brought, mm.
-const SETTLED_MM: f64 = 1e-6;
-
-/// The most steps that bring one corner to its distance. In an inner corner each step goes to one
-/// of the walls, and the distance to the other shrinks by the square of the cosine between them.
-const STEPS: usize = 12;
-
-/// The times the faces that pass too near are moved out.
-const PASSES: usize = 6;
-
 /// How far above the distance of a point of the surface the furthest reach may be told, mm.
 const TOLD_MM: f64 = 0.001;
 
@@ -54,6 +53,9 @@ const PIECE: usize = 2048;
 /// and returns it, for a cutter of any number of faces. The result is closed, and inside `near`, a
 /// box in sized coordinates, it keeps `by_mm` from the cutter. Further from `near` than that it
 /// stands for nothing. `near` is the box of what is cut, grown by the clearance.
+///
+/// Where the cells of the grid are too large for `by_mm`, the surface is made at the distance they
+/// keep, and [`Larger::over_mm`] counts that too.
 ///
 /// The surface is the one at that distance on a [`DistanceGrid`] (surface nets), which gives its
 /// shape, with its faces split where it curves. Then each corner goes to its distance from the
@@ -77,82 +79,46 @@ pub fn from_grid(
     task.check()?;
     let cell = (by_mm / CELLS_ACROSS).min(CELL_MM);
     let whole = sized(tag, cutter, size, task)?;
-    let cutter = within(&whole, near, by_mm + BEYOND_CELLS * cell, task)?;
-    if cutter.is_empty() {
-        return Ok(Larger {
-            solid: Solid::of_closed(tag, &cutter, task)?,
-            over_mm: 0.0,
-        });
-    }
-    let level = by_mm + MARGIN_MM;
-    let reach = level + BEYOND_CELLS * cell;
-    let grid = DistanceGrid::of(&[&cutter], DVec3::ONE, cell, reach, task)?;
-    let mut surface = split(tag, &grid.surface(level, task)?, task)?;
+    // The distance the surface is made at. It grows when the cells of the grid ask for more than the
+    // reach of the grid holds, and then the grid is made again for it.
+    let mut made = by_mm;
+    let (cutter, grid, made, reach) = loop {
+        let cutter = within(&whole, near, made + BEYOND_CELLS * cell, task)?;
+        if cutter.is_empty() {
+            return Ok(Larger {
+                solid: Solid::of_closed(tag, &cutter, task)?,
+                over_mm: 0.0,
+            });
+        }
+        let reach = made + MARGIN_MM + BEYOND_CELLS * cell;
+        let grid = DistanceGrid::of(&[&cutter], DVec3::ONE, cell, reach, task)?;
+        let kept = kept_mm(by_mm, grid.cell_mm());
+        if kept + MARGIN_MM <= reach {
+            break (cutter, grid, kept, reach);
+        }
+        made = kept;
+    };
+    let mut level = made + MARGIN_MM;
+    let mut surface = match split(tag, &grid.surface(level, task)?, task)? {
+        Some(fine) => fine,
+        // Faces that stay a cell wide pass nearer between the points that are looked at, so they
+        // are drawn half a cell further out. On a model of 23,428 faces, 200 mm long, they came up
+        // to a fifth of a cell nearer than the distance they were drawn at.
+        None => {
+            level += grid.cell_mm() / 2.0;
+            grid.surface(level, task)?
+        }
+    };
     drop(grid);
 
     let tree = SurfaceTree::new(&cutter, task)?;
     // A cell may be larger than asked, so that the grid fits in memory.
     let search = reach.max(2.0 * level);
     let nearest = |point: DVec3| tree.nearest(&cutter, point, search, None, None);
-    let settle = |corner: Vec3, target: f64| {
-        let mut point = corner.as_dvec3();
-        for _ in 0..STEPS {
-            let Some(hit) = nearest(point) else { break };
-            let off = point - hit.at;
-            let distance = off.length();
-            if (distance - target).abs() <= SETTLED_MM || distance <= SETTLED_MM {
-                break;
-            }
-            point = hit.at + off * (target / distance);
-        }
-        point.as_vec3()
-    };
-
-    let mut targets = vec![level; surface.vertices.len()];
-    // For each corner, how much further out it has to go. The first pass moves all of them.
-    let mut lack = vec![0.0_f64; surface.vertices.len()];
-    for pass in 0..=PASSES {
-        task.for_chunks_mut(&mut surface.vertices, PIECE, |piece, corners| {
-            let at = piece * PIECE;
-            for ((corner, &target), &lack) in
-                corners.iter_mut().zip(&targets[at..]).zip(&lack[at..])
-            {
-                if pass == 0 || lack > 0.0 {
-                    *corner = settle(*corner, target);
-                }
-            }
-        })?;
-        if pass == PASSES {
-            break;
-        }
-        let missing = task.map_chunks(&surface.faces, PIECE, |_, faces| {
-            faces
-                .iter()
-                .map(|face| {
-                    let [a, b, c] = face.map(|corner| surface.vertices[corner as usize].as_dvec3());
-                    [
-                        (a + b) / 2.0,
-                        (b + c) / 2.0,
-                        (c + a) / 2.0,
-                        (a + b + c) / 3.0,
-                    ]
-                    .into_iter()
-                    .filter_map(nearest)
-                    .map(|hit| level - hit.distance_mm - SETTLED_MM)
-                    .fold(0.0, f64::max)
-                })
-                .collect::<Vec<_>>()
-        })?;
-        lack.fill(0.0);
-        for (face, &missing) in surface.faces.iter().zip(missing.iter().flatten()) {
-            for &corner in face {
-                lack[corner as usize] = lack[corner as usize].max(missing);
-            }
-        }
-        for (target, &lack) in targets.iter_mut().zip(&lack) {
-            *target += lack;
-        }
-    }
+    // No face stands nearer than the level at any of its looked-at points.
+    let lack = |distance| level - distance - SETTLED_MM;
+    let onto = Brought::Onto { search_mm: search };
+    stand_off(&mut surface, &cutter, &tree, level, onto, lack, task)?;
 
     let over_mm = furthest(
         &surface,
@@ -164,6 +130,11 @@ pub fn from_grid(
         solid: Solid::of_closed(tag, &surface, task)?,
         over_mm: (over_mm - by_mm).max(0.0),
     })
+}
+
+/// The distance, mm, the surface is made at to keep `by_mm` with cells of `cell_mm`.
+pub(super) fn kept_mm(by_mm: f64, cell_mm: f64) -> f64 {
+    by_mm.max(LEAST_CELLS_ACROSS * cell_mm)
 }
 
 /// The surface of the part of `solid` that lies within `beyond` of `near`. It holds every point of
@@ -179,13 +150,26 @@ fn within(solid: &Solid, near: &Box3, beyond: f64, task: &TaskContext) -> Result
 /// The closed `surface` with its faces split where it curves. The surface of the grid has faces
 /// several cells wide where it is nearly flat, and in an inner corner such a face passes far from
 /// the two walls. The library splits along a smooth surface through the corners, so a flat part
-/// keeps its wide faces.
-fn split(tag: u32, surface: &Mesh, task: &TaskContext) -> Result<Mesh, ShapeError> {
-    let solid = Solid::of_closed(tag, surface, task)?;
-    // An angle no edge passes, so that the smooth surface goes over all of them.
-    let smooth = solid.manifold.calculate_normals(180.0).smooth_by_normals();
+/// keeps its wide faces. None where the library cannot split it, because the result would be too
+/// large for it.
+fn split(tag: u32, surface: &Mesh, task: &TaskContext) -> Result<Option<Mesh>, ShapeError> {
+    // Each stage is let go before the next one, which the splitting needs the memory of.
+    let smooth = {
+        let normals = {
+            let solid = Solid::of_closed(tag, surface, task)?;
+            // An angle no edge passes, so that the smooth surface goes over all of them.
+            solid.manifold.calculate_normals(180.0)
+        };
+        normals.smooth_by_normals()
+    };
     let fine = smooth.refine_to_tolerance(SPLIT_MM);
-    Ok(Solid::new(fine, Vec::new(), task)?.mesh().0)
+    drop(smooth);
+    match fine.status() {
+        Ok(()) => Ok(Some(Solid::new(fine, Vec::new(), task)?.mesh().0)),
+        // The type of the status code is not exported, so it is told apart by its name.
+        Err(CsgError::ManifoldStatus(code)) if format!("{code:?}") == "ResultTooLarge" => Ok(None),
+        Err(error) => Err(refusal(error)),
+    }
 }
 
 /// An upper bound of the distance from the cutter over the faces of `surface` that reach into

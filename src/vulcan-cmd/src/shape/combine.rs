@@ -12,7 +12,7 @@ use super::{
     NO_SHAPE, command, kind_id, model_of, model_setting, named_model, refusal, required, step_of,
 };
 use crate::command::setting;
-use crate::objects::{copy_model, kept_offset};
+use crate::objects::{copy_model, free_offset};
 use crate::steps::{GraphMod, add_step};
 use crate::{CommandContext, CommandError, Registrar, RegistryError};
 
@@ -75,19 +75,7 @@ fn print_too(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(
     let shift = DVec3::new(own.max.x + BESIDE_MM - theirs.min.x, 0.0, 0.0);
     // An attached model would hold its copy on the same place, so the copy starts free where the
     // model starts.
-    let object = document.object(other);
-    let attached = matches!(
-        object.and_then(|object| object.value(&name("attach"))),
-        Some(Value::Items(items)) if !items.is_empty()
-    );
-    let offset = attached.then(|| {
-        let parent = match object.and_then(|object| object.value(&name("parent"))) {
-            Some(Value::Ref(parent)) => *parent,
-            _ => None,
-        };
-        let passed = parent.map(|parent| shapes.passed_frame(parent));
-        kept_offset(passed, shapes.start_frame(other))
-    });
+    let offset = free_offset(shapes, document, other);
     context.edit(|edit| {
         let made = copy_model(edit, other, shift)?;
         if let Some(offset) = offset {

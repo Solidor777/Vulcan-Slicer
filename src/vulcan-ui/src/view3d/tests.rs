@@ -987,3 +987,416 @@ fn ctrl_click_takes_a_chosen_support_out_and_adds_another() {
         "{left:?}"
     );
 }
+
+/// Clicks at `at` until `done`: a pick waits for the mesh blocks.
+fn click_until(bench: &mut PanelBench, at: Pos2, what: &str, done: impl Fn(&Engine) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done(bench.engine()) {
+        assert!(Instant::now() < deadline, "waited too long until {what}");
+        bench.harness.drag_at(at);
+        bench.harness.step();
+        bench.harness.drop_at(at);
+        for _ in 0..5 {
+            bench.harness.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// The steps of `model` of the kind `kind`.
+fn steps_of_kind(engine: &Engine, model: ObjectId, kind: &str) -> Vec<ObjectId> {
+    let document = engine.session().editor().document();
+    scene::steps_of(document, model)
+        .into_iter()
+        .filter(|&step| {
+            let step = document.object(step);
+            step.is_some_and(|step| step.kind().to_string() == kind)
+        })
+        .collect()
+}
+
+/// The setting `id` of the step `step`.
+fn setting(engine: &Engine, step: ObjectId, id: &str) -> Option<Value> {
+    let document = engine.session().editor().document();
+    document.object(step)?.value(&built_in_name(id)).cloned()
+}
+
+/// The places of the holes of `model`.
+fn holes(engine: &Engine, model: ObjectId) -> Vec<DVec3> {
+    let Some(&step) = steps_of_kind(engine, model, scene::HOLES).last() else {
+        return Vec::new();
+    };
+    let Some(Value::Items(items)) = setting(engine, step, "holes") else {
+        return Vec::new();
+    };
+    let spot = |item: &vulcan_graph::Item| match item.values.get(&built_in_name("spot")) {
+        Some(&Value::Spot { at, .. }) => Some(at),
+        _ => None,
+    };
+    items.iter().filter_map(spot).collect()
+}
+
+/// A hollow tetrahedron with walls of 1 mm in a view with the Drain hole tool.
+fn drilling() -> (PanelBench, View3dUiMod, ObjectId) {
+    let (mut bench, ui_mod) = view_with_commands();
+    let model = bench.import();
+    let link = ("model", Value::Ref(Some(model)));
+    let kind = ("kind", Value::Text(scene::HOLLOW.to_owned()));
+    bench.run("step.add", &[link, kind]);
+    let step = steps_of_kind(bench.engine(), model, scene::HOLLOW)[0];
+    let wall = [
+        ("step", Value::Ref(Some(step))),
+        ("name", Value::Text("wall".to_owned())),
+        ("value", Value::mm(1.0)),
+    ];
+    bench.run("step.set", &wall);
+    bench.wait_for_steps();
+    bench.run(
+        "view.tool",
+        &[("tool", Value::Choice("drain_hole".to_owned()))],
+    );
+    (bench, ui_mod, model)
+}
+
+/// The place the ghost of a hole is at, once it has a drill.
+fn ghost_spot(engine: &Engine) -> Option<DVec3> {
+    let ghost = engine.hole_ghost()?;
+    ghost.drill.is_some().then_some(ghost.ask.spot.at)
+}
+
+/// Two tetrahedra in one view with a graphics device, the second one half in front of the first,
+/// which is selected.
+fn block_and_peg() -> (PanelBench, View3dUiMod, ObjectId, ObjectId) {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.harness.state_mut().gpu = Some(graphics());
+    let block = bench.import();
+    let peg = bench.import();
+    bench.wait_for_steps();
+    let by = placed(&bench, block, DVec3::new(2.0, -3.0, 0.0)) - placed(&bench, peg, DVec3::ZERO);
+    let objects = ("objects", Value::RefList(vec![peg]));
+    bench.run("object.move", &[objects, ("by", Value::Point3(by))]);
+    bench.run("select.set", &[("objects", Value::RefList(vec![block]))]);
+    bench.wait_for_steps();
+    (bench, ui_mod, block, peg)
+}
+
+#[test]
+fn a_click_drills_where_the_ghost_was() {
+    let (mut bench, ui_mod, model) = drilling();
+    let at = on_screen(&ui_mod, placed(&bench, model, DVec3::new(3.0, 0.0, 3.0)));
+    bench.harness.hover_at(at);
+    frames_until(&mut bench, "the ghost stands", |engine| {
+        ghost_spot(engine).is_some()
+    });
+    let stood = ghost_spot(bench.engine()).unwrap();
+    assert!(holes(bench.engine(), model).is_empty());
+
+    click_until(&mut bench, at, "a hole is added", |engine| {
+        !holes(engine, model).is_empty()
+    });
+    let made = holes(bench.engine(), model);
+    assert_eq!(made.len(), 1);
+    assert!(made[0].distance(stood) < 1e-6, "{stood} {}", made[0]);
+}
+
+#[test]
+fn a_hole_is_dragged_over_the_surface() {
+    let (mut bench, ui_mod, model) = drilling();
+    let at = on_screen(&ui_mod, placed(&bench, model, DVec3::new(3.0, 0.0, 3.0)));
+    click_until(&mut bench, at, "a hole is added", |engine| {
+        !holes(engine, model).is_empty()
+    });
+    bench.wait_for_steps();
+    let start = holes(bench.engine(), model)[0];
+    // A drag takes the hole that was under the pointer before the button went down.
+    bench.harness.hover_at(at);
+    settle(&mut bench);
+
+    let to = on_screen(&ui_mod, placed(&bench, model, DVec3::new(4.0, 0.0, 2.0)));
+    bench.harness.drag_at(at);
+    bench.harness.step();
+    // The pointer never rests: each frame has it at another place.
+    for part in 1..=200 {
+        bench.harness.hover_at(at.lerp(to, part as f32 / 200.0));
+        bench.harness.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let under_way = holes(bench.engine(), model)[0];
+    assert!(under_way.distance(start) > 0.5, "{start} {under_way}");
+    bench.harness.drop_at(to);
+    frames_until(&mut bench, "the hole has moved", |engine| {
+        holes(engine, model)[0].distance(DVec3::new(4.0, 0.0, 2.0)) < 0.01
+    });
+    settle(&mut bench);
+    assert_eq!(holes(bench.engine(), model).len(), 1);
+
+    bench.run("edit.undo", &[]);
+    assert_eq!(holes(bench.engine(), model), [start]);
+}
+
+#[test]
+fn the_cut_tool_makes_and_moves_one_step() {
+    let (mut bench, ui_mod) = view_with_commands();
+    let model = bench.import();
+    bench.wait_for_steps();
+    bench.run("view.tool", &[("tool", Value::Choice("cut".to_owned()))]);
+    bench.draw();
+    // The tool rail has a button of the same name; that of the bar stands right of it.
+    let button = bench
+        .harness
+        .get_all_by_label("Cut")
+        .map(|node| node.rect())
+        .max_by(|a, b| a.left().total_cmp(&b.left()))
+        .expect("the bar has a Cut button");
+    click_until(&mut bench, button.center(), "a cut is made", |engine| {
+        !steps_of_kind(engine, model, scene::CUT).is_empty()
+    });
+    bench.wait_for_steps();
+    let step = steps_of_kind(bench.engine(), model, scene::CUT)[0];
+    let at = |bench: &PanelBench| match setting(bench.engine(), step, "at") {
+        Some(Value::Point3(at)) => at,
+        other => panic!("{other:?}"),
+    };
+    let start = at(&bench);
+
+    let frame = bench.engine().evaluator().frames().end(model);
+    let centre = frame.transform_point3(start);
+    let screen = |world| on_screen(&ui_mod, world);
+    let millimetre = f64::from(screen(centre + DVec3::X).distance(screen(centre)));
+    // The arrow is 90 points long.
+    let grab = centre + DVec3::Z * (60.0 / millimetre);
+    drag(&mut bench, screen(grab), screen(grab + DVec3::Z * 5.0));
+    bench.wait_for_steps();
+    let moved = at(&bench);
+    assert!(
+        moved.abs_diff_eq(start + DVec3::Z * 5.0, 1e-3),
+        "{start} {moved}"
+    );
+
+    bench.run("edit.undo", &[]);
+    assert_eq!(at(&bench), start);
+    bench.run("edit.undo", &[]);
+    assert!(steps_of_kind(bench.engine(), model, scene::CUT).is_empty());
+}
+
+#[test]
+fn a_tool_is_drawn_faint_and_can_be_selected() {
+    let (mut bench, ui_mod, block, peg) = block_and_peg();
+    let link = |model| Value::Ref(Some(model));
+    bench.run(
+        "shape.subtract",
+        &[("model", link(block)), ("with", link(peg))],
+    );
+    bench.wait_for_steps();
+    settle(&mut bench);
+    assert_eq!(lock(&ui_mod.shared).faint, [peg]);
+
+    let on_peg = on_screen(&ui_mod, placed(&bench, peg, DVec3::new(3.0, 0.0, 3.0)));
+    click_until(&mut bench, on_peg, "the tool is selected", |engine| {
+        engine.session().selection().ids() == [peg]
+    });
+}
+
+#[test]
+fn clicking_the_peg_after_subtract_cuts_with_it() {
+    let (mut bench, ui_mod, block, peg) = block_and_peg();
+    let subtract = Value::Choice("subtract".to_owned());
+    bench.run("view.pick_other", &[("do", subtract)]);
+    bench.draw();
+    assert!(painted(&bench, "Click the model to cut with"));
+
+    let on_peg = on_screen(&ui_mod, placed(&bench, peg, DVec3::new(3.0, 0.0, 3.0)));
+    click_until(&mut bench, on_peg, "the peg is subtracted", |engine| {
+        !steps_of_kind(engine, block, scene::BOOLEAN).is_empty()
+    });
+    let step = steps_of_kind(bench.engine(), block, scene::BOOLEAN)[0];
+    assert_eq!(
+        setting(bench.engine(), step, "with"),
+        Some(Value::Ref(Some(peg)))
+    );
+    assert_eq!(
+        setting(bench.engine(), step, "do"),
+        Some(Value::Choice("subtract".to_owned()))
+    );
+    assert!(bench.engine().tools().contains(&peg));
+}
+
+#[test]
+fn the_wait_for_another_model_ends_with_the_model_it_was_started_for() {
+    let (mut bench, ui_mod, block, peg) = block_and_peg();
+    // Apart, so that a click on the block meets nothing else.
+    let objects = ("objects", Value::RefList(vec![peg]));
+    let by = ("by", Value::Point3(DVec3::new(20.0, 0.0, 0.0)));
+    bench.run("object.move", &[objects, by]);
+    bench.wait_for_steps();
+    let subtract = || [("do", Value::Choice("subtract".to_owned()))];
+    bench.run("view.pick_other", &subtract());
+    bench.draw();
+    bench.run("select.set", &[("objects", Value::RefList(vec![peg]))]);
+    bench.draw();
+    assert!(!painted(&bench, "Click the model to cut with"));
+
+    let on_block = on_screen(&ui_mod, placed(&bench, block, DVec3::new(1.0, 0.0, 6.0)));
+    click_until(&mut bench, on_block, "the block is selected", |engine| {
+        engine.session().selection().ids() == [block]
+    });
+    assert!(steps_of_kind(bench.engine(), peg, scene::BOOLEAN).is_empty());
+
+    // In the Support workspace the wait says what the next click does.
+    ui_mod.set_in_support(true);
+    bench.run("view.pick_other", &subtract());
+    bench.draw();
+    assert!(painted(&bench, "Click the model to cut with"));
+}
+
+#[test]
+fn paint_for_a_rule_paints_in_the_support_workspace() {
+    let (mut bench, ui_mod, model) = view_of_supports();
+    let link = ("model", Value::Ref(Some(model)));
+    let kind = ("kind", Value::Text(scene::SUPPORTS.to_owned()));
+    bench.run("step.add", &[link, kind]);
+    let step = steps_of_kind(bench.engine(), model, scene::SUPPORTS)[0];
+    bench.run(
+        "select.set",
+        &[
+            ("objects", Value::RefList(vec![model])),
+            ("step", Value::Ref(Some(step))),
+        ],
+    );
+    bench.wait_for_steps();
+    pick_tool(&mut bench, "paint");
+    settle(&mut bench);
+    let from = on_screen(&ui_mod, lifted(&bench, model, DVec3::new(1.0, 0.0, 2.0)));
+    let to = on_screen(&ui_mod, lifted(&bench, model, DVec3::new(6.0, 0.0, 2.0)));
+    drag(&mut bench, from, to);
+    frames_until(&mut bench, "the rule's area is painted", |engine| {
+        !items_of(engine, step, "paint").is_empty()
+    });
+    assert!(steps_of_kind(bench.engine(), model, scene::SKIN).is_empty());
+
+    // A support tool takes the brush's place.
+    let select = Value::Choice("select".to_owned());
+    bench.run("view.support_tool", &[("tool", select)]);
+    assert_eq!(ui_mod.tool(), "select");
+}
+
+/// The items of the setting `id` of `object`.
+fn items_of(engine: &Engine, object: ObjectId, id: &str) -> Vec<vulcan_graph::Item> {
+    match setting(engine, object, id) {
+        Some(Value::Items(items)) => items,
+        _ => Vec::new(),
+    }
+}
+
+/// The paint items of the Skin step of `model`, when it has one.
+fn strokes(engine: &Engine, model: ObjectId) -> Vec<vulcan_graph::Item> {
+    let skins = steps_of_kind(engine, model, scene::SKIN);
+    skins
+        .into_iter()
+        .flat_map(|step| items_of(engine, step, "paint"))
+        .collect()
+}
+
+/// The places of a stroke and the way the surface faces at each.
+fn places(item: &vulcan_graph::Item) -> Vec<(DVec3, DVec3)> {
+    let Some(Value::List(spots)) = item.values.get(&built_in_name("spots")) else {
+        return Vec::new();
+    };
+    spots
+        .iter()
+        .map(|spot| match spot {
+            &Value::Spot { at, facing, .. } => (at, facing),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+fn pick_tool(bench: &mut PanelBench, tool: &str) {
+    bench.run("view.tool", &[("tool", Value::Choice(tool.to_owned()))]);
+    bench.draw();
+}
+
+/// Drags the brush over the front face of the tetrahedron, 5 mm along X, and waits for the stroke.
+fn paint_across(bench: &mut PanelBench, ui_mod: &View3dUiMod, model: ObjectId) {
+    let from = on_screen(ui_mod, placed(bench, model, DVec3::new(1.0, 0.0, 2.0)));
+    let to = on_screen(ui_mod, placed(bench, model, DVec3::new(6.0, 0.0, 2.0)));
+    drag(bench, from, to);
+    settle(bench);
+}
+
+#[test]
+fn two_clicks_attach_one_model_to_another() {
+    let (mut bench, ui_mod) = view_with_commands();
+    let model = bench.import();
+    let other = bench.import();
+    bench.wait_for_steps();
+    let objects = ("objects", Value::RefList(vec![other]));
+    let by = ("by", Value::Point3(DVec3::new(-20.0, 0.0, 0.0)));
+    bench.run("object.move", &[objects, by]);
+    bench.wait_for_steps();
+    pick_tool(&mut bench, "attach");
+
+    let on_face = DVec3::new(3.0, 0.0, 3.0);
+    for of in [model, other] {
+        let at = on_screen(&ui_mod, placed(&bench, of, on_face));
+        click(&mut bench, at);
+        settle(&mut bench);
+    }
+    bench.wait_for_steps();
+    let parent = |bench: &PanelBench| setting(bench.engine(), model, "parent");
+    assert_eq!(parent(&bench), Some(Value::Ref(Some(other))));
+    let apart = placed(&bench, model, on_face).distance(placed(&bench, other, on_face));
+    assert!(apart < 1e-3, "{apart}");
+
+    bench.run("edit.undo", &[]);
+    assert!(items_of(bench.engine(), model, "attach").is_empty());
+    assert_eq!(parent(&bench), Some(Value::Ref(None)));
+}
+
+#[test]
+fn a_drag_is_one_stroke() {
+    let (mut bench, ui_mod) = view_with_commands();
+    let model = bench.import();
+    bench.wait_for_steps();
+    pick_tool(&mut bench, "paint");
+    let erases = |item: &vulcan_graph::Item| item.values.get(&built_in_name("erase")).cloned();
+
+    paint_across(&mut bench, &ui_mod, model);
+    let made = strokes(bench.engine(), model);
+    assert_eq!(made.len(), 1);
+    assert!(places(&made[0]).len() >= 3, "{:?}", places(&made[0]));
+    assert_eq!(erases(&made[0]), Some(Value::Bool(false)));
+    bench.run("edit.undo", &[]);
+    assert!(steps_of_kind(bench.engine(), model, scene::SKIN).is_empty());
+
+    bench
+        .harness
+        .event(Event::ModifiersChanged(Modifiers::SHIFT));
+    paint_across(&mut bench, &ui_mod, model);
+    let made = strokes(bench.engine(), model);
+    assert_eq!(made.len(), 1);
+    assert_eq!(erases(&made[0]), Some(Value::Bool(true)));
+}
+
+#[test]
+fn painting_the_far_side_needs_a_look_at_it() {
+    let (mut bench, ui_mod) = view_with_commands();
+    let model = bench.import();
+    let objects = ("objects", Value::RefList(vec![model]));
+    bench.run("object.scale", &[objects, ("y", Value::number(0.02))]);
+    bench.wait_for_steps();
+    pick_tool(&mut bench, "paint");
+
+    paint_across(&mut bench, &ui_mod, model);
+    let made = strokes(bench.engine(), model);
+    assert_eq!(made.len(), 1);
+    let (camera, ..) = lock(&ui_mod.shared).drawn.expect("the view is drawn");
+    let frame = bench.engine().evaluator().frames().end(model);
+    let spots = places(&made[0]);
+    assert!(!spots.is_empty());
+    for (at, facing) in spots {
+        let normal = frame.matrix3.inverse().transpose() * facing;
+        let towards = frame.transform_point3(at) - camera.eye;
+        assert!(normal.dot(towards) < 0.0, "{at} faces {facing}");
+    }
+}

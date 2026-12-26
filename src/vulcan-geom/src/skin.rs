@@ -166,6 +166,23 @@ impl Skin {
         self.faces.contains(face) && self.paint.as_ref().is_none_or(painted)
     }
 
+    /// Whether the skin may move a point of the triangle `corners` of face `face`, which faces
+    /// `facing`; all sized, `reach` as [`Skin::reach`] gives it.
+    pub(crate) fn may_cover(
+        &self,
+        reach: Option<&Reach>,
+        face: u32,
+        corners: [Vec3; 3],
+        facing: Vec3,
+    ) -> bool {
+        self.faces.contains(face)
+            && self
+                .paint
+                .as_ref()
+                .zip(reach)
+                .is_none_or(|(paint, reach)| paint.may_cover(reach, face, corners, facing))
+    }
+
     /// How far a point that has the skin is pushed, with the fading towards calm places.
     pub(crate) fn amount_mm(&self, at: Vec3) -> f32 {
         let share = self.calm.iter().fold(1.0_f32, |share, calm| {

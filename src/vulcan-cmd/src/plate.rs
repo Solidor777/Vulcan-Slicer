@@ -72,6 +72,17 @@ pub fn changes(document: &Document, plate: ObjectId) -> Vec<ParamName> {
         .collect()
 }
 
+/// The layer height of the plate that `model` stands on, mm; 0 on a plate without a resin.
+pub(crate) fn layer_mm(document: &Document, model: ObjectId) -> f64 {
+    let on = document
+        .object(model)
+        .and_then(|model| model.value(&name("plate")));
+    let Some(&Value::Ref(Some(on))) = on else {
+        return 0.0;
+    };
+    print_settings(document, on).map_or(0.0, |print| print.layer_mm)
+}
+
 /// What a print file of `plate` states: its machine, the name of the picked resin and the values
 /// in use. None until the plate has a machine and a resin.
 pub fn print_settings(document: &Document, plate: ObjectId) -> Option<PrintSettings> {

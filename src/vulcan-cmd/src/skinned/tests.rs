@@ -4,7 +4,7 @@ use std::sync::Arc;
 use glam::{DVec3, Vec3};
 use vulcan_graph::{ObjectId, Value};
 
-use crate::ghosts::tests::{Scene, link};
+use crate::fixtures::{Scene, link};
 
 /// The mesh with the skin of the first body of `model`, once the work for it has ended.
 fn skinned(scene: &mut Scene, model: ObjectId) -> Arc<vulcan_geom::Mesh> {

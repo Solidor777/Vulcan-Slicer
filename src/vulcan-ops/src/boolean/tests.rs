@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-use glam::{DVec3, Vec3};
+use std::sync::Arc;
+
+use glam::{DVec3, Vec2, Vec3};
 use vulcan_geom::Mesh;
 use vulcan_geom::surface::SurfaceTree;
-use vulcan_graph::scene::{BOOLEAN, PLACE};
-use vulcan_graph::{BodyRole, ObjectId, Value};
+use vulcan_graph::scene::{BOOLEAN, HOLES, HOLLOW, PLACE};
+use vulcan_graph::{BodyRole, Item, ObjectId, ParamValues, Value, built_in_name};
 use vulcan_shape::solid::Solid;
 use vulcan_task::{Pool, PoolConfig, Queue, TaskEnd};
 
@@ -171,4 +173,88 @@ fn a_cutter_with_a_missing_triangle_still_cuts() {
     let warnings = rig.evaluator.state(cube, boolean).warnings;
     let keys: Vec<String> = warnings.iter().map(|one| one.key().to_string()).collect();
     assert_eq!(keys, ["ops.cutter_repaired"]);
+}
+
+/// A closed hollow prism of `sides` through the block.
+fn hollow_cutter(sides: u32) -> Mesh {
+    let mut outer = prism(Vec3::new(0.5, 0.5, -0.11), 0.22, 0.32, sides);
+    let inner = prism(Vec3::new(0.5, 0.5, -0.1), 0.2, 0.3, sides);
+    let base = outer.vertices.len() as u32;
+    outer.vertices.extend(inner.vertices);
+    let turned = inner.faces.iter().map(|&[a, b, c]| [a, c, b]);
+    outer
+        .faces
+        .extend(turned.map(|face| face.map(|corner| base + corner)));
+    Mesh::new(outer.vertices, outer.faces)
+}
+
+#[test]
+fn a_hollow_cutter_leaves_no_core_in_the_hole() {
+    // 208 sides are too many faces for the exact way of making the cutter larger.
+    for (sides, clearance) in [(16, 0.0), (16, 0.1), (208, 0.1)] {
+        let mut rig = Rig::new();
+        let (block, import) = rig.model(cuboid(Vec3::ZERO, Vec3::new(1.0, 1.0, 0.1)));
+        let (other, _) = rig.model(hollow_cutter(sides));
+        let settings = [
+            ("clearance", Value::mm(clearance)),
+            ("with", Value::Ref(Some(other))),
+        ];
+        let subtract = rig.step(block, import, BOOLEAN, &settings);
+        let bodies = rig.bodies(block, subtract);
+        // The hole is cut, and nothing stands in it: neither the core nor a face round it.
+        assert!(volume(&bodies) < 0.095, "{sides} sides, {clearance} mm");
+        for body in &bodies.bodies {
+            for corner in &body.mesh.vertices {
+                let off = corner.truncate().distance(Vec2::splat(0.5));
+                assert!(off > 0.21, "{sides} sides, {clearance} mm: {corner}");
+            }
+        }
+    }
+}
+
+/// A drain hole 3 mm wide whose mouth is at `at`, on a face that looks up.
+fn drain_hole(at: DVec3) -> Item {
+    let spot = Value::Spot {
+        at,
+        facing: DVec3::Z,
+        origin: 0,
+    };
+    let values = [
+        ("spot", spot),
+        ("width", Value::mm(3.0)),
+        ("round", Value::Bool(true)),
+        ("sides", Value::Int(6)),
+        ("plug", Value::Bool(false)),
+    ];
+    Item {
+        number: 1,
+        kind: built_in_name("hole"),
+        on: true,
+        values: values
+            .map(|(id, value)| (built_in_name(id), value))
+            .into_iter()
+            .collect::<ParamValues>(),
+    }
+}
+
+#[test]
+fn a_cutter_that_is_hollowed_and_drilled_leaves_nothing_in_its_socket() {
+    let mut rig = Rig::new();
+    let (block, import) = rig.model(cuboid(Vec3::ZERO, Vec3::new(20.0, 20.0, 10.0)));
+    let (cutter, cutter_import) = rig.model(cuboid(Vec3::ZERO, Vec3::new(10.0, 10.0, 20.0)));
+    let moved = Value::Point3(DVec3::new(5.0, 5.0, -5.0));
+    rig.step(cutter, cutter_import, PLACE, &[("move", moved)]);
+    let settings = [("with", Value::Ref(Some(cutter)))];
+    let subtract = rig.step(block, import, BOOLEAN, &settings);
+    let solid = rig.bodies(block, subtract);
+
+    let hollow = rig.step(cutter, cutter_import, HOLLOW, &[]);
+    let holes = Value::Items(vec![drain_hole(DVec3::new(5.0, 5.0, 20.0))]);
+    rig.step(cutter, hollow, HOLES, &[("holes", holes)]);
+    let drilled = rig.bodies(block, subtract);
+
+    let left = volume(&drilled);
+    assert!((left - 3000.0).abs() < 0.01, "{left}");
+    // The socket is not made again.
+    assert!(Arc::ptr_eq(&solid.bodies[0].mesh, &drilled.bodies[0].mesh));
 }

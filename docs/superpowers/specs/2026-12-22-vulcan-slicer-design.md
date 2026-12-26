@@ -285,7 +285,8 @@ Start from `seamwright-prof`. Its rule against scopes inside tasks is dropped, b
 |---|---|
 | `vulcan-prof` | Scopes |
 | `vulcan-task` | Workers, queues, cancel, progress |
-| `vulcan-geom` | Meshes, booleans, distance fields, 2D outlines, slicing to outlines |
+| `vulcan-geom` | Meshes, places on a surface, painted areas, skins, 2D outlines, slicing to outlines |
+| `vulcan-shape` | Booleans, distance grids, hollowing, patterns, drain holes, plane cut, making a cutter larger, rebuild. Depends on `vulcan-geom`, `vulcan-task` and `vulcan-prof` |
 | `vulcan-graph` | Steps, evaluator, stored results, edit history, project file |
 | `vulcan-profile` | Machine, resin, filament and print profiles |
 | `vulcan-ops` | Shared operations |

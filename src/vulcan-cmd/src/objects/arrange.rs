@@ -13,7 +13,7 @@ use vulcan_task::Queue;
 
 use super::object::{NOTHING, reference, refusal};
 use super::place::{self, Motion, Transform, models_under};
-use super::{command_id, followers, given_ref, link, name, parts_of, schema, setting};
+use super::{command_id, followers, given_ref, link, name, parts_of, root, schema, setting};
 use crate::{CommandDef, CommandError, JobFinish, JobKind, JobStart, JobWork, KeyChord, Shapes};
 
 pub(super) const CHANGED: &str = "object.arrange_changed";
@@ -43,7 +43,12 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
         return Err(refusal(NOTHING));
     };
     let tools = start.shapes.tools();
-    let followers = followers(document, &tools);
+    // Each tool moves with the piece its user is in.
+    let followers: Vec<_> = followers(document, &tools)
+        .into_iter()
+        .filter(|&(node, _)| link(document, node, "parent").is_none())
+        .map(|(node, user)| (node, root(document, user)))
+        .collect();
     let mut nodes = Vec::new();
     let mut outlines = Vec::new();
     for node in scene::members(document, None) {

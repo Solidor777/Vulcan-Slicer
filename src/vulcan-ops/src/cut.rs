@@ -11,7 +11,7 @@ use vulcan_graph::step::{
     Carries, InputDef, InputFrom, PlacementUse, ShapeStep, StepCall, StepError, StepOutput,
     StepType, Work,
 };
-use vulcan_graph::{Bodies, ChoiceOption, KindSchema, ParamType, ParamValues, Value};
+use vulcan_graph::{Bodies, BodyRole, ChoiceOption, KindSchema, ParamType, ParamValues, Value};
 use vulcan_shape::plane::cut;
 
 use crate::boolean::NOT_CLOSED;
@@ -113,7 +113,9 @@ impl ShapeStep for Cut {
         let at = point("at", DVec3::ZERO);
         let normal = point("normal", DVec3::Z).normalize();
         let (halves, used) = made::or_repaired(input, call.context, |input| {
-            let meshes: Vec<&Mesh> = made::shape_bodies(input).map(|body| &*body.mesh).collect();
+            let meshes: Vec<(&Mesh, bool)> = made::shape_bodies(input)
+                .map(|body| (&*body.mesh, body.role == BodyRole::Infill))
+                .collect();
             cut(&meshes, at, normal, call.context)
         })
         .map_err(|error| made::failed(error, NOT_CLOSED))?;

@@ -3,13 +3,15 @@
 //! Drain holes, and the plugs that close them.
 //!
 //! A hole is a prism that is taken away from the whole model, so one boolean cuts the wall and
-//! whatever pattern stands behind it. It is worked out in sized coordinates, the imported ones
+//! whatever pattern stands behind it. A pattern is also cleared round the inner end of a hole that
+//! it blocks. A hole is worked out in sized coordinates, the imported ones
 //! times `size`, so that its width, its depth and the gap of its plug are millimetres of the
 //! model as it stands.
 
 use glam::DVec3;
 use vulcan_geom::anchor::Surface;
 use vulcan_geom::repair::Shells;
+use vulcan_geom::surface::SurfaceTree;
 use vulcan_geom::{Mesh, Spot};
 use vulcan_task::{Cancelled, TaskContext};
 
@@ -36,10 +38,18 @@ const PAST_MM: f64 = 0.05;
 /// How many widths past the wall met in the middle a hole goes at most to open its whole width.
 const DEEPER_WIDTHS: f64 = 3.0;
 
+/// The steps in which the room cleared behind a hole grows until it reaches open space, mm.
+const CLEAR_STEP_MM: f64 = 0.2;
+
+/// The points round the rim of that room that are looked at for open space.
+const CLEAR_POINTS: u32 = 16;
+
 /// The tags of the solids.
 const BODIES: u32 = 0;
 const DRILLS: u32 = 1;
 const HOLLOWS: u32 = 2;
+const PATTERNS: u32 = 3;
+const CLEARINGS: u32 = 4;
 
 /// One drain hole.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -95,20 +105,15 @@ impl Axis {
     }
 }
 
-/// The body that `hole` takes away from a model with the outside `part` and the hollow `cavity`,
-/// or `None` where the hole meets no cavity.
+/// The body that `hole` takes away from a model with the outside `part`, whose outer and inner
+/// walls together are `walls`, or `None` where the hole meets no cavity.
 ///
-/// It goes straight in to the first wall of the cavity, and on until rays at its rim have met the
-/// wall too, so that its whole width is open. It starts one width outside the surface, further
+/// It goes straight in through the first wall that has a hollow space behind it, a closed cavity
+/// or one that is open already, and on until rays at its rim have come through too, so that its
+/// whole width is open. It starts one width outside the surface, further
 /// where the surface rises around its mouth.
-pub fn drill(
-    hole: &Hole,
-    part: &Surface<'_>,
-    cavity: Option<&Surface<'_>>,
-    size: DVec3,
-) -> Option<Drill> {
+pub fn drill(hole: &Hole, part: &Surface<'_>, walls: &Surface<'_>, size: DVec3) -> Option<Drill> {
     vulcan_prof::scope!(HOLES, "shape.drill");
-    let cavity = cavity?;
     let axis = Axis::of(&hole.spot, size);
     let radius = hole.width_mm / 2.0;
     let corners = outline(axis.into, hole.sides);
@@ -119,12 +124,7 @@ pub fn drill(
         .flat_map(|(&corner, &next)| [corner * radius, (corner + next) * 0.5 * radius])
         .collect();
 
-    // The wall faces into the cavity, so a ray that enters the cavity goes the way it faces.
-    let wall = |from| {
-        first_hit(cavity, size, from, axis.into)
-            .filter(|&(_, faces)| faces.dot(axis.into) > 0.0)
-            .map(|(distance, _)| distance)
-    };
+    let wall = |from| through_wall(walls, size, from, axis.into);
     let middle = wall(axis.at)?;
     let furthest = middle + DEEPER_WIDTHS * hole.width_mm;
     let depth = rim
@@ -153,35 +153,99 @@ pub fn drill(
     })
 }
 
+/// How far from `from` the way along `into` comes out of the material of `walls` into a hollow
+/// space, mm, or `None` where the first wall on it has none behind it. The faces of `walls` face
+/// out of the material.
+///
+/// The place behind the wall is hollow when the model has material on both sides of it on a line
+/// through it: along the drill, where the wall it came through is one side, or across. A closed
+/// cavity passes, and so does an open one, such as a cup drilled through its floor towards its
+/// mouth, while no line through a place outside a convex solid meets it on both sides.
+fn through_wall(walls: &Surface<'_>, size: DVec3, from: DVec3, into: DVec3) -> Option<f64> {
+    let mut passed = 0.0;
+    loop {
+        let (distance, faces) = first_hit(walls, size, from + into * passed, into)?;
+        passed += distance;
+        if faces.dot(into) > 0.0 {
+            break;
+        }
+        passed += PAST_MM;
+    }
+    let behind = from + into * (passed + PAST_MM);
+    hollow(walls, size, behind, into).then_some(passed)
+}
+
+/// Whether the model has material on both sides of `point`, a place outside its material, on the
+/// line along `into` behind it or on a line across.
+fn hollow(walls: &Surface<'_>, size: DVec3, point: DVec3, into: DVec3) -> bool {
+    let meets = |way| first_hit(walls, size, point, way).is_some();
+    let across = outline(into, Some(4));
+    meets(into) || (meets(across[0]) && meets(across[2])) || (meets(across[1]) && meets(across[3]))
+}
+
 /// The model whose bodies are `bodies`, its parts, cavities and infill, with `drills` taken away,
-/// and the plugs of the holes that ask for one.
+/// and the plugs of the holes that ask for one. Each body says whether it is a pattern. Where a
+/// pattern stands so that resin could not leave through the whole width of a hole, it is cleared
+/// round the inner end of that hole, and nothing else is.
 ///
 /// A plug is what of the model lies inside its drill made narrower by [`PLUG_GAP_MM`] on each
 /// side, without what lies in a cavity: the model's own surface closes it on the outside and the
 /// wall of the cavity on the inside. A hole too narrow to leave anything after the gap has none.
 ///
 /// In [`FaceFrom::solid`] 0 stands for the bodies and 1 for the drills, whose
-/// [`FaceFrom::body`] is the index in `drills`.
+/// [`FaceFrom::body`] is the index in `drills`. A face of a cleared place has another number.
 pub fn drill_all(
-    bodies: &[&Mesh],
+    bodies: &[(&Mesh, bool)],
     drills: &[(Hole, Drill)],
     size: DVec3,
     task: &TaskContext,
 ) -> Result<Drilled, ShapeError> {
     vulcan_prof::scope!(HOLES, "shape.holes");
-    let solid = Solid::of(BODIES, bodies, task)?;
+    // The index in `bodies` of each wall and of each pattern.
+    let (patterns, walls): (Vec<u32>, Vec<u32>) =
+        (0..bodies.len() as u32).partition(|&body| bodies[body as usize].1);
+    let meshes_of = |indices: &[u32]| -> Vec<&Mesh> {
+        indices
+            .iter()
+            .map(|&body| bodies[body as usize].0)
+            .collect()
+    };
+    let wall_meshes = meshes_of(&walls);
+    let mut solid = Solid::of(BODIES, &wall_meshes, task)?;
+    if !patterns.is_empty() {
+        let pattern = Solid::of(PATTERNS, &meshes_of(&patterns), task)?;
+        let pattern = cleared(pattern, &solid, drills, size, task)?;
+        solid = solid.join(&pattern, task)?;
+    }
+    // The faces name their bodies by their places in `bodies`.
+    let renamed = |from: &mut [Option<FaceFrom>]| {
+        for from in from.iter_mut().flatten() {
+            let indices = match from.solid {
+                BODIES => &walls,
+                PATTERNS => &patterns,
+                _ => continue,
+            };
+            from.solid = BODIES;
+            from.body = indices[from.body as usize];
+        }
+    };
+
     let meshes: Vec<&Mesh> = drills.iter().map(|(_, drill)| &drill.mesh).collect();
-    let pieces = solid
+    let mut pieces = solid
         .subtract(&Solid::of(DRILLS, &meshes, task)?, task)?
         .pieces(task)?;
+    for piece in &mut pieces {
+        renamed(&mut piece.from);
+    }
 
     let mut plugs = Vec::new();
     if drills.iter().any(|(hole, _)| hole.plug) {
-        let hollows = Hollows::of(bodies, task)?;
+        let hollows = Hollows::of(&wall_meshes, task)?;
         for (index, (hole, drill)) in (0..).zip(drills) {
             if hole.plug
                 && let Some(mut plug) = plug(&solid, hollows.as_ref(), hole, drill, size, task)?
             {
+                renamed(&mut plug.from);
                 for from in plug.from.iter_mut().flatten() {
                     if from.solid == DRILLS {
                         from.body = index;
@@ -192,6 +256,86 @@ pub fn drill_all(
         }
     }
     Ok(Drilled { pieces, plugs })
+}
+
+/// `pattern` without the room behind each of `drills` that it blocks in the model with the walls
+/// `walls`.
+fn cleared(
+    pattern: Solid,
+    walls: &Solid,
+    drills: &[(Hole, Drill)],
+    size: DVec3,
+    task: &TaskContext,
+) -> Result<Solid, ShapeError> {
+    let (wall_mesh, _) = walls.mesh();
+    let (pattern_mesh, _) = pattern.mesh();
+    let wall_tree = SurfaceTree::new(&wall_mesh, task)?;
+    let pattern_tree = SurfaceTree::new(&pattern_mesh, task)?;
+    let surface = |mesh, tree| Surface { mesh, tree };
+    let walls = surface(&wall_mesh, &wall_tree);
+    let patterns = surface(&pattern_mesh, &pattern_tree);
+    let rooms: Vec<Mesh> = drills
+        .iter()
+        .filter_map(|(hole, drill)| room(hole, drill, &walls, &patterns, size))
+        .collect();
+    if rooms.is_empty() {
+        return Ok(pattern);
+    }
+    let rooms: Vec<&Mesh> = rooms.iter().collect();
+    pattern.subtract(&Solid::of(CLEARINGS, &rooms, task)?, task)
+}
+
+/// The room to clear in `pattern` behind a hole, or `None` where the pattern leaves the whole width
+/// of its inner end open and stands nowhere within half that width past it.
+///
+/// It is a cylinder round the line of the hole that starts at its mouth. It grows, wider and deeper
+/// alike, until a point round its far end or in the middle of it lies in open space, and then by
+/// the width of the hole, so that the way into the cells beside it is as wide as the hole. The
+/// thickness of the pattern need not be known for this.
+fn room(
+    hole: &Hole,
+    drill: &Drill,
+    walls: &Surface<'_>,
+    pattern: &Surface<'_>,
+    size: DVec3,
+) -> Option<Mesh> {
+    let axis = Axis::of(&hole.spot, size);
+    let radius = hole.width_mm / 2.0;
+    // The faces of a surface look out of its material.
+    let inside = |surface: &Surface<'_>, point| {
+        first_hit(surface, size, point, axis.into)
+            .is_some_and(|(_, faces)| faces.dot(axis.into) > 0.0)
+    };
+    let open = |point| {
+        !inside(walls, point) && !inside(pattern, point) && hollow(walls, size, point, axis.into)
+    };
+    let rim = outline(axis.into, Some(CLEAR_POINTS));
+    let ring = |more: f64| {
+        let end = axis.at + axis.into * (drill.depth_mm + more);
+        let round = rim.iter().map(move |&out| end + out * (radius + more));
+        std::iter::once(end).chain(round)
+    };
+    // A wall of the pattern just past the end leaves resin only a slit to the whole hole.
+    let clear = |point| {
+        open(point)
+            && first_hit(pattern, size, point, axis.into).is_none_or(|(past, _)| past > radius)
+    };
+    if ring(0.0).all(clear) {
+        return None;
+    }
+    let reach = (walls.mesh.bounds()?.size() * size).length();
+    let found = (1..)
+        .map(|step| f64::from(step) * CLEAR_STEP_MM)
+        .take_while(|&more| more < reach)
+        .find(|&more| ring(more).any(open))?;
+    let more = found + hole.width_mm;
+    Some(prism(
+        axis.at,
+        axis.at + axis.into * (drill.depth_mm + more),
+        &outline(axis.into, None),
+        radius + more,
+        size,
+    ))
 }
 
 /// The empty space inside the cavity shells of a model, as a solid.

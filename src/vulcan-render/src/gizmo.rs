@@ -75,6 +75,9 @@ pub enum GizmoMode {
     Turn,
     /// Boxes that scale along one axis and a centre box that scales all three alike.
     Scale,
+    /// The handles of a plane whose normal is the third axis: an arrow along it and the rings
+    /// that tilt it about the two others.
+    Plane,
 }
 
 /// One of the gizmo's three axes: a column of [Gizmo::axes], which is a world axis when the
@@ -147,6 +150,11 @@ impl GizmoMode {
                 .chain(axes.into_iter().map(Handle::Arrow))
                 .collect(),
             GizmoMode::Turn => axes.into_iter().map(Handle::Ring).collect(),
+            GizmoMode::Plane => vec![
+                Handle::Arrow(Axis::Z),
+                Handle::Ring(Axis::X),
+                Handle::Ring(Axis::Y),
+            ],
             GizmoMode::Scale => std::iter::once(Handle::ScaleCentre)
                 .chain(axes.into_iter().map(Handle::ScaleBox))
                 .collect(),

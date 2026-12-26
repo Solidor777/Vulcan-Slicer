@@ -12,6 +12,7 @@ use vulcan_graph::{
 };
 use vulcan_profile::{Kind, Profile};
 
+use super::cutters::{Cutters, edit_keeping};
 use super::place::{self, Transform};
 use super::{arrange, copy, lay};
 use super::{
@@ -160,7 +161,9 @@ fn set_all(
     setting: &str,
     value: &Value,
 ) -> Result<(), CommandError> {
-    context.edit(|edit| {
+    let document = context.session().editor().document();
+    let meant = place::models_under(document, nodes).into_iter().collect();
+    edit_keeping(context, &meant, |edit| {
         for &node in nodes {
             edit.set(node, &name(setting), value.clone())?;
         }
@@ -271,7 +274,11 @@ fn delete(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
     }
     let nodes = chosen(context, params)?;
     let removal = Removal::of(context, nodes);
-    context.edit(|edit| removal.apply(edit))
+    let said = context.edit(|edit| removal.apply(edit))?;
+    if let Some(said) = said {
+        context.say(said);
+    }
+    Ok(())
 }
 
 /// What deleting some models and groups takes: the nodes that go, the steps only they use and
@@ -280,6 +287,7 @@ pub(crate) struct Removal {
     freed: Vec<Relink>,
     gone: BTreeSet<ObjectId>,
     unused: Vec<ObjectId>,
+    cutters: Cutters,
 }
 
 impl Removal {
@@ -319,11 +327,16 @@ impl Removal {
             freed,
             gone,
             unused,
+            cutters: Cutters::of(context),
         }
     }
 
-    /// Does the removal as part of `edit`.
-    pub(crate) fn apply(&self, edit: &mut Transaction<'_>) -> Result<(), CommandError> {
+    /// Does the removal as part of `edit`. The holes of the models that stay are as they were;
+    /// returns what to tell the person where that cannot be.
+    pub(crate) fn apply(
+        &self,
+        edit: &mut Transaction<'_>,
+    ) -> Result<Option<Message>, CommandError> {
         apply_links(edit, &self.freed)?;
         for &node in &self.gone {
             // The first model of a set of copies leaves its place to the next one.
@@ -336,7 +349,7 @@ impl Removal {
             scene::remove_step(edit, step)?;
         }
         scene::remove_empty_folds(edit)?;
-        Ok(())
+        self.cutters.keep(edit, &BTreeSet::new())
     }
 }
 
@@ -469,7 +482,7 @@ fn transform(
 ) -> Result<(), CommandError> {
     let nodes = chosen(context, params)?;
     let top = topmost(context.session().editor().document(), &nodes);
-    place::transform(context, &top, &how(params)?)
+    place::transform(context, &top, &top, &how(params)?)
 }
 
 /// The `objects` setting of the object commands.

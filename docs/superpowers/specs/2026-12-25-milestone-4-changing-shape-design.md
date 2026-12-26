@@ -74,7 +74,8 @@ Every step that changes a mesh passes the numbers on. The mesh's key covers them
 A second input names a **model**, not a step: "the model as it now stands". The evaluator can already read a step of another model and knows when to work again (*read*); naming the model means that a step added to the cutter later counts too.
 
 - **Place.** The cutter is taken where it stands on the plate relative to this model, both at the end of their steps. A step in the middle of the list would otherwise see its own model before its last Place and cut in the wrong spot (*inferred*, to be tested first).
-- Copies of the model share the result; the place of the first one counts.
+- Copies of the model share the result. The cutter is seen from the first model that holds the step.
+- **A hole changes only when the person moves or changes the cutter, or changes the Boolean step.** Moving, turning, laying, attaching or arranging the part takes its cutter along; deleting or separating the first model leaves the holes of the others as they are. A scale of the part moves the place of the hole with it and leaves the hole's size in millimetres, so a clearance stays what it was. A model that is made separate gets a cutter of its own, a linked copy; a copy of a part together with its cutter shares the one cutter. Where a cutter that goes along also cuts another part, that part is named.
 - A model that reads itself through others is refused, as loops are today.
 - Deleting a cutter is allowed and marks the step. Undo brings both back.
 

@@ -49,8 +49,8 @@ const WALL_MM: f64 = 2.0;
 /// The cell of the pattern of a new step, mm.
 const CELL_MM: f64 = 8.0;
 
-/// The amount of the pattern of a new step, percent.
-const AMOUNT_PERCENT: f64 = 25.0;
+/// The amount of the pattern of a new step, as a share of the cavity.
+const AMOUNT: f64 = 0.25;
 
 /// The Hollow step.
 pub(crate) struct Hollow {
@@ -84,8 +84,8 @@ impl Hollow {
         };
         let amount = ParamType::Number {
             unit: Unit::Dimensionless,
-            min: 5.0,
-            max: 90.0,
+            min: 0.05,
+            max: 0.9,
         };
         let defs = vec![
             made::mark_def(),
@@ -115,10 +115,10 @@ impl Hollow {
                 "Amount",
                 amount,
                 Value::Number {
-                    value: AMOUNT_PERCENT,
+                    value: AMOUNT,
                     unit: Unit::Dimensionless,
                 },
-                "The share of the cavity the pattern is sized for, in percent.",
+                "The share of the cavity the pattern is sized for, 1 for all of it.",
             ),
         ];
         Hollow {
@@ -242,7 +242,7 @@ fn pattern(settings: &ParamValues) -> Option<InfillSettings> {
     Some(InfillSettings {
         pattern,
         cell_mm: made::number(settings, "cell", CELL_MM),
-        amount: made::number(settings, "amount", AMOUNT_PERCENT) / 100.0,
+        amount: made::number(settings, "amount", AMOUNT),
     })
 }
 

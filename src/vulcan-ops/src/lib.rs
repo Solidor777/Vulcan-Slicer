@@ -19,6 +19,8 @@ mod repair;
 mod skin;
 mod slice;
 pub mod supports;
+#[cfg(test)]
+mod tests;
 
 pub use holes::HoleWalls;
 pub use paint::paint_marks;

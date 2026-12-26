@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The commands of the steps of a model.
 
+use std::collections::BTreeSet;
+
 use vulcan_graph::scene::{
-    self, BOOLEAN, EDIT_SUPPORTS, IMPORT, OTHER_PIECE, PLACE, SLICE, SUPPORTS,
+    self, BOOLEAN, EDIT_SUPPORTS, IMPORT, MODEL, OTHER_PIECE, PLACE, SLICE, SUPPORTS,
 };
 use vulcan_graph::step::StepTypes;
 use vulcan_graph::{
@@ -15,7 +17,9 @@ use super::{
     refused, register_kind, register_messages, schema, text, text_of,
 };
 use crate::control::StepKindInfo;
-use crate::objects::{FACTORS, PlaceTarget, Removal, before_supports, check_colour, place_target};
+use crate::objects::{
+    FACTORS, PlaceTarget, Removal, before_supports, check_colour, edit_keeping, place_target,
+};
 use crate::session::Request;
 use crate::shape::Plugs;
 use crate::{
@@ -296,6 +300,20 @@ fn is_import(context: &CommandContext<'_>, step: ObjectId) -> bool {
     kind_of(context, step).is_some_and(|kind| kind.id.to_string() == IMPORT)
 }
 
+/// The models that have one of `steps`.
+fn holders(context: &CommandContext<'_>, steps: &[ObjectId]) -> BTreeSet<ObjectId> {
+    let document = context.session().editor().document();
+    document
+        .objects()
+        .filter(|object| object.kind().to_string() == MODEL)
+        .map(|object| object.id())
+        .filter(|&model| {
+            let chain = scene::steps_of(document, model);
+            steps.iter().any(|step| chain.contains(step))
+        })
+        .collect()
+}
+
 /// Stores one setting of `step`.
 fn store(
     context: &mut CommandContext<'_>,
@@ -408,7 +426,8 @@ pub(crate) fn remove(
         .flat_map(|&step| scene::other_models(document, step))
         .collect();
     let others = Removal::of(context, others);
-    context.edit(|tx| {
+    let meant = holders(context, &steps);
+    edit_keeping(context, &meant, |tx| {
         others.apply(tx)?;
         for step in steps {
             // One that only a removed model had went with it.
@@ -441,7 +460,8 @@ fn reorder(
     let after = to.checked_sub(1).map(|index| chain[index]);
     scene::check_move_step(editor.document(), editor.catalog(), step, after)
         .map_err(CommandError::Failed)?;
-    context.edit(|tx| {
+    let meant = holders(context, &[step]);
+    edit_keeping(context, &meant, |tx| {
         scene::insert_step(tx, model, step, after)?;
         scene::fit_fold(tx, model, step)?;
         Ok(scene::remove_empty_folds(tx)?)
@@ -491,7 +511,8 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
         Value::Items(items) if setting.as_str() == "holes" => Plugs::of(context, step, items)?,
         _ => None,
     };
-    context.edit(|tx| {
+    let meant = holders(context, &[step]);
+    edit_keeping(context, &meant, |tx| {
         tx.set(step, &setting, value)?;
         for (other, value) in others {
             tx.set(step, &name(other), value)?;
@@ -571,7 +592,10 @@ fn switch(context: &mut CommandContext<'_>, step: ObjectId, on: bool) -> Result<
     if is_import(context, step) {
         return Err(refused("step.import_on"));
     }
-    store(context, step, "on", Value::Bool(on))
+    let meant = holders(context, &[step]);
+    edit_keeping(context, &meant, |tx| {
+        Ok(tx.set(step, &name("on"), Value::Bool(on))?)
+    })
 }
 
 fn set_on(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {

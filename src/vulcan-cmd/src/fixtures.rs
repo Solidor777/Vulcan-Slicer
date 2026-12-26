@@ -87,10 +87,9 @@ struct Folder(PathBuf);
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        // A panic here would hide the failure of a test that is already unwinding.
-        if !std::thread::panicking() {
-            vulcan_io::recycle(&self.0).unwrap();
-        }
+        // A folder the bin does not take stays in the system's temporary folder, where it changes
+        // the outcome of no test.
+        vulcan_io::recycle(&self.0).ok();
     }
 }
 

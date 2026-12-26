@@ -47,6 +47,11 @@ static STEP_TYPES: LazyLock<StepTypes> = LazyLock::new(|| {
 pub struct GraphMod;
 
 impl GraphMod {
+    /// The built-in step types, by which the frames of a document are worked out.
+    pub(crate) fn step_types() -> &'static StepTypes {
+        &STEP_TYPES
+    }
+
     /// Whether the result of step `from` may feed `input` of step `to`, both of built-in step
     /// types.
     pub fn check_connect(

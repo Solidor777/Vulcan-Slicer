@@ -15,6 +15,7 @@ use vulcan_graph::{
 };
 
 use super::attach::ATTACHED;
+use super::cutters::Cutters;
 use super::object::{BAD_CENTRE, UNEVEN_GROUP, refusal};
 use super::{is_attached, is_kind, name, setting};
 use crate::{CommandContext, CommandError, Session, Shapes};
@@ -620,7 +621,7 @@ fn turn_placed(now: &mut Placed, by: DMat3, centre: Option<DVec3>) {
 
 /// Puts a new Place with the settings `values` after the last step of `model`, as its own. It
 /// goes after an own Place that is off or frozen, which [`scene::insert_step`] would keep last.
-fn append_own(
+pub(super) fn append_own(
     edit: &mut Transaction<'_>,
     model: ObjectId,
     pivot: DVec3,
@@ -635,10 +636,12 @@ fn append_own(
     Ok(())
 }
 
-/// Moves, turns or scales `nodes`, none of which moves with another of them.
+/// Moves, turns or scales `nodes`, none of which moves with another of them. The cutters of what
+/// moves go along, except those under `meant`, the nodes that the person moves.
 pub(super) fn transform(
     context: &mut CommandContext<'_>,
     nodes: &[ObjectId],
+    meant: &[ObjectId],
     how: &Transform,
 ) -> Result<(), CommandError> {
     let document = context.session().editor().document();
@@ -684,7 +687,9 @@ pub(super) fn transform(
     let mut done = BTreeSet::new();
     // Copies share a new Place too: one is put in, after the step they all have.
     let mut added = BTreeSet::new();
-    let made = context.edit(|edit| {
+    let cutters = Cutters::of(context);
+    let meant = models_under(document, meant).into_iter().collect();
+    let (made, said) = context.edit(|edit| {
         let mut made = Vec::new();
         for ((node, was, pair), shown) in placed.into_iter().zip(shown) {
             let is_group = groups.contains(&node);
@@ -762,8 +767,12 @@ pub(super) fn transform(
                 }
             }
         }
-        Ok(made)
+        let said = cutters.keep(edit, &meant)?;
+        Ok((made, said))
     })?;
+    if let Some(said) = said {
+        context.say(said);
+    }
     for (model, step) in made {
         context.show_step(model, Some(step));
     }

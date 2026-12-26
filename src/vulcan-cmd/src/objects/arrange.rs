@@ -13,7 +13,7 @@ use vulcan_task::Queue;
 
 use super::object::{NOTHING, reference, refusal};
 use super::place::{self, Motion, Transform, models_under};
-use super::{command_id, followers, given_ref, link, name, parts_of, root, schema, setting};
+use super::{command_id, given_ref, link, name, parts_of, schema, setting};
 use crate::{CommandDef, CommandError, JobFinish, JobKind, JobStart, JobWork, KeyChord, Shapes};
 
 pub(super) const CHANGED: &str = "object.arrange_changed";
@@ -43,12 +43,6 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
         return Err(refusal(NOTHING));
     };
     let tools = start.shapes.tools();
-    // Each tool moves with the piece its user is in.
-    let followers: Vec<_> = followers(document, &tools)
-        .into_iter()
-        .filter(|&(node, _)| link(document, node, "parent").is_none())
-        .map(|(node, user)| (node, root(document, user)))
-        .collect();
     let mut nodes = Vec::new();
     let mut outlines = Vec::new();
     for node in scene::members(document, None) {
@@ -86,33 +80,25 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
                 .map(|parts| Footprint::of(parts, task))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(stopped)?;
-            let mut motions: BTreeMap<ObjectId, Motion> =
-                arrange(&items, plate_mm, &settings, task)
-                    .map_err(stopped)?
-                    .into_iter()
-                    .map(|moved| {
-                        let angle = f64::from(moved.quarter_turns) * FRAC_PI_2;
-                        let motion = Motion {
-                            turn: DMat3::from_rotation_z(angle),
-                            centre: Some(moved.about.extend(0.0)),
-                            shift: DVec3::new(moved.shift.x, moved.shift.y, 0.0),
-                        };
-                        (nodes[moved.index], motion)
-                    })
-                    .collect();
-            let mut nodes = nodes;
-            for (node, user) in followers {
-                if let Some(&motion) = motions.get(&user) {
-                    motions.insert(node, motion);
-                    nodes.push(node);
-                }
-            }
+            let motions: BTreeMap<ObjectId, Motion> = arrange(&items, plate_mm, &settings, task)
+                .map_err(stopped)?
+                .into_iter()
+                .map(|moved| {
+                    let angle = f64::from(moved.quarter_turns) * FRAC_PI_2;
+                    let motion = Motion {
+                        turn: DMat3::from_rotation_z(angle),
+                        centre: Some(moved.about.extend(0.0)),
+                        shift: DVec3::new(moved.shift.x, moved.shift.y, 0.0),
+                    };
+                    (nodes[moved.index], motion)
+                })
+                .collect();
             let finish: JobFinish = Box::new(move |context| {
                 let document = context.session().editor().document();
                 if standing(document, context.shapes()) != started {
                     return Err(refusal(CHANGED));
                 }
-                place::transform(context, &nodes, &Transform::Each(motions))
+                place::transform(context, &nodes, &[], &Transform::Each(motions))
             });
             Ok(finish)
         }),

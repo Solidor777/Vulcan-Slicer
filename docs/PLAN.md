@@ -12,18 +12,6 @@ Rules for every milestone:
 - We walk through its design together, then a task-by-task plan is written for that milestone only.
 - Copied code gets its `docs/PROVENANCE.md` line in the same commit.
 
-## Milestone 4: Changing the shape
-
-- Hollowing, with infill inside the cavity.
-- Drain holes, with plugs and trapped-resin warnings.
-- Booleans with clearance, on Manifold.
-- Model attachment at chosen points.
-- Cut tool: split a model with a plane.
-- Skins: OrcaSlicer's fuzzy skin patterns, on whole models or painted areas. The painting tool is built here and reused by support rules and multi-material.
-- Full repair, including the rebuild for badly broken meshes.
-
-**Done when:** a hollow part has no undrained cavity, a boolean hole measures the chosen clearance on every side, an attached model follows its parent, both halves of a cut are closed solids, and a skin looks the same in the preview and the layer images.
-
 ## Milestone 5: Advanced resin
 
 - Support fins for resin. The source project's sizes are for FDM and its authors have not tested its resin mode, so starting sizes come from our normal supports and are marked untested until milestone 11.

@@ -9,7 +9,9 @@ use vulcan_graph::{
     Document, EditError, Item, ObjectId, ParamDef, ParamType, ParamValues, Transaction, Unit, Value,
 };
 
+use super::cutters::edit_keeping;
 use super::object::{NOTHING, chosen, kept_offset, objects_setting, reference, refusal};
+use super::place::models_under;
 use super::{command_id, given_ref, is_attached, is_kind, link, name, schema, setting};
 use crate::{CommandContext, CommandDef, CommandError, Registrar, RegistryError, Shapes};
 
@@ -92,10 +94,21 @@ fn attach(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
             (name("distance"), Value::mm(0.0)),
         ]),
     };
-    context.edit(|edit| {
+    move_along(context, model, |edit| {
         edit.set(model, &name("parent"), Value::Ref(Some(parent)))?;
-        Ok(store(edit, model, vec![item])?)
+        store(edit, model, vec![item])
     })
+}
+
+/// Does `change`, which moves `model`, and takes the cutters of what moves along.
+fn move_along(
+    context: &mut CommandContext<'_>,
+    model: ObjectId,
+    change: impl FnOnce(&mut Transaction<'_>) -> Result<(), EditError>,
+) -> Result<(), CommandError> {
+    let document = context.session().editor().document();
+    let meant = models_under(document, &[model]).into_iter().collect();
+    edit_keeping(context, &meant, |edit| Ok(change(edit)?))
 }
 
 /// Changes the settings of the attachment that the run gives.
@@ -121,7 +134,7 @@ fn set_attach(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<
             }
         }
     }
-    context.edit(|edit| Ok(store(edit, model, items)?))
+    move_along(context, model, |edit| store(edit, model, items))
 }
 
 /// Takes the attachment of each chosen model away. It stays where it is, with the same parent.

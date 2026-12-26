@@ -22,9 +22,20 @@ Remove an entry when it is done.
 - **Opening a saved print file in Photon Workshop** has not been tried. UVtools reads it.
 - **Slicing the large job takes 24 of its 33 to 41 s** (11.7 million triangles, 2,829 layers, from STL to saved file, three runs, 2026-12-24, on a computer two thirds busy; the target is 82 s). Earlier readings of the parts, one by one, added up to 14.5 s. Measure again on a quiet computer.
 - **Every-layer comparison covers two jobs.** Three more models wait for a file from the other slicer.
-- **Parts that cut holes in a 3MF or AMF file are not used.** The import says how many. They can be used once booleans exist.
+- **Parts that cut holes in a 3MF or AMF file are not used.** The import says how many. The Subtract step could take them.
 - **Copies are exported as separate meshes,** so a 3MF file does not keep that they are copies.
 - **A profile brought back by a failed move to the recycle bin** shows again at the next start.
+
+## Changing the shape
+
+- **Gaps, plug sizes, drain holes and skins are not tried in real resin.** Test prints settle them.
+- **A hole with a clearance can be up to 0.25 mm wider than asked round a very large cutter,** and the step says so. It is never narrower.
+- **Joining or cutting with a file of many thousand separate shells is slow.** The large job has 24,495 of them.
+- **A cutter that has another shape step after its Hollow step cuts as a hollow body,** and leaves its core standing in the hole.
+- **A message about a cutter that also cuts another part shows from the first moment of a drag,** not at its end.
+- **Paint is hard to see on a selected model,** because both are orange, and so is a drill hole seen from straight above.
+- **Two controls are named "Cut":** the tool in the 3D view and its button.
+- **Choosing "both" again after one half of a cut was deleted makes no new half.**
 
 ## Resin supports
 

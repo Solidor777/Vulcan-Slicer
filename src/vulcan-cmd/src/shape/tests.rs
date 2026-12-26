@@ -841,3 +841,216 @@ fn laying_a_part_flat_takes_a_tool_of_its_group_along() {
     assert!(beside(&scene).abs_diff_eq(apart, 1e-6));
     scene.close();
 }
+
+/// The volume of the model and the middle of it, in its own coordinates: together they tell
+/// where its hole is.
+fn solid(scene: &Scene, model: ObjectId) -> (f64, DVec3) {
+    let bodies = scene.engine.evaluator().bodies(model, None).unwrap();
+    let (mut volume, mut moment) = (0.0, DVec3::ZERO);
+    for body in bodies
+        .bodies
+        .iter()
+        .filter(|body| body.role == BodyRole::Part)
+    {
+        for face in 0..body.mesh.faces.len() {
+            let [a, b, c] = body.mesh.corners(face).map(Vec3::as_dvec3);
+            let part = a.dot(b.cross(c)) / 6.0;
+            volume += part;
+            moment += part * (a + b + c) / 4.0;
+        }
+    }
+    (volume, moment / volume)
+}
+
+fn same(scene: &Scene, model: ObjectId, was: (f64, DVec3)) {
+    let now = solid(scene, model);
+    assert!(
+        (now.0 - was.0).abs() < 0.1 && now.1.abs_diff_eq(was.1, 1e-3),
+        "{was:?} {now:?}"
+    );
+}
+
+fn nodes(ids: &[ObjectId]) -> (&'static str, Value) {
+    ("objects", Value::RefList(ids.to_vec()))
+}
+
+/// The block with a hole off its middle, the peg and a linked copy of the block.
+fn holed(test: &str) -> (Scene, ObjectId, ObjectId, ObjectId) {
+    let (mut scene, block, peg) = pegged(test);
+    scene.put(peg, block, DVec3::new(4.0, 3.0, 5.0));
+    scene.run(
+        "shape.subtract",
+        &[("model", link(block)), ("with", link(peg))],
+    );
+    scene.run("object.copy", &[nodes(&[block])]);
+    let copy = scene.all()[2];
+    (scene, block, peg, copy)
+}
+
+#[test]
+fn moving_a_part_or_a_linked_copy_changes_no_hole() {
+    let (mut scene, block, peg, copy) = holed("moved");
+    let was = solid(&scene, block);
+    assert!((was.0 - (8000.0 - 36.0 * 20.0)).abs() < 1.0);
+    scene.run(
+        "shape.print_too",
+        &[
+            ("model", link(block)),
+            ("step", link(scene.step(block, scene::BOOLEAN))),
+        ],
+    );
+    let printed = scene.all()[3];
+    for model in [block, copy] {
+        let runs: [(&str, Vec<(&str, Value)>); 3] = [
+            ("object.move", vec![("by", point(20.0, 0.0, 7.0))]),
+            (
+                "object.turn",
+                vec![("by", Value::Rotation(DVec3::new(0.3, 0.0, 0.5)))],
+            ),
+            ("object.lay_flat", vec![("direction", point(1.0, 0.0, 0.0))]),
+        ];
+        for (command, mut params) in runs {
+            params.push(if command == "object.lay_flat" {
+                ("object", link(model))
+            } else {
+                nodes(&[model])
+            });
+            let (entries, stood) = (scene.entries(), scene.end(model));
+            scene.run(command, &params);
+            assert!(!scene.end(model).abs_diff_eq(stood, 1e-3), "{command}");
+            assert_eq!(scene.entries(), entries + 1, "{command}");
+            same(&scene, block, was);
+            same(&scene, copy, was);
+        }
+    }
+    // Its place typed into the step moves the part as a drag does, and so does the step off.
+    let place = scene.step(block, scene::PLACE);
+    let typed = [
+        ("step", link(place)),
+        ("name", Value::Text("move".to_owned())),
+        ("value", point(-15.0, 2.0, 3.0)),
+    ];
+    let off = [("step", link(place)), ("on", Value::Bool(false))];
+    let runs: [(&str, &[(&str, Value)]); 3] = [
+        ("step.set", &typed),
+        ("step.set_on", &off),
+        ("step.remove", &[("step", link(place))]),
+    ];
+    for (command, params) in runs {
+        let stood = scene.end(block);
+        scene.run(command, params);
+        assert_eq!(
+            scene.end(block).abs_diff_eq(stood, 1e-3),
+            command == "step.remove",
+            "{command}"
+        );
+        same(&scene, block, was);
+        same(&scene, copy, was);
+    }
+    // The printed copy of the peg shares its height and tilt with the cutter.
+    scene.run(
+        "object.move",
+        &[nodes(&[printed]), ("by", point(0.0, 0.0, 9.0))],
+    );
+    same(&scene, block, was);
+    scene.run("object.drop", &[nodes(&[printed])]);
+    same(&scene, block, was);
+    // Chosen together they move once.
+    let apart = scene.end(block).inverse() * scene.end(peg);
+    scene.run(
+        "object.move",
+        &[nodes(&[block, peg]), ("by", point(5.0, 0.0, 0.0))],
+    );
+    assert!((scene.end(block).inverse() * scene.end(peg)).abs_diff_eq(apart, 1e-6));
+    same(&scene, block, was);
+    // The cutter moved alone moves the hole, in both.
+    scene.run(
+        "object.move",
+        &[nodes(&[peg]), ("by", point(0.0, 0.0, 4.0))],
+    );
+    assert!(!solid(&scene, block).1.abs_diff_eq(was.1, 0.1));
+    same(&scene, copy, solid(&scene, block));
+    // A scale takes the point the cutter stands at along, and leaves the cutter's size.
+    scene.run(
+        "object.move",
+        &[nodes(&[peg]), ("by", point(0.0, 0.0, -4.0))],
+    );
+    let middle = |scene: &Scene| {
+        let peg = scene.engine.world_box(peg).unwrap().centre();
+        scene.end(block).inverse().transform_point3(peg)
+    };
+    let stood = middle(&scene);
+    scene.run(
+        "object.scale",
+        &[nodes(&[block]), ("x", Value::number(2.0))],
+    );
+    assert!(middle(&scene).abs_diff_eq(stood, 1e-6));
+    assert!((solid(&scene, block).0 - (8000.0 - 36.0 * 20.0 / 2.0)).abs() < 1.0);
+    scene.close();
+}
+
+#[test]
+fn deleting_the_first_model_keeps_the_hole_in_the_others() {
+    let (mut scene, block, _, copy) = holed("deleted");
+    scene.run(
+        "object.move",
+        &[nodes(&[copy]), ("by", point(0.0, 50.0, 0.0))],
+    );
+    let was = solid(&scene, copy);
+    let entries = scene.entries();
+    scene.run("object.delete", &[nodes(&[block])]);
+    same(&scene, copy, was);
+    assert_eq!(scene.entries(), entries + 1);
+    scene.close();
+}
+
+#[test]
+fn make_separate_keeps_every_hole_and_gives_the_model_its_own_cutter() {
+    for separated in [0, 1] {
+        let (mut scene, block, peg, copy) = holed(&format!("separated-{separated}"));
+        let was = solid(&scene, block);
+        let (alone, rest) = [(block, copy), (copy, block)][separated];
+        let entries = scene.entries();
+        scene.run("object.separate", &[nodes(&[alone])]);
+        assert_eq!(scene.entries(), entries + 1);
+        same(&scene, block, was);
+        same(&scene, copy, was);
+        let models = scene.all();
+        assert_eq!(models.len(), 4);
+        assert_eq!(scene.engine.tools(), &[peg, models[3]].into());
+        // Each goes with its own cutter.
+        for model in [alone, rest] {
+            scene.run(
+                "object.move",
+                &[nodes(&[model]), ("by", point(0.0, 40.0, 3.0))],
+            );
+            same(&scene, block, was);
+            same(&scene, copy, was);
+        }
+        scene.close();
+    }
+}
+
+#[test]
+fn copying_a_part_with_its_cutter_makes_no_second_cutter() {
+    for grouped in [true, false] {
+        let (mut scene, block, peg, copy) = holed(&format!("with-cutter-{grouped}"));
+        scene.run("object.delete", &[nodes(&[copy])]);
+        let was = solid(&scene, block);
+        let chosen = if grouped {
+            scene.run("object.group", &[nodes(&[block, peg])]);
+            let Some(Value::Ref(Some(group))) = scene.value(block, "parent") else {
+                panic!("not grouped");
+            };
+            vec![group]
+        } else {
+            vec![block, peg]
+        };
+        scene.run("object.copy", &[nodes(&chosen)]);
+        let models = scene.all();
+        assert_eq!(models.len(), 3, "{grouped}");
+        assert_eq!(scene.engine.tools(), &[peg].into());
+        same(&scene, models[2], was);
+        scene.close();
+    }
+}

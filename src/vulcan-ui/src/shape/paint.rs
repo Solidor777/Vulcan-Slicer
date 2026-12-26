@@ -90,7 +90,8 @@ fn paint_button(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId, wo
     turn_on(cx, workspace, "paint");
 }
 
-/// Draws the painted area of the Skin step `step` as one line, with [Paint] and [Clear].
+/// Draws the painted area of the Skin step `step` as one line, with the buttons Paint and
+/// Clear.
 pub(crate) fn line(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId) {
     let strings = cx.strings();
     let painted = items(cx, step);

@@ -127,7 +127,7 @@ pub fn sort_shells(
 }
 
 /// Whether two triangles of one shell of `mesh`, whose corners must be joined, pass through each
-/// other inside `near`, deeper than a fold of [`FOLD_MM`].
+/// other inside `near`, deeper than a fold of 0.02 mm.
 pub fn crosses(mesh: &Mesh, near: &Box3, task: &TaskContext) -> Result<bool, Cancelled> {
     let shells = Shells::of(mesh, task)?;
     let tree = SurfaceTree::new(mesh, task)?;

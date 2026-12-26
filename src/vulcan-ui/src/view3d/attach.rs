@@ -295,7 +295,7 @@ impl AttachTool {
     }
 
     /// The bar of the selected model, when it is attached: the other model, turn, distance,
-    /// [Detach] and [Join].
+    /// and the buttons Detach and Join.
     pub(super) fn bar(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let Some(model) = cx.session().selection().primary() else {
             return;

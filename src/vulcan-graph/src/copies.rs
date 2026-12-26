@@ -141,7 +141,7 @@ fn append_place(
 
 /// The settings of an own Place that changes nothing. Its pivot is the reference point of the
 /// model's first step, the middle of the imported mesh.
-fn still_place(document: &Document, model: ObjectId) -> ParamValues {
+pub(crate) fn still_place(document: &Document, model: ObjectId) -> ParamValues {
     steps_of(document, model)
         .first()
         .and_then(|&import| document.object(import))

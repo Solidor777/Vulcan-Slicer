@@ -13,10 +13,20 @@ use crate::{FaceFrom, Piece, PieceKind};
 /// The faces one piece of the search for crossings takes.
 const FACES: usize = 256;
 
-/// How far two triangles must reach through each other to count as crossing, millimetres.
-/// Rounding corners to `f32` moves them by less than this within a build volume, so faces that
-/// only touch are not counted.
+/// How near the other's plane a corner counts as on it, and the shortest stretch along which two
+/// triangles count as crossing, millimetres. Rounding corners to `f32` moves them by less than
+/// this within a build volume.
 const CROSSING_MM: f64 = 1e-4;
+
+/// The deepest fold that is not told, millimetres: how far each of two crossing triangles may reach
+/// to the far side of the other's plane. A surface drawn from a grid of distances, such as a cutter
+/// made larger and what is cut with it, folds over itself in places by up to 0.012 mm (an L, a U
+/// and a model of 23,428 faces, 0.2 mm and 1 mm larger). Cutting, joining and splitting through
+/// such folds give closed solids that hold the right points, so they are not worth a warning.
+///
+/// The depth is that of one pair of triangles: two sheets that pass through each other are also
+/// left out where their triangles are smaller than this.
+const FOLD_MM: f64 = 0.02;
 
 /// Turns every body of `mesh` that is inside out as a whole, and returns the faces of each closed
 /// shell that faces outwards together with those of its cavities: an inward shell belongs to the
@@ -117,7 +127,7 @@ pub fn sort_shells(
 }
 
 /// Whether two triangles of one shell of `mesh`, whose corners must be joined, pass through each
-/// other inside `near`.
+/// other inside `near`, deeper than a fold of [`FOLD_MM`].
 pub fn crosses(mesh: &Mesh, near: &Box3, task: &TaskContext) -> Result<bool, Cancelled> {
     let shells = Shells::of(mesh, task)?;
     let tree = SurfaceTree::new(mesh, task)?;
@@ -160,7 +170,7 @@ fn overlap(a: &Box3, b: &Box3) -> bool {
 /// of the line their planes share (Möller, "A Fast Triangle-Triangle Intersection Test", 1997),
 /// chosen because it gives the stretch itself and needs no case for a shared corner: there both
 /// intervals start at that corner, and overlap only if the triangles cross beyond it. `None` for
-/// triangles that are apart, only touch or lie in one plane.
+/// triangles that are apart, only touch, lie in one plane or reach no deeper than [`FOLD_MM`].
 fn crossing(a: [DVec3; 3], b: [DVec3; 3]) -> Option<[DVec3; 2]> {
     let normal = |[p, q, r]: [DVec3; 3]| (q - p).cross(r - p).try_normalize();
     let (na, nb) = (normal(a)?, normal(b)?);
@@ -168,8 +178,8 @@ fn crossing(a: [DVec3; 3], b: [DVec3; 3]) -> Option<[DVec3; 2]> {
     let a_heights = a.map(|corner| nb.dot(corner - b[0]));
     let b_heights = b.map(|corner| na.dot(corner - a[0]));
     let straddles = |heights: [f64; 3]| {
-        heights.iter().any(|&height| height > CROSSING_MM)
-            && heights.iter().any(|&height| height < -CROSSING_MM)
+        heights.iter().any(|&height| height > FOLD_MM)
+            && heights.iter().any(|&height| height < -FOLD_MM)
     };
     if !straddles(a_heights) || !straddles(b_heights) {
         return None;

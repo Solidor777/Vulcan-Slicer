@@ -5,7 +5,12 @@ use vulcan_geom::Mesh;
 use vulcan_task::Cancelled;
 
 pub mod distance;
+pub mod holes;
+pub mod hollow;
+pub mod infill;
 pub mod larger;
+pub mod plane;
+pub mod rebuild;
 pub mod solid;
 
 /// Why a shape could not be changed.

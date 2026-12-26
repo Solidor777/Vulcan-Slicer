@@ -69,11 +69,6 @@ impl Sdf {
         self.grid
     }
 
-    /// How far from the surface the field still carries a distance, in millimetres.
-    pub fn band_mm(&self) -> f32 {
-        self.band_mm
-    }
-
     /// Tiles the surface comes near. What is deep inside is not stored.
     pub fn tile_count(&self) -> usize {
         self.tiles.len()

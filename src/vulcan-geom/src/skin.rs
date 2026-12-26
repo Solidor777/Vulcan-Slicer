@@ -3,13 +3,18 @@
 
 use std::f32::consts::TAU;
 
-use glam::{DVec3, Vec3};
+use glam::{DVec2, DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::FaceSet;
-use crate::paint::Painted;
+use crate::paint::{Painted, Reach};
+use crate::{FaceSet, Mesh};
 
+pub use holes::hole_faces;
+pub use refine::skinned;
+
+mod holes;
 mod noise;
+mod refine;
 #[cfg(test)]
 mod tests;
 
@@ -135,10 +140,34 @@ impl Skin {
     /// outwards; `at` and `facing` are sized. Zero on a face that has no skin and outside the
     /// painted area, and fading out towards a calm place.
     pub fn push_mm(&self, face: u32, at: Vec3, facing: Vec3) -> f32 {
-        let painted = |paint: &Painted| paint.covers(face, at, facing);
-        if !self.faces.contains(face) || !self.paint.as_ref().is_none_or(painted) {
-            return 0.0;
+        self.push_by(None, face, at, facing)
+    }
+
+    /// The balls of the painted area by place, for asking about many points.
+    pub(crate) fn reach(&self) -> Option<Reach> {
+        self.paint.as_ref().map(Painted::reach)
+    }
+
+    /// [`Skin::push_mm`], with the painted area asked by `reach` where one is given.
+    pub(crate) fn push_by(&self, reach: Option<&Reach>, face: u32, at: Vec3, facing: Vec3) -> f32 {
+        if self.covers(reach, face, at, facing) {
+            self.amount_mm(at)
+        } else {
+            0.0
         }
+    }
+
+    /// Whether the point `at` on face `face`, which faces `facing`, has the skin.
+    pub(crate) fn covers(&self, reach: Option<&Reach>, face: u32, at: Vec3, facing: Vec3) -> bool {
+        let painted = |paint: &Painted| match reach {
+            Some(reach) => paint.covers_by(reach, face, at, facing),
+            None => paint.covers(face, at, facing),
+        };
+        self.faces.contains(face) && self.paint.as_ref().is_none_or(painted)
+    }
+
+    /// How far a point that has the skin is pushed, with the fading towards calm places.
+    pub(crate) fn amount_mm(&self, at: Vec3) -> f32 {
         let share = self.calm.iter().fold(1.0_f32, |share, calm| {
             share.min(((at.distance(calm.at) - calm.radius_mm) / FADE_MM).clamp(0.0, 1.0))
         });
@@ -158,4 +187,20 @@ impl Skin {
             half_width_mm: self.half_width_mm,
         }
     }
+}
+
+/// The way a triangle with `corners`, millimetres on the plate, looks, level and of length 1;
+/// `None` for a level triangle and one without an area.
+pub(crate) fn level([a, b, c]: [DVec3; 3]) -> Option<DVec2> {
+    let normal = (b - a).cross(c - a);
+    let flat = normal.truncate();
+    (flat.length() > 1e-6 * normal.length()).then(|| flat.normalize())
+}
+
+/// The way face `face` of `mesh` looks in sized coordinates.
+pub(crate) fn sized_facing(mesh: &Mesh, face: u32, size: DVec3) -> Vec3 {
+    let [a, b, c] = mesh
+        .corners(face as usize)
+        .map(|corner| corner.as_dvec3() * size);
+    (b - a).cross(c - a).normalize_or_zero().as_vec3()
 }

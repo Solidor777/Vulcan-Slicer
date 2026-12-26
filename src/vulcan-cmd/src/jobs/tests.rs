@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::collections::BTreeSet;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,9 @@ impl Shapes for NoShapes {
         _step: Option<ObjectId>,
     ) -> Result<Option<Supports>, Message> {
         Err(Message::new(qn("geo.refused")))
+    }
+    fn tools(&self) -> BTreeSet<ObjectId> {
+        BTreeSet::new()
     }
 }
 

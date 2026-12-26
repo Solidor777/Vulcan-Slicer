@@ -6,6 +6,8 @@ use std::f64::consts::{PI, TAU};
 
 use glam::{DAffine3, DMat3, DVec3, EulerRot};
 
+use vulcan_geom::Spot;
+
 use crate::scene::{self, GROUP, MODEL, param, target};
 use crate::step::{StepTypes, Work};
 use crate::{Document, Object, ObjectId, ParamValues, Value};
@@ -95,6 +97,11 @@ struct NodeFrames {
     /// The frame before each step of a model.
     before: BTreeMap<ObjectId, DAffine3>,
     end: DAffine3,
+    /// The end frame without what attachments raise it by.
+    level: DAffine3,
+    /// How far, mm, the model is drawn above `level`: the lift of the model it hangs on by
+    /// attachment, through all in between; its own lift when it is not attached.
+    raise_mm: f64,
     passed: DAffine3,
 }
 
@@ -128,10 +135,18 @@ impl Frames {
         let base = parent.map_or(DAffine3::IDENTITY, |parent| {
             self.add(document, types, parent)
         });
-        let start = base * matrix(&numbers(object, "offset")).unwrap_or(DAffine3::IDENTITY);
+        let held = attachment(document, object)
+            .zip(parent)
+            .map(|(held, parent)| {
+                let parent = &self.nodes[&parent];
+                held.start(document, types, id, parent.level, parent.raise_mm)
+            });
+        let offset = || base * matrix(&numbers(object, "offset")).unwrap_or(DAffine3::IDENTITY);
+        let start = held.map_or_else(offset, |held| held.start);
         let mut before = BTreeMap::new();
         let mut end = start;
-        let passed = if object.kind().name().to_string() == GROUP {
+        let is_group = object.kind().name().to_string() == GROUP;
+        let passed = if is_group {
             let scale = match object.value(&param("scale")) {
                 Some(Value::Number { value, .. }) => *value,
                 _ => 1.0,
@@ -153,12 +168,22 @@ impl Frames {
             let translation = end.transform_point3(anchor) - turn * anchor;
             DAffine3::from_mat3_translation(turn, translation)
         };
+        let lift_mm = if is_group {
+            0.0
+        } else {
+            scene::lift_mm(document, id)
+        };
+        let raise_mm = held.map_or(lift_mm, |held| held.raise_mm);
+        let above_level = held.map_or(0.0, |held| held.raise_mm - lift_mm);
+        let level = DAffine3::from_translation(DVec3::Z * -above_level) * end;
         self.nodes.insert(
             id,
             NodeFrames {
                 start,
                 before,
                 end,
+                level,
+                raise_mm,
                 passed,
             },
         );
@@ -180,12 +205,182 @@ impl Frames {
         self.nodes[&model].end
     }
 
+    /// The end frame of `model` without what attachments raise it by. Booleans compare models by
+    /// it, so that supports do not move one model's shape against another's.
+    pub fn level(&self, model: ObjectId) -> DAffine3 {
+        self.nodes[&model].level
+    }
+
     /// What `node` passes on to what is attached to it: a group its whole frame, a model a rigid
     /// placement with the turn of its end frame that puts its reference point where the end frame
     /// does.
     pub fn passed(&self, node: ObjectId) -> DAffine3 {
         self.nodes[&node].passed
     }
+}
+
+/// Where a model is held on its parent.
+#[derive(Clone, Copy)]
+struct Attachment {
+    here: Spot,
+    there: Spot,
+    turn: f64,
+    distance_mm: f64,
+}
+
+/// How an attached model starts, and how far its parent raises it.
+#[derive(Clone, Copy)]
+struct Held {
+    start: DAffine3,
+    raise_mm: f64,
+}
+
+impl Attachment {
+    /// How `model` starts on a parent whose end frame without its raise is `parent_level` and
+    /// which is drawn `raise_mm` above that.
+    fn start(
+        &self,
+        document: &Document,
+        types: &StepTypes,
+        model: ObjectId,
+        parent_level: DAffine3,
+        raise_mm: f64,
+    ) -> Held {
+        let own = end_from(document, types, model, DAffine3::IDENTITY).matrix3;
+        let size = DVec3::new(
+            own.x_axis.length(),
+            own.y_axis.length(),
+            own.z_axis.length(),
+        );
+        let level = attached_end(
+            parent_level,
+            &self.there,
+            &self.here,
+            size,
+            self.turn,
+            self.distance_mm,
+        );
+        // The model's own Supports step adds its lift to the end frame again.
+        let above_level = raise_mm - scene::lift_mm(document, model);
+        let end = DAffine3::from_translation(DVec3::Z * above_level) * level;
+        Held {
+            start: start_for_end(document, types, model, end),
+            raise_mm,
+        }
+    }
+}
+
+/// The attachment of `object`, when it has one that is on and its parent is a model.
+fn attachment(document: &Document, object: &Object) -> Option<Attachment> {
+    let parent = target(document, object.id(), &param("parent"))?;
+    if document.object(parent)?.kind().name().to_string() != MODEL {
+        return None;
+    }
+    let Some(Value::Items(items)) = object.value(&param("attach")) else {
+        return None;
+    };
+    let item = items.iter().find(|item| item.on)?;
+    let spot = |name: &str| match item.values.get(&param(name)) {
+        Some(&Value::Spot { at, facing, origin }) => Some(Spot { at, facing, origin }),
+        _ => None,
+    };
+    let number = |name: &str| match item.values.get(&param(name)) {
+        Some(Value::Number { value, .. }) => *value,
+        _ => 0.0,
+    };
+    Some(Attachment {
+        here: spot("here")?,
+        there: spot("there")?,
+        turn: number("turn"),
+        distance_mm: number("distance"),
+    })
+}
+
+/// A direction of length 1 across `facing`, fixed by it: the part of +Z across it, or of +X where
+/// `facing` is near the vertical.
+fn across(facing: DVec3) -> DVec3 {
+    let toward = if facing.z.abs() < 0.9 {
+        DVec3::Z
+    } else {
+        DVec3::X
+    };
+    (toward - facing * facing.dot(toward)).normalize()
+}
+
+/// The end frame of a model of the size `size`, its factors along its own axes, whose place
+/// `here` lies on the place `there` of a parent with the end frame `parent_end`: `distance_mm` away
+/// along the parent's direction there, the two directions opposed, and turned by `turn`, in
+/// radians, about that direction. The turn counts from directions fixed in each model's own
+/// coordinates, so the child turns with its parent.
+pub fn attached_end(
+    parent_end: DAffine3,
+    there: &Spot,
+    here: &Spot,
+    size: DVec3,
+    turn: f64,
+    distance_mm: f64,
+) -> DAffine3 {
+    // A direction of a surface goes by the inverse transpose, a direction along it by the matrix,
+    // so the two stay square to each other.
+    let normal = |linear: DMat3, facing: DVec3| (linear.inverse().transpose() * facing).normalize();
+    let frame = |along: DVec3, facing: DVec3| DMat3::from_cols(along, facing.cross(along), facing);
+    let scale = DMat3::from_diagonal(size);
+    let child = frame(
+        (scale * across(here.facing)).normalize(),
+        normal(scale, here.facing),
+    );
+    let out = normal(parent_end.matrix3, there.facing);
+    let along = (parent_end.matrix3 * across(there.facing)).normalize();
+    let wanted = frame(DMat3::from_axis_angle(out, turn) * along, -out);
+    let linear = wanted * child.transpose() * scale;
+    let place = parent_end.transform_point3(there.at) + out * distance_mm;
+    DAffine3::from_mat3_translation(linear, place - linear * here.at)
+}
+
+/// The start from which the steps of `model` end with the turn and the place of `end`. Placements
+/// turn from the left, and a frozen step replaces what came before it.
+pub fn start_for_end(
+    document: &Document,
+    types: &StepTypes,
+    model: ObjectId,
+    end: DAffine3,
+) -> DAffine3 {
+    // The turns of the steps after the last frozen one, and the turn that one keeps.
+    let (mut later, mut kept) = (DMat3::IDENTITY, DMat3::IDENTITY);
+    let mut frame = DAffine3::IDENTITY;
+    for step in scene::steps_of(document, model) {
+        let next = after_step(document, types, step, DAffine3::IDENTITY, frame);
+        if frozen_frame(document, step).is_some() {
+            (later, kept) = (DMat3::IDENTITY, turn_of(next.matrix3));
+        } else {
+            later = turn_of(next.matrix3) * turn_of(frame.matrix3).transpose() * later;
+        }
+        frame = next;
+    }
+    let turn = later.transpose() * turn_of(end.matrix3) * kept.transpose();
+    // Moving the start moves the end alike.
+    let turned = DAffine3::from_mat3(turn);
+    let reached = end_from(document, types, model, turned);
+    DAffine3::from_mat3_translation(turn, end.translation - reached.translation)
+}
+
+/// The frame after the last step of `model` when it starts at `start`.
+fn end_from(document: &Document, types: &StepTypes, model: ObjectId, start: DAffine3) -> DAffine3 {
+    scene::steps_of(document, model)
+        .into_iter()
+        .fold(start, |frame, step| {
+            after_step(document, types, step, start, frame)
+        })
+}
+
+/// The frame that `step` keeps from its start, when it is on and frozen.
+fn frozen_frame(document: &Document, step: ObjectId) -> Option<DAffine3> {
+    let object = document.object(step)?;
+    let is = |name: &str, value: bool| object.value(&param(name)) == Some(&Value::Bool(value));
+    if is("on", false) || !is("frozen", true) {
+        return None;
+    }
+    matrix(&numbers(object, "kept_frames"))
 }
 
 /// The frame after one step of a model that starts at `start` and has reached `frame`.
@@ -205,9 +400,7 @@ fn after_step(
     if object.value(&param("on")) == Some(&Value::Bool(false)) {
         return frame;
     }
-    if object.value(&param("frozen")) == Some(&Value::Bool(true))
-        && let Some(kept) = matrix(&numbers(object, "kept_frames"))
-    {
+    if let Some(kept) = frozen_frame(document, step) {
         return start * kept;
     }
     match step_type.work() {

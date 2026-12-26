@@ -22,14 +22,16 @@ const FACE_PIECE: usize = 4096;
 
 /// The field of the solid the shells of `mesh` enclose together, on a lattice of `cell_mm`,
 /// with a distance up to `band_mm` on both sides of its surface. The band is at least a cell
-/// wide, or the surface could pass between two lattice points without either noticing.
+/// wide, or the surface could pass between two lattice points without either noticing. A lattice
+/// point nearer the surface than `exact_from_mm` is only told to be that near: its value is
+/// neither its distance nor, for certain, on its side.
 ///
 /// Only the tiles the band crosses are filled; what is deep inside is kept as runs of whole
 /// tiles.
 pub(crate) fn build(
     mesh: &Mesh,
     cell_mm: f32,
-    band_mm: f32,
+    (exact_from_mm, band_mm): (f32, f32),
     task: &TaskContext,
 ) -> Result<Sdf, Cancelled> {
     let grid = VoxelGrid::new(cell_mm);
@@ -51,7 +53,8 @@ pub(crate) fn build(
     let walked = {
         vulcan_prof::scope!(DISTANCE, "shape.distance.walk");
         let candidates = candidate_tiles(bounding, grid, band_mm, task)?;
-        walk(&surface, &signer, grid, band_mm, candidates, task)?
+        let span = (exact_from_mm, band_mm);
+        walk(&surface, &signer, grid, span, candidates, task)?
     };
 
     let (faces, seeded) = {
@@ -66,6 +69,7 @@ pub(crate) fn build(
         signer: &signer,
         grid,
         band_mm,
+        exact_from_mm,
     };
     let tiles = sweep::fill(&band, &faces, walked.rings, &walked.found, &seeded, task)?;
 
@@ -150,7 +154,7 @@ fn walk(
     surface: &Surface<'_>,
     signer: &Signer<'_>,
     grid: VoxelGrid,
-    band_mm: f32,
+    (exact_from_mm, band_mm): (f32, f32),
     candidates: Vec<IVec3>,
     task: &TaskContext,
 ) -> Result<Walked, Cancelled> {
@@ -176,9 +180,12 @@ fn walk(
                     // A tile that may be stored asks its own side: an inherited one carries
                     // a single wrong answer on through every tile the walk reaches from it.
                     let stored = found.distance <= edge_mm;
-                    let inside = inherited
-                        .filter(|_| !stored)
-                        .unwrap_or_else(|| signer.is_inside(surface.mesh, center, &found));
+                    // A tile all of which is too near to matter is never asked its side.
+                    let unasked = found.distance + grid.tile_radius() < exact_from_mm;
+                    let inside = !unasked
+                        && inherited
+                            .filter(|_| !stored)
+                            .unwrap_or_else(|| signer.is_inside(surface.mesh, center, &found));
                     let distance = if inside {
                         -found.distance
                     } else {

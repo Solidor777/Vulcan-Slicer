@@ -303,6 +303,14 @@ fn toy(id: &str, sort: Sort, reads: PlacementUse, probe: &Arc<Probe>) -> Arc<Toy
         def(name, name, ty, Some(zero), "Where.")
     };
     let defs = match sort {
+        Sort::Prop if id == scene::SUPPORTS => {
+            let ty = ParamType::Number {
+                unit: crate::Unit::Millimetre,
+                min: 0.0,
+                max: 100.0,
+            };
+            vec![def("lift", "Lift", ty, Some(Value::mm(5.0)), "How far.")]
+        }
         Sort::Prop | Sort::Join | Sort::Measure | Sort::Pieces => Vec::new(),
         Sort::Source => vec![def("mesh", "Mesh", ParamType::Mesh, None, "The mesh.")],
         Sort::Grow | Sort::Save => vec![
@@ -397,6 +405,7 @@ fn toy_types_with(probe: &Arc<Probe>, saving_version: u32, earlier_version: u32)
         (scene::BOOLEAN, Sort::Join, PlacementUse::Nothing),
         ("test.measure", Sort::Measure, PlacementUse::Size),
         ("test.pieces", Sort::Pieces, PlacementUse::Nothing),
+        (scene::SUPPORTS, Sort::Prop, PlacementUse::TurnScaleHeight),
     ] {
         let mut earlier = toy(id, sort, reads, probe);
         Arc::get_mut(&mut earlier).unwrap().version = earlier_version;
@@ -1084,4 +1093,139 @@ fn a_frozen_step_keeps_roles_skin_and_spare_pieces() {
     assert_eq!(kept.bodies[1].skin, None);
     let spare: Vec<BodyRole> = kept.spare.iter().map(|body| body.role).collect();
     assert_eq!(spare, [BodyRole::Part]);
+}
+
+/// The place of the attached model that lies on [`THERE`].
+const HERE: Spot = Spot {
+    at: DVec3::new(0.2, 0.3, 0.0),
+    facing: DVec3::new(0.0, 0.0, -1.0),
+    origin: 0,
+};
+
+/// The place on the parent.
+const THERE: Spot = Spot {
+    at: DVec3::new(0.5, 0.1, 0.0),
+    facing: DVec3::new(0.0, 0.6, 0.8),
+    origin: 0,
+};
+
+/// A model attached to the one of `rig`, [`HERE`] on [`THERE`], with one Place.
+fn attach_child(rig: &mut Rig) -> (ObjectId, Vec<ObjectId>) {
+    let (child, steps) = rig.add_model(&["test.place"]);
+    let spot = |spot: Spot| Value::Spot {
+        at: spot.at,
+        facing: spot.facing,
+        origin: spot.origin,
+    };
+    let point = crate::Item {
+        number: 1,
+        kind: ParamName::new("point").unwrap(),
+        on: true,
+        values: ParamValues::from([
+            (param("here"), spot(HERE)),
+            (param("there"), spot(THERE)),
+            (param("turn"), Value::rad(0.7)),
+            (param("distance"), Value::mm(0.0)),
+        ]),
+    };
+    let parent = rig.model;
+    rig.editor
+        .edit(&message("test.edit"), None, |edit| {
+            edit.set(child, &param("parent"), Value::Ref(Some(parent)))?;
+            edit.set(child, &param("attach"), Value::Items(vec![point]))
+        })
+        .unwrap();
+    rig.settle();
+    (child, steps)
+}
+
+/// Puts a Supports step at the end of `model`.
+fn add_supports(rig: &mut Rig, model: ObjectId) -> ObjectId {
+    let last = scene::steps_of(rig.editor.document(), model)
+        .last()
+        .copied();
+    let step = rig
+        .editor
+        .edit(&message("test.edit"), None, |edit| {
+            let values = ParamValues::from([(param("input"), Value::Ref(last))]);
+            let step = edit.insert(&KindId::parse(scene::SUPPORTS).unwrap(), values)?;
+            edit.set(model, &param("last"), Value::Ref(Some(step)))?;
+            Ok::<_, crate::EditError>(step)
+        })
+        .unwrap();
+    rig.settle();
+    step
+}
+
+/// The end frame of `model`, raised as its supports draw it.
+fn drawn_frame(rig: &Rig, model: ObjectId) -> DAffine3 {
+    let lift = scene::lift_mm(rig.editor.document(), model);
+    DAffine3::from_translation(DVec3::Z * lift) * rig.evaluator.frames().end(model)
+}
+
+/// Asserts that [`HERE`] of `child` lies on [`THERE`] of the parent and faces it, as both are drawn.
+fn assert_touching(rig: &Rig, child: ObjectId) {
+    let (on, held) = (drawn_frame(rig, rig.model), drawn_frame(rig, child));
+    let met = held.transform_point3(HERE.at);
+    assert!(
+        met.abs_diff_eq(on.transform_point3(THERE.at), 1e-9),
+        "{met}"
+    );
+    let faces = |frame: DAffine3, spot: Spot| {
+        (frame.matrix3.inverse().transpose() * spot.facing).normalize()
+    };
+    assert!(faces(held, HERE).abs_diff_eq(-faces(on, THERE), 1e-9));
+}
+
+#[test]
+fn an_attached_model_follows_its_parent() {
+    let mut rig = rig(&["test.place"]);
+    let (child, _) = attach_child(&mut rig);
+    assert_touching(&rig, child);
+    let place = rig.steps[1];
+    rig.set(place, "move", along_x(10.0));
+    rig.set(place, "turn", Value::Rotation(DVec3::new(0.4, 0.0, 0.0)));
+    rig.set(place, "scale_by", Value::number(1.5));
+    rig.settle();
+    assert_touching(&rig, child);
+}
+
+#[test]
+fn an_attached_model_rises_with_the_supports_and_the_hole_stays() {
+    let mut rig = rig(&[scene::BOOLEAN]);
+    let (child, _) = attach_child(&mut rig);
+    rig.set(rig.steps[1], "with", Value::Ref(Some(child)));
+    rig.settle();
+    // Where the boolean sees the child, from the parent's own body.
+    let hole = |rig: &Rig| {
+        let joined = rig.evaluator.bodies(rig.model, Some(rig.steps[1])).unwrap();
+        joined.bodies[0].placement.inverse() * joined.bodies[1].placement
+    };
+    let bare = hole(&rig);
+    let parent = rig.model;
+    add_supports(&mut rig, parent);
+    let own = add_supports(&mut rig, child);
+    // Unlike lifts move the child's end frame against its parent's.
+    for lift in [5.0, 2.0] {
+        rig.set(own, "lift", Value::mm(lift));
+        rig.settle();
+        assert_touching(&rig, child);
+        assert!(hole(&rig).abs_diff_eq(bare, 1e-9), "lift {lift}");
+    }
+}
+
+#[test]
+fn a_place_before_the_supports_only_scales_an_attached_model() {
+    let mut rig = rig(&[]);
+    let (child, steps) = attach_child(&mut rig);
+    add_supports(&mut rig, child);
+    let before = rig.evaluator.frames().end(child);
+    let place = steps[1];
+    rig.set(place, "move", along_x(10.0));
+    rig.set(place, "turn", Value::Rotation(DVec3::new(0.4, 0.2, 0.1)));
+    rig.set(place, "scale_by", Value::number(2.0));
+    rig.settle();
+    let after = rig.evaluator.frames().end(child);
+    assert!(after.matrix3.abs_diff_eq(before.matrix3 * 2.0, 1e-9));
+    assert_touching(&rig, child);
 }

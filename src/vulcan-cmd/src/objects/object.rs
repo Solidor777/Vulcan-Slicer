@@ -14,7 +14,10 @@ use vulcan_profile::{Kind, Profile};
 
 use super::place::{self, Transform};
 use super::{arrange, copy, lay};
-use super::{command_id, given_objects, given_ref, is_kind, is_node, link, name, schema, setting};
+use super::{
+    attach, command_id, given_objects, given_ref, is_attached, is_kind, is_node, link, name,
+    schema, setting,
+};
 use crate::steps;
 use crate::{
     CommandContext, CommandDef, CommandError, Key, KeyChord, MessageDef, Mod, Modifiers, Registrar,
@@ -30,7 +33,7 @@ const BAD_PARENT: &str = "object.parent_form";
 const NOT_SETTABLE: &str = "object.not_settable";
 const PLATE_SIZE: &str = "object.plate_size";
 
-const TEXTS: [(&str, &str); 10] = [
+const TEXTS: [(&str, &str); 13] = [
     (NOTHING, "Select a model or group first."),
     (NO_NAME, "A name needs at least one character."),
     (BAD_COLOUR, "A colour is written as #rrggbb."),
@@ -43,6 +46,15 @@ const TEXTS: [(&str, &str); 10] = [
     (
         arrange::CHANGED,
         "A model changed while arranging, so nothing was moved.",
+    ),
+    (
+        attach::ATTACHED,
+        "This model is attached. Change its turn and distance, or detach it.",
+    ),
+    (attach::NOT_ATTACHED, "This model is not attached."),
+    (
+        attach::NOT_A_MODEL,
+        "Only a model can be attached to another one.",
     ),
 ];
 
@@ -90,7 +102,7 @@ fn offset_value(offset: DAffine3) -> Value {
 }
 
 /// The offset that keeps a node starting at `start` in place under a parent passing `passed`.
-fn kept_offset(passed: Option<DAffine3>, start: DAffine3) -> Value {
+pub(crate) fn kept_offset(passed: Option<DAffine3>, start: DAffine3) -> Value {
     offset_value(passed.map_or(start, |passed| passed.inverse() * start))
 }
 
@@ -99,6 +111,8 @@ struct Relink {
     node: ObjectId,
     parent: Option<ObjectId>,
     offset: Value,
+    /// Whether the node is attached to its present parent, which a new one ends.
+    attached: bool,
 }
 
 fn relink(context: &CommandContext<'_>, node: ObjectId, parent: Option<ObjectId>) -> Relink {
@@ -108,6 +122,7 @@ fn relink(context: &CommandContext<'_>, node: ObjectId, parent: Option<ObjectId>
         node,
         parent,
         offset: kept_offset(passed, shapes.start_frame(node)),
+        attached: is_attached(context.session().editor().document(), node),
     }
 }
 
@@ -115,6 +130,9 @@ fn apply_links(edit: &mut Transaction<'_>, links: &[Relink]) -> Result<(), Comma
     for relink in links {
         edit.set(relink.node, &name("parent"), Value::Ref(relink.parent))?;
         edit.set(relink.node, &name("offset"), relink.offset.clone())?;
+        if relink.attached {
+            attach::let_go(edit, relink.node)?;
+        }
     }
     Ok(())
 }
@@ -234,51 +252,75 @@ fn delete(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
     if given_objects(params).is_empty() && context.session().selected_step().is_some() {
         return steps::remove(context, &ParamValues::new());
     }
-    let mut waiting = chosen(context, params)?;
-    let document = context.session().editor().document();
-    let mut gone = BTreeSet::new();
-    while let Some(node) = waiting.pop() {
-        if gone.insert(node)
-            && document
-                .object(node)
-                .is_some_and(|object| is_kind(object, GROUP))
-        {
-            waiting.extend(scene::members(document, Some(node)));
+    let nodes = chosen(context, params)?;
+    let removal = Removal::of(context, nodes);
+    context.edit(|edit| removal.apply(edit))
+}
+
+/// What deleting some models and groups takes: the nodes that go, the steps only they use and
+/// what is freed from them.
+pub(crate) struct Removal {
+    freed: Vec<Relink>,
+    gone: BTreeSet<ObjectId>,
+    unused: Vec<ObjectId>,
+}
+
+impl Removal {
+    /// The removal of `nodes` and the contents of the groups among them.
+    pub(crate) fn of(context: &CommandContext<'_>, nodes: Vec<ObjectId>) -> Removal {
+        let mut waiting = nodes;
+        let document = context.session().editor().document();
+        let mut gone = BTreeSet::new();
+        while let Some(node) = waiting.pop() {
+            if gone.insert(node)
+                && document
+                    .object(node)
+                    .is_some_and(|object| is_kind(object, GROUP))
+            {
+                waiting.extend(scene::members(document, Some(node)));
+            }
+        }
+        let freed: Vec<Relink> = gone
+            .iter()
+            .flat_map(|&node| scene::members(document, Some(node)))
+            .filter(|member| !gone.contains(member))
+            .map(|member| relink(context, member, None))
+            .collect();
+        let mut used = BTreeSet::new();
+        let mut unused = Vec::new();
+        for object in document.objects().filter(|object| is_kind(object, MODEL)) {
+            let steps = scene::steps_of(document, object.id());
+            if gone.contains(&object.id()) {
+                unused.extend(steps.into_iter().rev());
+            } else {
+                used.extend(steps);
+            }
+        }
+        let mut seen = BTreeSet::new();
+        unused.retain(|step| !used.contains(step) && seen.insert(*step));
+        Removal {
+            freed,
+            gone,
+            unused,
         }
     }
-    let freed: Vec<Relink> = gone
-        .iter()
-        .flat_map(|&node| scene::members(document, Some(node)))
-        .filter(|member| !gone.contains(member))
-        .map(|member| relink(context, member, None))
-        .collect();
-    let mut used = BTreeSet::new();
-    let mut unused = Vec::new();
-    for object in document.objects().filter(|object| is_kind(object, MODEL)) {
-        let steps = scene::steps_of(document, object.id());
-        if gone.contains(&object.id()) {
-            unused.extend(steps.into_iter().rev());
-        } else {
-            used.extend(steps);
-        }
-    }
-    let mut seen = BTreeSet::new();
-    unused.retain(|step| !used.contains(step) && seen.insert(*step));
-    context.edit(|edit| {
-        apply_links(edit, &freed)?;
-        for &node in &gone {
+
+    /// Does the removal as part of `edit`.
+    pub(crate) fn apply(&self, edit: &mut Transaction<'_>) -> Result<(), CommandError> {
+        apply_links(edit, &self.freed)?;
+        for &node in &self.gone {
             // The first model of a set of copies leaves its place to the next one.
             if copies::set_of(edit.document(), node)[0] == node {
                 copies::hand_over(edit, node)?;
             }
             edit.remove(node)?;
         }
-        for &step in &unused {
+        for &step in &self.unused {
             scene::remove_step(edit, step)?;
         }
         scene::remove_empty_folds(edit)?;
         Ok(())
-    })
+    }
 }
 
 /// Puts the chosen nodes into a new group, under the parent they share, without moving them.
@@ -313,12 +355,20 @@ fn group(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), C
     if let Some(centre) = centre {
         values.insert(name("pivot"), Value::Point3(centre));
     }
+    let attached: Vec<ObjectId> = members
+        .iter()
+        .copied()
+        .filter(|&node| is_attached(document, node))
+        .collect();
     let kind = KindId::parse(GROUP).expect("a built-in kind id is valid");
     let made = context.edit(|edit| {
         let made = edit.insert(&kind, values)?;
         for (node, offset) in links {
             edit.set(node, &name("parent"), Value::Ref(Some(made)))?;
             edit.set(node, &name("offset"), offset)?;
+        }
+        for node in attached {
+            attach::let_go(edit, node)?;
         }
         Ok(made)
     })?;
@@ -417,7 +467,7 @@ pub(super) fn objects_setting() -> ParamDef {
 }
 
 /// An optional reference setting.
-pub(super) fn reference(id: &str, label: &str, help: &str) -> ParamDef {
+pub(crate) fn reference(id: &str, label: &str, help: &str) -> ParamDef {
     let ty = ParamType::Ref {
         kinds: Vec::new(),
         optional: true,
@@ -475,6 +525,7 @@ impl Mod for ObjectMod {
             )
             .internal(),
         )?;
+        attach::register(registrar)?;
         registrar.command(
             command(
                 "object.drop",

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! What is worked out once for each mesh: its hull, how many of its edges are open and how many
-//! of its shells face the wrong way. All read the whole mesh, so a worker does it. The result is known by the mesh's hash, so that a mesh
-//! that was dropped from memory and read again needs no new facts.
+//! What is worked out once for each mesh: its hull, how many of its edges are open, how many of
+//! its shells face the wrong way, how many are cavities and whether a face lies on the wall of a
+//! hollow. All read the whole mesh, so a worker does it. The result is known by the mesh's hash, so
+//! that a mesh that was dropped from memory and read again needs no new facts.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -9,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use vulcan_geom::hull::{Hull, convex_hull};
 use vulcan_geom::repair::flaws;
-use vulcan_geom::{Mesh, MeshHash};
+use vulcan_geom::{INSIDE, Mesh, MeshHash};
 use vulcan_graph::eval::MeshSource;
 use vulcan_io::MeshStore;
 use vulcan_task::{Pool, Queue, Task, TaskContext, TaskEnd};
@@ -23,6 +24,10 @@ pub struct MeshFacts {
     pub open_edges: usize,
     /// The shells that face the wrong way, counted while no edge is open.
     pub inward_shells: usize,
+    /// The closed shells that face inwards inside another, counted while no edge is open.
+    pub cavities: usize,
+    /// Whether a face lies on the wall of a hollow that a step made.
+    pub inside: bool,
 }
 
 /// Where the facts of one mesh stand.
@@ -216,6 +221,8 @@ fn work_out(
         hull,
         open_edges: flaws.open_edges,
         inward_shells: flaws.inward_shells,
+        cavities: flaws.cavities,
+        inside: (0..mesh.faces.len()).any(|face| mesh.origin(face) & INSIDE != 0),
     };
     lock(known).insert(hash, Arc::new(facts));
     Some(hash)

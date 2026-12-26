@@ -2,7 +2,7 @@
 // Copyright (c) Encrust contributors
 //! The later passes over the carrier and the refining of one stored tile.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::IVec3;
 use vulcan_task::{Cancelled, TaskContext};
@@ -16,15 +16,13 @@ use crate::distance::scatter::{ClosestPoint, Faces, Nearest, Surface, UNSET};
 use crate::distance::sdf::TILE_VALUES;
 use crate::distance::{TILE_PIECE, par_ranges};
 
-/// How many times the shell is swept over.
+/// Sweeps the tiles of the carrier again, each against the whole of it, until no voxel gets a
+/// nearer face.
 ///
-/// The rings carry a face outward, but a tile only ever sees the faces already in its own
-/// block, so the nearest face of a deep voxel can be stranded in a tile of the same ring
-/// that had not been swept yet. A second pass, with every tile now readable, is what lets
-/// it across; a third moves nothing on a ball or a bust.
-pub(super) const PASSES: usize = 2;
-
-/// One more sweep of every tile of the shell, this time against the whole of it.
+/// The first sweep reaches a tile from the side filled before it, so the nearest face of a
+/// voxel can stand in a tile that was not filled yet. One pass lets a face across one tile, and
+/// the farther the band reaches, the more tiles it has to cross. A tile moves only when a voxel
+/// gets a nearer face, so the passes end.
 pub(super) fn settle(
     faces: &Faces,
     surface: &Surface<'_>,
@@ -33,28 +31,48 @@ pub(super) fn settle(
     seeds: &HashMap<IVec3, Work>,
     task: &TaskContext,
 ) -> Result<(), Cancelled> {
-    let tiles: Vec<IVec3> = carrier.keys().copied().collect();
-    let swept: Vec<Carried> = par_ranges(task, tiles.len(), TILE_PIECE, |range| {
-        tiles[range]
-            .iter()
-            .map(|tile| {
-                let look = |at: IVec3| {
-                    carrier
-                        .get(&at)
-                        .or_else(|| seeds.get(&at))
-                        .map(|work| &work[..])
-                };
-                (*tile, resettled(faces, surface, coarse, *tile, &look))
-            })
-            .collect()
-    })?;
+    let mut tiles: Vec<IVec3> = carrier.keys().copied().collect();
+    while !tiles.is_empty() {
+        let swept: Vec<Carried> = par_ranges(task, tiles.len(), TILE_PIECE, |range| {
+            tiles[range]
+                .iter()
+                .map(|tile| {
+                    let look = |at: IVec3| {
+                        carrier
+                            .get(&at)
+                            .or_else(|| seeds.get(&at))
+                            .map(|work| &work[..])
+                    };
+                    (*tile, resettled(faces, surface, coarse, *tile, &look))
+                })
+                .collect()
+        })?;
 
-    for (tile, work) in swept {
-        if let Some(work) = work {
-            carrier.insert(tile, work);
+        let mut moved = HashSet::new();
+        for (tile, work) in swept {
+            if let Some(work) = work {
+                carrier.insert(tile, work);
+                moved.insert(tile);
+            }
         }
+        // A tile with nothing moved around it gathers the block it gathered before.
+        tiles = carrier
+            .keys()
+            .copied()
+            .filter(|&tile| neighbourhood(tile).any(|beside| moved.contains(&beside)))
+            .collect();
     }
     Ok(())
+}
+
+/// A tile and the twenty-six touching it, which are what its block is gathered from.
+fn neighbourhood(tile: IVec3) -> impl Iterator<Item = IVec3> {
+    (0..27).map(move |offset| tile + side_of(offset))
+}
+
+/// The step to the neighbour numbered `offset` of twenty-seven.
+fn side_of(offset: i32) -> IVec3 {
+    IVec3::new(offset % 3 - 1, (offset / 3) % 3 - 1, offset / 9 - 1)
 }
 
 /// One carrier tile swept again, or `None` when nothing around it could move a voxel.
@@ -86,8 +104,7 @@ fn offers_nearer(faces: &Faces, grid: VoxelGrid, base: IVec3, near: &[Nearest]) 
         let point = grid.position(base + local - IVec3::ONE);
         let mut held: Option<f32> = None;
         for offset in 0..27 {
-            let side = IVec3::new(offset % 3 - 1, (offset / 3) % 3 - 1, offset / 9 - 1);
-            let beside = local + side;
+            let beside = local + side_of(offset);
             if !in_halo(beside) {
                 continue;
             }
@@ -146,7 +163,7 @@ pub(super) fn refine(
     (grid, shared): (VoxelGrid, bool),
     carrier: &HashMap<IVec3, Work>,
     tile: IVec3,
-    band_mm: f32,
+    (exact_from_mm, band_mm): (f32, f32),
 ) -> Refined {
     let trust_mm = TRUST_VOXELS * CARRY as f32 * grid.voxel_mm;
     // Past the band the value is the band's own whatever the distance was, so a voxel
@@ -181,7 +198,9 @@ pub(super) fn refine(
             }
             let nearest = best.as_ref().map_or(f32::INFINITY, |best| best.distance);
             work[index_in_tile(voxel)] = best;
-            if nearest < trust_mm && nearest < told_mm {
+            // The offered face is no nearer than the nearest one, so under the exact distances
+            // there is nothing to find out.
+            if nearest >= exact_from_mm && nearest < trust_mm && nearest < told_mm {
                 doubted.push(Doubted { voxel, nearest });
             }
         }

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use glam::{DAffine3, Vec3};
+use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Mesh;
 use vulcan_task::{Pool, PoolConfig, Queue, TaskEnd};
 
@@ -20,6 +20,9 @@ fn finds(mesh: Mesh, asks: Vec<Ask>) -> Finds {
         let solid = Solid {
             mesh: &mesh,
             to_plate: DAffine3::IDENTITY,
+            skin: None,
+            paint: None,
+            size: DVec3::ONE,
         };
         find(&[solid], 0.05, &asks, context)
     });

@@ -37,7 +37,8 @@ pub struct LooseIsland {
 pub struct Findings {
     /// The loose islands, from the lowest layer up.
     pub islands: Vec<LooseIsland>,
-    /// The suction cups holding 20 mm3 or more, however hard they pull.
+    /// The suction cups holding 20 mm3 or more, however hard they pull, of the hollows that are
+    /// open somewhere.
     pub cups: Vec<Cup>,
     /// The pockets of trapped resin holding 5 mm3 or more, in the order they close.
     pub pockets: Vec<Pocket>,
@@ -63,8 +64,13 @@ impl Climb {
     pub fn push(&mut self, layer: Cured, thickness_mm: f64) {
         self.cups
             .push(self.layers, &layer, self.below.as_ref(), thickness_mm);
-        self.pockets
-            .push(self.layers, &layer, self.below.as_ref(), thickness_mm);
+        self.pockets.push(
+            self.layers,
+            &layer,
+            self.below.as_ref(),
+            self.cups.of_holes(),
+            thickness_mm,
+        );
         if let Some(below) = &self.below {
             for (piece, (shape, held)) in (0..).zip(layer.pieces().iter().zip(held(&layer, below)))
             {
@@ -81,12 +87,14 @@ impl Climb {
         self.below = Some(layer);
     }
 
-    /// What the layers taken hold.
+    /// What the layers taken hold. A hollow that is closed all round is a pocket of trapped resin
+    /// only, since one hole cures it as a cup too.
     pub fn finish(self) -> Findings {
+        let (pockets, closed) = self.pockets.found();
         Findings {
             islands: self.islands,
-            cups: self.cups.found(),
-            pockets: self.pockets.found(),
+            cups: self.cups.found(&closed),
+            pockets,
         }
     }
 }

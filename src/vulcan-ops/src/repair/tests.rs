@@ -8,6 +8,8 @@ use vulcan_support::{Base, Braces, Raft, SupportSet};
 use vulcan_task::{Pool, PoolConfig, Queue, TaskEnd};
 
 use super::*;
+use crate::made::tests::{Rig, cuboid};
+use vulcan_graph::scene::{HOLLOW, SKIN};
 
 #[test]
 fn repair_after_supports_leaves_them_alone() {
@@ -63,4 +65,37 @@ fn repair_after_supports_leaves_them_alone() {
     assert!(Arc::ptr_eq(&output.bodies.bodies[1].mesh, &support.mesh));
     assert_eq!(output.bodies.supports, input.supports);
     assert_eq!(output.facts, "Nothing to repair");
+}
+
+#[test]
+fn a_rebuilt_model_keeps_its_hollow() {
+    let mut rig = Rig::new();
+    let (cube, import) = rig.model(cuboid(Vec3::ZERO, Vec3::splat(10.0)));
+    let hollow = rig.step(cube, import, HOLLOW, &[]);
+    let rebuild = rig.step(cube, hollow, REPAIR, &[("rebuild", Value::Bool(true))]);
+    let bodies = rig.bodies(cube, rebuild);
+    let roles: Vec<BodyRole> = bodies.bodies.iter().map(|body| body.role).collect();
+    assert_eq!(roles, [BodyRole::Part, BodyRole::Cavity]);
+    let facts = rig.evaluator.state(cube, rebuild).facts;
+    assert!(
+        facts.starts_with("Drawn anew in steps of 0.1 mm"),
+        "{facts}"
+    );
+}
+
+#[test]
+fn a_skin_follows_the_faces_a_repair_numbers_anew() {
+    let mut rig = Rig::new();
+    // A first triangle without an area, which the repair takes out.
+    let mut mesh = cuboid(Vec3::ZERO, Vec3::splat(10.0));
+    mesh.faces.insert(0, [0, 0, 1]);
+    let (cube, import) = rig.model(mesh);
+    let skin = rig.step(cube, import, SKIN, &[]);
+    let repair = rig.step(cube, skin, REPAIR, &[]);
+    let bodies = rig.bodies(cube, repair);
+    let part = &bodies.bodies[0];
+    let faces = &part.skin.as_ref().expect("the skin stays").faces;
+    assert_eq!(part.mesh.faces.len(), 12);
+    assert!((0..12).all(|face| faces.contains(face)));
+    assert!(!faces.contains(12));
 }

@@ -4510,6 +4510,7 @@ dependencies = [
  "tracing",
  "vulcan-geom",
  "vulcan-graph",
+ "vulcan-io",
  "vulcan-prof",
  "vulcan-profile",
  "vulcan-shape",

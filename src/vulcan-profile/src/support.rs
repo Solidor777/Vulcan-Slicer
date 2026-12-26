@@ -70,6 +70,7 @@ pub fn rule_items() -> Vec<ItemKind> {
             [of.def].into_iter().chain(angles()).collect(),
             true,
         ),
+        rule("painted", "Painted area", Vec::new(), false),
     ]
 }
 

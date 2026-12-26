@@ -2,12 +2,13 @@
 //! The engine: the session with the workers, the evaluator, the jobs and the working folder that
 //! one run of the program works with. It needs no window.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use glam::DAffine3;
+use glam::{DAffine3, DVec3};
+use vulcan_geom::anchor::AnchorState;
 use vulcan_geom::{Box3, Mesh, MeshHash, placed_bounds};
 use vulcan_graph::eval::{
     Evaluator, MeshSource, SavedSupports, ShapeKey, StepState, default_memory_limit, visible,
@@ -25,22 +26,25 @@ use vulcan_profile::{Kind, Library};
 use vulcan_task::{Pool, PoolConfig, Queue, Task, TaskEnd};
 
 use crate::answers::{Waiting, WorkerCall};
+use crate::attached::Attachments;
 use crate::camera::CameraMod;
 use crate::checks::{Checks, Sources};
 use crate::command::plain;
 use crate::files::{self, FileMod, Runs, SharedRuns, StepFilesMod};
+use crate::ghosts::HoleGhosts;
 use crate::mesh_facts::{FactStore, MeshFacts};
 use crate::objects::{EditMod, HistoryMod, ObjectMod, SelectMod};
 use crate::plate::{self, PlateMod};
 use crate::problems::{self, ProblemMod};
 use crate::profiles::{self, ProfileMod, SharedLibrary};
 use crate::session::Request;
+use crate::skinned::Skins;
 use crate::slice::{self, PlatePictures, SharedSlices, SliceMod, Slices};
 use crate::steps::{GraphMod, register_kind, register_messages};
 use crate::supports::SupportMod;
 use crate::supports::ghost::Ghosts;
 use crate::{
-    CommandError, CommandId, JobId, JobKind, JobState, Jobs, Keymap, Mod, Problem, Registrar,
+    CommandError, CommandId, Fix, JobId, JobKind, JobState, Jobs, Keymap, Mod, Problem, Registrar,
     Registry, RegistryError, Session, Shapes,
 };
 
@@ -124,10 +128,14 @@ type Waker = Arc<dyn Fn() + Send + Sync>;
 /// One run of the program without its window.
 pub struct Engine {
     pub(crate) session: Session,
-    evaluator: Evaluator,
+    pub(crate) evaluator: Evaluator,
     jobs: Jobs,
     pub(crate) pool: Pool,
     pub(crate) meshes: Arc<MeshStore>,
+    /// The step types the evaluator runs.
+    types: Arc<StepTypes>,
+    /// The models that shape another one and are not printed.
+    pub(crate) tools: BTreeSet<ObjectId>,
     folder: WorkingFolder,
     pub(crate) slices: SharedSlices,
     pub(crate) library: SharedLibrary,
@@ -136,6 +144,12 @@ pub struct Engine {
     pub(crate) checks: Checks,
     /// The support that the pointer would make.
     pub(crate) ghosts: Ghosts,
+    /// The drain hole that the pointer would drill.
+    pub(crate) holes: HoleGhosts,
+    /// The meshes with their skin that are drawn.
+    pub(crate) skins: Skins,
+    /// The places of the attachments, looked at in the background.
+    attachments: Attachments,
     /// The calls that wait for work on a worker.
     pub(crate) worker_calls: Vec<WorkerCall>,
     crashed: Vec<CrashedRun>,
@@ -204,7 +218,7 @@ impl Engine {
         let step_files = StepFilesMod {
             library: Arc::clone(&library),
         };
-        let built_in: [&dyn Mod; 15] = [
+        let built_in: [&dyn Mod; 16] = [
             &SceneMod,
             &OpsMod,
             &ObjectMod,
@@ -219,6 +233,7 @@ impl Engine {
             &profile,
             &plate,
             &support,
+            &crate::shape::ShapeMod,
             &ProblemMod,
         ];
         let given = config.mods.iter().map(|given| &**given);
@@ -229,10 +244,11 @@ impl Engine {
         for step in config.steps {
             types.add(step);
         }
+        let types = Arc::new(types);
         let pool = Pool::new(config.pool);
         let evaluator = Evaluator::new(
             pool.clone(),
-            Arc::new(types),
+            Arc::clone(&types),
             Arc::clone(&meshes),
             config
                 .memory_limit_bytes
@@ -250,12 +266,17 @@ impl Engine {
             jobs: Jobs::default(),
             pool,
             meshes,
+            types,
+            tools: BTreeSet::new(),
             folder,
             slices,
             library,
             facts,
             checks: Checks::default(),
             ghosts: Ghosts::default(),
+            holes: HoleGhosts::default(),
+            skins: Skins::default(),
+            attachments: Attachments::default(),
             worker_calls: Vec::new(),
             crashed,
             runs,
@@ -290,6 +311,7 @@ impl Engine {
             models: &self.models,
             facts: &self.facts,
             pool: &self.pool,
+            tools: &self.tools,
         };
         let mut settings = settings.clone();
         // A save that names no file goes to the file the save still under way is writing, which
@@ -372,6 +394,7 @@ impl Engine {
                         models: &self.models,
                         facts: &self.facts,
                         pool: &self.pool,
+                        tools: &self.tools,
                     };
                     self.session.finish(&command, finish, &shapes)
                 }
@@ -430,10 +453,12 @@ impl Engine {
             self.refresh_slices();
             self.refresh_checks();
             self.follow_supports();
+            self.refresh_shown();
         }
         if self.facts.take_ended() {
             changed = true;
             self.refresh_slices();
+            self.refresh_checks();
         }
         changed |= slice::lock(&self.slices).poll(&self.jobs, &self.pool);
         changed |= self.checks.poll(&Sources {
@@ -443,6 +468,9 @@ impl Engine {
             meshes: &self.meshes,
         });
         changed |= self.poll_ghost();
+        changed |= self.poll_hole();
+        changed |= self.poll_skins();
+        changed |= self.attachments.poll();
         changed |= self.autosave();
         self.answer_worker_calls();
         self.answer_waits();
@@ -474,13 +502,18 @@ impl Engine {
     /// The box around the model as it is shown, in world millimetres, or none when it has no
     /// shape.
     pub fn world_box(&self, model: ObjectId) -> Option<Box3> {
+        self.shapes().world_box(model)
+    }
+
+    /// What commands read from the evaluated shapes.
+    pub(crate) fn shapes(&self) -> impl Shapes {
         EngineShapes {
             evaluator: &self.evaluator,
             models: &self.models,
             facts: &self.facts,
             pool: &self.pool,
+            tools: &self.tools,
         }
-        .world_box(model)
     }
 
     /// The saved and built-in profiles of machines and resins. Drop the guard before running a
@@ -492,7 +525,10 @@ impl Engine {
     /// Whether every step has its result or has failed, and the meshes of the models have been
     /// read.
     pub(crate) fn is_settled(&self) -> bool {
-        self.evaluator.is_settled() && self.facts.is_settled()
+        self.evaluator.is_settled()
+            && self.facts.is_settled()
+            && self.attachments.is_settled()
+            && self.skins_are_settled()
     }
 
     /// The running jobs and the last ended ones.
@@ -543,9 +579,16 @@ impl Engine {
                 if repair {
                     failed.fixes.push(problems::show_open_edges(model, step));
                 }
+                if let StepState::Failed(why) = self.evaluator.state(model, step).state
+                    && problems::is_not_closed(&why)
+                {
+                    failed.fixes.extend(self.closing(model, steps, step));
+                }
                 problems.push(failed);
             }
         }
+        problems.extend(self.places());
+        problems.extend(self.attached_places());
         problems.extend(self.broken_meshes());
         problems.extend(self.foreign_resins());
         problems.extend(slice::lock(&self.slices).problems());
@@ -558,6 +601,124 @@ impl Engine {
         let autosave = self.autosave_problem.clone();
         problems.extend(autosave.map(|text| problem(text, None, None)));
         problems
+    }
+
+    /// The places of holes, strokes and fills that moved or went, and the holes that meet no
+    /// cavity.
+    fn places(&self) -> Vec<Problem> {
+        let document = self.session.editor().document();
+        let mut found = Vec::new();
+        for (&model, (steps, _)) in &self.models {
+            for &step in steps {
+                let info = self.evaluator.state(model, step);
+                let Some(object) = document.object(step) else {
+                    continue;
+                };
+                // The item with the number `number` in a list of places of the step.
+                let item = |number: u32| {
+                    object.values().iter().find_map(|(setting, value)| {
+                        let Value::Items(items) = value else {
+                            return None;
+                        };
+                        let item = items.iter().find(|item| item.number == number)?;
+                        let what = problems::Placed::of(item.kind.as_str())?;
+                        let of = problems::ItemOf {
+                            model,
+                            step,
+                            setting: setting.clone(),
+                            number,
+                        };
+                        Some((of, what))
+                    })
+                };
+                for place in &info.places {
+                    let Some((of, what)) = item(place.item) else {
+                        continue;
+                    };
+                    match (place.state, place.to) {
+                        (AnchorState::Moved { by_mm }, Some(to)) => {
+                            let at = self.on_plate(model, to.at);
+                            found.push(problems::place_moved(&of, what, by_mm, at));
+                        }
+                        (AnchorState::Lost, _) => found.push(problems::place_lost(&of, what)),
+                        _ => {}
+                    }
+                }
+                for warning in info.warnings {
+                    if warning.key().to_string() != MEETS_NO_CAVITY {
+                        continue;
+                    }
+                    let Some(&Value::Int(number)) =
+                        warning.args().get(&vulcan_graph::built_in_name("hole"))
+                    else {
+                        continue;
+                    };
+                    let place = info
+                        .places
+                        .iter()
+                        .find(|place| i64::from(place.item) == number);
+                    if let Some(to) = place.and_then(|place| place.to)
+                        && let Some((of, _)) = item(number as u32)
+                    {
+                        let at = self.on_plate(model, to.at);
+                        found.push(problems::meets_no_cavity(&of, warning, at));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// The attachments of which a place moved or went.
+    fn attached_places(&self) -> Vec<Problem> {
+        let document = self.session.editor().document();
+        self.attachments
+            .fared()
+            .filter_map(|(model, fared)| {
+                let name_of = problems::title(document.object(model)?);
+                match fared.state {
+                    AnchorState::Held => None,
+                    AnchorState::Moved { by_mm } => {
+                        let at = self.on_plate(model, fared.here.at);
+                        Some(problems::attachment_moved(model, &name_of, by_mm, at))
+                    }
+                    AnchorState::Lost => Some(problems::attachment_lost(model, &name_of)),
+                }
+            })
+            .collect()
+    }
+
+    /// Where the point `at` of `model`, in imported coordinates, is shown on the plate.
+    fn on_plate(&self, model: ObjectId, at: DVec3) -> DVec3 {
+        let drawn = self.evaluator.drawn(model).and_then(|drawn| {
+            let bodies = &drawn.bodies.bodies;
+            let part = bodies.iter().find(|body| body.role == BodyRole::Part)?;
+            Some(part.placement)
+        });
+        drawn
+            .unwrap_or_else(|| self.evaluator.frames().end(model))
+            .transform_point3(at)
+    }
+
+    /// The button that helps with the step `failed` of `model`, whose steps are `steps`, when it
+    /// could not work because the mesh is not closed: to rebuild in the last Repair step up to it,
+    /// or else to add a Repair step before it.
+    fn closing(&self, model: ObjectId, steps: &[ObjectId], failed: ObjectId) -> Option<Fix> {
+        let document = self.session.editor().document();
+        let at = steps.iter().position(|&step| step == failed)?;
+        let repair = steps[..=at].iter().rev().copied().find(|&step| {
+            document.object(step).is_some_and(|step| {
+                step.kind().to_string() == REPAIR_STEP
+                    && step.value(&vulcan_graph::built_in_name("on")) != Some(&Value::Bool(false))
+            })
+        });
+        match repair {
+            Some(repair) => Some(problems::rebuild(repair)),
+            None => Some(problems::repair_before(
+                model,
+                *steps.get(at.checked_sub(1)?)?,
+            )),
+        }
     }
 
     /// The plates whose resin is made for another machine.
@@ -594,17 +755,21 @@ impl Engine {
             // Supports are built by the program, so their surfaces are nothing to report.
             let facts = parts
                 .iter()
-                .filter(|part| part.role == BodyRole::Part)
-                .map(|part| self.facts.of(&self.pool, &part.mesh).facts())
+                .filter(|part| part.role != BodyRole::Support)
+                .map(|part| {
+                    let facts = self.facts.of(&self.pool, &part.mesh).facts()?;
+                    Some((part.role, facts))
+                })
                 .collect::<Option<Vec<_>>>()?;
-            let edges = facts.iter().map(|facts| facts.open_edges).sum();
+            let edges = facts.iter().map(|(_, facts)| facts.open_edges).sum();
             if edges > 0 {
                 let title = problems::title(object);
                 return Some(problems::not_closed(model, &title, edges));
             }
+            // A cavity faces inwards as it should.
             facts
                 .iter()
-                .any(|facts| facts.inward_shells > 0)
+                .any(|(role, facts)| *role != BodyRole::Cavity && facts.inward_shells > 0)
                 .then(|| problems::wrong_way(model, &problems::title(object)))
         })
     }
@@ -846,6 +1011,9 @@ impl Engine {
             self.facts.clear();
             self.checks.clear();
             self.ghosts.clear();
+            self.holes.clear();
+            self.skins = Skins::default();
+            self.attachments.clear();
             for job in slice::lock(&self.slices).clear() {
                 self.jobs.cancel(job);
             }
@@ -867,21 +1035,35 @@ impl Engine {
             }
         }
         self.models = model_steps(document);
+        self.tools = scene::tools(document, &self.types);
         self.seen = seen;
         self.want_facts();
         self.refresh_slices();
         self.refresh_checks();
         self.follow_supports();
+        self.refresh_shown();
+    }
+
+    /// Has the attachments and the meshes with a skin take in the document and the results of the
+    /// steps.
+    fn refresh_shown(&mut self) {
+        let document = self.session.editor().document();
+        self.attachments
+            .refresh(document, &self.evaluator, &self.pool, &self.meshes);
+        self.skins.forget(document, &self.evaluator);
     }
 
     /// Has the checks take in the document and the results of the steps.
     fn refresh_checks(&mut self) {
-        self.checks.refresh(&Sources {
-            document: self.session.editor().document(),
+        let document = self.session.editor().document();
+        let sources = Sources {
+            document,
             evaluator: &self.evaluator,
             pool: &self.pool,
             meshes: &self.meshes,
-        });
+        };
+        let facts = |source: &MeshSource| self.facts.of(&self.pool, source);
+        self.checks.refresh(&sources, &self.tools, &facts);
     }
 
     /// Has the slices read what their plates hold now, and cancels the runs of those that have
@@ -889,7 +1071,8 @@ impl Engine {
     fn refresh_slices(&mut self) {
         let document = self.session.editor().document();
         let facts = |source: &MeshSource| self.facts.of(&self.pool, source);
-        let cancelled = slice::lock(&self.slices).refresh(document, &self.evaluator, &facts);
+        let cancelled =
+            slice::lock(&self.slices).refresh(document, &self.evaluator, &facts, &self.tools);
         for job in cancelled {
             self.jobs.cancel(job);
         }
@@ -1058,6 +1241,9 @@ fn model_steps(document: &Document) -> BTreeMap<ObjectId, (Vec<ObjectId>, Option
 /// The kind of the step that repairs a mesh.
 const REPAIR_STEP: &str = "step.repair";
 
+/// The key of the warning of a Drain holes step about a hole that meets no cavity.
+const MEETS_NO_CAVITY: &str = "ops.hole_meets_no_cavity";
+
 fn problem(text: Message, model: Option<ObjectId>, step: Option<ObjectId>) -> Problem {
     Problem {
         text,
@@ -1100,6 +1286,7 @@ pub(crate) struct EngineShapes<'a> {
     models: &'a BTreeMap<ObjectId, (Vec<ObjectId>, Option<MeshHash>)>,
     facts: &'a FactStore,
     pool: &'a Pool,
+    tools: &'a BTreeSet<ObjectId>,
 }
 
 impl Shapes for EngineShapes<'_> {
@@ -1171,6 +1358,10 @@ impl Shapes for EngineShapes<'_> {
     ) -> Result<Option<Supports>, Message> {
         self.check_steps(model, step)?;
         self.evaluator.supports(model, step)
+    }
+
+    fn tools(&self) -> BTreeSet<ObjectId> {
+        self.tools.clone()
     }
 }
 

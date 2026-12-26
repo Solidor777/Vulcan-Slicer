@@ -17,14 +17,17 @@ mod tests;
 
 use std::sync::Arc;
 
-use glam::{DAffine3, DVec2, Vec3};
+use glam::{DAffine3, DVec2, DVec3, Vec3};
 use vulcan_geom::Mesh;
-use vulcan_geom::outlines::{CutPlan, PlateSpot, SolidToCut};
+use vulcan_geom::outlines::{CutPlan, PlateSpot, SkinToCut, SolidToCut};
+use vulcan_geom::paint::Painted;
+use vulcan_geom::skin::Skin;
+use vulcan_geom::surface::SurfaceTree;
 use vulcan_task::{Cancelled, TaskContext};
 
 use detect::{REFERENCE_RISE_MM, Rise, ledges};
 use faces::Faces;
-use field::{Field, Grid};
+use field::{Field, Grid, Span};
 pub use islands::Island;
 use islands::{Trace, standing_on_nothing, take_dust};
 use sample::{end_reach, sample_ends, sample_piece, sample_rim};
@@ -44,6 +47,9 @@ const FINE_GRID: Grid = Grid {
 
 /// How many layers are read in one go.
 const BLOCK: usize = 32;
+
+/// How far below level a painted surface looks before it wants support, degrees.
+const PAINTED_FROM_DEG: f32 = 10.0;
 
 /// A spot no higher than this is on the build plate itself, millimetres.
 const PLATE_CONTACT_MM: f32 = 1e-3;
@@ -73,6 +79,8 @@ pub enum Where {
         /// The larger angle of those overhangs, degrees from the vertical.
         to_deg: f32,
     },
+    /// The painted surfaces that look down at least 10 degrees below level.
+    Painted,
 }
 
 /// One question about a model.
@@ -122,6 +130,60 @@ pub struct Solid<'a> {
     pub mesh: &'a Arc<Mesh>,
     /// Takes the mesh's coordinates to the plate's, millimetres. Its determinant is positive.
     pub to_plate: DAffine3,
+    /// The skin of its surface, when it has one.
+    pub skin: Option<&'a Arc<Skin>>,
+    /// Its painted area, when it has one, in the coordinates `size` gives.
+    pub paint: Option<&'a Painted>,
+    /// What takes the mesh's coordinates to the painted area's, axis by axis.
+    pub size: DVec3,
+}
+
+/// A solid with a painted area, ready to tell which cells of a layer lie over paint.
+struct Brushed<'a> {
+    solid: Solid<'a>,
+    paint: &'a Painted,
+    tree: SurfaceTree,
+    from_plate: DAffine3,
+}
+
+impl Brushed<'_> {
+    /// Whether the first surface under `from`, on the plate and at most `reach_mm` down, is painted.
+    fn under(&self, from: Vec3, reach_mm: f32) -> bool {
+        let down = self.from_plate.transform_vector3(DVec3::NEG_Z);
+        let hit = self.tree.first_hit(
+            self.solid.mesh,
+            self.from_plate.transform_point3(from.as_dvec3()),
+            down,
+            f64::from(reach_mm) * down.length(),
+        );
+        hit.is_some_and(|hit| {
+            let size = self.solid.size;
+            // A normal goes by the inverse of the size, which keeps it square to its face.
+            let facing = (hit.normal / size).normalize_or_zero();
+            self.paint
+                .covers(hit.face, (hit.at * size).as_vec3(), facing.as_vec3())
+        })
+    }
+
+    /// The cells of `piece` whose middle, at height `from_mm`, has paint under it.
+    fn of(brushed: &[Brushed<'_>], piece: &Field, from_mm: f32, reach_mm: f32) -> Field {
+        let mut found: Vec<(i32, Span)> = Vec::new();
+        for (y, row) in piece.rows() {
+            for span in row {
+                for x in span.x0..span.x1 {
+                    let from = GRID.centre_mm(x, y).extend(from_mm);
+                    if !brushed.iter().any(|one| one.under(from, reach_mm)) {
+                        continue;
+                    }
+                    match found.last_mut() {
+                        Some((row, run)) if *row == y && run.x1 == x => run.x1 = x + 1,
+                        _ => found.push((y, Span { x0: x, x1: x + 1 })),
+                    }
+                }
+            }
+        }
+        Field::of_spans(found)
+    }
 }
 
 /// Answers `asks` about `model`, read in layers of `layer_mm` from the plate up.
@@ -144,8 +206,22 @@ pub fn find(
     }
     let layer_of = |low: &Vec3| (low.z / layer).floor().max(0.0) as usize;
     lows.sort_by_key(layer_of);
+    let mut brushed = Vec::new();
+    if asks.iter().any(|ask| ask.place == Where::Painted) {
+        for &solid in model {
+            if let Some(paint) = solid.paint {
+                brushed.push(Brushed {
+                    solid,
+                    paint,
+                    tree: SurfaceTree::new(solid.mesh, task)?,
+                    from_plate: solid.to_plate.inverse(),
+                });
+            }
+        }
+    }
     let climb = Climb {
         asks,
+        brushed,
         layer_mm: layer,
         bottom_mm,
     };
@@ -164,6 +240,15 @@ pub fn find(
                 turn: 0.0,
                 shift: DVec2::ZERO,
             }],
+            skin: solid.skin.map(|skin| SkinToCut {
+                skin: Arc::clone(skin),
+                // Without a skin on the first layer, the layer that lies on the plate is smooth.
+                smooth_below_mm: if skin.settings.first_layer {
+                    0.0
+                } else {
+                    layer
+                },
+            }),
         })
         .collect();
     let plan = CutPlan::new(solids, &heights, task)?;
@@ -317,6 +402,8 @@ struct Climb<'a> {
     layer_mm: f32,
     /// The model's lowest point, millimetres.
     bottom_mm: f32,
+    /// The solids with a painted area, when an ask is for it.
+    brushed: Vec<Brushed<'a>>,
 }
 
 impl Climb<'_> {
@@ -373,6 +460,7 @@ impl Climb<'_> {
                     Where::Overhangs { from_deg, to_deg } => {
                         (false, Some([from_deg, to_deg]), false)
                     }
+                    Where::Painted => (false, Some([PAINTED_FROM_DEG, 90.0]), false),
                     Where::Edges {
                         overhangs,
                         islands,
@@ -450,7 +538,19 @@ impl Climb<'_> {
                     // about 1.65 mm for a 0.4 mm tip and 1.85 mm for a 0.5 mm one.
                     let tip_mm2 = std::f32::consts::PI * ask.inset_mm * ask.inset_mm;
                     let min_mm = tip_mm2.mul_add(2.9, 1.3) / 2.0;
-                    let pieces = rise.overhangs(angles, min_mm);
+                    let mut pieces = rise.overhangs(angles, min_mm);
+                    if ask.place == Where::Painted {
+                        // From the middle of the layer, which is inside the solid, down to the
+                        // surface the layer overhangs by.
+                        let from_mm = z + self.layer_mm / 2.0;
+                        let reach_mm = rise.rise_mm + self.layer_mm;
+                        pieces = pieces
+                            .iter()
+                            .flat_map(|piece| {
+                                Brushed::of(&self.brushed, piece, from_mm, reach_mm).pieces()
+                            })
+                            .collect();
+                    }
                     if !pieces.is_empty() {
                         let room = rise.layer.shrunk(inset);
                         for piece in &pieces {

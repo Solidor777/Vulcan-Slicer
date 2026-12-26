@@ -77,7 +77,7 @@ impl PanelView for IslandsView {
 
 fn islands(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
     let strings = cx.strings();
-    let Some(checks) = cx.checks(model) else {
+    let Some(checks) = cx.checks(model).filter(|checks| checks.supported) else {
         ui.weak(strings.text(RulesText::NoSupports));
         return;
     };

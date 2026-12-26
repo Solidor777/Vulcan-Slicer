@@ -5,10 +5,18 @@ use std::sync::Arc;
 
 use vulcan_graph::step::StepTypes;
 
+mod boolean;
+mod cut;
 pub mod edit_supports;
+mod holes;
+mod hollow;
 mod import;
+mod made;
+mod other_piece;
+mod paint;
 mod place;
 mod repair;
+mod skin;
 mod slice;
 pub mod supports;
 
@@ -18,6 +26,12 @@ pub use slice::new_project;
 /// an argument.
 pub const TEXTS: &[&[(&str, &str)]] = &[
     &import::TEXTS,
+    &made::TEXTS,
+    &hollow::TEXTS,
+    &holes::TEXTS,
+    &boolean::TEXTS,
+    &cut::TEXTS,
+    &other_piece::TEXTS,
     &repair::TEXTS,
     &supports::TEXTS,
     &edit_supports::TEXTS,
@@ -28,6 +42,12 @@ pub fn register(types: &mut StepTypes) {
     types.add(Arc::new(import::Import::new()));
     types.add(Arc::new(place::Place::new()));
     types.add(Arc::new(repair::Repair::new()));
+    types.add(Arc::new(hollow::Hollow::new()));
+    types.add(Arc::new(holes::Holes::new()));
+    types.add(Arc::new(boolean::Boolean::new()));
+    types.add(Arc::new(cut::Cut::new()));
+    types.add(Arc::new(other_piece::OtherPiece::new()));
+    types.add(Arc::new(skin::SkinStep::new()));
     types.add(Arc::new(slice::Slice::new()));
     types.add(Arc::new(supports::SupportsStep));
     types.add(Arc::new(edit_supports::EditSupportsStep));

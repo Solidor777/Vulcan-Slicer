@@ -159,7 +159,7 @@ It is a new kind of setting that any step can hold. In this milestone: Skin, and
 
 ### 4.8 Repair
 
-Repair stays as it is: it keeps hollow interiors and refuses what it cannot close. New: **Rebuild**, a choice on the step and a button on the refusal. It draws the whole surface anew from what is inside and outside, at a fineness you set (0.1 mm to start). Shells that overlap or cross become one. Hollow interiors stay if they face inwards and are wider than twice the fineness. Sharp edges become round by up to the fineness; the step says so, and by how far the new surface departs at most.
+Repair stays as it is: it keeps hollow interiors and refuses what it cannot close. New: **Rebuild**, a choice on the step and a button on the refusal. It draws the whole surface anew from what is inside and outside, at a fineness you set (0.1 mm to start). Shells that overlap or cross become one. Hollow interiors stay if they face inwards and are wider than twice the fineness. Sharp edges become round, by about twice the fineness (*measured*: 0.15 to 0.42 mm at 0.2 mm); the step says by how far the new surface departs at most.
 
 ## 5. In the program
 

@@ -100,6 +100,27 @@ fn the_surface_at_a_distance_is_that_far_away() {
 }
 
 #[test]
+fn a_distance_forty_cells_from_the_surface_is_right_on_both_sides() {
+    let ball = ball(5.0, 5);
+    let [outer, inner] = run(3, move |task| {
+        let grid = DistanceGrid::of(&[&ball], DVec3::ONE, 0.1, 4.2, task).expect("not cancelled");
+        [4.0f32, -4.0].map(|level| {
+            let at = grid.at(Vec3::new(5.0 + level, 0.0, 0.0));
+            let surface = grid.surface(level.into(), task).expect("not cancelled");
+            (level, at, surface)
+        })
+    });
+    for (level, at, surface) in [outer, inner] {
+        assert!((at - level).abs() < 0.05, "{level}: {at}");
+        assert!(!surface.is_empty());
+        for corner in &surface.vertices {
+            let off = corner.length() - (5.0 + level);
+            assert!(off.abs() < 0.05, "{level}: {corner}");
+        }
+    }
+}
+
+#[test]
 fn overlapping_boxes_are_one_solid_and_a_hollow_stays() {
     let left = cuboid(Vec3::ZERO, Vec3::splat(10.0));
     let right = cuboid(Vec3::new(6.0, 0.0, 0.0), Vec3::new(16.0, 10.0, 10.0));
@@ -140,4 +161,19 @@ fn one_and_eight_workers_give_the_same_surface() {
 fn a_grid_that_is_too_large_takes_larger_cells() {
     let block = cuboid(Vec3::ZERO, Vec3::splat(300.0));
     assert!(fitting_cell(&block, 0.02, 2.0) > 0.02);
+}
+
+#[test]
+fn a_grid_for_a_depth_gives_the_same_surface_there() {
+    run(6, |task| {
+        let ball = ball(9.0, 5);
+        // A depth of many cells and one of few, which leave out points near the surface.
+        for (cell, depth) in [(0.2, 2.1), (0.1, 0.35)] {
+            let whole = DistanceGrid::of(&[&ball], DVec3::ONE, cell, depth, task).expect("a grid");
+            let deep = DistanceGrid::of_depth(&[&ball], DVec3::ONE, cell, depth, task);
+            let [whole, deep] = [whole, deep.expect("a grid")]
+                .map(|grid| grid.surface(-depth, task).expect("not cancelled").hash());
+            assert_eq!(whole, deep);
+        }
+    });
 }

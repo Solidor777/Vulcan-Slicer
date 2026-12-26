@@ -105,7 +105,8 @@ fn supports(mesh: Mesh, rules: Vec<Rule>, workers: usize) -> (SupportSet, MeshHa
             edits: Vec::new(),
             tree_ends: Vec::new(),
         };
-        let mut set = run(&model, &rules, start, 0.05, context)?;
+        let surfaced = [Surfaced::default()];
+        let mut set = run(&model, &surfaced, &rules, start, 0.05, context)?;
         let clearances = Clearances::default();
         let meshed = mesher::mesh(&mut set, &Placed::new(&model, &clearances), context)?;
         Ok::<_, Cancelled>((set, meshed.hash()))

@@ -259,3 +259,25 @@ fn a_box_crossing_itself_is_seen_only_where_it_does() {
     });
     assert_eq!(seen, [true, false]);
 }
+
+/// Whether the crossing is told of a box whose one top corner is pushed `past_mm` through its
+/// floor.
+fn told_of_a_corner_through_the_floor(past_mm: f32) -> bool {
+    let mut pushed = upright(Vec3::ZERO, Vec3::splat(5.0));
+    pushed.vertices[7] = Vec3::new(1.0, 2.0, -5.0 - past_mm);
+    let floor = Box3 {
+        min: [-6.0, -6.0, -6.0].into(),
+        max: [6.0, 6.0, -4.0].into(),
+    };
+    run(move |task| crosses(&pushed, &floor, task).expect("not cancelled"))
+}
+
+#[test]
+fn a_shallow_fold_is_not_told() {
+    assert!(!told_of_a_corner_through_the_floor(0.015));
+}
+
+#[test]
+fn a_corner_pushed_deeper_than_a_fold_is_told() {
+    assert!(told_of_a_corner_through_the_floor(0.025));
+}

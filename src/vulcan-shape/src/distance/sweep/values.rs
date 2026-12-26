@@ -42,6 +42,9 @@ pub(super) fn tile_values(
 /// closed.
 const SIDED: i32 = 4;
 
+/// How far round a lattice point lying on a face it is asked whether the face is buried, in voxels.
+const BURIED_STAND_OFF: f32 = 0.01;
+
 /// Writes one block of a tile and says whether the band crossed it.
 fn block_values(
     band: &Band<'_>,
@@ -55,15 +58,17 @@ fn block_values(
         signer,
         grid,
         band_mm,
+        exact_from_mm,
     } = band;
     let mesh = surface.mesh;
     // The surface crossing a lattice edge leaves one of its ends within half a voxel of
     // itself, so nothing nearer than a voxel means nothing crossed and one side for all.
     let reach_mm = grid.voxel_mm;
-    let (nearest, placed) = nearest_in_block(grid, block, work, found);
+    let (nearest, placed, near) = nearest_in_block(grid, (block, exact_from_mm), work, found);
 
+    // A point left out for being near the surface is in the band.
     let Some((_, first, on_first)) = found.first() else {
-        return false;
+        return near;
     };
     // The side is asked of the true nearest point, not of the carried face: a face from
     // the far side of a thin wall is near enough for a distance and wrong for a side.
@@ -77,7 +82,7 @@ fn block_values(
     let linked = one_sided.is_none() && signer.is_costly();
     let sides = linked.then(|| sides(mesh, signer, reach_mm, found, &placed));
 
-    let mut crosses = false;
+    let mut crosses = near;
     for (index, (slot, point, on_face)) in found.iter().enumerate() {
         let inside = one_sided
             .or_else(|| sides.map(|sides| sides[index]))
@@ -88,7 +93,13 @@ fn block_values(
             on_face.distance
         };
         crosses |= signed.abs() < band_mm;
-        values[*slot] = encode(signed, band_mm);
+        let mut value = encode(signed, band_mm);
+        // A value of 0 reads as outside. On a face buried in another shell there is no surface,
+        // so the point takes the first step inside.
+        if value == 0 && signer.is_buried(mesh, *point, BURIED_STAND_OFF * grid.voxel_mm) {
+            value = -1;
+        }
+        values[*slot] = value;
     }
     crosses
 }
@@ -96,15 +107,17 @@ fn block_values(
 const BLOCK_VOXELS: usize = (SIDED * SIDED * SIDED) as usize;
 const UNPLACED: u8 = u8::MAX;
 
-/// Fills `found` with the block's voxels a carried face reaches, and says the nearest
-/// distance and where in `found` each voxel of the block went.
+/// Fills `found` with the block's voxels a carried face reaches no nearer than `exact_from_mm`,
+/// and says the nearest distance of all it reaches, where in `found` each voxel of the block went
+/// and whether one was nearer than `exact_from_mm`.
 fn nearest_in_block(
     grid: VoxelGrid,
-    block: IVec3,
+    (block, exact_from_mm): (IVec3, f32),
     work: &[Option<ClosestPoint>],
     found: &mut Vec<(usize, Vec3, ClosestPoint)>,
-) -> (f32, [u8; BLOCK_VOXELS]) {
+) -> (f32, [u8; BLOCK_VOXELS], bool) {
     found.clear();
+    let mut near = false;
     let mut nearest = f32::INFINITY;
     let mut placed = [UNPLACED; BLOCK_VOXELS];
     for local in cube_voxels(SIDED) {
@@ -115,10 +128,14 @@ fn nearest_in_block(
             continue;
         };
         nearest = nearest.min(on_face.distance);
+        if on_face.distance < exact_from_mm {
+            near = true;
+            continue;
+        }
         placed[index_in(SIDED, local)] = found.len() as u8;
         found.push((slot, point, on_face));
     }
-    (nearest, placed)
+    (nearest, placed, near)
 }
 
 /// The side of each of `found`, asked once per group of voxels no surface can part: two

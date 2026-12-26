@@ -11,8 +11,11 @@ use std::path::PathBuf;
 use glam::DVec3;
 use serde_json::{Map, Value as Json, json};
 
+use vulcan_geom::anchor::AnchorState;
 use vulcan_graph::history_list::{HistoryRow, RowPlace};
 use vulcan_graph::project::{value_from_json, value_to_json};
+use vulcan_graph::scene::MODEL;
+use vulcan_graph::step::PlaceFound;
 use vulcan_graph::{
     Item, ItemKind, KindId, Message, Object, ObjectId, ParamDef, ParamName, ParamSchema, ParamType,
     ParamValues, Value,
@@ -295,7 +298,7 @@ pub fn functions() -> Vec<FunctionDef> {
         },
         FunctionDef {
             name: "read_checks",
-            description: "Reads the loose islands and suction cups of a model with supports: each with its layer counted from 0 and its place in mm, and whether the check is ready.",
+            description: "Reads the loose islands, suction cups and pockets of trapped resin of a model with supports or a hollow: each with its layer counted from 0 and its place in mm, and whether the check is ready. A model that has no supports says so with supported false and lists no islands.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "model": { "type": "integer", "minimum": 1 } },
@@ -1056,7 +1059,19 @@ fn state_json(state: &ProjectState) -> Json {
             "path": project.path.as_ref().map(|path| path.to_string_lossy()),
             "modified": project.modified,
         },
-        "objects": state.objects.iter().map(object_json).collect::<Vec<_>>(),
+        "objects": state
+            .objects
+            .iter()
+            .map(|object| {
+                let mut json = object_json(object);
+                if object.kind().to_string() == MODEL {
+                    let id = object.id();
+                    json["tool"] = state.tools.contains(&id).into();
+                    json["attached_to"] = state.attached.get(&id).map(|to| to.raw()).into();
+                }
+                json
+            })
+            .collect::<Vec<_>>(),
         "selection": ids_json(&state.selection),
         "status": state.status,
         "shown": state
@@ -1116,6 +1131,9 @@ fn fix_json(fix: &Fix, texts: &Texts) -> Json {
         }
         FixAct::FillIn { setting } => json!({ "fill_in": setting.as_str() }),
         FixAct::ShowLayer(layer) => json!({ "show_layer": layer }),
+        FixAct::Replace { model, step, tool } => json!({
+            "replace": { "model": model.raw(), "step": step.map(ObjectId::raw), "tool": tool }
+        }),
     };
     out["label"] = message_json(&fix.label, texts);
     out
@@ -1246,7 +1264,21 @@ fn result_json(result: &ResultInfo) -> Json {
             .collect::<Vec<_>>(),
         "error": result.error.as_ref().map(|error| message_json(error, &result.texts)),
         "up_to_date": result.up_to_date,
+        "places": result.places.iter().map(place_json).collect::<Vec<_>>(),
     })
+}
+
+/// How one place a step's settings name on the surface fared, as JSON.
+fn place_json(place: &PlaceFound) -> Json {
+    let state = match place.state {
+        AnchorState::Held => json!("held"),
+        AnchorState::Moved { by_mm } => json!({ "moved": { "by_mm": by_mm } }),
+        AnchorState::Lost => json!("lost"),
+    };
+    let to = place
+        .to
+        .map(|to| json!({ "at": to.at.to_array(), "facing": to.facing.to_array() }));
+    json!({ "item": place.item, "state": state, "to": to })
 }
 
 /// The value a command takes for `spot`.
@@ -1344,11 +1376,24 @@ fn checks_json(checks: &ModelChecks) -> Json {
         .cups
         .iter()
         .map(|cup| json!({ "layer": cup.layer, "at": cup.at.to_array(), "force_n": cup.force_n }));
-    json!({
+    let pockets = checks.pockets.iter().map(|pocket| {
+        json!({
+            "layer": pocket.layer,
+            "at": pocket.at.to_array(),
+            "volume_mm3": pocket.volume_mm3,
+        })
+    });
+    let mut json = json!({
         "state": state,
-        "islands": islands.collect::<Vec<_>>(),
+        "supported": checks.supported,
         "cups": cups.collect::<Vec<_>>(),
-    })
+        "pockets": pockets.collect::<Vec<_>>(),
+    });
+    // Islands are looked for on supports: without them there is no list, not an empty one.
+    if checks.supported {
+        json["islands"] = islands.collect::<Vec<_>>().into();
+    }
+    json
 }
 
 impl ControlAnswer {

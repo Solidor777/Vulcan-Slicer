@@ -726,7 +726,7 @@ impl Evaluator {
                 // Copies share their steps, so the first model that holds this one says where
                 // the other stands, and they share the result.
                 let first = owners[&step];
-                let between = self.frames.end(first).inverse() * self.frames.end(other);
+                let between = self.frames.level(first).inverse() * self.frames.level(other);
                 brought = Some((other, between));
                 from = end;
             }

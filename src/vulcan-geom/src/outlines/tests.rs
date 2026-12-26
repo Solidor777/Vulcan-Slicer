@@ -68,6 +68,7 @@ fn solid(mesh: Mesh, shape: DAffine3, place: PlateSpot) -> SolidToCut {
         mesh: Arc::new(mesh),
         shape,
         places: vec![place],
+        skin: None,
     }
 }
 

@@ -9,9 +9,9 @@ use vulcan_geom::Mesh;
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::ShapeError;
+pub(crate) use shells::joined;
 
 mod build;
-mod csg;
 mod extract;
 mod grid;
 mod scatter;
@@ -43,6 +43,10 @@ pub struct DistanceGrid {
     reach_mm: f32,
 }
 
+/// The cells short of a depth from which the distances of a grid for that depth are exact: the
+/// corners of a cell the surface at the depth crosses lie at most the cell's diagonal short of it.
+const EXACT_CELLS: f64 = 2.0;
+
 impl DistanceGrid {
     /// The solid that the shells of `meshes` enclose together, in the coordinates of the meshes
     /// times `size`, axis by axis. The distance is exact near the surface up to `reach_mm` on
@@ -58,6 +62,29 @@ impl DistanceGrid {
         reach_mm: f64,
         task: &TaskContext,
     ) -> Result<DistanceGrid, ShapeError> {
+        DistanceGrid::build(meshes, size, cell_mm, (reach_mm, false), task)
+    }
+
+    /// The grid [`DistanceGrid::of`] makes with a reach of `depth_mm`, for the surface that far
+    /// inside and no other: `surface(-depth_mm)` is the same, and nearer the surface of the solid
+    /// neither the distances nor the sides are worked out, so it is made much faster.
+    pub(crate) fn of_depth(
+        meshes: &[&Mesh],
+        size: DVec3,
+        cell_mm: f64,
+        depth_mm: f64,
+        task: &TaskContext,
+    ) -> Result<DistanceGrid, ShapeError> {
+        DistanceGrid::build(meshes, size, cell_mm, (depth_mm, true), task)
+    }
+
+    fn build(
+        meshes: &[&Mesh],
+        size: DVec3,
+        cell_mm: f64,
+        (reach_mm, deep_only): (f64, bool),
+        task: &TaskContext,
+    ) -> Result<DistanceGrid, ShapeError> {
         vulcan_prof::scope!(DISTANCE, "shape.distance");
         task.check()?;
         let mut whole = shells::joined(meshes.iter().copied());
@@ -66,8 +93,13 @@ impl DistanceGrid {
         }
         let cell = fitting_cell(&whole, cell_mm, reach_mm);
         let band = reach_mm + MARGIN_CELLS * cell;
+        let exact_from = if deep_only {
+            (reach_mm - EXACT_CELLS * cell).max(0.0)
+        } else {
+            0.0
+        };
         Ok(DistanceGrid {
-            sdf: build::build(&whole, cell as f32, band as f32, task)?,
+            sdf: build::build(&whole, cell as f32, (exact_from as f32, band as f32), task)?,
             reach_mm: reach_mm as f32,
         })
     }

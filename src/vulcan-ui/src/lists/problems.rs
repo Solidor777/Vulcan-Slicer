@@ -73,7 +73,7 @@ fn problems(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
                 let leads = problem
                     .fixes
                     .iter()
-                    .any(|fix| matches!(fix.act, FixAct::Select { .. } | FixAct::ShowLayer(_)));
+                    .any(|fix| matches!(fix.act, FixAct::Select { .. } | FixAct::ShowLayer(_) | FixAct::Replace { .. }));
                 // A fix that turns the camera to the trouble is done by the panel's own button,
                 // so one button goes there.
                 let turn = problem.fixes.iter().find_map(|fix| match &fix.act {
@@ -111,6 +111,10 @@ pub(crate) fn fix_button(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, fix: &Fix
     match &fix.act {
         FixAct::Run { command, params } => cx.run_command(command.clone(), params.clone(), None),
         FixAct::Select { model, step } => select(cx, vec![*model], *step),
+        FixAct::Replace { model, step, tool } => {
+            select(cx, vec![*model], *step);
+            run(cx, "view.tool", &[("tool", Value::Choice(tool.clone()))]);
+        }
         FixAct::FillIn { setting } => fill_in(ui.ctx(), cx, setting.clone()),
         FixAct::ShowLayer(layer) => {
             // The Preview workspace is where a layer is looked at.

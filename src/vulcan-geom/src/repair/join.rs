@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use glam::Vec3;
 use vulcan_task::{Cancelled, TaskContext};
 
-use super::PIECE;
+use super::{PIECE, retain_faces};
 use crate::Mesh;
 
 /// 2.5 so the eight nearest cells suffice: matches in the other nineteen are over 1.25 distances
@@ -27,6 +27,7 @@ pub(super) struct Joined {
 /// corner never moves, so merges do not chain across more than the distance.
 pub(super) fn join_near_corners(
     mesh: &mut Mesh,
+    from: &mut Vec<u32>,
     distance_mm: f32,
     task: &TaskContext,
 ) -> Result<Joined, Cancelled> {
@@ -64,7 +65,7 @@ pub(super) fn join_near_corners(
     for face in &mut mesh.faces {
         *face = face.map(|corner| onto[corner as usize]);
     }
-    mesh.faces.retain(|&[a, b, c]| a != b && b != c && a != c);
+    retain_faces(mesh, from, |_, [a, b, c]| a != b && b != c && a != c);
     joined.faces_dropped = before - mesh.faces.len();
     Ok(joined)
 }

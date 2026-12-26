@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use glam::{DAffine3, DVec3, Vec3};
-use vulcan_geom::Mesh;
 use vulcan_geom::surface::{SurfaceHit, SurfaceTree};
+use vulcan_geom::{INSIDE, Mesh};
 
 pub use crate::clearances::Clearances;
 
@@ -73,17 +73,22 @@ impl<'a> Placed<'a> {
         self.nearest_of(tipped, near, facing, reach_mm, origin)
     }
 
-    /// Whether the surface nearest to `at`, of all parts, is one tips may stand on.
+    /// Whether the surface nearest to `at`, of all parts, is one a rule may put a tip on: of a part
+    /// that takes tips, and not the wall of a hollow.
     pub(crate) fn may_tip(&self, at: Vec3) -> bool {
+        let nearest = |tips: bool| {
+            let parts = (0..self.parts()).filter(|&part| self.takes_tips(part) == tips);
+            self.nearest_of(parts, at, None, f32::INFINITY, None)
+        };
+        let tipped = nearest(true);
+        if tipped.is_some_and(|hit| hit.origin & INSIDE != 0) {
+            return false;
+        }
         if (0..self.parts()).all(|part| self.takes_tips(part)) {
             return true;
         }
-        let distance = |tips: bool| {
-            let parts = (0..self.parts()).filter(|&part| self.takes_tips(part) == tips);
-            self.nearest_of(parts, at, None, f32::INFINITY, None)
-                .map_or(f64::INFINITY, |hit| hit.distance_mm)
-        };
-        distance(true) <= distance(false)
+        let distance = |hit: Option<SurfaceHit>| hit.map_or(f64::INFINITY, |hit| hit.distance_mm);
+        distance(tipped) <= distance(nearest(false))
     }
 
     /// Whether tips may stand on part `part`.

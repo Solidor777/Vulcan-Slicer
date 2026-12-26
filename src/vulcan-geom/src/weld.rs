@@ -89,6 +89,16 @@ fn remap_face(face: [u32; 3], remap: &[u32]) -> Option<[u32; 3]> {
 /// Makes one corner of all corners of `soup` that are exactly equal, `-0.0` equal to `0.0`, and
 /// leaves out the triangles that then name a corner twice. Every index must be in range.
 pub fn join_equal_corners(soup: &Mesh, context: &TaskContext) -> Result<Joined, Cancelled> {
+    join_telling(soup, context, |_| {})
+}
+
+/// [`join_equal_corners`], calling `kept` with the index in `soup` of each triangle of the result,
+/// in order.
+pub(crate) fn join_telling(
+    soup: &Mesh,
+    context: &TaskContext,
+    mut kept: impl FnMut(usize),
+) -> Result<Joined, Cancelled> {
     vulcan_prof::scope!(GEOM, "weld");
     let first = first_copies(&soup.vertices, context)?;
 
@@ -97,13 +107,14 @@ pub fn join_equal_corners(soup: &Mesh, context: &TaskContext) -> Result<Joined, 
     let mut vertices = Vec::new();
     let mut faces = Vec::with_capacity(soup.faces.len());
     let mut left_out = 0;
-    for part in soup.faces.chunks(PIECE) {
+    for (chunk, part) in soup.faces.chunks(PIECE).enumerate() {
         context.check()?;
-        for &face in part {
+        for (at, &face) in (chunk * PIECE..).zip(part) {
             let Some(mapped) = remap_face(face, &first) else {
                 left_out += 1;
                 continue;
             };
+            kept(at);
             faces.push(mapped.map(|corner| {
                 *number[corner as usize].get_or_insert_with(|| {
                     vertices.push(soup.vertices[corner as usize]);

@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use glam::DVec3;
 
-use crate::copies::{own_place, set_of};
+use crate::copies::{own_place, set_of, still_place};
 use crate::step::{Carries, InputFrom, StepType, StepTypes};
 use crate::{
-    Catalog, CatalogError, Document, EditError, Editor, KindId, KindSchema, Message, Object,
-    ObjectId, ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Transaction, Unit, Value,
+    Catalog, CatalogError, Document, EditError, Editor, ItemKind, KindId, KindSchema, Message,
+    Object, ObjectId, ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Transaction, Unit,
+    Value,
 };
 
 #[cfg(test)]
@@ -50,8 +51,15 @@ pub const REPAIR: &str = "step.repair";
 /// The kind of the step that gives a model a skin.
 pub const SKIN: &str = "step.skin";
 
+/// How far, in millimetres, supports that hand edits alone add raise a model: the default lift of
+/// a Supports step.
+pub const HAND_LIFT_MM: f64 = 5.0;
+
+/// The kinds of step that change the shape of a model, which all go before the supports.
+const SHAPE_KINDS: [&str; 7] = [HOLLOW, HOLES, BOOLEAN, CUT, OTHER_PIECE, REPAIR, SKIN];
+
 /// The English text of each message of this module, by key. `{name}` stands for an argument.
-pub const TEXTS: [(&str, &str); 4] = [
+pub const TEXTS: [(&str, &str); 6] = [
     (
         IMPORT_FIRST,
         "Import must stay first: it has nothing before it.",
@@ -59,12 +67,22 @@ pub const TEXTS: [(&str, &str); 4] = [
     (LOOP, "This link would form a loop."),
     (CARRIES, "{from} makes {made}, but {to} needs {needed}."),
     (SLICE_STAYS, "A plate needs its Slice step."),
+    (
+        SHAPE_FIRST,
+        "Steps that change the shape go before the supports.",
+    ),
+    (
+        PIECE_STAYS,
+        "Other piece stays right behind the steps the two models share.",
+    ),
 ];
 
 const IMPORT_FIRST: &str = "graph.import_first";
 const LOOP: &str = "graph.loop";
 const CARRIES: &str = "graph.carries";
 const SLICE_STAYS: &str = "graph.slice_stays";
+const SHAPE_FIRST: &str = "graph.shape_first";
+const PIECE_STAYS: &str = "graph.piece_stays";
 
 /// The most characters of the text of a profile file that a plate holds.
 const PROFILE_CHARS: usize = 1 << 20;
@@ -139,6 +157,48 @@ pub(crate) fn link_def(name: &str, label: &str, kinds: &[&str], help: &str) -> P
     def(name, label, ty, Some(Value::Ref(None)), help)
 }
 
+/// The setting of a model that holds where it is attached to its parent.
+fn attach_def() -> ParamDef {
+    let spot = |name: &str, label: &str, help: &str| def(name, label, ParamType::Spot, None, help);
+    let number = |name: &str, label: &str, unit, min, max, zero, help: &str| {
+        let ty = ParamType::Number { unit, min, max };
+        def(name, label, ty, Some(zero), help)
+    };
+    let params = vec![
+        spot("here", "Place here", "The place on this model."),
+        spot("there", "Place on the parent", "The place on the parent."),
+        number(
+            "turn",
+            "Turn",
+            Unit::Radian,
+            f64::MIN,
+            f64::MAX,
+            Value::rad(0.0),
+            "The turn about the line through the two places.",
+        ),
+        number(
+            "distance",
+            "Distance",
+            Unit::Millimetre,
+            -100.0,
+            100.0,
+            Value::mm(0.0),
+            "The gap between the two places.",
+        ),
+    ];
+    let point = ItemKind {
+        id: param("point"),
+        label: "Point".to_owned(),
+        params: ParamSchema::new(params).expect("the attachment schema is valid"),
+    };
+    let ty = ParamType::Items {
+        kinds: vec![point],
+        max_len: 1,
+    };
+    let help = "Where the model is held on its parent; empty for not attached.";
+    def("attach", "Attach", ty, Some(Value::Items(Vec::new())), help)
+}
+
 /// Adds the model, group, plate and fold kinds.
 pub fn add_scene_kinds(catalog: &mut Catalog) -> Result<(), CatalogError> {
     let name = || text_def("name", "Name", 255, "What it is called.");
@@ -195,6 +255,7 @@ pub fn add_scene_kinds(catalog: &mut Catalog) -> Result<(), CatalogError> {
         &[MODEL],
         "The first model of its set of copies; empty for that one.",
     ));
+    model.push(attach_def());
 
     let mut group = node_params();
     group.extend([
@@ -400,16 +461,87 @@ pub fn follows_supports(document: &Document, model: ObjectId, step: ObjectId) ->
 /// The last step of `model` before the first one that stands it on supports or edits supports;
 /// without such a step, its last step. `None` when there is no such step.
 pub fn shape_end(document: &Document, model: ObjectId) -> Option<ObjectId> {
-    let supports = |&step: &ObjectId| {
-        let edits = document
-            .object(step)
-            .is_some_and(|object| *object.kind() == kind(EDIT_SUPPORTS));
-        edits || stands_on_supports(document, step)
-    };
     steps_of(document, model)
         .into_iter()
-        .take_while(|step| !supports(step))
+        .take_while(|&step| !is_support_step(document, step))
         .last()
+}
+
+fn is_kind(document: &Document, id: ObjectId, name: &str) -> bool {
+    document
+        .object(id)
+        .is_some_and(|object| *object.kind() == kind(name))
+}
+
+/// Whether `step` stands a model on supports or edits supports.
+fn is_support_step(document: &Document, step: ObjectId) -> bool {
+    is_kind(document, step, EDIT_SUPPORTS) || stands_on_supports(document, step)
+}
+
+fn changes_shape(kind_id: &KindId) -> bool {
+    SHAPE_KINDS.iter().any(|&name| *kind_id == kind(name))
+}
+
+/// How far, in millimetres, the supports of `model` raise it. The first step that is on and stands
+/// it on supports sets it; the frames of a model leave it out.
+pub fn lift_mm(document: &Document, model: ObjectId) -> f64 {
+    let lifting = steps_of(document, model).into_iter().find_map(|step| {
+        let object = document.object(step)?;
+        let off = object.value(&param("on")) == Some(&Value::Bool(false));
+        (!off && stands_on_supports(document, step)).then_some(object)
+    });
+    let Some(object) = lifting else {
+        return 0.0;
+    };
+    if *object.kind() != kind(SUPPORTS) {
+        return HAND_LIFT_MM;
+    }
+    match object.value(&param("lift")) {
+        Some(Value::Number { value, .. }) => *value,
+        _ => 0.0,
+    }
+}
+
+/// The models whose Other piece takes from `step`.
+pub fn other_models(document: &Document, step: ObjectId) -> Vec<ObjectId> {
+    let takes = |&id: &ObjectId| {
+        is_kind(document, id, OTHER_PIECE) && target(document, id, &param("input")) == Some(step)
+    };
+    document
+        .objects_of_kind(&kind(MODEL))
+        .map(|model| model.id())
+        .filter(|&model| steps_of(document, model).iter().any(takes))
+        .collect()
+}
+
+/// A new model called `name` that takes the spare pieces of `step`, a step of `model`: it shares
+/// the steps of `model` up to `step`, then has an Other piece and its own Place, which moves it by
+/// `shift`, in millimetres. Its colour, parent, offset and plate are those of `model`.
+pub fn split_off(
+    edit: &mut Transaction<'_>,
+    model: ObjectId,
+    step: ObjectId,
+    name: &str,
+    shift: DVec3,
+) -> Result<ObjectId, EditError> {
+    let object = edit.document().object(model);
+    let original = object.ok_or(EditError::UnknownObject(model))?.values();
+    let mut values: ParamValues = ["colour", "parent", "offset", "plate"]
+        .into_iter()
+        .filter_map(|id| {
+            let value = original.get(&param(id))?;
+            Some((param(id), value.clone()))
+        })
+        .collect();
+    let mut place = still_place(edit.document(), model);
+    let input = ParamValues::from([(param("input"), Value::Ref(Some(step)))]);
+    let piece = edit.insert(&kind(OTHER_PIECE), input)?;
+    place.insert(param("input"), Value::Ref(Some(piece)));
+    place.insert(param("move"), Value::Point3(shift));
+    let place = edit.insert(&kind(PLACE), place)?;
+    values.insert(param("name"), Value::Text(name.to_owned()));
+    values.insert(param("last"), Value::Ref(Some(place)));
+    edit.insert(&kind(MODEL), values)
 }
 
 /// The models that the model inputs of `step` name.
@@ -457,6 +589,17 @@ pub fn check_reads(
     model: ObjectId,
     other: ObjectId,
 ) -> Result<(), Message> {
+    let reads = |step| read_models(document, types, step);
+    check_reads_through(document, model, other, reads)
+}
+
+/// [`check_reads`], with `reads` giving the models a step reads.
+fn check_reads_through(
+    document: &Document,
+    model: ObjectId,
+    other: ObjectId,
+    reads: impl Fn(ObjectId) -> Vec<ObjectId>,
+) -> Result<(), Message> {
     let own = set_of(document, model);
     let mut waiting = vec![other];
     let mut seen = BTreeSet::new();
@@ -473,7 +616,7 @@ pub fn check_reads(
             .iter()
             .take_while(|&&step| Some(step) != end)
             .chain(end.iter());
-        waiting.extend(read.flat_map(|&step| read_models(document, types, step)));
+        waiting.extend(read.flat_map(|&step| reads(step)));
     }
     Ok(())
 }
@@ -528,10 +671,38 @@ pub(crate) fn copy_step(
     edit.insert(&step_kind, values)
 }
 
+/// The models of the set of `model`, and those an Other piece joins to one of them, from either
+/// side, directly or through others.
+fn joined_models(document: &Document, model: ObjectId) -> BTreeSet<ObjectId> {
+    let input = param("input");
+    let mut waiting = set_of(document, model);
+    let mut joined = BTreeSet::new();
+    while let Some(id) = waiting.pop() {
+        if !joined.insert(id) {
+            continue;
+        }
+        for step in steps_of(document, id) {
+            waiting.extend(other_models(document, step));
+            let source = target(document, step, &input);
+            if let Some(source) = source
+                && is_kind(document, step, OTHER_PIECE)
+            {
+                waiting.extend(
+                    document
+                        .objects_of_kind(&kind(MODEL))
+                        .map(|model| model.id())
+                        .filter(|&model| steps_of(document, model).contains(&source)),
+                );
+            }
+        }
+    }
+    joined
+}
+
 /// Before `step` moves to behind `after` in the chain of `model`, gives the other models their own
 /// copy of each step they share with it whose input the move changes, and of every shared step
-/// that follows, so that their chains stay as they are. The models of the set of `model` are not
-/// among the others: they change with it.
+/// that follows, so that their chains stay as they are. The models of the set of `model` and those
+/// that an Other piece joins to it are not among the others: they change with it.
 fn keep_other_chains(
     edit: &mut Transaction<'_>,
     model: ObjectId,
@@ -553,10 +724,10 @@ fn keep_other_chains(
     let Some(first) = old.iter().zip(&new).position(|(old, new)| old != new) else {
         return Ok(());
     };
-    let set = set_of(document, model);
+    let joined = joined_models(document, model);
     let others: Vec<(ObjectId, Vec<ObjectId>)> = document
         .objects()
-        .filter(|object| *object.kind() == kind(MODEL) && !set.contains(&object.id()))
+        .filter(|object| *object.kind() == kind(MODEL) && !joined.contains(&object.id()))
         .map(|object| (object.id(), steps_of(document, object.id())))
         .collect();
     let input = param("input");
@@ -589,6 +760,11 @@ fn keep_other_chains(
 ///
 /// The own Place of a model (see [`own_place`]) stays last: it does not move, a step put after it
 /// goes before it, and a step put before it goes before the own Place of every copy.
+///
+/// An Other piece stays on the step it takes from: a step put between the two in the chain of
+/// `model` goes behind the Other piece, and an Other piece that takes from `step` follows it.
+///
+/// A step whose `mark` is 0 gets its own id as its mark.
 pub fn insert_step(
     edit: &mut Transaction<'_>,
     model: ObjectId,
@@ -610,9 +786,30 @@ pub fn insert_step(
             after = chain.into_iter().rfind(|&id| id != own && id != step);
         }
     }
+    let input = param("input");
+    if let Some(before) = after {
+        let document = edit.document();
+        let chain = steps_of(document, model);
+        let next = chain
+            .iter()
+            .filter(|&&id| id != step)
+            .skip_while(|&&id| id != before)
+            .nth(1);
+        if let Some(&next) = next
+            && is_kind(document, next, OTHER_PIECE)
+            && target(document, next, &input) == Some(before)
+        {
+            after = Some(next);
+        }
+    }
+    let pieces: Vec<ObjectId> = edit
+        .document()
+        .objects_of_kind(&kind(OTHER_PIECE))
+        .map(|piece| piece.id())
+        .filter(|&piece| target(edit.document(), piece, &input) == Some(step))
+        .collect();
     keep_other_chains(edit, model, step, after)?;
     detach(edit, step)?;
-    let input = param("input");
     let chain = steps_of(edit.document(), model);
     let index = match after {
         None => 0,
@@ -633,11 +830,20 @@ pub fn insert_step(
             for place in own_places {
                 edit.set(place, &input, Value::Ref(Some(step)))?;
             }
-            Ok(())
         }
-        Some(&next) => edit.set(next, &input, Value::Ref(Some(step))),
-        None => edit.set(model, &param("last"), Value::Ref(Some(step))),
+        Some(&next) => edit.set(next, &input, Value::Ref(Some(step)))?,
+        None => edit.set(model, &param("last"), Value::Ref(Some(step)))?,
     }
+    for piece in pieces {
+        edit.set(piece, &input, Value::Ref(Some(step)))?;
+    }
+    let mark = param("mark");
+    let object = edit.document().object(step);
+    if object.and_then(|object| object.value(&mark)) == Some(&Value::Int(0)) {
+        // Ids count up from 1, so one never leaves the range of a whole number.
+        edit.set(step, &mark, Value::Int(step.raw().cast_signed()))?;
+    }
+    Ok(())
 }
 
 /// Keeps the folds of `model` in one piece after `step` got a new place in its chain: between two
@@ -755,7 +961,118 @@ pub fn check_move_step(
     if takes_input != after.is_some() && !(takes_input && on_plate(document, step)) {
         return Err(refusal(IMPORT_FIRST));
     }
+    let Some(object) = document.object(step) else {
+        return Ok(());
+    };
+    let supports = is_support_step(document, step);
+    check_order(document, object.kind(), supports, after, Some(step))?;
+    if *object.kind() == kind(OTHER_PIECE) && target(document, step, &param("input")) != after {
+        return Err(refusal(PIECE_STAYS));
+    }
+    check_move_reads(document, step, after)
+}
+
+/// Whether a new step of the kind `new` may go behind `after`, or first. Ask before
+/// [`insert_step`] puts a new step into a model.
+pub fn check_add_step(
+    document: &Document,
+    new: &KindId,
+    after: Option<ObjectId>,
+) -> Result<(), Message> {
+    let supports = *new == kind(SUPPORTS) || *new == kind(EDIT_SUPPORTS);
+    check_order(document, new, supports, after, None)
+}
+
+/// Refuses a step that changes the shape behind a support step, and a support step in front of one
+/// that changes the shape. The step is of the kind `placed` and goes behind `after`; `supports`
+/// says whether it is a support step, and `moved` names it when it is in a model already.
+fn check_order(
+    document: &Document,
+    placed: &KindId,
+    supports: bool,
+    after: Option<ObjectId>,
+    moved: Option<ObjectId>,
+) -> Result<(), Message> {
+    let Some(after) = after else {
+        return Ok(());
+    };
+    let others = |&id: &ObjectId| Some(id) != moved;
+    let behind_supports = || {
+        upstream(document, after)
+            .filter(others)
+            .any(|id| is_support_step(document, id))
+    };
+    // An Other piece that takes from `after` stays there, so the new step is not in front of it.
+    let piece_of_after = |id: ObjectId| {
+        is_kind(document, id, OTHER_PIECE) && target(document, id, &param("input")) == Some(after)
+    };
+    let before_shape = || {
+        document.objects_of_kind(&kind(MODEL)).any(|model| {
+            steps_of(document, model.id())
+                .into_iter()
+                .skip_while(|&id| id != after)
+                .skip(1)
+                .filter(others)
+                .filter(|&id| !piece_of_after(id))
+                .filter_map(|id| document.object(id))
+                .any(|object| changes_shape(object.kind()))
+        })
+    };
+    if (changes_shape(placed) && behind_supports()) || (supports && before_shape()) {
+        return Err(refusal(SHAPE_FIRST));
+    }
     Ok(())
+}
+
+/// `step` and the steps before it along the first input, last to first.
+fn upstream(document: &Document, step: ObjectId) -> impl Iterator<Item = ObjectId> {
+    let input = param("input");
+    std::iter::successors(Some(step), move |&id| target(document, id, &input))
+}
+
+/// The models that the settings of `step` name, which only its model inputs can.
+fn named_models(document: &Document, step: ObjectId) -> Vec<ObjectId> {
+    let Some(object) = document.object(step) else {
+        return Vec::new();
+    };
+    object
+        .values()
+        .values()
+        .filter_map(|value| match value {
+            Value::Ref(target) => *target,
+            _ => None,
+        })
+        .filter(|&id| is_kind(document, id, MODEL))
+        .collect()
+}
+
+/// Refuses to move `step` behind `after` when a model that gets it would then read itself.
+fn check_move_reads(
+    document: &Document,
+    step: ObjectId,
+    after: Option<ObjectId>,
+) -> Result<(), Message> {
+    let Some(after) = after else {
+        return Ok(());
+    };
+    let check = |model, read: &[ObjectId]| {
+        read.iter().try_for_each(|&other| {
+            let reads = |step| named_models(document, step);
+            check_reads_through(document, model, other, reads)
+        })
+    };
+    let own = named_models(document, step);
+    for model in document.objects_of_kind(&kind(MODEL)) {
+        if steps_of(document, model.id()).contains(&after) {
+            check(model.id(), &own)?;
+        }
+    }
+    // The other halves of `step` follow it, with all that comes before its new place.
+    let mut gained = own;
+    gained.extend(upstream(document, after).flat_map(|id| named_models(document, id)));
+    other_models(document, step)
+        .into_iter()
+        .try_for_each(|model| check(model, &gained))
 }
 
 /// Whether the result of step `from` may feed `input` of step `to`.

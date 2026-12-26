@@ -5,6 +5,7 @@
 //! Every built-in feature registers through the same interface a mod uses.
 
 mod answers;
+mod attached;
 mod camera;
 pub mod checks;
 mod command;
@@ -13,6 +14,7 @@ pub mod engine;
 mod files;
 #[cfg(test)]
 mod fixtures;
+pub mod ghosts;
 mod ids;
 mod jobs;
 mod keymap;
@@ -26,7 +28,9 @@ mod profiles;
 mod registry;
 mod selection;
 mod session;
+pub mod shape;
 mod shapes;
+mod skinned;
 pub mod slice;
 pub mod steps;
 pub mod supports;

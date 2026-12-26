@@ -6,6 +6,8 @@
 //! into holes with union-find, and a hole air cannot reach from below is carried up the layers.
 //! Chosen because it needs only the runs of one layer and of the layer under it.
 
+use std::collections::HashSet;
+
 use super::pieces::{Cured, Roots, Span};
 
 /// What a full vacuum pulls on a square millimetre, newtons: one atmosphere.
@@ -108,11 +110,17 @@ impl Cups {
         self.below_holes = holes.iter().map(|hole| (hole.vented, hole.cup)).collect();
     }
 
-    /// Every sealed hole deep enough to name.
-    pub(super) fn found(self) -> Vec<Cup> {
-        self.traced
-            .into_iter()
-            .filter(|cup| cup.volume_mm3 >= MIN_CUP_MM3)
+    /// The cup that each hole of the layer read last is part of.
+    pub(super) fn of_holes(&self) -> impl Iterator<Item = Option<u32>> {
+        self.below_holes.iter().map(|&(_, cup)| cup)
+    }
+
+    /// Every sealed hole deep enough to name, without the cups numbered in `closed`.
+    pub(super) fn found(self, closed: &HashSet<u32>) -> Vec<Cup> {
+        (0..)
+            .zip(self.traced)
+            .filter(|(number, cup)| !closed.contains(number) && cup.volume_mm3 >= MIN_CUP_MM3)
+            .map(|(_, cup)| cup)
             .collect()
     }
 

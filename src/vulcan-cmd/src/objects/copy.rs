@@ -9,9 +9,9 @@ use vulcan_graph::{
     Document, KindId, ObjectId, ParamDef, ParamType, ParamValues, Transaction, Value,
 };
 
-use super::object::{chosen, objects_setting, topmost};
+use super::object::{chosen, kept_offset, objects_setting, topmost};
 use super::place::models_under;
-use super::{is_kind, link, name, parts_of, setting};
+use super::{is_attached, is_kind, link, name, parts_of, setting};
 use crate::{CommandContext, CommandError};
 
 /// The room between a copy and the models round it, millimetres.
@@ -64,7 +64,7 @@ fn spot_of(document: &Document, model: ObjectId) -> CopySpot {
 }
 
 /// Adds a copy of `model`, `shift` away from it, with its settings. Returns the new model.
-fn copy_model(
+pub(crate) fn copy_model(
     edit: &mut Transaction<'_>,
     model: ObjectId,
     shift: DVec3,
@@ -231,22 +231,31 @@ pub(super) fn copy(
         .collect();
     let mut copies = Vec::new();
     for node in topmost(document, &nodes) {
+        // An attachment would hold the copy on the same place, so the copy of an attached model
+        // starts free where the model starts.
+        let free = is_attached(document, node)
+            .then(|| kept_offset(None, context.shapes().start_frame(node)));
         let models = models_under(document, &[node]);
         let bounds = parts_of(context.shapes(), &models, |_| None)?
             .iter()
             .filter_map(|(mesh, placement)| context.shapes().bounds(mesh, placement))
             .reduce(Box3::union);
         if let (Some(bounds), Some(plate)) = (bounds, plate_size(document, node)) {
-            copies.push((node, places(bounds, count, plate, &mut taken)));
+            copies.push((node, free, places(bounds, count, plate, &mut taken)));
         }
     }
     context.edit(|edit| {
-        for (node, shifts) in copies {
+        for (node, free, shifts) in copies {
             for shift in shifts {
                 if is_group(edit.document(), node) {
                     copy_group(edit, node, shift)?;
                 } else {
                     let made = copy_model(edit, node, shift)?;
+                    if let Some(offset) = &free {
+                        edit.set(made, &name("attach"), Value::Items(Vec::new()))?;
+                        edit.set(made, &name("parent"), Value::Ref(None))?;
+                        edit.set(made, &name("offset"), offset.clone())?;
+                    }
                     copy_members(edit, node, made)?;
                 }
             }

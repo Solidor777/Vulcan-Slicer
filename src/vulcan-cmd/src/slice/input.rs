@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::{DAffine3, DMat3, DVec3};
-use vulcan_geom::outlines::{CutPlan, PlateSpot, SolidToCut};
+use vulcan_geom::outlines::{CutPlan, PlateSpot, SkinToCut, SolidToCut};
+use vulcan_geom::skin::Skin;
 use vulcan_geom::{Box3, Mesh, MeshHash};
 use vulcan_graph::eval::{Evaluator, MeshSource, ShapeKey, StepState, visible};
 use vulcan_graph::scene::{self, MODEL};
@@ -23,7 +24,7 @@ use vulcan_task::{Cancelled, TaskContext};
 use super::{
     ADDED, ANTI_ALIASING, BROKEN, BUSY, CHANGED, FILL_IN, HIDDEN, LAYER_HEIGHT, LAYER_RANGE,
     MACHINE, MISSING, MOVED, NO_LAYER_HEIGHT, NO_RESIN, NOTHING, OUTSIDE, REMOVED, RESIN, Refusal,
-    SHOW, UNREADABLE,
+    SHOW, TOOL, UNREADABLE,
 };
 use crate::mesh_facts::Lookup;
 use crate::problems::{ARRANGE, Side, Stray, button, message, named, run_on, title};
@@ -49,6 +50,26 @@ pub(super) struct Body {
     hash: MeshHash,
     pub(super) placement: DAffine3,
     pub(super) colour: [f32; 3],
+    skin: Option<Arc<Skin>>,
+}
+
+/// The skin as the outlines are cut where layers are `layer_mm` high: a first layer that is to
+/// have none ends at that height.
+pub(crate) fn skin_to_cut(skin: Arc<Skin>, layer_mm: f64) -> SkinToCut {
+    let smooth_below_mm = smooth_below_mm(&skin, layer_mm);
+    SkinToCut {
+        skin,
+        smooth_below_mm,
+    }
+}
+
+/// The height under which `skin` pushes nothing where layers are `layer_mm` high, millimetres.
+pub(crate) fn smooth_below_mm(skin: &Skin, layer_mm: f64) -> f32 {
+    if skin.settings.first_layer {
+        0.0
+    } else {
+        layer_mm as f32
+    }
 }
 
 /// The mesh of `source`, read from `meshes` when it is not in memory: slow, so on a worker.
@@ -109,6 +130,7 @@ struct Solid {
     hash: MeshHash,
     shape: DAffine3,
     places: Vec<PlateSpot>,
+    skin: Option<Arc<Skin>>,
 }
 
 /// Why there is no cutting plan.
@@ -139,6 +161,10 @@ impl Prepared {
                     mesh: mesh_of(&solid.mesh, &self.meshes)?,
                     shape: solid.shape,
                     places: solid.places.clone(),
+                    skin: solid
+                        .skin
+                        .as_ref()
+                        .map(|skin| skin_to_cut(Arc::clone(skin), self.layer_mm)),
                 })
             })
             .collect::<Result<Vec<_>, MeshIoError>>()
@@ -176,6 +202,8 @@ pub(super) struct Input {
     /// The visible models that stand where they cannot be printed, with their names.
     pub(super) strays: Vec<(ObjectId, String, Stray)>,
     hidden: BTreeSet<ObjectId>,
+    /// The visible models that shape another one.
+    tools: BTreeSet<ObjectId>,
     /// The visible models whose box is not known yet, or whose step failed.
     unplaced: BTreeSet<ObjectId>,
     /// The visible models whose shape is still being worked out.
@@ -204,10 +232,11 @@ struct Found {
     beside: BTreeSet<ObjectId>,
     strays: Vec<(ObjectId, String, Stray)>,
     hidden: BTreeSet<ObjectId>,
+    tools: BTreeSet<ObjectId>,
 }
 
 /// Where the facts of a mesh stand.
-pub(super) type Facts<'a> = &'a dyn Fn(&MeshSource) -> Lookup;
+pub(crate) type Facts<'a> = &'a dyn Fn(&MeshSource) -> Lookup;
 
 /// Reads what `plate` holds.
 pub(super) fn read(
@@ -216,6 +245,7 @@ pub(super) fn read(
     plate: ObjectId,
     facts: Facts<'_>,
     meshes: &Arc<MeshStore>,
+    tools: &BTreeSet<ObjectId>,
 ) -> Input {
     vulcan_prof::scope!(crate::CMD, "slice.read");
     let print = plate::print_settings(document, plate);
@@ -229,7 +259,7 @@ pub(super) fn read(
             });
     let machine = profile.as_ref().map(MachineValues::of);
     let volume = machine.as_ref().map(|machine| machine.size_mm);
-    let found = find(document, evaluator, plate, volume, facts);
+    let found = find(document, evaluator, plate, volume, facts, tools);
     let key = SliceKey {
         cut: print.as_ref().map(|print| Cut {
             screen: print.screen,
@@ -253,6 +283,7 @@ pub(super) fn read(
         beside: found.beside,
         strays: found.strays,
         hidden: found.hidden,
+        tools: found.tools,
         unplaced: found.unplaced,
         waiting: found.waiting,
         names: found.names,
@@ -268,6 +299,7 @@ fn find(
     plate: ObjectId,
     volume: Option<DVec3>,
     facts: Facts<'_>,
+    tools: &BTreeSet<ObjectId>,
 ) -> Found {
     vulcan_prof::scope!(crate::CMD, "slice.check");
     let kind = KindId::parse(MODEL).expect("a built-in kind id is valid");
@@ -279,6 +311,10 @@ fn find(
         let id = model.id();
         if !visible(document, id) {
             found.hidden.insert(id);
+            continue;
+        }
+        if tools.contains(&id) {
+            found.tools.insert(id);
             continue;
         }
         let text = |setting: &str| match model.value(&name(setting)) {
@@ -306,7 +342,7 @@ fn find(
                 mesh,
                 placement,
                 role,
-                ..
+                skin,
             } in parts
             {
                 let (hash, facts) = match facts(mesh) {
@@ -328,6 +364,7 @@ fn find(
                     mesh: mesh.clone(),
                     hash,
                     placement: *placement,
+                    skin: skin.clone(),
                     colour: match role {
                         BodyRole::Part | BodyRole::Cavity | BodyRole::Infill => colour,
                         BodyRole::Support => SUPPORT_COLOUR,
@@ -505,7 +542,7 @@ fn solids(bodies: &[Body], models: &[ObjectId]) -> (Vec<Solid>, Vec<Vec<ObjectId
     let mut owners: Vec<Vec<ObjectId>> = Vec::new();
     for (body, &model) in bodies.iter().zip(models) {
         let known = solids.iter().enumerate().find_map(|(at, solid)| {
-            (solid.hash == body.hash)
+            (solid.hash == body.hash && solid.skin == body.skin)
                 .then(|| spot(body.placement * solid.shape.inverse()))
                 .flatten()
                 .map(|spot| (at, spot))
@@ -520,6 +557,7 @@ fn solids(bodies: &[Body], models: &[ObjectId]) -> (Vec<Solid>, Vec<Vec<ObjectId
                     mesh: body.mesh.clone(),
                     hash: body.hash,
                     shape: body.placement,
+                    skin: body.skin.clone(),
                     places: vec![PlateSpot {
                         turn: 0.0,
                         shift: glam::DVec2::ZERO,
@@ -602,6 +640,8 @@ pub(super) fn difference(
                 MOVED
             } else if now.hidden.contains(&id) {
                 HIDDEN
+            } else if now.tools.contains(&id) {
+                TOOL
             } else {
                 REMOVED
             };

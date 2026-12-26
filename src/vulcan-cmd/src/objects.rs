@@ -5,6 +5,7 @@
 //! [`HistoryMod`], [`SelectMod`] and [`ObjectMod`].
 
 mod arrange;
+mod attach;
 mod copy;
 mod edit;
 mod lay;
@@ -15,19 +16,24 @@ mod select;
 mod tests;
 
 pub(crate) use arrange::arrange_command;
+pub(crate) use attach::{least_turn, optional};
+pub(crate) use copy::copy_model;
 pub use edit::{EditMod, HistoryMod};
+pub(crate) use lay::lay_down;
 pub use object::ObjectMod;
 pub(crate) use object::check_colour;
+pub(crate) use object::{Removal, kept_offset, reference};
 pub(crate) use place::{FACTORS, before_supports, is_live};
 pub use place::{PlaceFrame, PlaceTarget, Placed, Record, common_centre, place_target, placed};
 pub use select::SelectMod;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use glam::DAffine3;
 use vulcan_geom::Mesh;
 use vulcan_graph::built_in_name as name;
-use vulcan_graph::scene::{GROUP, MODEL};
+use vulcan_graph::scene::{self, BOOLEAN, GROUP, MODEL};
 use vulcan_graph::{Document, Object, ObjectId, ParamValues, Value};
 
 use crate::command::{command_id, schema, setting};
@@ -73,6 +79,64 @@ fn link(document: &Document, id: ObjectId, setting: &str) -> Option<ObjectId> {
         Value::Ref(target) => *target,
         _ => None,
     }
+}
+
+/// Whether `node` is held on a place of its parent: the parent is a model and the attachment is
+/// on.
+pub(crate) fn is_attached(document: &Document, node: ObjectId) -> bool {
+    let held = document
+        .object(node)
+        .and_then(|object| object.value(&name("attach")))
+        .is_some_and(
+            |value| matches!(value, Value::Items(items) if items.iter().any(|item| item.on)),
+        );
+    held && link(document, node, "parent")
+        .and_then(|parent| document.object(parent))
+        .is_some_and(|parent| is_kind(parent, MODEL))
+}
+
+/// The node at the top of the parents of `node`.
+fn root(document: &Document, node: ObjectId) -> ObjectId {
+    std::iter::successors(Some(node), |&id| link(document, id, "parent"))
+        .last()
+        .unwrap_or(node)
+}
+
+/// The first model that has a Boolean step that is on and names `tool`.
+fn first_user(document: &Document, tool: ObjectId) -> Option<ObjectId> {
+    let names = |step: ObjectId| {
+        document.object(step).is_some_and(|object| {
+            is_kind(object, BOOLEAN) && object.value(&name("on")) != Some(&Value::Bool(false))
+        }) && link(document, step, "with") == Some(tool)
+    };
+    document
+        .objects()
+        .filter(|object| is_kind(object, MODEL))
+        .map(Object::id)
+        .find(|&model| scene::steps_of(document, model).into_iter().any(names))
+}
+
+/// The nodes that hold nothing but `tools`, each with the node it stands still relative to: that
+/// of the first model that uses one of them, followed past users that are tools themselves.
+fn followers(document: &Document, tools: &BTreeSet<ObjectId>) -> BTreeMap<ObjectId, ObjectId> {
+    let mut followers = BTreeMap::new();
+    for &tool in tools {
+        let node = root(document, tool);
+        let only_tools = place::models_under(document, &[node])
+            .iter()
+            .all(|model| tools.contains(model));
+        let user = std::iter::successors(first_user(document, tool), |&user| {
+            first_user(document, user).filter(|_| tools.contains(&user))
+        })
+        .last();
+        if let Some(user) = user.map(|user| root(document, user))
+            && only_tools
+            && user != node
+        {
+            followers.entry(node).or_insert(user);
+        }
+    }
+    followers
 }
 
 /// The reference a run gave as `setting`, if any.

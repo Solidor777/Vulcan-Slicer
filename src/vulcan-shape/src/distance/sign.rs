@@ -24,6 +24,11 @@ const ON_THE_SEAM: f32 = 1e-4;
 /// [`ON_THE_SEAM`].
 const WELL_SHAPED: f32 = 1e-2;
 
+/// The steps along the axes to the points asked round a point on a face, unlike each other so that
+/// none of them lies on a face along an axis or along a diagonal. On a face itself the winding
+/// number says nothing.
+const ROUND: Vec3 = Vec3::new(1.0, 0.83, 0.67);
+
 /// The side-of-the-surface question, answered by whichever way the surface allows.
 ///
 /// The two answers differ only on a surface that is not one closed manifold shell, which is
@@ -57,6 +62,22 @@ impl<'a> Signer<'a> {
     /// Whether a question costs a traversal, so a field should ask as few as it can.
     pub(crate) fn is_costly(&self) -> bool {
         !matches!(self, Self::Pseudonormal(_))
+    }
+
+    /// Whether `point`, which lies on a face, is inside the solid all the same, as on the part of
+    /// a face that reaches into another shell: everything round it, `off_mm` along each axis, is
+    /// inside. A single closed shell has no such point.
+    pub(crate) fn is_buried(&self, mesh: &Mesh, point: Vec3, off_mm: f32) -> bool {
+        let (winding, whole) = match self {
+            Self::Pseudonormal(_) => return false,
+            Self::Winding(winding) => (winding, mesh),
+            Self::Whole(winding, whole) => (*winding, *whole),
+        };
+        (0..8).all(|corner| {
+            let side = |axis: u32| if corner >> axis & 1 == 0 { -1.0 } else { 1.0 };
+            let off = Vec3::new(side(0), side(1), side(2)) * ROUND * off_mm;
+            winding.is_inside(whole, point + off)
+        })
     }
 
     /// Whether `point` is inside the surface. `found` is its nearest point, which the

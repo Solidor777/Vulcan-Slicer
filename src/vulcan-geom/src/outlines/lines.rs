@@ -22,13 +22,29 @@ pub(super) enum Place {
 
 /// A segment of an outline, with the solid on its left.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Segment {
+pub(super) struct Segment<S = ()> {
     /// The start, on the grid.
     pub(super) a: I64Vec2,
     /// The end, on the grid.
     pub(super) b: I64Vec2,
     pub(super) a_on: Place,
     pub(super) b_on: Place,
+    /// What the rings keep of the side this segment becomes: nothing, or the triangle it came
+    /// from.
+    pub(super) side: S,
+}
+
+impl Segment {
+    /// The same segment, keeping `side`.
+    pub(super) fn with_side<S>(self, side: S) -> Segment<S> {
+        Segment {
+            a: self.a,
+            b: self.b,
+            a_on: self.a_on,
+            b_on: self.b_on,
+            side,
+        }
+    }
 }
 
 /// A point of the grid in millimetres.
@@ -79,6 +95,7 @@ pub(super) fn slice_facet(height: f32, corners: [Vec3; 3], indices: [u32; 3]) ->
                 b: on_grid(flat(a)),
                 a_on: Place::Corner(b_id),
                 b_on: Place::Corner(a_id),
+                side: (),
             });
         }
         if a.z == height || b.z == height {
@@ -106,5 +123,6 @@ pub(super) fn slice_facet(height: f32, corners: [Vec3; 3], indices: [u32; 3]) ->
         b: points[0].0,
         a_on: points[1].1,
         b_on: points[0].1,
+        side: (),
     })
 }

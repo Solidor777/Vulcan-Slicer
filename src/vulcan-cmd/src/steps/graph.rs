@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use vulcan_graph::scene::{self, FOLD, GROUP, MODEL};
+use vulcan_graph::scene::{self, EDIT_SUPPORTS, FOLD, GROUP, MODEL, SUPPORTS};
 use vulcan_graph::step::StepTypes;
 use vulcan_graph::{
     Catalog, Document, KindId, Message, ObjectId, ParamName, ParamType, ParamValues, QualifiedName,
@@ -214,6 +214,27 @@ fn connect(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
         .objects_of_kind(&model_kind)
         .map(|model| (model.id(), scene::steps_of(document, model.id())))
         .collect();
+    if input.as_str() == "input" {
+        // The wired step and those that follow it all come to stand behind `from`. Support steps
+        // may stand behind one another.
+        let following = chains
+            .iter()
+            .filter_map(|(_, steps)| {
+                let at = steps.iter().position(|&id| id == to)?;
+                Some(&steps[at + 1..])
+            })
+            .flatten();
+        for &step in std::iter::once(&to).chain(following) {
+            let Some(object) = document.object(step) else {
+                continue;
+            };
+            let kind = object.kind();
+            if [SUPPORTS, EDIT_SUPPORTS].contains(&kind.to_string().as_str()) {
+                continue;
+            }
+            scene::check_add_step(document, kind, Some(from)).map_err(CommandError::Failed)?;
+        }
+    }
     // A wire from the end of a model to a step no model uses carries the model on to that step.
     let used = chains.iter().any(|(_, steps)| steps.contains(&to));
     let extended: Vec<ObjectId> = chains

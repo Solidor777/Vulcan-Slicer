@@ -3,12 +3,12 @@
 
 use std::collections::BTreeSet;
 
-use glam::{DVec3, Vec3};
+use glam::{DVec3, Vec2, Vec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::anchor::{self, AnchorState, Surface};
-use crate::{FaceSet, Spot};
+use crate::{Buckets, FaceSet, Spot};
 
 #[cfg(test)]
 mod tests;
@@ -184,19 +184,75 @@ fn filled(
     Ok(FaceSet::of(taken.into_iter()))
 }
 
+/// The narrowest a bucket of balls is, mm, so that a long way between two balls of a thin
+/// stroke meets no more buckets than it needs.
+const LEAST_BUCKET_MM: f32 = 1.0;
+
+/// The strokes of an area with their balls kept by place, for asking about many points.
+#[derive(Debug)]
+pub(crate) struct Reach {
+    /// For each mark, the numbers of the balls whose way to the next reaches into each bucket;
+    /// `None` for a fill.
+    marks: Vec<Option<Buckets<u32>>>,
+}
+
 impl Painted {
     /// Whether the point `at` on face `face`, which faces `facing`, is painted; in sized
     /// coordinates. The last mark that reaches the point decides.
     pub fn covers(&self, face: u32, at: Vec3, facing: Vec3) -> bool {
+        self.decide(face, |_, balls, radius_mm| {
+            (0..balls.len()).any(|ball| reaches(balls, ball, radius_mm, at, facing))
+        })
+    }
+
+    /// The balls of the strokes by place.
+    pub(crate) fn reach(&self) -> Reach {
+        let marks = self.marks.iter().map(|mark| match mark {
+            FoundMark::Balls {
+                balls, radius_mm, ..
+            } => {
+                let mut buckets = Buckets::new((radius_mm * 2.0).max(LEAST_BUCKET_MM));
+                let wide = Vec2::splat(*radius_mm);
+                for (ball, &(a, _)) in balls.iter().enumerate() {
+                    let (b, _) = balls[next(balls, ball)];
+                    let low = a.xy().min(b.xy()) - wide;
+                    let high = a.xy().max(b.xy()) + wide;
+                    buckets.insert_over(low, high, &(ball as u32));
+                }
+                Some(buckets)
+            }
+            FoundMark::Faces { .. } => None,
+        });
+        Reach {
+            marks: marks.collect(),
+        }
+    }
+
+    /// [`Painted::covers`] by `reach`, made of this area: it looks at the balls near the point
+    /// only.
+    pub(crate) fn covers_by(&self, reach: &Reach, face: u32, at: Vec3, facing: Vec3) -> bool {
+        self.decide(face, |mark, balls, radius_mm| {
+            reach.marks[mark].as_ref().is_some_and(|buckets| {
+                buckets
+                    .within(at.xy(), at.xy())
+                    .any(|&ball| reaches(balls, ball as usize, radius_mm, at, facing))
+            })
+        })
+    }
+
+    /// What the last mark that reaches a point on `face` says; `stroke` tells whether the stroke
+    /// of the mark with its number does.
+    fn decide(&self, face: u32, stroke: impl Fn(usize, &[(Vec3, Vec3)], f32) -> bool) -> bool {
         self.marks
             .iter()
+            .enumerate()
             .rev()
-            .find_map(|mark| match mark {
+            .find_map(|(number, mark)| match mark {
                 FoundMark::Balls {
                     balls,
                     radius_mm,
                     erase,
-                } => reaches(balls, *radius_mm, at, facing).then_some(!erase),
+                } => stroke(number, balls, *radius_mm).then_some(!erase),
                 FoundMark::Faces { faces, erase } => faces.contains(face).then_some(!erase),
             })
             .unwrap_or(false)
@@ -218,19 +274,22 @@ impl Painted {
     }
 }
 
-/// Whether a stroke covers the point `at` of a surface facing `facing`: between each ball and the
-/// next lies a capsule, and it covers what faces within 90 degrees of the direction of the stroke
-/// there.
-fn reaches(balls: &[(Vec3, Vec3)], radius_mm: f32, at: Vec3, facing: Vec3) -> bool {
-    // The last ball is paired with itself, so that a stroke of one ball is covered too.
-    let next = balls.iter().skip(1).chain(balls.last());
-    balls.iter().zip(next).any(|(&(a, from), &(b, to))| {
-        let along = b - a;
-        let share = match along.length_squared() {
-            0.0 => 0.0,
-            length => ((at - a).dot(along) / length).clamp(0.0, 1.0),
-        };
-        at.distance_squared(a + along * share) <= radius_mm * radius_mm
-            && from.lerp(to, share).dot(facing) >= 0.0
-    })
+/// The ball after `ball`. The last ball is paired with itself, so that a stroke of one ball is
+/// covered too.
+fn next(balls: &[(Vec3, Vec3)], ball: usize) -> usize {
+    (ball + 1).min(balls.len() - 1)
+}
+
+/// Whether a stroke covers the point `at` of a surface facing `facing` from `ball` to the next:
+/// between them lies a capsule, and it covers what faces within 90 degrees of the direction of
+/// the stroke there.
+fn reaches(balls: &[(Vec3, Vec3)], ball: usize, radius_mm: f32, at: Vec3, facing: Vec3) -> bool {
+    let ((a, from), (b, to)) = (balls[ball], balls[next(balls, ball)]);
+    let along = b - a;
+    let share = match along.length_squared() {
+        0.0 => 0.0,
+        length => ((at - a).dot(along) / length).clamp(0.0, 1.0),
+    };
+    at.distance_squared(a + along * share) <= radius_mm * radius_mm
+        && from.lerp(to, share).dot(facing) >= 0.0
 }

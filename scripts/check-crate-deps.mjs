@@ -36,7 +36,7 @@ export const ALLOWED_WORKSPACE_DEPS = Object.freeze({
   "vulcan-shape": ["vulcan-prof", "vulcan-task", "vulcan-geom"],
   "vulcan-io": ["vulcan-prof", "vulcan-geom", "vulcan-task"],
   "vulcan-graph": ["vulcan-prof", "vulcan-io", "vulcan-geom", "vulcan-task", "vulcan-support"],
-  "vulcan-ops": ["vulcan-prof", "vulcan-graph", "vulcan-geom", "vulcan-profile", "vulcan-support", "vulcan-shape", "vulcan-task"],
+  "vulcan-ops": ["vulcan-prof", "vulcan-graph", "vulcan-io", "vulcan-geom", "vulcan-profile", "vulcan-support", "vulcan-shape", "vulcan-task"],
   "vulcan-resin": ["vulcan-prof", "vulcan-task", "vulcan-geom", "vulcan-io"],
   "vulcan-profile": ["vulcan-prof", "vulcan-graph", "vulcan-io"],
   "vulcan-cmd": ["vulcan-prof", "vulcan-ops", "vulcan-resin", "vulcan-profile", "vulcan-graph", "vulcan-io", "vulcan-geom", "vulcan-task", "vulcan-support", "vulcan-shape"],

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What commands read from the evaluated shapes, and the problems found in them.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use glam::DAffine3;
@@ -63,6 +64,8 @@ pub trait Shapes {
         model: ObjectId,
         step: Option<ObjectId>,
     ) -> Result<Option<Supports>, Message>;
+    /// The models that shape another one and are not printed.
+    fn tools(&self) -> BTreeSet<ObjectId>;
 }
 
 /// One thing wrong with the project, as a person is told about it.
@@ -111,4 +114,14 @@ pub enum FixAct {
     },
     /// Shows a layer of the slice, counted from 0.
     ShowLayer(u32),
+    /// Selects a model, or one of its steps, and turns on the tool that places anew what has lost
+    /// its place there.
+    Replace {
+        /// The model.
+        model: ObjectId,
+        /// The step, when what is placed is one of its items.
+        step: Option<ObjectId>,
+        /// The tool, a choice of `view.tool`.
+        tool: String,
+    },
 }

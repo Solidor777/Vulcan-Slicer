@@ -15,7 +15,7 @@ use super::{DISTANCE, TILE_PIECE, par_ranges};
 
 mod settle;
 mod values;
-use settle::{PASSES, SHARED_AREA_VOXELS, refine, settle, swept_tile};
+use settle::{SHARED_AREA_VOXELS, refine, settle, swept_tile};
 use values::{at, tile_values, tile_voxels};
 
 /// Voxels along one side of the block a tile is swept in: its own, plus the one row of
@@ -48,6 +48,8 @@ pub(crate) struct Band<'a> {
     pub(crate) grid: VoxelGrid,
     /// How far from the surface a distance is stored, millimetres.
     pub(crate) band_mm: f32,
+    /// How near the surface a lattice point is only told to be near it, millimetres.
+    pub(crate) exact_from_mm: f32,
 }
 
 /// Carries the seed across the band on the coarse lattice, then refines the tiles the band
@@ -74,6 +76,7 @@ pub(crate) fn fill(
         surface,
         grid,
         band_mm,
+        exact_from_mm,
         ..
     } = band;
     let coarse = carrier_grid(grid);
@@ -86,7 +89,12 @@ pub(crate) fn fill(
         wanted[range]
             .iter()
             .filter_map(|&(tile, centre_mm)| {
-                let work = refine(faces, surface, (grid, shared), &carrier, tile, band_mm);
+                // No voxel of the tile is far enough off to matter.
+                if centre_mm.abs() + grid.tile_radius() < exact_from_mm {
+                    return Some((tile, vec![Quantised::MAX; TILE_VALUES].into_boxed_slice()));
+                }
+                let span = (exact_from_mm, band_mm);
+                let work = refine(faces, surface, (grid, shared), &carrier, tile, span);
                 let values = tile_values(band, (tile, centre_mm), &work)?;
                 Some((tile, values))
             })
@@ -115,8 +123,8 @@ fn coarsened(rings: Vec<Vec<IVec3>>) -> Vec<Vec<IVec3>> {
         .collect()
 }
 
-/// The coarse field of nearest faces over the whole shell, ring by ring, a tile swept once the
-/// tiles between it and the surface are.
+/// The coarse field of nearest faces over the whole shell, ring by ring and then in rounds, a
+/// tile swept once a tile beside it carries a face.
 fn carry(
     faces: &Faces,
     surface: &Surface<'_>,
@@ -129,7 +137,16 @@ fn carry(
     let mut carrier: HashMap<IVec3, Work> = HashMap::new();
     let mut deferred: Vec<IVec3> = Vec::new();
 
-    for mut ring in rings {
+    let mut rings = rings.into_iter();
+    let mut filled = true;
+    loop {
+        // A tile is swept from a neighbour that carries something, and one ring can hold
+        // most of the band: what it leaves over is swept again until a round fills nothing.
+        let mut ring = match rings.next() {
+            Some(ring) => ring,
+            None if filled && !deferred.is_empty() => Vec::new(),
+            None => break,
+        };
         ring.append(&mut deferred);
         let swept: Vec<Carried> = par_ranges(task, ring.len(), TILE_PIECE, |range| {
             ring[range]
@@ -146,19 +163,19 @@ fn carry(
                 .collect()
         })?;
 
+        filled = false;
         for (tile, work) in swept {
             match work {
                 Some(work) => {
                     carrier.insert(tile, work);
+                    filled = true;
                 }
                 None => deferred.push(tile),
             }
         }
     }
 
-    for _ in 1..PASSES {
-        settle(faces, surface, coarse, &mut carrier, seeds, task)?;
-    }
+    settle(faces, surface, coarse, &mut carrier, seeds, task)?;
     Ok(carrier)
 }
 

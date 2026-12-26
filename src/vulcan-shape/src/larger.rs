@@ -1,19 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Making a cutter larger, so that what it cuts keeps a gap to it on every side.
 
+use glam::DVec3;
 use manifold_csg::{ExecutionContext, Manifold};
+use vulcan_geom::{Box3, Mesh};
 use vulcan_task::TaskContext;
 
 use crate::ShapeError;
 use crate::solid::{Solid, cancelling, refusal};
 
+mod grid;
 #[cfg(test)]
 mod tests;
+
+pub use grid::from_grid;
 
 vulcan_prof::group!(LARGER, "larger");
 
 /// The most faces of a cutter that goes to [`exact`], whose time grows steeply with their number.
-pub const EXACT_MOST_FACES: usize = 2_000;
+///
+/// On one core the sum takes 6.3 s for 640 faces, 11.8 s for 936, 16.2 s for 1,380 and 19.8 s for
+/// 1,980.
+pub const EXACT_MOST_FACES: usize = 800;
 
 /// How far simplifying may move the cutter's surface, millimetres.
 const SIMPLIFY_MM: f64 = 0.01;
@@ -31,6 +39,43 @@ pub struct Larger {
     pub solid: Solid,
     /// How much further than asked it may reach, millimetres.
     pub over_mm: f64,
+}
+
+/// The model whose bodies are `cutter`, in imported coordinates, made larger by `by_mm`
+/// millimetres in sized coordinates, which are the imported ones times `size`, axis by axis. The
+/// result is in sized coordinates and its faces carry `tag`.
+///
+/// A cutter of at most [`EXACT_MOST_FACES`] faces goes to [`exact`], which makes all of it larger,
+/// and one of more to [`from_grid`], which needs to be right inside `near` alone. The number of
+/// faces decides, never the time, so that every machine takes the same way.
+pub fn larger(
+    tag: u32,
+    cutter: &[&Mesh],
+    size: DVec3,
+    by_mm: f64,
+    near: &Box3,
+    task: &TaskContext,
+) -> Result<Larger, ShapeError> {
+    let faces: usize = cutter.iter().map(|body| body.faces.len()).sum();
+    if faces > EXACT_MOST_FACES {
+        return from_grid(tag, cutter, size, by_mm, near, task);
+    }
+    exact(tag, &sized(tag, cutter, size, task)?, by_mm, task)
+}
+
+/// The solid of the bodies in sized coordinates.
+fn sized(tag: u32, bodies: &[&Mesh], size: DVec3, task: &TaskContext) -> Result<Solid, ShapeError> {
+    let scaled: Vec<Mesh> = bodies
+        .iter()
+        .map(|&body| {
+            let mut body = body.clone();
+            for corner in &mut body.vertices {
+                *corner = (corner.as_dvec3() * size).as_vec3();
+            }
+            body
+        })
+        .collect();
+    Solid::of(tag, &scaled.iter().collect::<Vec<_>>(), task)
 }
 
 /// `cutter` made larger by `by_mm` millimetres: every point of the result's surface is at least

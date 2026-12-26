@@ -8,6 +8,8 @@
 //! spaces still growing. The empty space round a layer's pieces is the outside, so only the
 //! layer's holes are followed, joined with union-find.
 
+use std::collections::HashSet;
+
 use super::cups::open_beside;
 use super::pieces::{Cured, Roots};
 
@@ -26,7 +28,7 @@ pub struct Pocket {
 }
 
 /// An empty space that the next layer may continue.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Space {
     /// Whether it has a way to the outside.
     open: bool,
@@ -35,6 +37,8 @@ struct Space {
     at_mm: [f64; 2],
     /// The pixels of the hole on `layer` that `at_mm` is in.
     pixels: u64,
+    /// The numbers of the suction cups that are part of it.
+    cups: Vec<u32>,
 }
 
 impl Space {
@@ -46,6 +50,7 @@ impl Space {
             layer,
             at_mm: [0.0; 2],
             pixels: 0,
+            cups: Vec::new(),
         }
     }
 
@@ -54,6 +59,7 @@ impl Space {
     fn join(&mut self, other: &Space) {
         self.open |= other.open;
         self.volume_mm3 += other.volume_mm3;
+        self.cups.extend(&other.cups);
         if other.layer < self.layer || (other.layer == self.layer && other.pixels > self.pixels) {
             (self.layer, self.at_mm, self.pixels) = (other.layer, other.at_mm, other.pixels);
         }
@@ -67,16 +73,20 @@ pub(super) struct Pockets {
     /// The space of each hole of the layer below.
     of_hole: Vec<usize>,
     closed: Vec<Pocket>,
+    /// The suction cups that are part of a closed pocket.
+    closed_cups: HashSet<u32>,
 }
 
 impl Pockets {
     /// Reads the holes of layer `index`, `thickness_mm` thick, against the layer under it.
-    /// Where there is none, the film is under the holes and they are open.
+    /// Where there is none, the film is under the holes and they are open. `cups` has the suction
+    /// cup of each hole.
     pub(super) fn push(
         &mut self,
         index: u32,
         layer: &Cured,
         below: Option<&Cured>,
+        cups: impl Iterator<Item = Option<u32>>,
         thickness_mm: f64,
     ) {
         let holes = layer.holes();
@@ -84,6 +94,9 @@ impl Pockets {
         let old = self.spaces.len();
         let mut spaces = std::mem::take(&mut self.spaces);
         spaces.resize(old + holes.count(), Space::on(index));
+        for (space, cup) in spaces[old..].iter_mut().zip(cups) {
+            space.cups.extend(cup);
+        }
         let mut roots = Roots::new(spaces.len());
 
         // How far the pixel taken for each hole is from the hole's middle, squared, pixels.
@@ -121,7 +134,7 @@ impl Pockets {
         for index in 0..spaces.len() {
             let root = roots.root(index);
             if root != index {
-                let space = spaces[index];
+                let space = spaces[index].clone();
                 spaces[root].join(&space);
             }
         }
@@ -133,7 +146,7 @@ impl Pockets {
                 let root = roots.root(hole);
                 if kept[root] == usize::MAX {
                     kept[root] = self.spaces.len();
-                    self.spaces.push(spaces[root]);
+                    self.spaces.push(spaces[root].clone());
                 }
                 kept[root]
             })
@@ -141,6 +154,7 @@ impl Pockets {
         for (index, space) in spaces.iter().enumerate().take(old) {
             let ended = roots.root(index) == index && kept[index] == usize::MAX;
             if ended && !space.open && space.volume_mm3 >= MIN_POCKET_MM3 {
+                self.closed_cups.extend(&space.cups);
                 self.closed.push(Pocket {
                     layer: space.layer,
                     at_mm: space.at_mm,
@@ -150,8 +164,9 @@ impl Pockets {
         }
     }
 
-    /// Every pocket closed. A space still growing reaches the last layer, so it is open above.
-    pub(super) fn found(self) -> Vec<Pocket> {
-        self.closed
+    /// Every pocket closed, and the suction cups that are part of one. A space still growing
+    /// reaches the last layer, so it is open above.
+    pub(super) fn found(self) -> (Vec<Pocket>, HashSet<u32>) {
+        (self.closed, self.closed_cups)
     }
 }

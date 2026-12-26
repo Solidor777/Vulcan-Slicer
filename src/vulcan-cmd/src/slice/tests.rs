@@ -1,23 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Mesh;
+use vulcan_geom::outlines::{CutPlan, PlateSpot, SolidToCut};
+use vulcan_geom::weld::join_equal_corners;
 use vulcan_graph::scene::EDIT_SUPPORTS;
 use vulcan_graph::scene::{self, MODEL, PLATE, SLICE};
-use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
-use vulcan_io::write_stl;
+use vulcan_graph::{
+    BodyRole, KindId, Message, ObjectId, ParamName, ParamValues, Value, built_in_name as name,
+};
+use vulcan_io::{read_stl, write_stl};
 use vulcan_profile::{Kind, Profile};
-use vulcan_task::PoolConfig;
+use vulcan_resin::raster::{Edges, LayerRuns, Rings, Screen, draw};
+use vulcan_task::{Pool, PoolConfig, Queue, TaskContext};
 
-use super::{SliceInfo, SliceState, lock};
-use crate::CommandError;
+use super::{SeenLayer, SliceInfo, SliceState, lock};
+use crate::checks::{CheckState, ModelChecks};
 use crate::engine::{Engine, EngineConfig, Ran};
 use crate::fixtures::cmd;
 use crate::mesh_facts::Lookup;
-use crate::{FixAct, JobId, JobState};
+use crate::{CommandError, FixAct, JobId, JobState, Problem};
 
 /// A folder for one test, moved to the recycle bin at the end.
 struct Folder(PathBuf);
@@ -50,9 +57,15 @@ struct Plate {
 /// A box with sides of 10 millimetres, as its lowest and highest corner.
 const CUBE: (Vec3, Vec3) = (Vec3::ZERO, Vec3::splat(10.0));
 
-/// Writes the boxes, each from its lowest to its highest corner in millimetres, to `path` as one
-/// mesh.
+/// Writes [`boxes_mesh`] of `boxes` to `path`.
 fn box_file(path: &Path, boxes: &[(Vec3, Vec3)]) {
+    let mesh = boxes_mesh(boxes);
+    write_stl(path, &[(mesh.into(), DAffine3::IDENTITY)], &mut |_| true).unwrap();
+}
+
+/// The boxes, each from its lowest to its highest corner in millimetres, as one mesh. A box whose
+/// corners are swapped along one axis faces inwards.
+fn boxes_mesh(boxes: &[(Vec3, Vec3)]) -> Mesh {
     let corners = boxes
         .iter()
         .flat_map(|&(low, high)| {
@@ -82,8 +95,7 @@ fn box_file(path: &Path, boxes: &[(Vec3, Vec3)]) {
             })
         })
         .collect();
-    let mesh = Mesh::new(corners, triangles);
-    write_stl(path, &[(mesh.into(), DAffine3::IDENTITY)], &mut |_| true).unwrap();
+    Mesh::new(corners, triangles)
 }
 
 /// A resin with every needed value, except the one called `without`.
@@ -356,6 +368,7 @@ fn a_new_model_without_facts_stops_the_save() {
         engine.session().editor().document(),
         engine.evaluator(),
         &|_| Lookup::Working,
+        &BTreeSet::new(),
     );
     assert!(plate.out_of_date().ends_with(" is still being worked out"));
     let why = plate.info().cannot_save.unwrap().why;
@@ -609,4 +622,330 @@ fn saving_with_a_lost_edit_asks_first() {
     let ran = plate.run("slice.save", &given);
     assert_eq!(plate.finish(ran), Some(JobState::Done));
     assert!(file.exists());
+}
+
+/// A 20 mm cube.
+const BIG_CUBE: (Vec3, Vec3) = (Vec3::ZERO, Vec3::splat(20.0));
+
+/// Screen dots of about 0.1 mm on the built-in machine.
+const FINE: [(&str, Value); 2] = [
+    ("pixels_x", Value::Int(2855)),
+    ("pixels_y", Value::Int(2000)),
+];
+
+impl Plate {
+    /// A plate with fine pixels and `boxes` as its model.
+    fn fine(folder: &Folder, boxes: &[(Vec3, Vec3)]) -> Plate {
+        let mut plate = Plate::holding(folder, 2, &resin(""), boxes);
+        plate.set_machine(&FINE);
+        plate.settle();
+        plate
+    }
+
+    /// Adds a step of `kind` to the model `model` and gives it.
+    fn add_step(&mut self, model: ObjectId, kind: &str) -> ObjectId {
+        self.run(
+            "step.add",
+            &[
+                ("model", Value::Ref(Some(model))),
+                ("kind", Value::Text(kind.to_owned())),
+            ],
+        );
+        self.settle();
+        let steps = scene::steps_of(self.engine.session().editor().document(), model);
+        *steps.last().unwrap()
+    }
+
+    fn pump_until(&mut self, done: impl Fn(&Engine) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            self.engine.pump();
+            if done(&self.engine) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the wait did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The picture of layer `index` of the plate as it is.
+    fn layer(&mut self, index: u32) -> Arc<SeenLayer> {
+        self.slice();
+        let plate = self.plate;
+        self.engine.look_at(plate, index);
+        self.pump_until(|engine| {
+            engine
+                .seen_layer(plate)
+                .is_some_and(|seen| seen.index == index && !seen.old)
+        });
+        self.engine.seen_layer(plate).unwrap()
+    }
+
+    /// The checks of the model once they are those of its present shape.
+    fn checked(&mut self) -> Arc<ModelChecks> {
+        let model = self.model;
+        self.settle();
+        self.pump_until(|engine| {
+            engine
+                .checks(model)
+                .is_some_and(|checks| checks.state == CheckState::Ready)
+        });
+        self.engine.checks(model).unwrap()
+    }
+
+    /// The problems that say resin stays inside, each with its words.
+    fn trapped(&self) -> Vec<(String, Problem)> {
+        let problems = self.engine.problems().into_iter();
+        problems
+            .map(|problem| (self.text(&problem.text), problem))
+            .filter(|(text, _)| text.starts_with("Resin stays inside"))
+            .collect()
+    }
+}
+
+#[test]
+fn a_hollow_cube_is_drawn_hollow_and_an_overlapping_one_does_not_fill_it() {
+    let folder = Folder::new("hollow");
+    let mut plate = Plate::fine(&folder, &[BIG_CUBE]);
+    plate.add_step(plate.model, "step.hollow");
+    // A wall of 2 mm, on average up to 0.2 mm thicker, round a square of 20 mm.
+    let alone = plate.layer(100).area_mm2;
+    assert!((143.0..=158.0).contains(&alone), "{alone}");
+    // The walls alone are about 4 ml of the cube's 8.
+    let resin_ml = plate.info().numbers.unwrap().resin_ml;
+    assert!((3.9..4.3).contains(&resin_ml), "{resin_ml}");
+
+    let paths = Value::List(vec![Value::Path(folder.0.join("box.stl"))]);
+    let import = plate.run("file.import", &[("paths", paths)]);
+    plate.finish(import);
+    let document = plate.engine.session().editor().document();
+    let kind = KindId::parse(MODEL).unwrap();
+    let other = document
+        .objects_of_kind(&kind)
+        .map(|model| model.id())
+        .find(|&model| model != plate.model)
+        .unwrap();
+    let place = |model| scene::steps_of(plate.engine.session().editor().document(), model)[1];
+    let (place, other_place) = (place(plate.model), place(other));
+    let document = plate.engine.session().editor().document();
+    let Some(&Value::Point3(at)) = document.object(place).unwrap().value(&name("move")) else {
+        panic!("the box has no place");
+    };
+    plate.set_step(other_place, "move", Value::Point3(at + DVec3::X * 10.0));
+    plate.add_step(other, "step.hollow");
+    // Two squares of 20 mm, 10 mm apart: 600 mm2 less what neither wall covers.
+    let both = plate.layer(100).area_mm2;
+    assert!((246.0..=272.0).contains(&both), "{both}");
+}
+
+#[test]
+fn a_closed_hollow_warns_until_it_is_drilled() {
+    let folder = Folder::new("drilled");
+    let mut plate = Plate::fine(&folder, &[BIG_CUBE]);
+    plate.add_step(plate.model, "step.hollow");
+    let pockets = plate.checked().pockets.clone();
+
+    let bodies = plate.engine.evaluator().bodies(plate.model, None).unwrap();
+    let cavity = bodies
+        .bodies
+        .iter()
+        .find(|body| body.role == BodyRole::Cavity)
+        .unwrap();
+    let cavity_mm3: f64 = (0..cavity.mesh.faces.len())
+        .map(|face| {
+            let [a, b, c] = cavity.mesh.corners(face).map(|corner| corner.as_dvec3());
+            a.dot(b.cross(c)) / 6.0
+        })
+        .sum::<f64>()
+        .abs();
+    let [pocket] = &pockets[..] else {
+        panic!("one pocket, not {pockets:?}");
+    };
+    let off = (pocket.volume_mm3 - cavity_mm3).abs() / cavity_mm3;
+    assert!(off < 0.03, "{} for {cavity_mm3}", pocket.volume_mm3);
+
+    let trapped = plate.trapped();
+    let [(text, problem)] = &trapped[..] else {
+        panic!("one problem, not {trapped:?}");
+    };
+    assert_eq!(text, "Resin stays inside: 3.9 ml has no way out.");
+    let labels: Vec<String> = problem
+        .fixes
+        .iter()
+        .map(|fix| plate.text(&fix.label))
+        .collect();
+    assert_eq!(labels, ["Go to", "Add a hole"]);
+
+    // A hole in the middle of the floor.
+    let holes = plate.add_step(plate.model, "step.holes");
+    let spot = r#"{"spot": {"spot": {"at_mm": [10, 10, 0], "facing": [0, 0, -1]}}}"#;
+    plate.run(
+        "step.add_item",
+        &[
+            ("step", Value::Ref(Some(holes))),
+            ("setting", Value::Text("holes".to_owned())),
+            ("kind", Value::Text("hole".to_owned())),
+            ("values", Value::Text(spot.to_owned())),
+        ],
+    );
+    assert_eq!(plate.checked().pockets, []);
+    assert!(plate.trapped().is_empty());
+}
+
+#[test]
+fn a_file_that_is_already_hollow_is_checked() {
+    let folder = Folder::new("already");
+    // The second box has its corners swapped along x, so it faces inwards.
+    let inside = (Vec3::new(18.0, 2.0, 2.0), Vec3::new(2.0, 18.0, 18.0));
+    let mut plate = Plate::fine(&folder, &[BIG_CUBE, inside]);
+    let checks = plate.checked();
+    let [pocket] = &checks.pockets[..] else {
+        panic!("one pocket, not {:?}", checks.pockets);
+    };
+    assert!((pocket.volume_mm3 - 4096.0).abs() < 0.03 * 4096.0);
+    assert!(checks.islands.is_empty());
+    assert_eq!(plate.trapped().len(), 1);
+    // A cavity faces inwards as it should.
+    let problems = plate.engine.problems();
+    let wrong = |problem: &Problem| problem.text.key().to_string() == "problem.wrong_way";
+    assert!(!problems.iter().any(wrong));
+}
+
+#[test]
+fn a_tool_is_not_printed() {
+    let folder = Folder::new("tool");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    let paths = Value::List(vec![Value::Path(folder.0.join("box.stl"))]);
+    let import = plate.run("file.import", &[("paths", paths)]);
+    plate.finish(import);
+    let document = plate.engine.session().editor().document();
+    let kind = KindId::parse(MODEL).unwrap();
+    let other = document
+        .objects_of_kind(&kind)
+        .map(|model| model.id())
+        .find(|&model| model != plate.model)
+        .unwrap();
+    plate.slice();
+
+    // A Boolean step on the second model that names the first one.
+    let kind = KindId::parse(scene::BOOLEAN).unwrap();
+    let tool = plate.model;
+    let last = *scene::steps_of(plate.engine.session().editor().document(), other)
+        .last()
+        .unwrap();
+    let label = Message::parse("step.add").unwrap();
+    let editor = plate.engine.session.editor_mut();
+    editor
+        .edit(&label, None, |tx| {
+            let values = ParamValues::from([(name("with"), Value::Ref(Some(tool)))]);
+            let step = tx.insert(&kind, values)?;
+            scene::insert_step(tx, other, step, Some(last))
+        })
+        .unwrap();
+    plate.engine.changed();
+    plate.settle();
+    // Only the model that was cut with is left to print: the two boxes stand apart.
+    assert_eq!(plate.out_of_date(), "box now shapes another model");
+    plate.slice();
+    let ml = plate.info().numbers.unwrap().resin_ml;
+    assert!((0.9..1.1).contains(&ml), "{ml}");
+
+    let file = folder.0.join("out.stl");
+    let export = plate.run("file.export", &[("path", Value::Path(file.clone()))]);
+    plate.finish(export);
+    let written = read_stl(&file, &mut |_| true).unwrap();
+    assert_eq!(written.faces.len(), 12);
+}
+
+/// Whether every lit dot of `from` has a lit dot of `near` at most one dot away.
+fn within_a_dot(from: &LayerRuns, near: &LayerRuns) -> bool {
+    let [from, near] = [from, near].map(|layer| {
+        let dots = layer
+            .runs()
+            .flat_map(|run| std::iter::repeat_n(run.grey > 127, run.length as usize));
+        dots.collect::<Vec<bool>>()
+    });
+    let width = FINE_WIDTH;
+    (0..from.len()).filter(|&dot| from[dot]).all(|dot| {
+        [dot - width, dot, dot + width]
+            .iter()
+            .any(|&row| near[row - 1..=row + 1].contains(&true))
+    })
+}
+
+/// The dots across the screen of [`FINE`].
+const FINE_WIDTH: usize = 2855;
+
+#[test]
+fn a_skin_is_in_the_layers_and_in_the_exported_file() {
+    let folder = Folder::new("skin");
+    let mut plate = Plate::fine(&folder, &[BIG_CUBE]);
+    let plain = plate.layer(100);
+    let skin = plate.add_step(plate.model, "step.skin");
+    plate.set_step(skin, "pattern", Value::Choice("perlin".to_owned()));
+    plate.set_step(skin, "depth", Value::mm(1.0));
+    plate.set_step(skin, "feature", Value::mm(4.0));
+    plate.set_step(skin, "detail", Value::Int(2));
+    plate.settle();
+    let seen = plate.layer(100);
+    assert!(
+        !within_a_dot(&seen.runs, &plain.runs),
+        "the layer has no skin"
+    );
+
+    let file = folder.0.join("out.stl");
+    let export = plate.run("file.export", &[("path", Value::Path(file.clone()))]);
+    plate.finish(export);
+    let soup = read_stl(&file, &mut |_| true).unwrap();
+    let pool = Pool::new(PoolConfig {
+        workers: 2,
+        screen_workers: 0,
+    });
+    let prepared = Arc::clone(
+        lock(&plate.engine.slices).plates[&plate.plate]
+            .now
+            .ready
+            .as_ref()
+            .unwrap(),
+    );
+    let (screen, height_mm) = (prepared.screen, seen.z_mm as f32);
+    let mut cut = pool.submit(Queue::Background, "test", move |task: &TaskContext| {
+        draw_cut(&soup, screen, height_mm, task)
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let written = loop {
+        if let Some(vulcan_task::TaskEnd::Done(written)) = cut.try_take() {
+            break written;
+        }
+        assert!(Instant::now() < deadline, "the cut did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(within_a_dot(&seen.runs, &written));
+    assert!(within_a_dot(&written, &seen.runs));
+}
+
+/// The layer at `height_mm` of the closed triangles `soup`, as they stand, on `screen`.
+fn draw_cut(soup: &Mesh, screen: Screen, height_mm: f32, task: &TaskContext) -> LayerRuns {
+    let solid = SolidToCut {
+        mesh: Arc::new(join_equal_corners(soup, task).unwrap().mesh),
+        shape: DAffine3::IDENTITY,
+        places: vec![PlateSpot {
+            turn: 0.0,
+            shift: glam::DVec2::ZERO,
+        }],
+        skin: None,
+    };
+    let cut = CutPlan::new(vec![solid], &[height_mm], task)
+        .unwrap()
+        .outlines(0);
+    let rings = Rings {
+        points: &cut.points,
+        ring_ends: &cut.ring_ends,
+    };
+    let edges = Edges {
+        smooth: false,
+        faintest_grey: 0,
+        blur_mm: 0.0,
+    };
+    draw(&[rings], &screen, &edges)
 }

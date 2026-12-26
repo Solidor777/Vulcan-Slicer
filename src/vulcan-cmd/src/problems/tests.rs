@@ -8,11 +8,12 @@ use glam::{DAffine3, DVec3, Vec3};
 use serde_json::{Value as Json, json};
 use vulcan_geom::Mesh;
 use vulcan_graph::scene::{MODEL, PLATE};
-use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
+use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value, built_in_name};
 use vulcan_io::write_stl;
 use vulcan_profile::{Kind, MachineValues, Profile};
 use vulcan_task::PoolConfig;
 
+use crate::checks::CheckState;
 use crate::control::json::request_from_json;
 use crate::control::{ControlAnswer, PendingCall};
 use crate::engine::{Engine, EngineConfig};
@@ -271,4 +272,76 @@ fn profiles_slice_and_layer_are_read_over_control() {
     };
     assert_eq!(picture.width, 256);
     assert!(picture.png.starts_with(b"\x89PNG"));
+}
+
+/// The problems left after the button of a failed Repair step has been pressed, for a box of which
+/// only the first `triangles` triangles are there.
+fn rebuilt(test: &str, triangles: usize) -> Vec<String> {
+    let mut scene = Scene::new(test, "knob", |all| all.truncate(triangles));
+    let model = Value::Ref(Some(scene.first(MODEL)));
+    let kind = Value::Text("step.repair".to_owned());
+    scene.run("step.add", &[("model", model), ("kind", kind)]);
+    let problems = scene.problems();
+    let [(text, problem)] = &problems[..] else {
+        panic!("{problems:?}");
+    };
+    assert!(text.starts_with("Could not close this model:"), "{text}");
+    let Some(FixAct::Run { command, params }) = problem.fixes.last().map(|fix| &fix.act) else {
+        panic!("{problem:?}");
+    };
+
+    scene.engine.run(command, params, None).unwrap();
+    scene.settle();
+
+    scene.problems().into_iter().map(|(text, _)| text).collect()
+}
+
+#[test]
+fn rebuild_closes_the_model_or_says_why_not() {
+    let closed = rebuilt("rebuild-one", 1);
+    assert!(
+        !closed.iter().any(|text| text.contains("close")),
+        "{closed:?}"
+    );
+    let flat = rebuilt("rebuild-flat", 2);
+    assert_eq!(
+        flat,
+        ["This model encloses no space, so it cannot be drawn anew."]
+    );
+}
+
+#[test]
+fn a_hollow_model_without_supports_does_not_say_it_has_no_islands() {
+    let mut scene = Scene::new("islands", "knob", |_| {});
+    // A model without supports is drawn in layers of the thickness of the plate's resin.
+    scene.slice();
+    let model = scene.first(MODEL);
+    let kind = Value::Text("step.hollow".to_owned());
+    scene.run(
+        "step.add",
+        &[("model", Value::Ref(Some(model))), ("kind", kind)],
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while scene
+        .engine
+        .checks(model)
+        .is_none_or(|checks| checks.state != CheckState::Ready)
+    {
+        assert!(Instant::now() < deadline, "the check did not end");
+        scene.engine.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let read = scene
+        .call("read_checks", json!({ "model": model.raw() }))
+        .to_json();
+    assert_eq!(read["supported"], json!(false), "{read}");
+    assert_eq!(read.get("islands"), None, "{read}");
+    let params = ParamValues::from([(built_in_name("model"), Value::Ref(Some(model)))]);
+    let next = scene.engine.run(&cmd("support.next_island"), &params, None);
+    let refusal = next.unwrap_err().message();
+    assert_eq!(
+        scene.engine.session().registry().text(&refusal),
+        "Add supports to have the model checked for islands."
+    );
 }

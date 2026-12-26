@@ -977,7 +977,9 @@ impl Engine {
         if !command.to_string().ends_with("_island") {
             return;
         }
-        let checks = model_of(&self.session, settings).and_then(|model| self.checks(model));
+        let checks = model_of(&self.session, settings)
+            .and_then(|model| self.checks(model))
+            .filter(|checks| checks.supported);
         let islands = match checks {
             None => Err(message(NO_SUPPORTS_CHECKED)),
             // Islands found before are stepped through while the layers are checked anew.

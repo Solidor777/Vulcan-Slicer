@@ -213,6 +213,30 @@ fn keep_both_then_one_then_both() {
 }
 
 #[test]
+fn a_removed_cut_takes_its_other_half_along() {
+    let mut scene = Scene::new("remove", &[Vec3::splat(20.0)]);
+    let model = scene.models[0];
+    for height in [8.0, 4.0] {
+        let cut = [
+            ("model", link(model)),
+            ("at", point(10.0, 10.0, height)),
+            ("normal", point(0.0, 0.0, 1.0)),
+        ];
+        scene.run("shape.cut", &cut);
+    }
+    let halves = scene.all();
+    assert_eq!(halves.len(), 3);
+    let last = Value::RefList(vec![scene.step(model, scene::CUT)]);
+    let before = scene.entries();
+    scene.run("step.remove", &[("steps", last)]);
+    assert_eq!(scene.all(), halves[..2]);
+    assert_eq!(scene.entries(), before + 1);
+    assert!((scene.volume(model) - 3200.0).abs() < 1.0);
+    assert!((scene.volume(halves[1]) - 4800.0).abs() < 1.0);
+    scene.close();
+}
+
+#[test]
 fn a_half_lies_on_its_cut() {
     let mut scene = Scene::new("lay", &[Vec3::splat(20.0)]);
     let model = scene.models[0];

@@ -15,7 +15,7 @@ use super::{
     refused, register_kind, register_messages, schema, text, text_of,
 };
 use crate::control::StepKindInfo;
-use crate::objects::{FACTORS, PlaceTarget, before_supports, check_colour, place_target};
+use crate::objects::{FACTORS, PlaceTarget, Removal, before_supports, check_colour, place_target};
 use crate::session::Request;
 use crate::shape::Plugs;
 use crate::{
@@ -401,16 +401,20 @@ pub(crate) fn remove(
         let document = context.session().editor().document();
         scene::check_remove_step(document, step).map_err(CommandError::Failed)?;
     }
-    let mut plugs = Vec::new();
-    for &step in &steps {
-        plugs.extend(Plugs::of(context, step, &[])?);
-    }
+    // The other half of a cut and the plugs of holes are nothing without their step.
+    let document = context.session().editor().document();
+    let others = steps
+        .iter()
+        .flat_map(|&step| scene::other_models(document, step))
+        .collect();
+    let others = Removal::of(context, others);
     context.edit(|tx| {
-        for plugs in plugs {
-            plugs.apply(tx)?;
-        }
+        others.apply(tx)?;
         for step in steps {
-            scene::remove_step(tx, step)?;
+            // One that only a removed model had went with it.
+            if tx.document().object(step).is_some() {
+                scene::remove_step(tx, step)?;
+            }
         }
         Ok(scene::remove_empty_folds(tx)?)
     })

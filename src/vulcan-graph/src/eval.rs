@@ -755,9 +755,7 @@ impl Evaluator {
             let keys = source.key.zip(source.plain).zip(source.slot);
             // A step that is off passes its input on. The spare pieces in that are an earlier
             // step's, which an Other piece of this one does not get, and its keys say so.
-            let spare = !(source.off
-                && !source.frozen
-                && *object.kind() == scene::kind(scene::OTHER_PIECE));
+            let spare = !(source.off && *object.kind() == scene::kind(scene::OTHER_PIECE));
             let keyed = |key: Key| {
                 if spare {
                     key

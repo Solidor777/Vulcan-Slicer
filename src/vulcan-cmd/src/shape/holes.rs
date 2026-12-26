@@ -31,8 +31,7 @@ pub(crate) struct Plugs {
 }
 
 impl Plugs {
-    /// What giving `step` the list `items` takes, or `None` for another step. No items stand for a
-    /// step that goes.
+    /// What giving `step` the list `items` takes, or `None` for another step.
     pub(crate) fn of(
         context: &CommandContext<'_>,
         step: ObjectId,

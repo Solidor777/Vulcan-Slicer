@@ -8,7 +8,7 @@ mod save;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -29,8 +29,8 @@ use vulcan_resin::raster::LayerRuns;
 use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
-pub(crate) use self::input::mesh_of;
-use self::input::{Facts, Input, Prepared, Unplanned};
+pub(crate) use self::input::{Facts, mesh_of, skin_to_cut, smooth_below_mm};
+use self::input::{Input, Prepared, Unplanned};
 use self::run::Looked;
 use crate::control::Picture;
 use crate::engine::Engine;
@@ -67,6 +67,7 @@ const CHANGED: &str = "slice.changed";
 const ADDED: &str = "slice.added";
 const REMOVED: &str = "slice.removed";
 const HIDDEN: &str = "slice.hidden";
+const TOOL: &str = "slice.tool";
 const LAYER_HEIGHT: &str = "slice.layer_height";
 const ANTI_ALIASING: &str = "slice.anti_aliasing";
 const MACHINE: &str = "slice.machine";
@@ -76,7 +77,8 @@ const AGAIN: &str = "slice.again";
 const START: &str = "slice.start";
 const SHOW: &str = "slice.show";
 
-const TEXTS: [(&str, &str); 28] = [
+const TEXTS: [(&str, &str); 29] = [
+    (TOOL, "{name} now shapes another model"),
     (NOTHING, "Nothing to slice. Add a model in Prepare."),
     (NO_RESIN, "Choose a resin first."),
     (NO_LAYER_HEIGHT, "{resin} has no layer height."),
@@ -641,13 +643,14 @@ impl Slices {
         document: &Document,
         evaluator: &Evaluator,
         facts: Facts<'_>,
+        tools: &BTreeSet<ObjectId>,
     ) -> Vec<JobId> {
         let kind = KindId::parse(PLATE).expect("a built-in kind id is valid");
         let mut cancelled = Vec::new();
         let mut before = std::mem::take(&mut self.plates);
         for plate in document.objects_of_kind(&kind) {
             let id = plate.id();
-            let now = input::read(document, evaluator, id, facts, &self.meshes);
+            let now = input::read(document, evaluator, id, facts, &self.meshes, tools);
             let mut held = match before.remove(&id) {
                 Some(mut held) => {
                     held.take_in(now);

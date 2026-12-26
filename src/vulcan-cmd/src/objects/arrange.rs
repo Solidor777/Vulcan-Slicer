@@ -42,6 +42,7 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
     let Some(&Value::Point3(size)) = plate.value(&name("size")) else {
         return Err(refusal(NOTHING));
     };
+    let tools = start.shapes.tools();
     let mut nodes = Vec::new();
     let mut outlines = Vec::new();
     for node in scene::members(document, None) {
@@ -50,8 +51,8 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
         }
         // A group, and a model with what is attached to it, is one piece.
         let mut models = models_under(document, &[node]);
-        // A slice leaves hidden models out, so they take no room.
-        models.retain(|&model| visible(document, model));
+        // A slice leaves hidden models and tools out, so they take no room.
+        models.retain(|&model| visible(document, model) && !tools.contains(&model));
         let parts = parts_of(start.shapes, &models, |_| None)?;
         if !parts.is_empty() {
             nodes.push(node);
@@ -97,7 +98,7 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
                 if standing(document, context.shapes()) != started {
                     return Err(refusal(CHANGED));
                 }
-                place::transform(context, &nodes, &Transform::Each(motions))
+                place::transform(context, &nodes, &[], &Transform::Each(motions))
             });
             Ok(finish)
         }),

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What commands read from the evaluated shapes, and the problems found in them.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use glam::DAffine3;
 use vulcan_geom::{Box3, Mesh, placed_bounds};
-use vulcan_graph::eval::{MeshSource, ShapeKey};
-use vulcan_graph::{Bodies, BodyRole, Message, ObjectId, ParamName, ParamValues, Supports};
+use vulcan_graph::eval::ShapeKey;
+use vulcan_graph::{Bodies, BodyPart, Message, ObjectId, ParamName, ParamValues, Supports};
 
 use crate::CommandId;
 
@@ -53,13 +54,9 @@ pub trait Shapes {
     fn shape_key(&self, model: ObjectId) -> Option<ShapeKey>;
     /// The bodies of the model at `step`, or at its last step with `None`, or why there are none.
     fn bodies(&self, model: ObjectId, step: Option<ObjectId>) -> Result<Arc<Bodies>, Message>;
-    /// The mesh, placement and role of each body that [`bodies`](Shapes::bodies) gives. A mesh
-    /// that is not in memory is named and not read, for a worker to read.
-    fn parts(
-        &self,
-        model: ObjectId,
-        step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message>;
+    /// Each body that [`bodies`](Shapes::bodies) gives. A mesh that is not in memory is named
+    /// and not read, for a worker to read.
+    fn parts(&self, model: ObjectId, step: Option<ObjectId>) -> Result<Vec<BodyPart>, Message>;
     /// The description of the supports of those bodies, without reading a mesh; `None` without
     /// supports.
     fn supports(
@@ -67,6 +64,8 @@ pub trait Shapes {
         model: ObjectId,
         step: Option<ObjectId>,
     ) -> Result<Option<Supports>, Message>;
+    /// The models that shape another one and are not printed.
+    fn tools(&self) -> BTreeSet<ObjectId>;
 }
 
 /// One thing wrong with the project, as a person is told about it.
@@ -115,4 +114,14 @@ pub enum FixAct {
     },
     /// Shows a layer of the slice, counted from 0.
     ShowLayer(u32),
+    /// Selects a model, or one of its steps, and turns on the tool that places anew what has lost
+    /// its place there.
+    Replace {
+        /// The model.
+        model: ObjectId,
+        /// The step, when what is placed is one of its items.
+        step: Option<ObjectId>,
+        /// The tool, a choice of `view.tool`.
+        tool: String,
+    },
 }

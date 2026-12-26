@@ -70,11 +70,11 @@ struct Ray {
 }
 
 impl Sight {
-    fn viewport(&self) -> DVec2 {
+    pub(super) fn viewport(&self) -> DVec2 {
         DVec2::new(self.rect.width().into(), self.rect.height().into())
     }
 
-    fn point(&self, pos: Pos2) -> DVec2 {
+    pub(super) fn point(&self, pos: Pos2) -> DVec2 {
         let at = pos - self.rect.min;
         DVec2::new(at.x.into(), at.y.into())
     }
@@ -173,6 +173,7 @@ fn spot_value(spot: Spot) -> Value {
     Value::Spot {
         at: spot.at,
         facing: spot.facing,
+        origin: spot.origin,
     }
 }
 

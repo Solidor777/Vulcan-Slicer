@@ -305,21 +305,15 @@ fn given_spots(params: &ParamValues) -> Vec<Spot> {
     let Some(Value::List(spots)) = params.get(&name("spots")) else {
         return Vec::new();
     };
-    spots.iter().filter_map(spot_of).collect()
+    spots.iter().filter_map(Value::as_spot).collect()
 }
 
-/// The spot `value` holds.
-fn spot_of(value: &Value) -> Option<Spot> {
-    match value {
-        &Value::Spot { at, facing } => Some(Spot { at, facing }),
-        _ => None,
-    }
-}
-
+/// `spot` as a value of a setting.
 fn spot_value(spot: Spot) -> Value {
     Value::Spot {
         at: spot.at,
         facing: spot.facing,
+        origin: spot.origin,
     }
 }
 
@@ -612,7 +606,7 @@ fn mirrored(
     let Some(bounds) = model
         .parts
         .iter()
-        .filter_map(|(mesh, _, placement)| placed_bounds(mesh, placement))
+        .filter_map(|(mesh, _, placement, _)| placed_bounds(mesh, placement))
         .reduce(vulcan_geom::Box3::union)
     else {
         return Ok(vec![None; spots.len()]);
@@ -631,10 +625,11 @@ fn mirrored(
         // A normal goes by the inverse transpose, which keeps it square to its face.
         let facing = model.frame.matrix3.inverse().transpose() * spot.facing;
         let facing: Vec3 = (facing.normalize_or_zero() * flip).as_vec3();
-        let hit = placed.surface_at(at.as_vec3(), Some(facing), MIRROR_REACH_MM)?;
+        let hit = placed.surface_at(at.as_vec3(), Some(facing), MIRROR_REACH_MM, None)?;
         Some(Spot {
             at: model.frame.inverse().transform_point3(hit.at),
             facing: (model.frame.matrix3.transpose() * hit.normal).normalize_or_zero(),
+            origin: hit.origin,
         })
     };
     Ok(spots.iter().map(twin).collect())
@@ -851,8 +846,8 @@ fn confirm(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
                     }
                 }
             }
-            &mut Value::Spot { at, facing } => {
-                let spot = Spot { at, facing };
+            &mut Value::Spot { at, facing, origin } => {
+                let spot = Spot { at, facing, origin };
                 let found = match (kind.as_str(), setting) {
                     // The tip this edit added says where it was put.
                     ("add", _) => target.after.as_ref().and_then(|set| {
@@ -881,7 +876,7 @@ fn confirm(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
 /// Gives an edit that lost its place a new one.
 fn re_place(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
     let target = Target::of(context, params)?;
-    let Some(new) = params.get(&name("spot")).and_then(spot_of) else {
+    let Some(new) = params.get(&name("spot")).and_then(Value::as_spot) else {
         return Ok(());
     };
     // The first part of the edit that was not done.
@@ -975,7 +970,9 @@ impl Engine {
         if !command.to_string().ends_with("_island") {
             return;
         }
-        let checks = model_of(&self.session, settings).and_then(|model| self.checks(model));
+        let checks = model_of(&self.session, settings)
+            .and_then(|model| self.checks(model))
+            .filter(|checks| checks.supported);
         let islands = match checks {
             None => Err(message(NO_SUPPORTS_CHECKED)),
             // Islands found before are stepped through while the layers are checked anew.

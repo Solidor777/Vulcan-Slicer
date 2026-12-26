@@ -25,6 +25,12 @@ pub(super) struct Model {
     pub(super) name: String,
     /// The parts of the model, then the meshes of its supports.
     pub(super) parts: Parts,
+    /// `parts` as they are drawn: each with its skin once that is made.
+    pub(super) look: Parts,
+    /// For each of `parts`, its place among the bodies drawn of the model.
+    pub(super) bodies: Vec<usize>,
+    /// Whether the model shapes another one, and so is drawn half see-through.
+    pub(super) faint: bool,
     /// How many of `parts` are parts of the model.
     pub(super) own: usize,
     /// What the meshes of the supports are made from.
@@ -34,6 +40,17 @@ pub(super) struct Model {
     pub(super) current: bool,
     /// The model or a group around it is selected.
     pub(super) selected: bool,
+}
+
+impl Model {
+    /// Draws each body with its mesh in `skins`, which are in the order the bodies are drawn in.
+    pub(super) fn dress(&mut self, skins: &[Option<Arc<Mesh>>]) {
+        for (part, &body) in self.look.iter_mut().zip(&self.bodies) {
+            if let Some(Some(mesh)) = skins.get(body) {
+                part.0 = Arc::clone(mesh);
+            }
+        }
+    }
 }
 
 /// The boxes of meshes in their own coordinates, so that a mesh is read only once.
@@ -107,16 +124,22 @@ pub(super) fn models(session: &Session, evaluator: &Evaluator) -> Vec<Model> {
             let current = evaluator.is_settled() || drawn.as_ref().is_some_and(|d| d.current);
             let supports = drawn.as_ref().and_then(|d| d.bodies.supports.clone());
             let mut bodies = drawn.map_or_else(Vec::new, |d| d.bodies.bodies.clone());
+            let mut order: Vec<usize> = (0..bodies.len()).collect();
+            order.sort_by_key(|&at| bodies[at].role == BodyRole::Support);
             bodies.sort_by_key(|body| body.role == BodyRole::Support);
-            let own = bodies.partition_point(|body| body.role == BodyRole::Part);
+            let own = bodies.partition_point(|body| body.role != BodyRole::Support);
+            let parts: Parts = bodies
+                .into_iter()
+                .map(|body| (body.mesh, body.placement))
+                .collect();
             Model {
                 id: object.id(),
                 name: text(object, "name").to_owned(),
                 current,
-                parts: bodies
-                    .into_iter()
-                    .map(|body| (body.mesh, body.placement))
-                    .collect(),
+                look: parts.clone(),
+                bodies: order,
+                faint: false,
+                parts,
                 own,
                 supports,
                 colour: vulcan_cmd::model_colour(text(object, "colour")),

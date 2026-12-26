@@ -3,7 +3,6 @@
 //! The trunks and struts a thinner tree may run into.
 
 use super::{SAME_PLACE_MM, lean_per_drop};
-use crate::buckets::Buckets;
 use crate::column::MIN_PILLAR_HEIGHT_MM;
 use crate::mesher::{drawn, is_small};
 use crate::profile::{
@@ -12,6 +11,7 @@ use crate::profile::{
 use crate::tree::SupportTree;
 use glam::Vec3;
 use std::collections::HashMap;
+use vulcan_geom::Buckets;
 
 /// How much wider a carrier has to be than what joins it, millimetres: under this the
 /// two are one width, and neither is the other's base.

@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The layers of each supported model, drawn for the model alone and checked in the background
-//! for loose islands and suction cups, and what is wrong with the supports.
+//! The layers of each supported or hollow model, drawn for the model alone and checked in the
+//! background for loose islands, suction cups and trapped resin, and what is wrong with the
+//! supports.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use glam::{DAffine3, DVec2, DVec3};
 use vulcan_geom::outlines::{CutPlan, PlateSpot, SolidToCut};
+use vulcan_geom::skin::Skin;
 use vulcan_geom::{Box3, placed_bounds};
 use vulcan_graph::eval::{Evaluator, MeshSource, ShapeKey, StepState, visible};
-use vulcan_graph::scene::{self, MODEL, SUPPORTS};
-use vulcan_graph::{Document, KindId, ObjectId, Value, built_in_name as name, copies};
+use vulcan_graph::scene::{self, HOLES, MODEL, SUPPORTS};
+use vulcan_graph::{BodyRole, Document, KindId, ObjectId, Value, built_in_name as name, copies};
 use vulcan_io::MeshStore;
 use vulcan_profile::{MachineValues, Profile};
 use vulcan_resin::checks::{Climb, cure};
@@ -19,8 +21,9 @@ use vulcan_support::NoStand;
 use vulcan_task::{Pool, Queue, Task, TaskContext, TaskEnd};
 
 use crate::engine::Engine;
+use crate::mesh_facts::Lookup;
 use crate::problems::{self, title};
-use crate::slice::mesh_of;
+use crate::slice::{Facts, mesh_of, skin_to_cut};
 use crate::{Problem, plate};
 
 #[cfg(test)]
@@ -69,15 +72,31 @@ pub struct FoundCup {
     pub force_n: f64,
 }
 
+/// Resin closed in on every side, which cannot run out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoundPocket {
+    /// Its lowest layer, counted from 0 at the plate.
+    pub layer: u32,
+    /// A place inside it, halfway up that layer, in world millimetres.
+    pub at: DVec3,
+    /// The resin it holds, cubic millimetres.
+    pub volume_mm3: f64,
+}
+
 /// What the layers of one model hold.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelChecks {
     /// Whether the findings are those of the model as it is.
     pub state: CheckState,
-    /// The loose islands, from the lowest layer up. While checking: those found last.
+    /// Whether the model has supports: only then are islands looked for.
+    pub supported: bool,
+    /// The loose islands of a supported model, from the lowest layer up. While checking: those
+    /// found last.
     pub islands: Vec<FoundIsland>,
     /// The suction cups, however hard they pull. While checking: those found last.
     pub cups: Vec<FoundCup>,
+    /// The pockets of trapped resin. While checking: those found last.
+    pub pockets: Vec<FoundPocket>,
 }
 
 /// The findings in the model's imported coordinates, which a move on the plate leaves as they are.
@@ -85,6 +104,7 @@ pub struct ModelChecks {
 struct Findings {
     islands: Vec<FoundIsland>,
     cups: Vec<FoundCup>,
+    pockets: Vec<FoundPocket>,
 }
 
 /// What the pixels of a check depend on.
@@ -93,10 +113,16 @@ struct MadeFrom {
     shape: ShapeKey,
     layer_mm: f64,
     pixel_mm: [f64; 2],
+    /// Whether the model has supports: only then are islands looked for.
+    supported: bool,
 }
 
-/// One model with a Supports step that is on.
+/// One model that has supports or a hollow.
 struct Held {
+    /// Whether it has supports.
+    supported: bool,
+    /// Whether it has a hollow, as far as was last known.
+    hollow: bool,
     /// What its check is to be made from; none while it is not to be checked.
     wanted: Option<MadeFrom>,
     /// What the last check that ended was made from.
@@ -124,7 +150,8 @@ pub(crate) struct Sources<'a> {
     pub(crate) meshes: &'a Arc<MeshStore>,
 }
 
-/// The checks of the supported models of the open project, one model checked after another.
+/// The checks of the supported and hollow models of the open project, one model checked after
+/// another.
 #[derive(Default)]
 pub(crate) struct Checks {
     models: BTreeMap<ObjectId, Held>,
@@ -132,7 +159,8 @@ pub(crate) struct Checks {
 }
 
 impl Engine {
-    /// What the layers of `model` hold; none for a model without a Supports step that is on.
+    /// What the layers of `model` hold; none for a tool and for a model without supports and
+    /// without a hollow.
     pub fn checks(&self, model: ObjectId) -> Option<Arc<ModelChecks>> {
         self.checks
             .models
@@ -149,7 +177,12 @@ impl Checks {
 
     /// Takes in a changed document or new results of steps: which models are to be checked and
     /// from what, stopping a check that no longer fits.
-    pub(crate) fn refresh(&mut self, sources: &Sources<'_>) {
+    pub(crate) fn refresh(
+        &mut self,
+        sources: &Sources<'_>,
+        tools: &BTreeSet<ObjectId>,
+        facts: Facts<'_>,
+    ) {
         let Sources {
             document,
             evaluator,
@@ -159,21 +192,34 @@ impl Checks {
         let mut before = std::mem::take(&mut self.models);
         for model in document.objects_of_kind(&kind) {
             let id = model.id();
-            if supports_steps(document, id).is_empty() {
+            if tools.contains(&id) {
+                continue;
+            }
+            let supported = !supports_steps(document, id).is_empty();
+            // None while that is still being worked out: then what was held stays.
+            let hollow = hollow(evaluator, id, facts);
+            let kept = hollow.is_none() && before.contains_key(&id);
+            if !(supported || hollow == Some(true) || kept) {
                 continue;
             }
             let mut held = before.remove(&id).unwrap_or_else(|| Held {
+                supported,
+                hollow: false,
                 wanted: None,
                 made_from: None,
                 found: Arc::default(),
                 failed: false,
                 shown: Arc::new(ModelChecks {
                     state: CheckState::Checking { progress: 0.0 },
+                    supported,
                     islands: Vec::new(),
                     cups: Vec::new(),
+                    pockets: Vec::new(),
                 }),
             });
-            held.wanted = wanted(document, evaluator, id);
+            held.supported = supported;
+            held.hollow = hollow.unwrap_or(held.hollow);
+            held.wanted = wanted(document, evaluator, id, supported);
             self.models.insert(id, held);
         }
         if let Some(running) = &self.running
@@ -249,7 +295,7 @@ impl Checks {
             let task = pool.submit(Queue::Background, "engine.checks", move |task| {
                 let parts = parts
                     .into_iter()
-                    .map(|(mesh, placement, _)| (mesh, placement));
+                    .map(|part| (part.mesh, part.placement, part.skin));
                 check(parts.collect(), &meshes, made_from, to_imported, task)
             });
             self.running = Some(Running {
@@ -280,10 +326,12 @@ impl Checks {
             let to_world = evaluator.frames().end(model);
             let now = ModelChecks {
                 state,
+                supported: held.supported,
                 islands: held
                     .found
                     .islands
                     .iter()
+                    .filter(|_| held.supported)
                     .map(|island| FoundIsland {
                         at: to_world.transform_point3(island.at),
                         ..island.clone()
@@ -298,6 +346,15 @@ impl Checks {
                         ..cup.clone()
                     })
                     .collect(),
+                pockets: held
+                    .found
+                    .pockets
+                    .iter()
+                    .map(|pocket| FoundPocket {
+                        at: to_world.transform_point3(pocket.at),
+                        ..pocket.clone()
+                    })
+                    .collect(),
             };
             if *held.shown != now {
                 held.shown = Arc::new(now);
@@ -307,8 +364,9 @@ impl Checks {
         changed
     }
 
-    /// What is wrong with the supports of the visible models: their islands, their cups over the
-    /// limit of the machine and the spots their Supports steps could not reach.
+    /// What is wrong with the visible models that are checked: their islands, their cups over
+    /// the limit of the machine, their trapped resin and the spots their Supports steps could not
+    /// reach.
     pub(crate) fn problems(&self, document: &Document, evaluator: &Evaluator) -> Vec<Problem> {
         let mut found = Vec::new();
         for (&model, held) in &self.models {
@@ -334,6 +392,22 @@ impl Checks {
                     found.push(problems::cup_pulls(model, &title, cup.layer, cup.force_n));
                 }
             }
+            let drilled = scene::steps_of(document, model).into_iter().any(|step| {
+                document.object(step).is_some_and(|step| {
+                    step.kind().to_string() == HOLES
+                        && step.value(&name("on")) != Some(&Value::Bool(false))
+                })
+            });
+            for pocket in &held.shown.pockets {
+                // A hollow that still holds resin needs one more hole.
+                let drill = !drilled || held.hollow;
+                found.push(problems::trapped(
+                    model,
+                    pocket.volume_mm3,
+                    pocket.at,
+                    drill,
+                ));
+            }
             for step in supports_steps(document, model) {
                 unreached(evaluator, model, step, &mut found);
             }
@@ -354,6 +428,29 @@ fn supports_steps(document: &Document, model: ObjectId) -> Vec<ObjectId> {
     steps
 }
 
+/// Whether `model` has a hollow: a cavity, a face on the wall of one, or a part with a shell that
+/// faces inwards inside it. None while that is not known.
+fn hollow(evaluator: &Evaluator, model: ObjectId, facts: Facts<'_>) -> Option<bool> {
+    let mut known = true;
+    for part in evaluator.parts(model, None).ok()? {
+        match part.role {
+            BodyRole::Cavity => return Some(true),
+            BodyRole::Support => continue,
+            BodyRole::Part | BodyRole::Infill => {}
+        }
+        match facts(&part.mesh) {
+            Lookup::Known(_, facts)
+                if facts.inside || (part.role == BodyRole::Part && facts.cavities > 0) =>
+            {
+                return Some(true);
+            }
+            Lookup::Known(..) | Lookup::Failed => {}
+            Lookup::Working => known = false,
+        }
+    }
+    known.then_some(false)
+}
+
 /// Whether the Place `step` moves what comes into it: it is neither off nor frozen.
 fn moves(document: &Document, step: ObjectId) -> bool {
     document.object(step).is_some_and(|step| {
@@ -372,7 +469,12 @@ fn machine(document: &Document, model: ObjectId) -> Option<Profile> {
 
 /// What the check of `model` is to be made from: none for a hidden model, one that can have no
 /// result and one on a plate without a machine.
-fn wanted(document: &Document, evaluator: &Evaluator, model: ObjectId) -> Option<MadeFrom> {
+fn wanted(
+    document: &Document,
+    evaluator: &Evaluator,
+    model: ObjectId,
+    supported: bool,
+) -> Option<MadeFrom> {
     if !visible(document, model) {
         return None;
     }
@@ -396,14 +498,15 @@ fn wanted(document: &Document, evaluator: &Evaluator, model: ObjectId) -> Option
         shape,
         layer_mm,
         pixel_mm,
+        supported,
     })
 }
 
-/// Draws the layers of `parts`, each a mesh with its placement, on a screen as large as their box,
+/// Draws the layers of `parts`, each a mesh with its placement and skin, on a screen as large as their box,
 /// and reads them from the plate up. The findings are put through `to_imported`. None when a mesh
 /// cannot be read or the check is stopped.
 fn check(
-    parts: Vec<(MeshSource, DAffine3)>,
+    parts: Vec<(MeshSource, DAffine3, Option<Arc<Skin>>)>,
     meshes: &MeshStore,
     made_from: MadeFrom,
     to_imported: DAffine3,
@@ -411,25 +514,35 @@ fn check(
 ) -> Option<Findings> {
     vulcan_prof::scope!(crate::CMD, "checks.run");
     let MadeFrom {
-        layer_mm, pixel_mm, ..
+        layer_mm,
+        pixel_mm,
+        supported,
+        ..
     } = made_from;
     let bodies = parts
-        .iter()
-        .map(|(source, placement)| Some((mesh_of(source, meshes).ok()?, *placement)))
+        .into_iter()
+        .map(|(source, placement, skin)| Some((mesh_of(&source, meshes).ok()?, placement, skin)))
         .collect::<Option<Vec<_>>>()?;
     let around = bodies
         .iter()
-        .filter_map(|(mesh, placement)| placed_bounds(mesh, placement))
+        .filter_map(|(mesh, placement, _)| placed_bounds(mesh, placement))
         .reduce(Box3::union);
     let Some(around) = around else {
         return Some(Findings::default());
     };
+    // A skin reaches out of the box of its mesh by up to its depth.
+    let depth_mm = bodies
+        .iter()
+        .filter_map(|(.., skin)| Some(f64::from(skin.as_ref()?.settings.depth_mm)))
+        .fold(0.0, f64::max);
+    let margin = [0, 1].map(|axis| MARGIN_PX + (depth_mm / pixel_mm[axis]).ceil() as u32);
     let pixels = [0, 1].map(|axis| {
         let across = ((around.max[axis] - around.min[axis]) / pixel_mm[axis]).ceil();
-        across as u32 + 2 * MARGIN_PX
+        across as u32 + 2 * margin[axis]
     });
     // Takes the plate to the screen, whose corner is at the origin.
-    let shift = DVec2::from_array(pixel_mm) * f64::from(MARGIN_PX) - around.min.truncate();
+    let shift = DVec2::from_array(pixel_mm) * DVec2::from_array(margin.map(f64::from))
+        - around.min.truncate();
     let screen = Screen {
         pixels,
         size_mm: [0, 1].map(|axis| f64::from(pixels[axis]) * pixel_mm[axis]),
@@ -450,10 +563,11 @@ fn check(
         .collect();
     let solids = bodies
         .into_iter()
-        .map(|(mesh, shape)| SolidToCut {
+        .map(|(mesh, shape, skin)| SolidToCut {
             mesh,
             shape,
             places: vec![PlateSpot { turn: 0.0, shift }],
+            skin: skin.map(|skin| skin_to_cut(skin, layer_mm)),
         })
         .collect();
     let plan = CutPlan::new(solids, &heights, task).ok()?;
@@ -491,6 +605,7 @@ fn check(
         islands: found
             .islands
             .iter()
+            .filter(|_| supported)
             .map(|island| FoundIsland {
                 layer: island.layer,
                 at: place(island.at_mm, island.layer),
@@ -504,6 +619,15 @@ fn check(
                 layer: cup.layer,
                 at: place(cup.at_mm, cup.layer),
                 force_n: cup.force_n,
+            })
+            .collect(),
+        pockets: found
+            .pockets
+            .iter()
+            .map(|pocket| FoundPocket {
+                layer: pocket.layer,
+                at: place(pocket.at_mm, pocket.layer),
+                volume_mm3: pocket.volume_mm3,
             })
             .collect(),
     })

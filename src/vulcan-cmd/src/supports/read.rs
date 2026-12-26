@@ -92,10 +92,10 @@ impl Engine {
             .pool()
             .submit(Queue::Background, "engine.read_supports", move |_| {
                 let mut mm3 = 0.0;
-                for (source, placement, role) in &parts {
-                    if *role == BodyRole::Support {
-                        let mesh = mesh_of(source, &meshes).ok()?;
-                        mm3 += volume_mm3(&mesh, placement);
+                for part in &parts {
+                    if part.role == BodyRole::Support {
+                        let mesh = mesh_of(&part.mesh, &meshes).ok()?;
+                        mm3 += volume_mm3(&mesh, &part.placement);
                     }
                 }
                 Some(info(&supports, mm3, with_tips))

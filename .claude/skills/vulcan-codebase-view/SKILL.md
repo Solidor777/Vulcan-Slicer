@@ -1,6 +1,6 @@
 ---
 name: vulcan-codebase-view
-description: Use before reading, planning, writing or reviewing code under src/vulcan-render/ or src/vulcan-ui/src/view3d/, or any work on Vulcan Slicer 3D drawing, picking, cameras, handles, the cross-section, the layer slider, Lay on face, shaders, print file preview pictures or the 3D view panel. Says what lives where, the rules that bite and how to change the view.
+description: Use before reading, planning, writing or reviewing code under src/vulcan-render/ or src/vulcan-ui/src/view3d/, or any work on Vulcan Slicer 3D drawing, picking, cameras, handles, the cross-section, the layer slider, Lay on face, the Cut, Drain hole, Attach and Paint tools, shaders, print file preview pictures or the 3D view panel. Says what lives where, the rules that bite and how to change the view.
 ---
 
 # Vulcan codebase: the 3D view
@@ -21,6 +21,7 @@ Load `3d-engine-development:realtime-rendering-3d` for rendering techniques. Loa
 | `view3d/picture.rs` | The renderer, block building on workers, the egui texture |
 | `view3d/scene.rs`, `drag.rs`, `bars.rs`, `menu.rs` | What is read from the project, handle drags, tool rail and number bar, right-click menu |
 | `view3d/section.rs`, `slider.rs`, `lay.rs` | `view.section`, `view.layer` and the cut's handle; the layer slider; Lay on face (flat areas of the hull) |
+| `view3d/cut.rs`, `holes.rs`, `attach.rs`, `paint.rs` | The Cut, Drain hole, Attach and Paint tools, each with its bar. `holes.rs` also has `Caster`, the pointer ray on a worker, which Attach and Paint use |
 | `view3d/supports.rs`, `supports/` | Picking, adding, dragging and bracing supports, their highlights, the marks on islands, the ghost, the bar of the Support workspace |
 | `vulcan-ui/src/pictures.rs` | `ViewPictures`: the preview pictures of print files, drawn on a device of its own |
 
@@ -42,11 +43,23 @@ Load `3d-engine-development:realtime-rendering-3d` for rendering techniques. Loa
 - What a click or a release would do to a support is asked of `vulcan_cmd::supports` (the ghost) and worked out on a worker. The view shows the newest answer and never waits for one.
 - Shaders and wgpu calls must run on Vulkan, Metal and DirectX 12; Linux CI uses a software Vulkan driver.
 
+## The four tools
+
+All four change the project by commands, one `GestureId` per drag. Rays onto a model are cast on a worker (`Queue::LivePreview`), so an answer can be a frame or more late, and the tool acts when it arrives.
+
+- **Cut.** The plane is held in the model's imported coordinates and cuts the picture in place of the cross-section. Its handles move a plane not yet made (`shape.cut` on the button), or, with a Cut step selected, run `shape.set_cut` while the view shows what comes into that step.
+- **Drain hole.** The ghost under the pointer is asked of the engine (`ask_hole`, `hole_ghost`). A click adds a hole (`shape.add_hole`) or picks one; a drag writes each new place with `step.set_item`. Rays go to the parts that come into the Drain holes step, which have no holes yet. The picked hole is shared with the list in the Settings panel (`pick_hole`).
+- **Attach.** The first click takes the model and its place, the second the place it goes to (`object.attach`); in between, `attach_ghost` shows it there. The mark of an attached model can be dragged.
+- **Paint.** A stroke casts the whole way of the pointer, so a fast drag leaves no gap, and sends `shape.paint`; a stroke that grows replaces itself. The brush belongs to the workspace it was started in (`keep_brush`) and ends when something else that takes a click is asked for. In Support it paints the selected Supports step.
+- **Tint.** A worker splits the faces near the paint as a skin does and copies the pieces inside it a little above the surface; they are drawn as extra meshes. A band shows a stroke until the tint does. With the tool off, only the selected step's paint shows.
+
+Tools (models that cut) are drawn faint, and a body with a skin is drawn with `PanelContext::skinned` once that is made.
+
 ## Change the view
 
 - A new overlay or drawing: put geometry and pipelines in `vulcan-render`, pass what it shows in `Scene`, and add it to the comparison there that decides whether to redraw. Text and widgets over the picture are egui in `view3d`.
 - A new view command: add it in `View3dUiMod::register` in the `view` namespace; it leaves a `Request` in the shared state that the view acts on in its next frame. Place it with `menu_item` in `register_ui`, using `sections::VIEW_NAVIGATION`, `VIEW_CAMERA` or `VIEW_MORE`.
-- A new tool: a `Tool` variant and its row in `Tool::ALL`, the handle mode, and what a drag sends in `drag.rs`.
+- A new tool: a `Tool` variant and its row in `Tool::ALL`, the handle mode, and what a drag sends in `drag.rs`. A tool that points at the surface has a file of its own and is called from `view.rs` for the press, the click, each frame (`follow`), its bar and `leave`.
 
 ## Check
 

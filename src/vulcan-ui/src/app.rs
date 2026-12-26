@@ -60,6 +60,7 @@ use crate::status::{self, file_title};
 use crate::strings::define_texts;
 use crate::support::{SupportUiMod, supports_line};
 use crate::theme::apply_theme;
+use crate::view3d::{HoleRef, keep_picked_hole};
 use crate::{
     GraphUiMod, ListsUiMod, PanelContext, Strings, Text, UiMod, UiRegistry, UiRegistryError,
     View3dUiMod,
@@ -94,8 +95,16 @@ define_texts! {
         CloseAnyway => "shell.close_anyway" = "Close anyway",
         PickerOpen => "shell.picker_open" = "Close the open file window first.",
         SelectHint => "shell.select_hint" = "Click a model to select it.",
+        PickOtherHint => "shell.pick_other_hint" = "Click the other model. Esc: cancel.",
         HandleHint => "shell.handle_hint" = "Drag a handle. Ctrl: snap. Esc: cancel.",
         FaceHint => "shell.face_hint" = "Click a flat area to put it on the plate.",
+        CutHint => "shell.cut_hint" = "Click a flat face or drag a handle. Ctrl: snap. Esc: cancel.",
+        AttachHint => "shell.attach_hint"
+            = "Click the model to move, then where it goes. Drag the mark to adjust. Esc: cancel.",
+        DrainHoleHint => "shell.drain_hole_hint"
+            = "Click to add or choose a hole. Drag it to move it. Delete: remove. Esc: cancel.",
+        PaintHint => "shell.paint_hint"
+            = "Drag to paint. Shift: erase. [ and ]: brush size. Esc: cancel.",
         SelectSupportHint => "shell.select_support_hint"
             = "Click a support to select it. Drag its tip or foot to move it.",
         AddSupportHint => "shell.add_support_hint" = "Click the model to add a support there.",
@@ -309,6 +318,8 @@ pub struct ShellApp {
     told: BTreeSet<JobId>,
     /// The 3D view's mod, which shares the state of the view drawn.
     view: View3dUiMod,
+    /// The picked drain hole, as this frame found it, which Delete takes out.
+    picked_hole: Option<HoleRef>,
     /// The files the window starts with, until the first frame has taken them.
     start_files: Vec<PathBuf>,
     /// The settings of a save of a print file and the number of hand edits it would leave out,
@@ -425,6 +436,7 @@ impl ShellApp {
             settings: None,
             profiles: ProfilesWindow::default(),
             prompt: None,
+            picked_hole: None,
             picking: None,
             failed_save: None,
             quitting: false,
@@ -506,6 +518,7 @@ impl ShellApp {
         }
         self.take_requests();
         self.keep_re_place(&ctx);
+        self.view.keep_brush(self.dock.workspace());
         let preview = self.dock.workspace() == Workspace::Preview;
         self.view.set_in_preview(preview);
         self.view
@@ -681,6 +694,10 @@ impl ShellApp {
                 self.core.engine.cancel_job(id);
             }
             PanelEffect::AskGhost(model, ask) => self.core.engine.ask_ghost(model, ask),
+            PanelEffect::AskHole(model, ask) => self.core.engine.ask_hole(model, ask),
+            PanelEffect::AskSkin(model) => {
+                self.core.engine.skinned(model);
+            }
         }
     }
 
@@ -784,7 +801,14 @@ impl ShellApp {
         }
         let asked = given.is_empty().then(|| {
             let strings = &self.core.strings;
-            asks::ask(&def, session, strings, &self.core.graph, &self.view)
+            asks::ask(
+                &def,
+                session,
+                strings,
+                &self.core.graph,
+                &self.view,
+                self.picked_hole,
+            )
         });
         match asked.flatten() {
             Some(Asked::Run(params)) => {
@@ -994,6 +1018,7 @@ impl ShellApp {
     /// and a plain arrow key to an open menu.
     fn dispatch_shortcuts(&mut self, ctx: &egui::Context) {
         let escape_claimed = take_escape_claim(ctx);
+        self.picked_hole = keep_picked_hole(ctx, self.core.engine.session());
         if self.keys_blocked() || ctx.text_edit_focused() {
             return;
         }
@@ -1064,8 +1089,10 @@ impl ShellApp {
         };
         let top = egui::Panel::top("menu_bar");
         let chosen = top.show(ui, |ui| bar.show(ui, effects)).inner;
+        let session = env.engine.session();
+        let chosen = chosen.into_iter();
+        effects.extend(chosen.map(|command| asks::menu_effect(session, command)));
         let invoke = |command| PanelEffect::Invoke(command, ParamValues::new());
-        effects.extend(chosen.into_iter().map(invoke));
         if self.dock.workspace() != Workspace::Graph {
             let view = shell_mod::panel_id(VIEW_PANEL);
             let mut cx = PanelContext::new(env, &view, PaneFocus::default(), effects);
@@ -1081,10 +1108,18 @@ impl ShellApp {
         // While an item waits for its new place, what a click does is said beside the item.
         let re_placing = crate::support::asked_re_place(ui.ctx()).is_some();
         let hint = match self.dock.workspace() {
+            _ if self.view.picking() => Some(ShellText::PickOtherHint),
+            Workspace::Support if self.view.paints_supports(env.session()) => {
+                Some(ShellText::PaintHint)
+            }
             Workspace::Support if re_placing => None,
             Workspace::Prepare => Some(match self.view.tool() {
                 "select" => ShellText::SelectHint,
                 "lay_on_face" => ShellText::FaceHint,
+                "cut" => ShellText::CutHint,
+                "attach" => ShellText::AttachHint,
+                "drain_hole" => ShellText::DrainHoleHint,
+                "paint" => ShellText::PaintHint,
                 _ => ShellText::HandleHint,
             }),
             Workspace::Support => Some(match self.view.support_tool() {

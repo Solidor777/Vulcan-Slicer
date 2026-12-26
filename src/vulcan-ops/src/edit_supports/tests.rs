@@ -86,7 +86,9 @@ fn model(mesh: Arc<Mesh>, placed: DAffine3) -> Bodies {
             mesh,
             placement: placed,
             role: BodyRole::Part,
+            skin: None,
         }],
+        spare: Vec::new(),
         supports: None,
         frame: placed,
     }
@@ -151,6 +153,7 @@ fn spot_value(spot: Spot) -> Value {
     Value::Spot {
         at: spot.at,
         facing: spot.facing,
+        origin: spot.origin,
     }
 }
 
@@ -158,6 +161,7 @@ fn under(x: f64, y: f64) -> Spot {
     Spot {
         at: DVec3::new(x, y, 10.0),
         facing: DVec3::NEG_Z,
+        origin: 0,
     }
 }
 
@@ -275,6 +279,7 @@ fn an_edit_whose_spot_is_gone_is_listed_as_lost() {
         let on_pin = Spot {
             at: DVec3::new(0.0, -0.5, 7.25),
             facing: DVec3::new(0.0, -6.5, -1.0).normalize(),
+            origin: 0,
         };
         let edits = [
             add_at(1, under(5.0, 5.0)),
@@ -464,6 +469,7 @@ fn a_support_left_with_nothing_to_stand_on_is_told() {
         let spot = |x: f64, y: f64| Spot {
             at: DVec3::new(x, y, 30.0),
             facing: DVec3::NEG_Z,
+            origin: 0,
         };
         let add = |number: u32, (x, y): (f64, f64), called: &str| {
             let values = vec![

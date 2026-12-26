@@ -71,6 +71,9 @@ pub(super) struct Picture {
     ready: BTreeMap<ObjectId, (Parts, usize)>,
     /// The model of each object number of the last drawn picture.
     numbers: Vec<ObjectId>,
+    /// The models the last picture drew see-through.
+    #[cfg(test)]
+    pub(super) faint: Vec<ObjectId>,
     /// The texture egui shows and its size in pixels.
     texture: Option<(egui::TextureId, [u32; 2])>,
 }
@@ -85,6 +88,8 @@ impl Picture {
             project: 0,
             ready: BTreeMap::new(),
             numbers: Vec::new(),
+            #[cfg(test)]
+            faint: Vec::new(),
             texture: None,
         }
     }
@@ -136,7 +141,7 @@ impl Picture {
         }
         let wanted: Vec<SceneItem> = models
             .iter()
-            .flat_map(|model| items(&model.parts, 0))
+            .flat_map(|model| items(&model.look, 0))
             .chain(extras.iter().cloned())
             .collect();
         let mut missing = self.renderer.missing_blocks(&wanted);
@@ -166,19 +171,20 @@ impl Picture {
         self.ready
             .retain(|id, _| models.iter().any(|model| model.id == *id));
         for model in models {
-            let complete = model.parts.iter().all(|(mesh, _)| {
+            let complete = model.look.iter().all(|(mesh, _)| {
                 let address = Arc::as_ptr(mesh).addr();
                 !keys.iter().any(|(held, _)| *held == address)
             });
             if complete {
-                self.ready
-                    .insert(model.id, (model.parts.clone(), model.own));
+                self.ready.insert(model.id, (model.look.clone(), model.own));
             } else {
                 behind = true;
             }
         }
 
         self.numbers.clear();
+        #[cfg(test)]
+        self.faint.clear();
         let mut drawn = Vec::new();
         for model in models {
             let Some((parts, own)) = self.ready.get(&model.id) else {
@@ -194,13 +200,22 @@ impl Picture {
                 0.0
             };
             let lifted = |colour: [f32; 3]| colour.map(|part| part + (1.0 - part) * lift);
+            let kind = if model.faint {
+                #[cfg(test)]
+                self.faint.push(model.id);
+                ItemKind::Faint
+            } else {
+                ItemKind::Solid
+            };
             drawn.extend(items(&parts[..*own], number).map(|item| SceneItem {
+                kind,
                 colour: lifted(model.colour),
                 selected: model.selected,
                 dimmed: !model.current,
                 ..item
             }));
             drawn.extend(items(&parts[*own..], number + 1).map(|item| SceneItem {
+                kind,
                 colour: lifted(SUPPORT_COLOUR),
                 dimmed: !model.current,
                 ..item

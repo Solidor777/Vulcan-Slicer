@@ -1,24 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The commands of the steps of a model.
 
-use vulcan_graph::scene::{self, EDIT_SUPPORTS, IMPORT, PLACE, SLICE, SUPPORTS};
+use std::collections::BTreeSet;
+
+use vulcan_graph::scene::{
+    self, BOOLEAN, EDIT_SUPPORTS, IMPORT, MODEL, OTHER_PIECE, PLACE, SLICE, SUPPORTS,
+};
 use vulcan_graph::step::StepTypes;
-use vulcan_graph::{Catalog, KindSchema, ObjectId, ParamType, ParamValues, QualifiedName, Value};
+use vulcan_graph::{
+    Catalog, KindId, KindSchema, ObjectId, ParamType, ParamValues, QualifiedName, Transaction,
+    Value,
+};
 
 use super::{
     def, is_step_kind, kind_of, link, model_of_params, model_of_step, name, reference, references,
     refused, register_kind, register_messages, schema, text, text_of,
 };
 use crate::control::StepKindInfo;
-use crate::objects::{FACTORS, PlaceTarget, before_supports, check_colour, place_target};
+use crate::objects::{
+    FACTORS, PlaceTarget, Removal, before_supports, check_colour, edit_keeping, place_target,
+};
 use crate::session::Request;
+use crate::shape::Plugs;
 use crate::{
     CommandContext, CommandDef, CommandError, CommandId, KeyChord, Mod, Registrar, RegistryError,
     Session,
 };
 
 /// The settings all steps share, which `step.set` leaves to the commands made for them.
-const SHARED: [&str; 11] = [
+const SHARED: [&str; 13] = [
     "label",
     "colour",
     "on",
@@ -30,6 +40,8 @@ const SHARED: [&str; 11] = [
     "kept_frames",
     "kept_key",
     "kept_roles",
+    "kept_skins",
+    "kept_spare",
 ];
 
 const TEXTS: [(&str, &str); 12] = [
@@ -262,10 +274,12 @@ pub(crate) fn step_kinds(catalog: &Catalog) -> Vec<StepKindInfo> {
     kinds
 }
 
-/// Whether a step of this kind can be put into a chain: it takes the step before it. The Slice
-/// step stands on its plate and is in no chain.
+/// Whether `step.add` adds a step of this kind: one that takes the step before it. The Slice step
+/// stands on its plate and is in no chain, and Boolean and Other piece need another model, so the
+/// commands that name one add them.
 fn is_addable(kind: &KindSchema) -> bool {
-    kind.id.to_string() != SLICE && kind.params.get(&name("input")).is_some()
+    ![SLICE, BOOLEAN, OTHER_PIECE].contains(&kind.id.to_string().as_str())
+        && kind.params.get(&name("input")).is_some()
 }
 
 /// The step the setting `step` names, else the selected one.
@@ -286,6 +300,20 @@ fn is_import(context: &CommandContext<'_>, step: ObjectId) -> bool {
     kind_of(context, step).is_some_and(|kind| kind.id.to_string() == IMPORT)
 }
 
+/// The models that have one of `steps`.
+fn holders(context: &CommandContext<'_>, steps: &[ObjectId]) -> BTreeSet<ObjectId> {
+    let document = context.session().editor().document();
+    document
+        .objects()
+        .filter(|object| object.kind().to_string() == MODEL)
+        .map(|object| object.id())
+        .filter(|&model| {
+            let chain = scene::steps_of(document, model);
+            steps.iter().any(|step| chain.contains(step))
+        })
+        .collect()
+}
+
 /// Stores one setting of `step`.
 fn store(
     context: &mut CommandContext<'_>,
@@ -300,7 +328,6 @@ fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     let session = context.session();
     let model = model_of_params(session, params)?;
     let chain = scene::steps_of(session.editor().document(), model);
-    let shown = session.shown().get(&model).copied();
     let catalog = session.editor().catalog();
     let kind = vulcan_graph::KindId::parse(text_of(params, "kind"))
         .ok()
@@ -308,18 +335,6 @@ fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
         .filter(|kind| is_step_kind(kind) && is_addable(kind))
         .ok_or_else(|| refused("step.kind"))?;
     let id = kind.id.clone();
-    // A step goes before the supports, so that they are worked out on its result, unless it is
-    // itself one of the two support steps.
-    let end = || {
-        let document = session.editor().document();
-        let support_step = [SUPPORTS, EDIT_SUPPORTS].contains(&id.to_string().as_str());
-        let before = before_supports(document, model).filter(|_| !support_step);
-        before.as_ref().unwrap_or(&chain).last().copied()
-    };
-    let after = reference(params, "after").or(shown).or_else(end);
-    if after.is_some_and(|after| !chain.contains(&after)) {
-        return Err(refused("step.not_in_model"));
-    }
 
     // A pivot starts at the model's centre: the reference point of its first step, the Import, is
     // the middle of the imported mesh's box.
@@ -334,10 +349,49 @@ fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
         values.insert(name("pivot"), centre.clone());
     }
 
+    let after = reference(params, "after");
+    add_step(context, model, &id, values, after, |_, _| Ok(()))
+}
+
+/// Puts a new step of the kind `kind` with the settings `values` into the chain of `model`, after
+/// `after`, else after the shown step, else at the end, and selects it. A step goes before the
+/// supports, so that they are worked out on its result, unless it is itself one of the two support
+/// steps. `then` runs on the new step as part of the same edit.
+pub(crate) fn add_step(
+    context: &mut CommandContext<'_>,
+    model: ObjectId,
+    kind: &KindId,
+    values: ParamValues,
+    after: Option<ObjectId>,
+    then: impl FnOnce(&mut Transaction<'_>, ObjectId) -> Result<(), CommandError>,
+) -> Result<(), CommandError> {
+    let session = context.session();
+    let document = session.editor().document();
+    let chain = scene::steps_of(document, model);
+    let shown = session.shown().get(&model).copied();
+    let support_step = [SUPPORTS, EDIT_SUPPORTS].contains(&kind.to_string().as_str());
+    let after = after.or_else(|| {
+        let end = || {
+            let before = before_supports(document, model).filter(|_| !support_step);
+            before.as_ref().unwrap_or(&chain).last().copied()
+        };
+        let wanted = shown.or_else(end);
+        // A step that changes the shape cannot stand behind a support step, on or off.
+        if !support_step && scene::check_add_step(document, kind, wanted).is_err() {
+            scene::shape_end(document, model)
+        } else {
+            wanted
+        }
+    });
+    if after.is_some_and(|after| !chain.contains(&after)) {
+        return Err(refused("step.not_in_model"));
+    }
+    scene::check_add_step(document, kind, after).map_err(CommandError::Failed)?;
     let step = context.edit(|tx| {
-        let step = tx.insert(&id, values)?;
+        let step = tx.insert(kind, values)?;
         scene::insert_step(tx, model, step, after)?;
         scene::fit_fold(tx, model, step)?;
+        then(tx, step)?;
         Ok(step)
     })?;
     if shown.is_some() && shown == after {
@@ -365,9 +419,21 @@ pub(crate) fn remove(
         let document = context.session().editor().document();
         scene::check_remove_step(document, step).map_err(CommandError::Failed)?;
     }
-    context.edit(|tx| {
+    // The other half of a cut and the plugs of holes are nothing without their step.
+    let document = context.session().editor().document();
+    let others = steps
+        .iter()
+        .flat_map(|&step| scene::other_models(document, step))
+        .collect();
+    let others = Removal::of(context, others);
+    let meant = holders(context, &steps);
+    edit_keeping(context, &meant, |tx| {
+        others.apply(tx)?;
         for step in steps {
-            scene::remove_step(tx, step)?;
+            // One that only a removed model had went with it.
+            if tx.document().object(step).is_some() {
+                scene::remove_step(tx, step)?;
+            }
         }
         Ok(scene::remove_empty_folds(tx)?)
     })
@@ -394,7 +460,8 @@ fn reorder(
     let after = to.checked_sub(1).map(|index| chain[index]);
     scene::check_move_step(editor.document(), editor.catalog(), step, after)
         .map_err(CommandError::Failed)?;
-    context.edit(|tx| {
+    let meant = holders(context, &[step]);
+    edit_keeping(context, &meant, |tx| {
         scene::insert_step(tx, model, step, after)?;
         scene::fit_fold(tx, model, step)?;
         Ok(scene::remove_empty_folds(tx)?)
@@ -440,12 +507,17 @@ fn set(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
     };
     check_under_supports(context.session(), step, setting.as_str(), &value)?;
     let others = linked_factors(context, step, setting.as_str(), &value);
-    context.edit(|tx| {
+    let plugs = match &value {
+        Value::Items(items) if setting.as_str() == "holes" => Plugs::of(context, step, items)?,
+        _ => None,
+    };
+    let meant = holders(context, &[step]);
+    edit_keeping(context, &meant, |tx| {
         tx.set(step, &setting, value)?;
         for (other, value) in others {
             tx.set(step, &name(other), value)?;
         }
-        Ok(())
+        plugs.map_or(Ok(()), |plugs| plugs.apply(tx))
     })
 }
 
@@ -520,7 +592,10 @@ fn switch(context: &mut CommandContext<'_>, step: ObjectId, on: bool) -> Result<
     if is_import(context, step) {
         return Err(refused("step.import_on"));
     }
-    store(context, step, "on", Value::Bool(on))
+    let meant = holders(context, &[step]);
+    edit_keeping(context, &meant, |tx| {
+        Ok(tx.set(step, &name("on"), Value::Bool(on))?)
+    })
 }
 
 fn set_on(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {

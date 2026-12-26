@@ -5,7 +5,7 @@ use glam::DAffine3;
 
 use super::*;
 use crate::History;
-use crate::step::{Carries, InputDef, PlacementStep, StepType, StepTypes, Work};
+use crate::step::{Carries, InputDef, InputFrom, PlacementStep, StepType, StepTypes, Work};
 
 /// A step that changes nothing, with or without an input.
 struct Still {
@@ -50,6 +50,7 @@ fn moving_a_shared_step_leaves_the_other_models_chain_whole() {
         label: "Input".to_owned(),
         needed: true,
         carries: Carries::Bodies,
+        from: InputFrom::Step,
     };
     types.add(Arc::new(Still {
         schema: KindSchema {
@@ -122,6 +123,7 @@ fn a_parent_loop_and_a_step_loop_are_refused() {
             label: "Input".to_owned(),
             needed: true,
             carries: Carries::Bodies,
+            from: InputFrom::Step,
         };
         types.add(Arc::new(Still {
             schema: KindSchema {
@@ -197,6 +199,7 @@ fn a_link_that_carries_layers_is_refused_by_a_bodies_input() {
             label: "Input".to_owned(),
             needed: true,
             carries: Carries::Bodies,
+            from: InputFrom::Step,
         };
         types.add(Arc::new(Still {
             schema: KindSchema {
@@ -242,4 +245,162 @@ fn a_wire_into_a_step_of_an_unknown_type_is_allowed() {
     let allowed = check_connect(editor.document(), &types, from, to, &param("input"));
 
     assert_eq!(allowed, Ok(()));
+}
+
+/// A scene whose step kinds change nothing, and one model of a chain of them.
+struct Chains {
+    editor: Editor,
+    model: ObjectId,
+    steps: Vec<ObjectId>,
+}
+
+/// A model whose steps are an Import followed by steps of `kinds`.
+fn chains(kinds: &[&str]) -> Chains {
+    let mut types = StepTypes::new();
+    for id in [IMPORT, PLACE, CUT, REPAIR, HOLLOW, OTHER_PIECE, SUPPORTS] {
+        let input = InputDef {
+            name: param("input"),
+            label: "Input".to_owned(),
+            needed: true,
+            carries: Carries::Bodies,
+            from: InputFrom::Step,
+        };
+        let params = if id == PLACE {
+            let zero = Some(Value::Point3(DVec3::ZERO));
+            let moved = def("move", "Move", ParamType::Point3, zero, "Where.");
+            ParamSchema::new(vec![moved]).unwrap()
+        } else {
+            ParamSchema::empty()
+        };
+        types.add(Arc::new(Still {
+            schema: KindSchema {
+                id: kind(id),
+                label: id.to_owned(),
+                params,
+            },
+            inputs: (id != IMPORT).then_some(input).into_iter().collect(),
+            makes: Carries::Bodies,
+        }));
+    }
+    let mut catalog = Catalog::new();
+    add_scene_kinds(&mut catalog).unwrap();
+    types.add_kinds(&mut catalog).unwrap();
+    let document = new_document(&catalog);
+    let plate = document.objects().next().unwrap().id();
+    let mut editor = Editor::from_parts(document, History::default(), Arc::new(catalog));
+    let (model, steps) = editor
+        .edit(&refusal("test.edit"), None, |edit| {
+            let mut steps = vec![edit.insert(&kind(IMPORT), ParamValues::new())?];
+            for id in kinds {
+                let before = Value::Ref(steps.last().copied());
+                let values = ParamValues::from([(param("input"), before)]);
+                steps.push(edit.insert(&kind(id), values)?);
+            }
+            let values = ParamValues::from([
+                (param("plate"), Value::Ref(Some(plate))),
+                (param("last"), Value::Ref(steps.last().copied())),
+            ]);
+            let model = edit.insert(&kind(MODEL), values)?;
+            Ok::<_, EditError>((model, steps))
+        })
+        .unwrap();
+    Chains {
+        editor,
+        model,
+        steps,
+    }
+}
+
+#[test]
+fn a_shape_step_does_not_go_behind_the_supports() {
+    let rig = chains(&[HOLLOW, SUPPORTS]);
+    let [import, hollow, supports] = rig.steps[..] else {
+        unreachable!()
+    };
+    let (document, catalog) = (rig.editor.document(), rig.editor.catalog());
+    let refused = Err(refusal("graph.shape_first"));
+    let moved = |step, after| check_move_step(document, catalog, step, Some(after));
+    assert_eq!(moved(hollow, supports), refused);
+    assert_eq!(moved(supports, import), refused);
+    let added = |id, after| check_add_step(document, &kind(id), Some(after));
+    assert_eq!(added(HOLLOW, supports), refused);
+    assert_eq!(added(SUPPORTS, import), refused);
+    assert_eq!(added(HOLLOW, hollow), Ok(()));
+}
+
+#[test]
+fn both_halves_follow_when_the_cut_is_moved() {
+    // Which step is moved and behind which, with the kinds both halves then have before the
+    // Other piece.
+    for (moved, after, shared) in [(2, 0, [IMPORT, REPAIR, CUT]), (1, 2, [IMPORT, REPAIR, CUT])] {
+        let mut rig = chains(&[CUT, REPAIR]);
+        let (model, steps) = (rig.model, rig.steps.clone());
+        let cut = steps[1];
+        let other = rig
+            .editor
+            .edit(&refusal("test.edit"), None, |edit| {
+                let other = split_off(edit, model, cut, "Other half", DVec3::X)?;
+                insert_step(edit, model, steps[moved], Some(steps[after]))?;
+                Ok::<_, EditError>(other)
+            })
+            .unwrap();
+        let document = rig.editor.document();
+        let first = steps_of(document, model);
+        let second = steps_of(document, other);
+        let kinds = |chain: &[ObjectId]| -> Vec<KindId> {
+            let kind_of = |&id| document.object(id).unwrap().kind().clone();
+            chain.iter().map(kind_of).collect()
+        };
+        assert_eq!(kinds(&first), shared.map(kind));
+        assert_eq!(second[..3], first[..]);
+        assert_eq!(kinds(&second[3..]), [OTHER_PIECE, PLACE].map(kind));
+        assert_eq!(other_models(document, cut), [other]);
+    }
+}
+
+/// A model with steps of `kinds` after its Import, cut off into a second model at its Cut, and
+/// that model.
+fn halves(kinds: &[&str]) -> (Chains, ObjectId) {
+    let mut rig = chains(kinds);
+    let cut = rig.steps[kinds.iter().position(|&id| id == CUT).unwrap() + 1];
+    let model = rig.model;
+    let other = rig
+        .editor
+        .edit(&refusal("test.edit"), None, |edit| {
+            split_off(edit, model, cut, "Other half", DVec3::X)
+        })
+        .unwrap();
+    (rig, other)
+}
+
+#[test]
+fn a_cut_does_not_move_behind_the_half_that_takes_from_it() {
+    let (rig, other) = halves(&[PLACE, CUT]);
+    let cut = rig.steps[2];
+    let (document, catalog) = (rig.editor.document(), rig.editor.catalog());
+    for &after in &steps_of(document, other)[3..] {
+        assert_eq!(
+            check_move_step(document, catalog, cut, Some(after)),
+            Err(refusal("graph.other_half"))
+        );
+    }
+}
+
+#[test]
+fn a_move_leaves_the_steps_of_the_other_half_as_they_are() {
+    let (rig, _) = halves(&[HOLLOW, CUT, REPAIR]);
+    let [import, hollow, cut, repair] = rig.steps[..] else {
+        unreachable!()
+    };
+    let (document, catalog) = (rig.editor.document(), rig.editor.catalog());
+    let refused = Err(refusal("graph.other_half"));
+    let moved = |step, after| check_move_step(document, catalog, step, Some(after));
+    // Out of the steps both halves have, and into them.
+    assert_eq!(moved(hollow, cut), refused);
+    assert_eq!(moved(cut, import), refused);
+    assert_eq!(moved(repair, hollow), refused);
+    // Where they were, and among what only one half has.
+    assert_eq!(moved(hollow, import), Ok(()));
+    assert_eq!(moved(cut, hollow), Ok(()));
+    assert_eq!(moved(repair, cut), Ok(()));
 }

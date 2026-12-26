@@ -2,12 +2,15 @@
 //! Supports placed by a list of rules, taken from the first to the last: each rule finds its spots,
 //! leaves out those a support holds already and grows supports under the rest.
 
-use glam::Vec3;
-use vulcan_geom::Spot;
+use std::sync::Arc;
+
+use glam::{DVec3, Vec3};
+use vulcan_geom::paint::Painted;
+use vulcan_geom::skin::Skin;
+use vulcan_geom::{Buckets, Spot};
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::branch::grow;
-use crate::buckets::Buckets;
 use crate::column::SupportPoint;
 use crate::edit::{group_of, renamed, sizes, spot_at};
 use crate::find::{Ask, Candidate, Island, Solid, Where, find};
@@ -52,6 +55,16 @@ pub struct Rule {
     pub join: bool,
 }
 
+/// What the surface of one part has beside its mesh.
+#[derive(Debug, Clone, Default)]
+pub struct Surfaced {
+    /// Its skin.
+    pub skin: Option<Arc<Skin>>,
+    /// Its painted area, which a rule for painted areas asks about, in imported coordinates times
+    /// the model's size.
+    pub paint: Option<Painted>,
+}
+
 /// The tips that stand, as what they hold.
 struct Standing {
     /// Each tip with how far round it a spot is held, mm.
@@ -88,6 +101,8 @@ fn within(balls: &Buckets<(Vec3, f32)>, at: Vec3) -> bool {
 }
 
 /// `start` with the supports `rules` ask for under `model`, its layers read `layer_mm` thick.
+/// `surfaced` has what the surface of each part of `model` has, in the parts' order. No rule puts
+/// a tip on the wall of a hollow.
 ///
 /// The tips of `start` hold what is round them. A spot on a part that begins in the air is held
 /// only by a tip on that part. Where a spot cannot be supported, the spots near it that it kept
@@ -95,6 +110,7 @@ fn within(balls: &Buckets<(Vec3, f32)>, at: Vec3) -> bool {
 /// support holds it.
 pub fn run(
     model: &ModelParts,
+    surfaced: &[Surfaced],
     rules: &[Rule],
     mut start: SupportSet,
     layer_mm: f64,
@@ -107,12 +123,23 @@ pub fn run(
     if rules.is_empty() {
         return Ok(start);
     }
+    // The frame turns and scales along the imported axes.
+    let frame = model.frame.matrix3;
+    let size = DVec3::new(
+        frame.x_axis.length(),
+        frame.y_axis.length(),
+        frame.z_axis.length(),
+    );
     let solids: Vec<Solid<'_>> = model
         .parts
         .iter()
-        .map(|(mesh, _, placement)| Solid {
+        .zip(surfaced)
+        .map(|((mesh, _, placement, _), surfaced)| Solid {
             mesh,
             to_plate: *placement,
+            skin: surfaced.skin.as_ref(),
+            paint: surfaced.paint.as_ref(),
+            size,
         })
         .collect();
     let asks: Vec<Ask> = rules
@@ -159,7 +186,12 @@ pub fn run(
         task.check()?;
         let built = sizes(&start);
         let profiles = Profiles::new(&built).expect("every rule has a group");
-        let mut untried: Vec<Candidate> = found.clone();
+        // A spot on a surface that takes no tip gets no support and is not listed.
+        let mut untried: Vec<Candidate> = found
+            .iter()
+            .filter(|candidate| placed.may_tip(candidate.at))
+            .copied()
+            .collect();
         let (mut tips, mut lost) = (0, Vec::new());
         // Each round tries the spots no tip and no other spot of the round holds, until none is
         // left that was only kept out by a spot that then failed.
@@ -256,12 +288,12 @@ pub fn run(
     Ok(start)
 }
 
-/// The spot of the surface point nearest to `contact`.
+/// The spot of the surface point nearest to `contact`, with the number of its face.
 fn tip_spot(model: &ModelParts, placed: &Placed<'_>, contact: Vec3) -> Spot {
     let hit = placed
-        .surface_at(contact, None, f32::INFINITY)
+        .surface_at(contact, None, f32::INFINITY, None)
         .expect("a model with spots has a surface");
     // A normal comes back by the transpose of what takes spots out.
     let facing = (model.frame.matrix3.transpose() * hit.normal).normalize_or_zero();
-    spot_at(model, placed, hit.at.as_vec3(), facing)
+    spot_at(model, placed, hit.at.as_vec3(), facing, hit.origin)
 }

@@ -9,6 +9,7 @@ use vulcan_graph::{Item, Message, ObjectId, ParamDef, ParamName, ParamType, Para
 use super::step::{command, target};
 use super::{def, kind_of, link, name, register_messages, schema, text, text_of};
 use crate::profiles::{SharedLibrary, refusal};
+use crate::shape::Plugs;
 use crate::supports::rules::types_for_rule;
 use crate::{CommandContext, CommandDef, CommandError, CommandId, Registrar, RegistryError};
 
@@ -231,11 +232,17 @@ impl List {
             .unwrap_or_default();
         let message = Message::parse(key).expect("a built-in message key is valid");
         context.set_label(message.with_arg(name("kind"), Value::Text(label)));
+        let plugs = if self.setting.as_str() == "holes" {
+            Plugs::of(context, self.step, &self.items)?
+        } else {
+            None
+        };
         context.edit(|tx| {
             if let Some(types) = self.types {
                 tx.set(self.step, &name("types"), Value::Items(types))?;
             }
-            Ok(tx.set(self.step, &self.setting, Value::Items(self.items))?)
+            tx.set(self.step, &self.setting, Value::Items(self.items))?;
+            plugs.map_or(Ok(()), |plugs| plugs.apply(tx))
         })
     }
 }

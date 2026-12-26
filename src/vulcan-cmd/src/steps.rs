@@ -19,7 +19,7 @@ mod tests;
 
 pub use graph::GraphMod;
 pub use step::StepMod;
-pub(crate) use step::{remove, rename, step_kinds};
+pub(crate) use step::{add_step, remove, rename, step_kinds};
 
 /// An optional link to any record.
 fn link(id: &str, label: &str, help: &str) -> ParamDef {

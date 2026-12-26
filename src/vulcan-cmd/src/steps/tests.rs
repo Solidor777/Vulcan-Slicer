@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::{Box3, Mesh};
-use vulcan_graph::eval::MeshSource;
 use vulcan_graph::eval::{Evaluator, ShapeKey, StepState};
 use vulcan_graph::project::ViewState;
 use vulcan_graph::scene::{self, EDIT_SUPPORTS, IMPORT, MODEL, PLACE, PLATE, SUPPORTS};
 use vulcan_graph::step::StepTypes;
 use vulcan_graph::{
-    Bodies, BodyRole, Catalog, Editor, KindId, Message, ObjectId, ParamValues, Supports, Value,
+    Bodies, BodyPart, Catalog, Editor, KindId, Message, ObjectId, ParamValues, Supports, Value,
 };
 use vulcan_io::MeshStore;
 use vulcan_task::{Pool, PoolConfig};
@@ -67,11 +66,7 @@ impl Shapes for NoShapes {
     fn bodies(&self, _model: ObjectId, _step: Option<ObjectId>) -> Result<Arc<Bodies>, Message> {
         Err(Message::parse("step.no_step").unwrap())
     }
-    fn parts(
-        &self,
-        _model: ObjectId,
-        _step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message> {
+    fn parts(&self, _model: ObjectId, _step: Option<ObjectId>) -> Result<Vec<BodyPart>, Message> {
         Err(Message::parse("step.no_step").unwrap())
     }
     fn supports(
@@ -80,6 +75,9 @@ impl Shapes for NoShapes {
         _step: Option<ObjectId>,
     ) -> Result<Option<Supports>, Message> {
         Err(Message::parse("step.no_step").unwrap())
+    }
+    fn tools(&self) -> BTreeSet<ObjectId> {
+        BTreeSet::new()
     }
 }
 
@@ -305,6 +303,43 @@ fn a_wire_says_what_it_cut_off_and_can_put_a_step_at_the_end() {
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(chain, [import, third, place]);
     assert!(!chain.contains(&second));
+}
+
+#[test]
+fn a_wire_cannot_put_a_step_that_changes_the_shape_behind_the_supports() {
+    let (mut session, model, [import, place]) = session();
+    let add = |session: &mut Session, kind: &str, after| {
+        let kind = Value::Text(kind.to_owned());
+        let settings = [("kind", kind), ("after", Value::Ref(Some(after)))];
+        run(session, "step.add", &settings);
+        session.selected_step().unwrap()
+    };
+    let supports = add(&mut session, SUPPORTS, place);
+    let hollow = add(&mut session, "step.hollow", import);
+    let wire = |from, to| {
+        ParamValues::from([
+            (name("from"), Value::Ref(Some(from))),
+            (name("to"), Value::Ref(Some(to))),
+            (name("input"), Value::Text("input".to_owned())),
+        ])
+    };
+    let meshes = Arc::new(MeshStore::new(
+        std::env::temp_dir().join("vulcan-steps-test"),
+    ));
+    // The Hollow leaves the model, so that wiring it to the Supports makes no loop.
+    let mut connect =
+        |settings| session.run(&cmd("graph.connect"), &settings, None, &NoShapes, &meshes);
+    connect(wire(import, place)).unwrap();
+    let Err(error) = connect(wire(supports, hollow)) else {
+        panic!("the wire was made");
+    };
+
+    assert_eq!(
+        session.registry().text(&error.message()),
+        "Steps that change the shape go before the supports."
+    );
+    let chain = scene::steps_of(session.editor().document(), model);
+    assert_eq!(chain, [import, place, supports]);
 }
 
 #[test]

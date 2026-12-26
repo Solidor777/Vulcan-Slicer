@@ -115,3 +115,75 @@ fn a_cup_upside_down_pulls_and_a_drilled_one_does_not() {
     );
     assert_eq!(climb(true).cups, []);
 }
+
+/// A box 12 mm each way and 7 mm tall, its floor and ceiling 1 mm, with the holes that
+/// `inside` gives for each of its 14 layers.
+fn boxed(inside: impl Fn(u32) -> Vec<Vec<Vec2>>) -> Findings {
+    let mut climb = Climb::new();
+    for index in 0..14 {
+        let mut rings = vec![solid([5.0, 5.0], [17.0, 17.0])];
+        rings.extend(inside(index));
+        climb.push(layer(&rings), 0.5);
+    }
+    climb.finish()
+}
+
+/// The room of 10 x 10 x 5 mm between the floor and the ceiling.
+fn room(index: u32) -> Vec<Vec<Vec2>> {
+    if (2..12).contains(&index) {
+        vec![cavity([6.0, 6.0], [16.0, 16.0])]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The one pocket of `found`, which holds `volume_mm3` within 2 % and is inside the room.
+fn assert_one_pocket(found: &Findings, volume_mm3: f64) {
+    assert_eq!(found.pockets.len(), 1, "{:?}", found.pockets);
+    let pocket = &found.pockets[0];
+    assert!(
+        (pocket.volume_mm3 / volume_mm3 - 1.0).abs() < 0.02,
+        "{volume_mm3} mm3, got {pocket:?}"
+    );
+    let [x, y] = pocket.at_mm;
+    assert_eq!(pocket.layer, 2);
+    assert!(
+        (6.0..16.0).contains(&x) && (6.0..16.0).contains(&y),
+        "{pocket:?}"
+    );
+}
+
+#[test]
+fn a_closed_box_traps_its_volume() {
+    assert_one_pocket(&boxed(room), 500.0);
+}
+
+#[test]
+fn one_hole_at_the_bottom_lets_it_out() {
+    let found = boxed(|index| {
+        if index < 2 {
+            vec![cavity([9.5, 9.5], [12.5, 12.5])]
+        } else {
+            room(index)
+        }
+    });
+
+    assert_eq!(found.pockets, []);
+}
+
+#[test]
+fn two_chambers_joined_higher_up_are_one_pocket() {
+    // A wall of 1 mm stands in the lower half of the room.
+    let found = boxed(|index| {
+        if (2..7).contains(&index) {
+            vec![
+                cavity([6.0, 6.0], [10.0, 16.0]),
+                cavity([11.0, 6.0], [16.0, 16.0]),
+            ]
+        } else {
+            room(index)
+        }
+    });
+
+    assert_one_pocket(&found, 475.0);
+}

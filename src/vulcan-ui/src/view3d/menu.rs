@@ -6,6 +6,7 @@ use eframe::egui::{self, Align, Layout, Pos2, Ui};
 use vulcan_cmd::{ParamValues, Value};
 
 use super::bars::View3dText;
+use super::holes::picked_hole;
 use super::supports::type_names;
 use super::{SIDES, command_id, name};
 use crate::PanelContext;
@@ -46,13 +47,25 @@ fn model_entries(ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let settings = ParamValues::from([(name("visible"), Value::Bool(false))]);
         cx.run_command(command_id("object.set_visible"), settings, None);
     }
-    for command in [
-        "object.group",
-        "object.ungroup",
-        "object.delete",
-        "view.frame",
-    ] {
+    for command in ["object.group", "object.ungroup"] {
         cx.command_menu_item(ui, &command_id(command));
+    }
+    delete_entry(ui, cx);
+    cx.command_menu_item(ui, &command_id("view.frame"));
+}
+
+/// Delete for the model under the menu. While a drain hole is picked, the Delete command takes
+/// that hole, so the entry then names the model, shows no key and passes the selection.
+fn delete_entry(ui: &mut Ui, cx: &mut PanelContext<'_>) {
+    if picked_hole(ui.ctx(), cx.session()).is_none() {
+        cx.command_menu_item(ui, &command_id("object.delete"));
+    } else if ui
+        .button(cx.strings().text(View3dText::DeleteModel))
+        .clicked()
+    {
+        let selected = cx.session().selection().ids().to_vec();
+        let settings = ParamValues::from([(name("objects"), Value::RefList(selected))]);
+        cx.run_command(command_id("object.delete"), settings, None);
     }
 }
 

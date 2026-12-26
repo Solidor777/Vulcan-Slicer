@@ -5,7 +5,6 @@
 
 mod base;
 pub mod branch;
-mod buckets;
 mod clear;
 mod clearances;
 pub mod column;
@@ -26,7 +25,6 @@ mod tree;
 
 vulcan_prof::group!(pub(crate) SUPPORT, "support");
 
-pub use buckets::Buckets;
 pub use groups::{Group, Shape, SupportType};
 pub use set::{
     Base, Braces, EditResult, EditState, HandBrace, LostWhy, Maker, NoStand, Raft, RuleResult,

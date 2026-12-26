@@ -7,8 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value as Json, json};
 
+use vulcan_geom::anchor::AnchorState;
 use vulcan_graph::history_list::{HistoryRow, RowPlace};
 use vulcan_graph::project::value_from_json;
+use vulcan_graph::step::PlaceFound;
 use vulcan_graph::{
     Catalog, ChoiceOption, Editor, EntryId, KindId, KindSchema, Message, Object, ObjectId,
     ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Unit, Value,
@@ -882,6 +884,8 @@ fn every_answer_writes_the_json_a_caller_reads() {
                 selection: vec![id],
                 status: "s".into(),
                 shown: [(oid(5), oid(6))].into(),
+                tools: [oid(5)].into(),
+                attached: [(oid(5), oid(6))].into(),
                 crashed: vec![CrashedProject {
                     id: "slot-1".into(),
                     project: "b".into(),
@@ -965,11 +969,17 @@ fn every_answer_writes_the_json_a_caller_reads() {
                 warnings: vec![msg("geo.warn")],
                 error: None,
                 up_to_date: true,
+                places: vec![PlaceFound {
+                    item: 2,
+                    state: AnchorState::Moved { by_mm: 0.5 },
+                    to: None,
+                }],
                 texts: Texts::default(),
             }),
             json!({
                 "size_mm": [1.0, 2.0, 3.0], "triangles": 12, "facts": "f", "time_ms": 1.5,
                 "warnings": [{ "key": "geo.warn", "args": {} }], "error": null, "up_to_date": true,
+                "places": [{ "item": 2, "state": { "moved": { "by_mm": 0.5 } }, "to": null }],
             }),
         ),
         (

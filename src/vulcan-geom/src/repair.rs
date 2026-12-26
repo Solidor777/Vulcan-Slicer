@@ -9,7 +9,7 @@ mod join;
 mod orient;
 mod seams;
 mod shells;
-mod topology;
+pub(crate) mod topology;
 mod triangulate;
 mod triangulation;
 
@@ -18,7 +18,9 @@ use thiserror::Error;
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::Mesh;
-use crate::weld::join_equal_corners;
+use crate::weld::join_telling;
+pub use holes::fill_holes;
+pub use orient::{Shells, orient_outward};
 use topology::{EdgeUse, edge_groups, edge_uses};
 
 #[cfg(test)]
@@ -40,8 +42,11 @@ pub struct RepairSettings {
 /// A repaired mesh and what the repair did to get it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Repaired {
-    /// The closed mesh.
+    /// The closed mesh, each face with the number of the face it came from.
     pub mesh: Mesh,
+    /// For each face of `mesh`, the index of the face of the mesh repaired that it came from; a face
+    /// that fills a hole names a face at the rim of the hole.
+    pub from: Vec<u32>,
     /// Holes closed with new triangles.
     pub holes_filled: usize,
     /// Corners merged into a near one, or laid into an open edge they stood on.
@@ -83,25 +88,30 @@ pub fn repair(
     task: &TaskContext,
 ) -> Result<Repaired, RepairError> {
     let distance = settings.join_distance_mm as f32;
-    let joined = join_equal_corners(mesh, task)?;
+    // Every stage keeps `from` in step with the faces of `work`.
+    let mut from = Vec::with_capacity(mesh.faces.len());
+    let joined = join_telling(mesh, task, |face| from.push(face as u32))?;
     let mut work = joined.mesh;
     let mut faces_dropped = joined.left_out;
-    faces_dropped += flat::collapse_flat_faces(&mut work, task)?;
-    faces_dropped += duplicates::remove_duplicate_faces(&mut work, task)?;
+    faces_dropped += flat::collapse_flat_faces(&mut work, &mut from, task)?;
+    faces_dropped += duplicates::remove_duplicate_faces(&mut work, &mut from, task)?;
 
-    let near = join::join_near_corners(&mut work, distance, task)?;
+    let near = join::join_near_corners(&mut work, &mut from, distance, task)?;
     faces_dropped += near.faces_dropped;
-    let corners_joined = near.corners_joined + seams::stitch_seams(&mut work, distance, task)?;
-    faces_dropped += duplicates::remove_duplicate_faces(&mut work, task)?;
+    let corners_joined =
+        near.corners_joined + seams::stitch_seams(&mut work, &mut from, distance, task)?;
+    faces_dropped += duplicates::remove_duplicate_faces(&mut work, &mut from, task)?;
 
-    let shells_dropped = shells::drop_small_shells(&mut work, task)?;
+    let shells_dropped = shells::drop_small_shells(&mut work, &mut from, task)?;
     let mut shells_turned = orient::orient_outward(&mut work, task)?;
     let mut holes_filled = 0;
     if settings.fill_holes {
-        holes_filled = holes::fill_holes(&mut work, task)?;
-        // A patch over a fin or a lone face lies on it, and the two go together.
-        faces_dropped += duplicates::remove_duplicate_faces(&mut work, task)?;
-        shells_turned += orient::orient_outward(&mut work, task)?;
+        holes_filled = holes::fill_holes(&mut work, &mut from, task)?;
+        if holes_filled > 0 {
+            // A patch over a fin or a lone face lies on it, and the two go together.
+            faces_dropped += duplicates::remove_duplicate_faces(&mut work, &mut from, task)?;
+            shells_turned += orient::orient_outward(&mut work, task)?;
+        }
     }
 
     let edges = open_edges(&work, task)?;
@@ -113,9 +123,23 @@ pub fn repair(
         let edges = open_edges(mesh, task)?;
         return Err(RepairError::StillOpen { edges });
     }
+    // Leaves out the corners only removed triangles used.
+    let mut count = 0;
+    let closed = join_telling(&work, task, |face| {
+        from[count] = from[face];
+        count += 1;
+    })?;
+    from.truncate(count);
+    let origins = if mesh.origins.is_empty() {
+        Vec::new()
+    } else {
+        from.iter()
+            .map(|&face| mesh.origin(face as usize))
+            .collect()
+    };
     Ok(Repaired {
-        // Leaves out the corners only removed triangles used.
-        mesh: join_equal_corners(&work, task)?.mesh,
+        mesh: closed.mesh.with_origins(origins),
+        from,
         holes_filled,
         corners_joined,
         faces_dropped,
@@ -133,20 +157,24 @@ pub struct Flaws {
     /// faces inwards, and what it holds. A cavity, which faces inwards inside a body, is none.
     /// Counted only while no edge is open.
     pub inward_shells: usize,
+    /// The closed shells that face inwards inside another, as they should. Counted only while no
+    /// edge is open.
+    pub cavities: usize,
 }
 
 /// The [`Flaws`] of `mesh`, whose corners must be joined.
 pub fn flaws(mesh: &Mesh, task: &TaskContext) -> Result<Flaws, Cancelled> {
     let uses = edge_uses(mesh, task)?;
     let open_edges = unbalanced(&uses).count();
-    let inward_shells = if open_edges == 0 {
-        orient::inward_shells(mesh, &uses, task)?
+    let (inward_shells, cavities) = if open_edges == 0 {
+        orient::facing(mesh, &uses, task)?
     } else {
-        0
+        (0, 0)
     };
     Ok(Flaws {
         open_edges,
         inward_shells,
+        cavities,
     })
 }
 
@@ -166,6 +194,24 @@ pub fn open_edges(mesh: &Mesh, task: &TaskContext) -> Result<Vec<[Vec3; 2]>, Can
             [mesh.vertices[low as usize], mesh.vertices[high as usize]]
         })
         .collect())
+}
+
+/// Drops the faces `keep` says no to, and their entries of `from`.
+fn retain_faces(
+    mesh: &mut Mesh,
+    from: &mut Vec<u32>,
+    mut keep: impl FnMut(usize, [u32; 3]) -> bool,
+) {
+    let mut kept = 0;
+    for at in 0..mesh.faces.len() {
+        if keep(at, mesh.faces[at]) {
+            mesh.faces[kept] = mesh.faces[at];
+            from[kept] = from[at];
+            kept += 1;
+        }
+    }
+    mesh.faces.truncate(kept);
+    from.truncate(kept);
 }
 
 /// The normal of a triangle, its length twice the area in mm²: zero for a flat one.

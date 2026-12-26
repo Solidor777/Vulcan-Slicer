@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use vulcan_task::{Cancelled, TaskContext};
 
 use super::duplicates::remove_duplicate_faces;
-use super::{PIECE, cross};
+use super::{PIECE, cross, retain_faces};
 use crate::Mesh;
 
 /// How near two corners of a face with no area must stand to be one point, mm. Corners meant as
@@ -17,7 +17,11 @@ const COINCIDENT_MM: f32 = 1e-4;
 
 /// Welds the corners of a zero-area face on one point and drops degenerate faces; returns the
 /// count. Collapsing a zero-length edge keeps a closed surface closed.
-pub(super) fn collapse_flat_faces(mesh: &mut Mesh, task: &TaskContext) -> Result<usize, Cancelled> {
+pub(super) fn collapse_flat_faces(
+    mesh: &mut Mesh,
+    from: &mut Vec<u32>,
+    task: &TaskContext,
+) -> Result<usize, Cancelled> {
     let mut onto: HashMap<u32, u32> = HashMap::new();
     for face in flat_faces(mesh, task)? {
         for (one, other) in [(face[0], face[1]), (face[1], face[2]), (face[0], face[2])] {
@@ -39,10 +43,9 @@ pub(super) fn collapse_flat_faces(mesh: &mut Mesh, task: &TaskContext) -> Result
         }
     }
     let before = mesh.faces.len();
-    mesh.faces
-        .retain(|face| face[0] != face[1] && face[1] != face[2] && face[0] != face[2]);
+    retain_faces(mesh, from, |_, [a, b, c]| a != b && b != c && a != c);
     // A face the weld folded onto another is that one's reverse, and the two go together.
-    remove_duplicate_faces(mesh, task)?;
+    remove_duplicate_faces(mesh, from, task)?;
     Ok(before - mesh.faces.len())
 }
 

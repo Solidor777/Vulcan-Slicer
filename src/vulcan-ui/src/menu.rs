@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 
 use egui::containers::menu::{MenuButton, MenuConfig};
 use vulcan_cmd::{Action, CheckKind, CommandDef, CommandId, PanelId, Session};
-use vulcan_graph::{ParamName, ParamType, ParamValues, Value};
+use vulcan_graph::scene::{HOLLOW, SKIN};
+use vulcan_graph::{ParamName, ParamType, ParamValues, Value, built_in_name};
 
+use crate::asks::addable_kinds;
 use crate::dock::Workspace;
 use crate::menu_skeleton::{DynamicList, MENUS, SectionSpec, Slot};
 use crate::panel_context::{PanelEffect, PanelEnv};
@@ -128,6 +130,17 @@ pub(crate) enum MenuEntry {
         check: Option<(CheckKind, bool)>,
         /// Why the entry is off, when it is off and the command says so.
         reason: Option<String>,
+    },
+    /// A command with settings of its own; a click invokes it with them.
+    With {
+        /// The command.
+        command: CommandId,
+        /// The settings it gets.
+        params: ParamValues,
+        /// The entry's text.
+        text: String,
+        /// Whether the entry can be chosen now.
+        enabled: bool,
     },
     /// A recent file; a click opens it.
     Recent {
@@ -287,6 +300,7 @@ impl MenuBar<'_> {
                 }
                 Slot::Dynamic(DynamicList::Recent) => entries.extend(self.recent_entries()),
                 Slot::Dynamic(DynamicList::Panels) => entries.extend(self.panel_entries()),
+                Slot::Dynamic(DynamicList::Steps) => entries.extend(self.step_entries()),
             }
         }
         entries
@@ -332,6 +346,28 @@ impl MenuBar<'_> {
             });
         }
         entries
+    }
+
+    /// The entries that add a Hollow or a Skin step to the selected model.
+    fn step_entries(&self) -> Vec<MenuEntry> {
+        let session = self.env.session();
+        let command = command_id("step.add");
+        if session.registry().command(&command).is_none() {
+            return Vec::new();
+        }
+        let enabled = self.env.disabled_reason(&command).is_none();
+        addable_kinds(session.editor().catalog())
+            .filter(|kind| [HOLLOW, SKIN].contains(&kind.id.to_string().as_str()))
+            .map(|kind| {
+                let value = Value::Text(kind.id.to_string());
+                MenuEntry::With {
+                    command: command.clone(),
+                    params: ParamValues::from([(built_in_name("kind"), value)]),
+                    text: kind.label.clone(),
+                    enabled,
+                }
+            })
+            .collect()
     }
 
     /// One entry for each recent file, or a greyed-out note when there are none.
@@ -622,6 +658,16 @@ fn draw_column(
                     if check.is_none() {
                         ui.close();
                     }
+                }
+            }
+            MenuEntry::With {
+                command,
+                params,
+                text,
+                enabled,
+            } => {
+                if plain_entry(ui, text, *enabled, gutter) {
+                    effects.push(PanelEffect::Invoke(command.clone(), params.clone()));
                 }
             }
             MenuEntry::Recent { path, text } => {

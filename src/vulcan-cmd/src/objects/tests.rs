@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::{Box3, Mesh, MeshHash};
-use vulcan_graph::eval::MeshSource;
 use vulcan_graph::eval::ShapeKey;
 use vulcan_graph::frames::Frames;
 use vulcan_graph::scene::{self, MODEL, PLACE};
 use vulcan_graph::step::StepTypes;
 use vulcan_graph::{
-    Bodies, BodyRole, Catalog, Editor, History, KindId, Message, ObjectId, ParamValues,
+    Bodies, BodyPart, BodyRole, Catalog, Editor, History, KindId, Message, ObjectId, ParamValues,
     QualifiedName, Supports, Value, copies,
 };
 use vulcan_io::{MeshStore, write_stl};
@@ -56,11 +56,7 @@ impl Shapes for Stand<'_> {
     fn bodies(&self, _model: ObjectId, _step: Option<ObjectId>) -> Result<Arc<Bodies>, Message> {
         unimplemented!("no command here reads bodies")
     }
-    fn parts(
-        &self,
-        _model: ObjectId,
-        _step: Option<ObjectId>,
-    ) -> Result<Vec<(MeshSource, DAffine3, BodyRole)>, Message> {
+    fn parts(&self, _model: ObjectId, _step: Option<ObjectId>) -> Result<Vec<BodyPart>, Message> {
         unimplemented!("no command here reads parts")
     }
     fn supports(
@@ -69,6 +65,9 @@ impl Shapes for Stand<'_> {
         _step: Option<ObjectId>,
     ) -> Result<Option<Supports>, Message> {
         unimplemented!("no command here reads supports")
+    }
+    fn tools(&self) -> BTreeSet<ObjectId> {
+        unimplemented!("no command here reads tools")
     }
 }
 
@@ -742,6 +741,46 @@ fn a_copy_takes_the_attached_parts_along() {
     let document = scene.engine.session().editor().document();
     let parent = document.object(models[3]).unwrap().value(&name("parent"));
     assert_eq!(parent, Some(&Value::Ref(Some(models[2]))));
+    scene.close();
+}
+
+#[test]
+fn the_copy_of_an_attached_model_stands_free_beside_it() {
+    let mut scene = Scene::new("copy-free", 2);
+    let [host, part] = scene.models()[..] else {
+        panic!("two models")
+    };
+    let place = |at: DVec3, facing: DVec3| Value::Spot {
+        at,
+        facing,
+        origin: 0,
+    };
+    scene.run(
+        "object.attach",
+        &[
+            ("model", Value::Ref(Some(part))),
+            ("here", place(DVec3::new(10.0, 5.0, 0.0), DVec3::NEG_Z)),
+            ("to", Value::Ref(Some(host))),
+            ("there", place(DVec3::new(0.0, 5.0, 3.0), DVec3::NEG_X)),
+        ],
+    );
+    let stands = scene.end(part);
+
+    scene.run("object.copy", &[("objects", Value::RefList(vec![part]))]);
+
+    let copy = scene.models()[2];
+    let document = scene.engine.session().editor().document();
+    let value = |id| document.object(copy).unwrap().value(&name(id)).cloned();
+    assert_eq!(value("attach"), Some(Value::Items(Vec::new())));
+    assert_eq!(value("parent"), Some(Value::Ref(None)));
+    let made = scene.end(copy);
+    assert!(made.matrix3.abs_diff_eq(stands.matrix3, 1e-9), "{made:?}");
+    let [own, beside] = [part, copy].map(|model| scene.engine.world_box(model).unwrap());
+    let apart = own.max.x < beside.min.x
+        || beside.max.x < own.min.x
+        || own.max.y < beside.min.y
+        || beside.max.y < own.min.y;
+    assert!(apart, "{own:?} {beside:?}");
     scene.close();
 }
 

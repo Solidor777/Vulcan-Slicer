@@ -290,6 +290,16 @@ fn the_part_outside_the_plate_is_marked() {
     let plain = scene(&items, plate, &handles);
     let pixels = picture(&device, &queue, &top(), [SIDE, SIDE], &plain);
     assert_eq!(pixel(&pixels, 75, 75), [51, 153, 102]);
+    let marking = [SceneItem {
+        kind: ItemKind::Marking,
+        ..items[0].clone()
+    }];
+    let marking = Scene {
+        items: &marking,
+        ..marked
+    };
+    let pixels = picture(&device, &queue, &top(), [SIDE, SIDE], &marking);
+    assert_eq!(pixel(&pixels, 75, 75), [51, 153, 102]);
 }
 
 #[test]

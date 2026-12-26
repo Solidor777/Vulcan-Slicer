@@ -32,6 +32,7 @@ fn tip(x: f64) -> Tip {
         spot: Spot {
             at: DVec3::new(x, 0.0, 10.0),
             facing: DVec3::NEG_Z,
+            origin: 0,
         },
         maker: Maker::Rule { pass: 0, rule: 1 },
     }

@@ -20,10 +20,11 @@ use vulcan_ops::edit_supports::{EditSupportsStep, try_edit};
 use vulcan_ops::supports::{SupportsStep, support_type};
 use vulcan_profile::Kind;
 use vulcan_support::{Shape, SupportType};
-use vulcan_task::{Cancelled, Queue, Task, TaskContext, TaskEnd};
+use vulcan_task::{Cancelled, Queue, TaskContext, TaskEnd};
 
 use crate::command::plain;
 use crate::engine::Engine;
+use crate::ghosts::Latest;
 use crate::problems::message;
 use crate::profiles::lock;
 use crate::slice::mesh_of;
@@ -96,8 +97,7 @@ pub struct Ghost {
 pub(crate) struct Ghosts {
     model: Option<ObjectId>,
     shown: Option<Arc<Ghost>>,
-    running: Option<Task<Option<Ghost>>>,
-    next: Option<GhostAsk>,
+    latest: Latest<GhostAsk, Option<Ghost>>,
     surfaces: Arc<SurfaceCache>,
 }
 
@@ -131,11 +131,13 @@ impl Shown {
                     mesh: mesh_of(source, &self.meshes).ok()?,
                     placement: *placement,
                     role: BodyRole::Part,
+                    skin: None,
                 })
             })
             .collect::<Option<_>>()?;
         Some(Bodies {
             bodies,
+            spare: Vec::new(),
             supports: self.supports.clone(),
             frame: self.frame,
         })
@@ -165,7 +167,7 @@ impl Shown {
         } else {
             from
         };
-        let mut nearest: Option<(f64, DVec3)> = None;
+        let mut nearest: Option<(f64, DVec3, u32)> = None;
         for body in &bodies.bodies {
             let tree = self.surfaces.of(&body.mesh, task)?;
             let inverse = body.placement.inverse();
@@ -181,23 +183,24 @@ impl Shown {
             };
             // A millimetre of the ray is this long in the mesh's coordinates.
             let distance = found.distance_mm / along.length();
-            if nearest.is_none_or(|(best, _)| distance < best) {
+            if nearest.is_none_or(|(best, ..)| distance < best) {
                 // A normal goes by the inverse transpose, which keeps it square to its face.
                 let normal = inverse.matrix3.transpose() * found.normal;
-                nearest = Some((distance, normal.normalize_or_zero()));
+                nearest = Some((distance, normal.normalize_or_zero(), found.origin));
             }
         }
         // Past the plane nothing is left. A surface met from behind just after the ray leaves
         // what is cut away lies behind the face of the cut.
-        let nearest = nearest.filter(|&(distance, normal)| {
+        let nearest = nearest.filter(|&(distance, normal, _)| {
             beyond(from + direction * distance) <= 0.0 && !(opened && normal.dot(direction) > 0.0)
         });
-        Ok(nearest.map(|(distance, normal)| {
+        Ok(nearest.map(|(distance, normal, origin)| {
             let at = from + direction * distance;
             let frame = self.to_shown();
             let spot = Spot {
                 at: frame.inverse().transform_point3(at),
                 facing: (frame.matrix3.transpose() * normal).normalize_or_zero(),
+                origin,
             };
             (at, spot)
         }))
@@ -222,7 +225,7 @@ impl Engine {
             self.ghosts.clear();
         }
         self.ghosts.model = Some(model);
-        self.ghosts.next = ask;
+        self.ghosts.latest.ask(ask);
         self.start_ghost();
     }
 
@@ -233,11 +236,7 @@ impl Engine {
 
     /// Takes in a ghost that is ready and starts the next. True when the ghost has changed.
     pub(crate) fn poll_ghost(&mut self) -> bool {
-        let Some(mut running) = self.ghosts.running.take() else {
-            return false;
-        };
-        let Some(end) = running.try_take() else {
-            self.ghosts.running = Some(running);
+        let Some(end) = self.ghosts.latest.ended() else {
             return false;
         };
         let changed = match end {
@@ -257,8 +256,8 @@ impl Engine {
         Ok(Shown {
             parts: parts
                 .into_iter()
-                .filter(|(.., role)| *role == BodyRole::Part)
-                .map(|(source, placement, _)| (source, placement))
+                .filter(|part| part.role == BodyRole::Part)
+                .map(|part| (part.mesh, part.placement))
                 .collect(),
             supports: self.evaluator().supports(model, None)?,
             frame: self.evaluator().frames().end(model),
@@ -269,10 +268,7 @@ impl Engine {
 
     /// Starts on the ask that waits, when no ghost is being worked out.
     fn start_ghost(&mut self) {
-        if self.ghosts.running.is_some() {
-            return;
-        }
-        let (Some(model), Some(ask)) = (self.ghosts.model, self.ghosts.next.take()) else {
+        let (Some(model), Some(ask)) = (self.ghosts.model, self.ghosts.latest.due()) else {
             return;
         };
         let shown = match self.shown_model(model) {
@@ -296,7 +292,7 @@ impl Engine {
             .submit(Queue::LivePreview, "engine.ghost", move |task| {
                 work(&shown, ask, size, to_plate, task).ok()
             });
-        self.ghosts.running = Some(task);
+        self.ghosts.latest.run(task);
     }
 
     /// The saved or built-in support type called `wanted`, which the command that adds a support
@@ -387,6 +383,7 @@ fn work(
     let spot_value = |spot: Spot| Value::Spot {
         at: spot.at,
         facing: spot.facing,
+        origin: spot.origin,
     };
     let edit = match &ask {
         GhostAsk::Add {
@@ -495,6 +492,9 @@ fn unsupported(
             surfaces: &shown.surfaces,
             context: task,
             saved: None,
+            // A Supports step reads neither.
+            size: DVec3::ONE,
+            up: DVec3::Z,
         })?
         .bodies;
     for body in &mut made.bodies {

@@ -1,0 +1,497 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Encrust contributors
+//! Drawing the surface at a level of the field.
+
+use std::collections::{HashMap, HashSet};
+
+use glam::{IVec3, Vec3};
+use vulcan_geom::Mesh;
+use vulcan_geom::weld::join_equal_corners;
+use vulcan_task::{Cancelled, TaskContext};
+
+use super::grid::TILE;
+use super::par_ranges;
+use super::sdf::Sdf;
+
+/// The tiles one piece of a parallel loop takes.
+const PIECE: usize = 4;
+
+const CORNERS: usize = 8;
+const EDGES: usize = 12;
+
+/// Lattice points along one side of the block a tile needs: its own, plus the one row of
+/// neighbours the cells on its far side reach into.
+const BLOCK: i32 = TILE + 1;
+
+/// One tile's own surface: the vertices it contributes, which cells stand on each of them,
+/// and the quads that join them.
+struct TilePart {
+    vertices: Vec<Vec3>,
+    /// The vertex each of this tile's cells stands on, by [`cell_key`]. Several cells share
+    /// one where they were clustered.
+    named: Vec<(u64, u32)>,
+    /// Four cells around one lattice edge the surface crosses, wound out of the solid.
+    quads: Vec<[u64; 4]>,
+}
+
+/// Where a cell's vertex stands and which way the surface faces there.
+#[derive(Clone, Copy)]
+struct Cut {
+    at: Vec3,
+    normal: Vec3,
+}
+
+/// How far a cell's vertex may be pulled from where the field put it, in voxels.
+///
+/// Half a voxel is what the field itself promises and about what the surface is placed
+/// within, so clustering inside this changes nothing that was ever true. It is also what
+/// bounds the facet: a patch of `s` across on a curve of radius `R` stands `s²/8R` off its
+/// own chord, so flat stretches cluster far and tight ones barely at all.
+const CLUSTER_SLACK_VOXELS: f32 = 0.5;
+
+/// Cells along one side of the largest cluster.
+///
+/// A tile is walked as its own eight halves, so half a tile is the biggest facet there
+/// can be. That is also as large as one wants: the quads joining facets are still the fine
+/// lattice's, and a facet much wider than they are leaves them describing very little.
+const CLUSTER_MAX_SIDE: i32 = TILE / 2;
+
+/// How much the surface may turn inside one cluster, as a cosine.
+///
+/// The slack alone would fold the two sides of a thin wall onto each other, since both lie
+/// near the same plane. Nothing that turns more than a right angle is one facet.
+const CLUSTER_MIN_COSINE: f32 = 0.0;
+
+/// The surface at `level_mm` from the one the field is of, facing out of the lower side.
+///
+/// Surface nets [Gibson, "Constrained elastic surface nets", 1998], one tile at a time, merged
+/// a layer of tiles at a time: one vertex a cell rather than one a cut edge, and one quad for
+/// each lattice edge the surface crosses. Chosen over marching cubes because it makes half
+/// again fewer triangles for the same surface and every vertex is named by its own cell, so
+/// tiles meet with no weld to do. Tiles are merged in ascending order of their Z and the table
+/// is cut back between layers, so neither the whole field's parts nor a table over the whole
+/// surface is ever held at once.
+pub(crate) fn extract(field: &Sdf, level_mm: f32, task: &TaskContext) -> Result<Mesh, Cancelled> {
+    let mut layers: HashMap<i32, Vec<IVec3>> = HashMap::new();
+    for tile in meshed_tiles(field, level_mm, task)? {
+        layers.entry(tile.z).or_default().push(tile);
+    }
+    let mut levels: Vec<i32> = layers.keys().copied().collect();
+    levels.sort_unstable();
+
+    let mut mesh = Mesh::default();
+    let mut shared: HashMap<u64, u32> = HashMap::new();
+    let mut written = Written::default();
+    for level in levels {
+        let Some(mut tiles) = layers.remove(&level) else {
+            continue;
+        };
+        // A quad reaches back to cells of lower X, Y and Z, so tiles are merged in that
+        // order and every cell a quad names is already in the table. It is also what makes
+        // vertex numbering the same twice, which a hash map's order is not.
+        tiles.sort_unstable_by_key(|tile| (tile.x, tile.y));
+        let parts: Vec<TilePart> = par_ranges(task, tiles.len(), PIECE, |range| {
+            tiles[range]
+                .iter()
+                .map(|tile| tile_mesh(field, level_mm, *tile))
+                .collect()
+        })?;
+        for part in &parts {
+            merge(&mut mesh, &mut shared, &mut written, part);
+        }
+        drop(parts);
+
+        // Only the last row of cells of this layer can still be reached back into, and
+        // only a triangle standing on it can be written a second time.
+        let floor = (level + 1) * TILE - 1;
+        shared.retain(|key, _| key_z(*key) >= floor);
+        let kept: HashSet<u32> = shared.values().copied().collect();
+        written.retain(|face| face.iter().all(|corner| kept.contains(corner)));
+    }
+
+    mesh.faces.retain(|face| face[0] != face[1]);
+    // A quantised value can be exactly zero, and a lattice point at zero is where every
+    // cell around it crosses the surface: their vertices are one point. This also leaves out
+    // the corners only taken-out triangles used.
+    Ok(join_equal_corners(&mesh, task)?.mesh)
+}
+
+/// The stored tiles, and every tile below one of them that the surface reaches into.
+///
+/// A quad around an edge on a tile's lowest face names cells of the tiles below it. The
+/// field need not store those — the surface may cross only the face they share — but the
+/// cells still need their vertices, or the quad is lost and the surface left open. A tile
+/// taken in for that names cells below it in turn, so the set is grown until it holds.
+fn meshed_tiles(field: &Sdf, level_mm: f32, task: &TaskContext) -> Result<Vec<IVec3>, Cancelled> {
+    let mut meshed: HashSet<IVec3> = field.tile_keys().collect();
+    let mut grown: Vec<IVec3> = meshed.iter().copied().collect();
+    while !grown.is_empty() {
+        let below: HashSet<IVec3> = grown
+            .iter()
+            .flat_map(|tile| CORNER_OFFSETS[1..].iter().map(move |step| *tile - *step))
+            .filter(|tile| !meshed.contains(tile))
+            .collect();
+        let below: Vec<IVec3> = below.into_iter().collect();
+        grown = par_ranges(task, below.len(), PIECE, |range| {
+            below[range]
+                .iter()
+                .copied()
+                .filter(|tile| reaches_into(field, level_mm, *tile))
+                .collect()
+        })?;
+        meshed.extend(grown.iter().copied());
+    }
+    Ok(meshed.into_iter().collect())
+}
+
+/// Whether a tile the field does not store has a cell the surface crosses: one value of
+/// its neighbours' first rows, which its far cells reach into, on the other side of its own.
+fn reaches_into(field: &Sdf, level_mm: f32, tile: IVec3) -> bool {
+    let base = tile * TILE;
+    let inside = field.value(base) < level_mm;
+    (0..BLOCK).any(|z| {
+        (0..BLOCK).any(|y| {
+            (0..BLOCK).any(|x| {
+                let local = IVec3::new(x, y, z);
+                local.max_element() == TILE && (field.value(base + local) < level_mm) != inside
+            })
+        })
+    })
+}
+
+/// Appends one tile's vertices, then its quads as triangles against whatever cell each
+/// corner names.
+fn merge(mesh: &mut Mesh, shared: &mut HashMap<u64, u32>, written: &mut Written, part: &TilePart) {
+    let first = mesh.vertices.len() as u32;
+    mesh.vertices.extend_from_slice(&part.vertices);
+    for (cell, local) in &part.named {
+        shared.insert(*cell, first + local);
+    }
+
+    for quad in &part.quads {
+        let Some(corners) = quad
+            .iter()
+            .map(|cell| shared.get(cell).copied())
+            .collect::<Option<Vec<u32>>>()
+        else {
+            continue;
+        };
+        for triple in [[0, 1, 2], [0, 2, 3]] {
+            let face = triple.map(|corner| corners[corner]);
+            // A quad whose corners land twice in one cell is a triangle with no area.
+            if face[0] == face[1] || face[1] == face[2] || face[0] == face[2] {
+                continue;
+            }
+            written.add(mesh, face);
+        }
+    }
+}
+
+/// Every copy of a triangle still standing, so that one wound against them can take one
+/// back out.
+///
+/// Clustering can fold two quads onto one triangle. Copies are summed the way the surface
+/// sums them: two wound against each other enclose nothing and both go, two wound alike
+/// both stay. Dropping either kind alone would leave the cavity open along the fold, and
+/// an open surface slices with a jump across it.
+#[derive(Default)]
+struct Written {
+    /// Where the first standing copy is and which way it is wound, or [`CANCELLED`].
+    first: HashMap<[u32; 3], (usize, bool)>,
+    /// Further copies wound the same way, which only a fold makes.
+    more: HashMap<[u32; 3], Vec<usize>>,
+}
+
+impl Written {
+    fn add(&mut self, mesh: &mut Mesh, face: [u32; 3]) {
+        let mut named = face;
+        named.sort_unstable();
+        let forward = (face[0] < face[1]) == (face[1] < face[2]);
+        match self.first.get(&named).copied() {
+            Some((at, kept)) if at != CANCELLED && kept != forward => {
+                let extra = self.more.get_mut(&named).and_then(Vec::pop);
+                let taken = extra.unwrap_or_else(|| {
+                    self.first.insert(named, (CANCELLED, kept));
+                    at
+                });
+                mesh.faces[taken] = CANCELLED_FACE;
+            }
+            Some((at, _)) if at != CANCELLED => {
+                self.more.entry(named).or_default().push(mesh.faces.len());
+                mesh.faces.push(face);
+            }
+            _ => {
+                self.first.insert(named, (mesh.faces.len(), forward));
+                mesh.faces.push(face);
+            }
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&[u32; 3]) -> bool) {
+        self.first.retain(|face, _| keep(face));
+        self.more.retain(|face, _| keep(face));
+    }
+}
+
+/// A triangle that was written and then taken back out by its own opposite.
+const CANCELLED: usize = usize::MAX;
+const CANCELLED_FACE: [u32; 3] = [0, 0, 0];
+
+/// The cell whose lowest corner is `voxel`, as one number.
+///
+/// Twenty bits an axis is a lattice of a million voxels a side, which is 20 m at a spacing
+/// of 0.02 mm.
+fn cell_key(voxel: IVec3) -> u64 {
+    let place = |value: i32| (i64::from(value) + BIAS) as u64 & FIELD;
+    (place(voxel.x) << 40) | (place(voxel.y) << 20) | place(voxel.z)
+}
+
+/// The Z of the cell a key names.
+fn key_z(key: u64) -> i32 {
+    ((key & FIELD).cast_signed() - BIAS) as i32
+}
+
+/// Bits one axis of a cell key is given, and what a coordinate is shifted by to fill them
+/// unsigned.
+const FIELD: u64 = (1 << 20) - 1;
+const BIAS: i64 = 1 << 19;
+
+/// The surface the cells whose lowest corner is inside `tile` contribute, as a part of its
+/// own.
+fn tile_mesh(field: &Sdf, level_mm: f32, tile: IVec3) -> TilePart {
+    let grid = field.grid();
+    let base = tile * TILE;
+
+    // One lookup per lattice point rather than one per cell corner, which is eight times
+    // fewer for the same numbers.
+    let mut block = vec![0.0_f32; (BLOCK * BLOCK * BLOCK) as usize];
+    field.block(base, BLOCK, &mut block);
+    for value in &mut block {
+        *value -= level_mm;
+    }
+    let at = |offset: IVec3| block[((offset.z * BLOCK + offset.y) * BLOCK + offset.x) as usize];
+
+    let mut part = TilePart {
+        vertices: Vec::new(),
+        named: Vec::new(),
+        quads: Vec::new(),
+    };
+    let mut cuts: Vec<Option<Cut>> = vec![None; (TILE * TILE * TILE) as usize];
+    for z in 0..TILE {
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let low = IVec3::new(x, y, z);
+                let values: [f32; CORNERS] =
+                    std::array::from_fn(|corner| at(low + CORNER_OFFSETS[corner]));
+                cuts[in_tile(low)] = cell_cut(&values, grid.position(base + low), grid.voxel_mm);
+                quads_at(&values, base + low, &mut part.quads);
+            }
+        }
+    }
+
+    let slack_mm = CLUSTER_SLACK_VOXELS * grid.voxel_mm;
+    for corner in CORNER_OFFSETS {
+        let low = corner * CLUSTER_MAX_SIDE;
+        cluster(&cuts, low, CLUSTER_MAX_SIDE, base, slack_mm, &mut part);
+    }
+    part
+}
+
+/// Where a cell sits in one tile's own cells.
+fn in_tile(local: IVec3) -> usize {
+    ((local.z * TILE + local.y) * TILE + local.x) as usize
+}
+
+/// Gives one vertex to every cell of the block at `low` that can share it, and recurses
+/// into the eight halves of the block where they cannot.
+///
+/// A cell's vertex is only ever pulled `slack_mm` from where the field put it, so a flat
+/// stretch of surface comes out as few large facets and a tight one keeps its cells. The
+/// blocks are the tile's own halves, quarters and eighths, which never cross into another
+/// tile — a tile's lowest cell is a multiple of eight — so no tile has to agree with any
+/// other about where a facet ends.
+fn cluster(
+    cuts: &[Option<Cut>],
+    low: IVec3,
+    side: i32,
+    base: IVec3,
+    slack_mm: f32,
+    part: &mut TilePart,
+) {
+    let mut members: Vec<(IVec3, Cut)> = Vec::new();
+    for z in low.z..low.z + side {
+        for y in low.y..low.y + side {
+            for x in low.x..low.x + side {
+                let at = IVec3::new(x, y, z);
+                if let Some(cut) = cuts[in_tile(at)] {
+                    members.push((at, cut));
+                }
+            }
+        }
+    }
+    if members.is_empty() {
+        return;
+    }
+
+    if side == 1 || one_facet(&members, slack_mm) {
+        let index = part.vertices.len() as u32;
+        part.vertices.push(facet(&members, slack_mm));
+        for (at, _) in &members {
+            part.named.push((cell_key(base + *at), index));
+        }
+        return;
+    }
+
+    let half = side / 2;
+    for corner in CORNER_OFFSETS {
+        cluster(cuts, low + corner * half, half, base, slack_mm, part);
+    }
+}
+
+/// Where the one vertex of a cluster stands.
+///
+/// The mean of its cells would sit inside the surface, because the chord of a curve is:
+/// clustering a whole closed surface that way shrinks it. So the mean is pushed back out along the facet's
+/// normal by the sagitta the cells' own normals imply — they fan by `spread / radius`, so
+/// the radius is what their spread over the cells' own says, and the rise is
+/// `radius (1 - |mean normal|)`. On a flat stretch the normals do not fan and nothing
+/// moves.
+fn facet(members: &[(IVec3, Cut)], slack_mm: f32) -> Vec3 {
+    let count = members.len() as f32;
+    let middle = members.iter().map(|(_, cut)| cut.at).sum::<Vec3>() / count;
+    let mean = members.iter().map(|(_, cut)| cut.normal).sum::<Vec3>() / count;
+    let Some(normal) = mean.try_normalize() else {
+        return middle;
+    };
+
+    let across = members
+        .iter()
+        .map(|(_, cut)| (cut.at - middle).length())
+        .sum::<f32>()
+        / count;
+    let fan = members
+        .iter()
+        .map(|(_, cut)| (cut.normal - mean).length())
+        .sum::<f32>()
+        / count;
+    if fan <= f32::EPSILON {
+        return middle;
+    }
+
+    let rise = (across / fan) * (1.0 - mean.length());
+    middle + normal * rise.clamp(0.0, slack_mm)
+}
+
+/// Whether one vertex can stand for every cell of a block: near enough the plane they all
+/// share, and all facing the same way.
+fn one_facet(members: &[(IVec3, Cut)], slack_mm: f32) -> bool {
+    let count = members.len() as f32;
+    let middle = members.iter().map(|(_, cut)| cut.at).sum::<Vec3>() / count;
+    let Some(normal) =
+        (members.iter().map(|(_, cut)| cut.normal).sum::<Vec3>() / count).try_normalize()
+    else {
+        return false;
+    };
+
+    members.iter().all(|(_, cut)| {
+        cut.normal.dot(normal) > CLUSTER_MIN_COSINE
+            && (cut.at - middle).dot(normal).abs() <= slack_mm
+    })
+}
+
+/// Where one cell's vertex stands and which way the surface faces there, or `None` when
+/// the surface misses the cell.
+///
+/// The mean of the surface's crossings of the cell's own edges — naive surface nets. An
+/// offset surface has no sharp feature to preserve, so nothing is solved for here. The normal is the gradient of the cell's trilinear field,
+/// which the clustering needs and which costs eight adds.
+fn cell_cut(values: &[f32; CORNERS], corner: Vec3, voxel_mm: f32) -> Option<Cut> {
+    let mut total = Vec3::ZERO;
+    let mut cuts = 0;
+    for (from, to) in edge_ends() {
+        let (near, far) = (values[from], values[to]);
+        if (near < 0.0) == (far < 0.0) {
+            continue;
+        }
+        let span = near - far;
+        let along = if span.abs() > f32::EPSILON {
+            (near / span).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let start = CORNER_OFFSETS[from].as_vec3() * voxel_mm;
+        let end = CORNER_OFFSETS[to].as_vec3() * voxel_mm;
+        total += start + (end - start) * along;
+        cuts += 1;
+    }
+
+    let mut gradient = Vec3::ZERO;
+    for (index, value) in values.iter().enumerate() {
+        gradient += (CORNER_OFFSETS[index].as_vec3() * 2.0 - Vec3::ONE) * *value;
+    }
+
+    (cuts > 0).then(|| Cut {
+        at: corner + total / cuts as f32,
+        normal: gradient.normalize_or_zero(),
+    })
+}
+
+/// The quads for the three lattice edges leaving `voxel`, wherever the surface crosses one.
+///
+/// A crossed edge is shared by exactly four cells, and those four vertices are the quad.
+/// Only the edges leaving this cell's own lowest corner are emitted, so every edge of the
+/// lattice is claimed once, by the cell that owns it.
+fn quads_at(values: &[f32; CORNERS], voxel: IVec3, quads: &mut Vec<[u64; 4]>) {
+    for axis in 0..3 {
+        let far = 1 << axis;
+        let (near, beyond) = (values[0], values[far]);
+        if (near < 0.0) == (beyond < 0.0) {
+            continue;
+        }
+
+        // The two axes the four cells around this edge are spread over.
+        let (across, up) = ((axis + 1) % 3, (axis + 2) % 3);
+        let step = |along: usize| {
+            let mut back = IVec3::ZERO;
+            back[along] = -1;
+            back
+        };
+        let ring = [IVec3::ZERO, step(across), step(across) + step(up), step(up)];
+
+        // Out of the solid: the corner at the near end being inside puts the ring one way
+        // round, and the axes being taken in cyclic order gives the other the rest.
+        let wound: [IVec3; 4] = if near < 0.0 {
+            [ring[0], ring[1], ring[2], ring[3]]
+        } else {
+            [ring[0], ring[3], ring[2], ring[1]]
+        };
+        quads.push(wound.map(|offset| cell_key(voxel + offset)));
+    }
+}
+
+/// Where each corner of a cell sits, as the bits of its own index name it.
+const CORNER_OFFSETS: [IVec3; CORNERS] = [
+    IVec3::new(0, 0, 0),
+    IVec3::new(1, 0, 0),
+    IVec3::new(0, 1, 0),
+    IVec3::new(1, 1, 0),
+    IVec3::new(0, 0, 1),
+    IVec3::new(1, 0, 1),
+    IVec3::new(0, 1, 1),
+    IVec3::new(1, 1, 1),
+];
+
+/// The twelve edges, each joining the two corners that differ on one axis.
+fn edge_ends() -> [(usize, usize); EDGES] {
+    let mut ends = [(0, 0); EDGES];
+    let mut at = 0;
+    for near in 0..CORNERS {
+        for far in (near + 1)..CORNERS {
+            if (near ^ far).is_power_of_two() {
+                ends[at] = (near, far);
+                at += 1;
+            }
+        }
+    }
+    ends
+}

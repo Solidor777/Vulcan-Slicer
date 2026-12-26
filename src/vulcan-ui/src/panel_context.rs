@@ -4,25 +4,27 @@
 //! A view never changes the engine while it draws. It queues effects, and the window applies
 //! them after the frame.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, MutexGuard};
 
 use eframe::egui_wgpu::RenderState;
+use glam::DAffine3;
 use vulcan_cmd::checks::ModelChecks;
 use vulcan_cmd::engine::Engine;
+use vulcan_cmd::ghosts::{HoleAsk, HoleGhost};
 use vulcan_cmd::slice::LostEdit;
 use vulcan_cmd::slice::{SeenLayer, SliceInfo};
 use vulcan_cmd::supports::ghost::{Ghost, GhostAsk};
 use vulcan_cmd::{CommandId, JobId, Jobs, MeshFacts, PanelId, Platform, Problem, Session};
-use vulcan_geom::{Box3, Mesh};
+use vulcan_geom::{Box3, Mesh, Spot};
 use vulcan_graph::eval::Evaluator;
 use vulcan_graph::scene::PLATE;
 use vulcan_graph::{GestureId, KindId, Message, ObjectId, ParamValues};
 use vulcan_profile::Library;
 use vulcan_task::Pool;
 
-use crate::{GraphUiMod, NavigationMap, Strings, labels, menu};
+use crate::{GraphUiMod, NavigationMap, Strings, asks, labels, menu};
 
 /// One change a panel asks the window to make.
 #[derive(Debug, PartialEq)]
@@ -45,6 +47,10 @@ pub(crate) enum PanelEffect {
     CancelJob(JobId),
     /// Work out the ghost of a change to the supports of a model, or take the ghost away.
     AskGhost(ObjectId, Option<GhostAsk>),
+    /// Work out the ghost of a drain hole in a model, or take the ghost away.
+    AskHole(ObjectId, Option<HoleAsk>),
+    /// Make the meshes with their skin of a model that are not made yet.
+    AskSkin(ObjectId),
 }
 
 /// What every panel reads, the same for all of them in one frame.
@@ -70,7 +76,9 @@ impl<'a> PanelEnv<'a> {
     pub(crate) fn disabled_reason(&self, command: &CommandId) -> Option<Message> {
         let session = self.session();
         let given = self.graph.offered(command, session);
-        session.disabled_reason_for(command, &given)
+        session
+            .disabled_reason_for(command, &given)
+            .or_else(|| asks::no_other_model(session, command))
     }
 }
 
@@ -234,6 +242,28 @@ impl<'a> PanelContext<'a> {
         self.env.engine.ghost()
     }
 
+    /// The last ghost of a drain hole that was worked out.
+    pub fn hole_ghost(&self) -> Option<Arc<HoleGhost>> {
+        self.env.engine.hole_ghost()
+    }
+
+    /// Where the imported coordinates of `model` would go if its place `here` were attached to the
+    /// place `there` of the model `to`.
+    pub(crate) fn attach_ghost(
+        &self,
+        model: ObjectId,
+        here: &Spot,
+        to: ObjectId,
+        there: &Spot,
+    ) -> DAffine3 {
+        self.env.engine.attach_ghost(model, here, to, there)
+    }
+
+    /// The models that shape another one and are not printed.
+    pub fn tools(&self) -> &'a BTreeSet<ObjectId> {
+        self.env.engine.tools()
+    }
+
     /// The first plate of the project.
     fn plate(&self) -> ObjectId {
         let kind = KindId::parse(PLATE).expect("a built-in kind id is valid");
@@ -306,6 +336,18 @@ impl<'a> PanelContext<'a> {
     /// away.
     pub fn ask_ghost(&mut self, model: ObjectId, ask: Option<GhostAsk>) {
         self.effects.push(PanelEffect::AskGhost(model, ask));
+    }
+
+    /// Queues working out the ghost of a drain hole in `model`; `None` takes the ghost away.
+    pub fn ask_hole(&mut self, model: ObjectId, ask: Option<HoleAsk>) {
+        self.effects.push(PanelEffect::AskHole(model, ask));
+    }
+
+    /// The meshes with their skin of the bodies of `model` that are made, and queues making the
+    /// others.
+    pub fn skinned(&mut self, model: ObjectId) -> Vec<Option<Arc<Mesh>>> {
+        self.effects.push(PanelEffect::AskSkin(model));
+        self.env.engine.made_skins(model)
     }
 
     /// Draws the menu entry of `command` and invokes it when chosen.

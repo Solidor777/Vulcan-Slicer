@@ -143,6 +143,30 @@ pub fn write_stl(path: &Path, size: [f64; 3]) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// Writes a closed box from the origin to `size` as an ASCII STL.
+pub fn write_box(path: &Path, size: [f64; 3]) {
+    let corner = |index: usize| [0, 1, 2].map(|axis| [0.0, size[axis]][index >> axis & 1]);
+    let mut text = String::from("solid box\n");
+    for [a, b, c, d] in [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ] {
+        for triangle in [[a, b, c], [a, c, d]] {
+            text.push_str("facet normal 0 0 0\nouter loop\n");
+            for [x, y, z] in triangle.map(corner) {
+                text.push_str(&format!("vertex {x} {y} {z}\n"));
+            }
+            text.push_str("endloop\nendfacet\n");
+        }
+    }
+    text.push_str("endsolid box\n");
+    std::fs::write(path, text).unwrap();
+}
+
 /// Checks that the binary STL file at `path` has the corners `expected`, in any order, each
 /// within 1e-4 mm.
 pub fn assert_corners(path: &Path, mut expected: Vec<[f64; 3]>) {

@@ -10,10 +10,11 @@ use vulcan_graph::{BodyRole, ObjectId, ParamDef, ParamType, ParamValues, Value};
 
 use super::object::{NOTHING, chosen, reference, refusal, topmost};
 use super::place::{self, Motion, Transform, models_under};
-use super::{given_ref, is_kind, name, setting};
+use super::{given_ref, is_attached, is_kind, name, setting};
 use crate::{CommandContext, CommandError};
 
 pub(super) const NO_DIRECTION: &str = "object.direction_empty";
+pub(super) const HOLES_CHANGED: &str = "object.lay_holes_changed";
 
 /// How high the lowest model under `node` hangs, after `by`, over the height it comes to rest at:
 /// the plate, or where its supports lift it to. `None` when there is nothing to measure. Supports
@@ -90,6 +91,15 @@ pub(super) fn lay_flat(
     let Some(&Value::Point3(direction)) = params.get(&name("direction")) else {
         return Err(refusal(NO_DIRECTION));
     };
+    lay_down(context, model, direction)
+}
+
+/// Turns `direction`, in the own coordinates of `model`, down and drops the model.
+pub(crate) fn lay_down(
+    context: &mut CommandContext<'_>,
+    model: ObjectId,
+    direction: DVec3,
+) -> Result<(), CommandError> {
     // A normal goes with the inverse transpose, which keeps it upright on a scaled face.
     let frame = drawn_frame(context, model);
     let normal = (frame.matrix3.inverse().transpose() * direction).normalize_or_zero();
@@ -108,21 +118,26 @@ pub(super) fn lay_flat(
         centre: Some(centre),
         shift: DVec3::new(0.0, 0.0, -height),
     };
-    place::transform(
-        context,
-        &[model],
-        &Transform::Each(BTreeMap::from([(model, motion)])),
-    )
+    let motions = BTreeMap::from([(model, motion)]);
+    place::transform(context, &[model], &[model], &Transform::Each(motions))
 }
 
 /// Sets the height of each chosen node so that its lowest point is on the plate, or at the height
-/// its supports lift it to. A group moves as one piece.
+/// its supports lift it to. A group moves as one piece. A tool is not dropped by itself, and an
+/// attached model stays on its place.
 pub(super) fn drop_to_plate(
     context: &mut CommandContext<'_>,
     params: &ParamValues,
 ) -> Result<(), CommandError> {
     let nodes = chosen(context, params)?;
-    let top = topmost(context.session().editor().document(), &nodes);
+    let tools = context.shapes().tools();
+    let document = context.session().editor().document();
+    let mut top = topmost(document, &nodes);
+    top.retain(|&node| {
+        let models = models_under(document, &[node]);
+        let tool = !models.is_empty() && models.iter().all(|model| tools.contains(model));
+        !tool && !is_attached(document, node)
+    });
     let mut motions = BTreeMap::new();
     for &node in &top {
         if let Some(height) = lowest(context, node, DAffine3::IDENTITY)? {
@@ -134,5 +149,5 @@ pub(super) fn drop_to_plate(
             motions.insert(node, motion);
         }
     }
-    place::transform(context, &top, &Transform::Each(motions))
+    place::transform(context, &top, &[], &Transform::Each(motions))
 }

@@ -42,6 +42,8 @@ define_texts! {
         /// Placeholder: `name`.
         StepsOf => "lists.steps_of" = "Steps of {name}",
         AddStep => "lists.add_step" = "Add step",
+        /// Beside a model that another one is cut with.
+        Tool => "lists.tool" = "tool",
         /// Placeholder: `number`.
         Drag => "lists.drag" = "Drag step {number}",
         /// Placeholder: `number`.

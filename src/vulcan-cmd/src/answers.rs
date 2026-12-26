@@ -7,7 +7,7 @@ use vulcan_geom::{Box3, placed_bounds};
 use vulcan_graph::eval::StepState;
 use vulcan_graph::history_list::{HistoryRow, history_rows};
 use vulcan_graph::scene::{self, MODEL, PLATE};
-use vulcan_graph::{Message, ObjectId, ParamValues};
+use vulcan_graph::{Message, ObjectId, ParamValues, Value};
 use vulcan_profile::Kind;
 use vulcan_task::{Task, TaskEnd};
 
@@ -18,6 +18,7 @@ use crate::control::{
 };
 use crate::engine::{Engine, Ran};
 use crate::engine::{project_name, unknown_step};
+use crate::objects::is_attached;
 use crate::slice::{self, SliceState};
 use crate::steps::step_kinds;
 use crate::{CommandBody, CommandId, JobId, JobState, Selection};
@@ -239,6 +240,21 @@ impl Engine {
                 time_ms: run.time_ms,
             })
             .collect();
+        let document = session.editor().document();
+        let attached = document
+            .objects()
+            .map(|object| object.id())
+            .filter(|&id| is_attached(document, id))
+            .filter_map(|id| {
+                match document
+                    .object(id)?
+                    .value(&vulcan_graph::built_in_name("parent"))
+                {
+                    Some(&Value::Ref(Some(parent))) => Some((id, parent)),
+                    _ => None,
+                }
+            })
+            .collect();
         let problems = self.problems();
         let texts = self.texts(problems.iter().flat_map(|problem| {
             let labels = problem.fixes.iter().map(|fix| &fix.label);
@@ -254,6 +270,8 @@ impl Engine {
             selection: session.selection().ids().to_vec(),
             status: String::new(),
             shown: session.shown().clone(),
+            tools: self.tools().clone(),
+            attached,
             crashed,
             problems,
             texts,
@@ -396,6 +414,7 @@ impl Engine {
             time_ms: info.time.map(|time| time.as_secs_f64() * 1000.0),
             up_to_date: matches!(info.state, StepState::Ready | StepState::Off),
             warnings: info.warnings,
+            places: info.places,
             error,
             texts,
         }))

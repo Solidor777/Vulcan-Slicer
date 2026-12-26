@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use glam::DVec3;
+use vulcan_geom::Spot;
 
 use crate::{ObjectId, ParamName, ParamValues};
 
@@ -107,10 +108,21 @@ pub enum Value {
         at: DVec3,
         /// The direction, of length 1, in imported coordinates.
         facing: DVec3,
+        /// The number of the surface the place is on: the step that made it, 0 for the imported
+        /// surface.
+        origin: u32,
     },
 }
 
 impl Value {
+    /// The place a [`Value::Spot`] holds.
+    pub fn as_spot(&self) -> Option<Spot> {
+        match *self {
+            Value::Spot { at, facing, origin } => Some(Spot { at, facing, origin }),
+            _ => None,
+        }
+    }
+
     /// A length of `value` millimetres.
     pub fn mm(value: f64) -> Value {
         Value::Number {

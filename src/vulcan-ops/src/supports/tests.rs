@@ -50,7 +50,9 @@ fn a_spot_out_of_reach_is_listed() {
             mesh: Arc::new(mesh),
             placement: DAffine3::IDENTITY,
             role: BodyRole::Part,
+            skin: None,
         }],
+        spare: Vec::new(),
         supports: None,
         frame: DAffine3::IDENTITY,
     };

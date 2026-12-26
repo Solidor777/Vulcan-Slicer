@@ -5,7 +5,9 @@
 //! [`HistoryMod`], [`SelectMod`] and [`ObjectMod`].
 
 mod arrange;
+mod attach;
 mod copy;
+mod cutters;
 mod edit;
 mod lay;
 mod object;
@@ -15,9 +17,14 @@ mod select;
 mod tests;
 
 pub(crate) use arrange::arrange_command;
+pub(crate) use attach::{least_turn, optional};
+pub(crate) use copy::{copy_model, model_boxes, places, plate_size};
+pub(crate) use cutters::edit_keeping;
 pub use edit::{EditMod, HistoryMod};
+pub(crate) use lay::lay_down;
 pub use object::ObjectMod;
 pub(crate) use object::check_colour;
+pub(crate) use object::{Removal, free_offset, reference};
 pub(crate) use place::{FACTORS, before_supports, is_live};
 pub use place::{PlaceFrame, PlaceTarget, Placed, Record, common_centre, place_target, placed};
 pub use select::SelectMod;
@@ -27,7 +34,7 @@ use std::sync::Arc;
 use glam::DAffine3;
 use vulcan_geom::Mesh;
 use vulcan_graph::built_in_name as name;
-use vulcan_graph::scene::{GROUP, MODEL};
+use vulcan_graph::scene::{self, GROUP, MODEL};
 use vulcan_graph::{Document, Object, ObjectId, ParamValues, Value};
 
 use crate::command::{command_id, schema, setting};
@@ -73,6 +80,30 @@ fn link(document: &Document, id: ObjectId, setting: &str) -> Option<ObjectId> {
         Value::Ref(target) => *target,
         _ => None,
     }
+}
+
+/// Whether `node` is held on a place of its parent: the parent is a model and the attachment is
+/// on.
+pub(crate) fn is_attached(document: &Document, node: ObjectId) -> bool {
+    let held = document
+        .object(node)
+        .and_then(|object| object.value(&name("attach")))
+        .is_some_and(
+            |value| matches!(value, Value::Items(items) if items.iter().any(|item| item.on)),
+        );
+    held && link(document, node, "parent")
+        .and_then(|parent| document.object(parent))
+        .is_some_and(|parent| is_kind(parent, MODEL))
+}
+
+/// The models that have a Boolean step that is on and names `tool`.
+fn users(document: &Document, tool: ObjectId) -> impl Iterator<Item = ObjectId> + '_ {
+    let names = move |step| cutters::cutter_of(document, step) == Some(tool);
+    document
+        .objects()
+        .filter(|object| is_kind(object, MODEL))
+        .map(Object::id)
+        .filter(move |&model| scene::steps_of(document, model).into_iter().any(names))
 }
 
 /// The reference a run gave as `setting`, if any.

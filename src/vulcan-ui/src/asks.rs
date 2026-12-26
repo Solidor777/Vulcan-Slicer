@@ -4,18 +4,21 @@
 
 use vulcan_cmd::plate::picked_resin;
 use vulcan_cmd::{CommandDef, CommandId, Session};
-use vulcan_graph::scene::{self, GROUP, MODEL, SLICE};
+use vulcan_graph::scene::{self, BOOLEAN, GROUP, HOLLOW, MODEL, OTHER_PIECE, SKIN, SLICE};
 use vulcan_graph::{
-    Catalog, ChoiceOption, Document, KindSchema, ObjectId, ParamDef, ParamType, ParamValues, Value,
-    built_in_name,
+    Catalog, ChoiceOption, Document, KindSchema, Message, ObjectId, ParamDef, ParamType,
+    ParamValues, QualifiedName, Value, built_in_name,
 };
 
 use crate::graph::name_of;
 use crate::invoke::ParamPrompt;
 use crate::lists::is_kind;
+use crate::panel_context::PanelEffect;
 use crate::properties::slice_step;
+use crate::shape;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
+use crate::view3d::{HoleRef, NO_OTHER_MODEL};
 use crate::{GraphUiMod, Strings, View3dUiMod};
 
 define_texts! {
@@ -38,13 +41,68 @@ pub(crate) enum Asked {
     Instead(CommandId, ParamValues),
 }
 
-/// The step types that can be added after another step.
+/// What an entry of the menu bar does. Join, Subtract and Intersect take the other model from the
+/// next click in the view while a model is selected. Every other entry, and those without one,
+/// runs its command and asks for what that lacks, as the search does.
+pub(crate) fn menu_effect(session: &Session, command: CommandId) -> PanelEffect {
+    let document = session.editor().document();
+    let model = session.selection().primary();
+    let combines = match command.to_string().as_str() {
+        "shape.join" => Some("join"),
+        "shape.subtract" => Some("subtract"),
+        "shape.intersect" => Some("intersect"),
+        _ => None,
+    };
+    match combines.filter(|_| model.is_some_and(|model| is_kind(document, model, MODEL))) {
+        Some(way) => {
+            let way = Value::Choice(way.to_owned());
+            let settings = ParamValues::from([(built_in_name("do"), way)]);
+            PanelEffect::Invoke(command_id("view.pick_other"), settings)
+        }
+        None => PanelEffect::Invoke(command, ParamValues::new()),
+    }
+}
+
+/// Why the entry of Join, Subtract or Intersect is greyed: a model is selected and there is no
+/// other one. `None` for every other command and state.
+pub(crate) fn no_other_model(session: &Session, command: &CommandId) -> Option<Message> {
+    let combines = ["shape.join", "shape.subtract", "shape.intersect"];
+    if !combines.contains(&command.to_string().as_str()) {
+        return None;
+    }
+    let document = session.editor().document();
+    let selected = session.selection().primary();
+    let model = selected.filter(|&model| is_kind(document, model, MODEL))?;
+    let alone = !has_other_model(document, model);
+    let key = QualifiedName::parse(NO_OTHER_MODEL).expect("a built-in message key is valid");
+    alone.then(|| Message::new(key))
+}
+
+/// Whether there is a model beside `model`.
+pub(crate) fn has_other_model(document: &Document, model: ObjectId) -> bool {
+    document
+        .objects()
+        .any(|object| object.id() != model && is_kind(document, object.id(), MODEL))
+}
+
+/// The step types that can be added after another step, with Hollow and Skin last.
 pub(crate) fn addable_kinds(catalog: &Catalog) -> impl Iterator<Item = &KindSchema> {
-    catalog.kinds().filter(|kind| {
+    let mut kinds: Vec<&KindSchema> = catalog
+        .kinds()
+        .filter(|kind| {
+            let id = kind.id.to_string();
+            // The Slice step stands on its plate and follows no step. A Boolean and an Other
+            // piece come with what they read, from commands of their own.
+            id.starts_with("step.")
+                && ![SLICE, BOOLEAN, OTHER_PIECE].contains(&id.as_str())
+                && kind.params.get(&built_in_name("input")).is_some()
+        })
+        .collect();
+    kinds.sort_by_key(|kind| {
         let id = kind.id.to_string();
-        // The Slice step stands on its plate and follows no step.
-        id.starts_with("step.") && id != SLICE && kind.params.get(&built_in_name("input")).is_some()
-    })
+        [HOLLOW, SKIN].iter().position(|&last| last == id)
+    });
+    kinds.into_iter()
 }
 
 /// What `def` needs, or `None` when its own settings say what to ask.
@@ -54,6 +112,7 @@ pub(crate) fn ask(
     strings: &Strings,
     graph: &GraphUiMod,
     view: &View3dUiMod,
+    hole: Option<HoleRef>,
 ) -> Option<Asked> {
     let id = def.id.to_string();
     let document = session.editor().document();
@@ -100,6 +159,20 @@ pub(crate) fn ask(
                 vec![(field("name", Some(present)), Vec::new())],
                 one(setting, Value::Ref(Some(target))),
             )
+        }
+        // Delete takes the picked hole, not the step that holds it.
+        "object.delete" if hole.is_some() => {
+            let hole = hole?;
+            let settings = [
+                ("step", Value::Ref(Some(hole.step))),
+                ("setting", Value::Text("holes".to_owned())),
+                ("item", Value::Int(hole.item.into())),
+            ];
+            let settings = settings
+                .into_iter()
+                .map(|(name, value)| (built_in_name(name), value))
+                .collect();
+            Asked::Instead(command_id("step.remove_item"), settings)
         }
         "object.delete" | "step.remove" if graph.marked_steps(step).len() > 1 => {
             let steps = Value::RefList(graph.marked_steps(step));
@@ -171,6 +244,32 @@ pub(crate) fn ask(
             }
             prompt(&id, vec![kind], fixed)
         }
+        "shape.join" | "shape.subtract" | "shape.intersect" => {
+            let model = session
+                .selection()
+                .primary()
+                .filter(|&model| is_kind(document, model, MODEL));
+            let fixed = model.map_or_else(ParamValues::new, |model| {
+                one("model", Value::Ref(Some(model)))
+            });
+            let with = other_model(session, &field("with", None), model);
+            // With no other model there is nothing to ask, and the run says what is missing.
+            if with.1.is_empty() {
+                return Some(Asked::Run(fixed));
+            }
+            prompt(&id, vec![with], fixed)
+        }
+        "shape.set_tool" => {
+            let step = step?;
+            let model = shape::owner(session, step)?;
+            let mut fixed = one("model", Value::Ref(Some(model)));
+            fixed.insert(built_in_name("step"), Value::Ref(Some(step)));
+            let with = other_model(session, &field("with", None), Some(model));
+            if with.1.is_empty() {
+                return Some(Asked::Run(fixed));
+            }
+            prompt(&id, vec![with], fixed)
+        }
         "graph.fold" => {
             let steps = Value::RefList(graph.marked_steps(step));
             if step.is_none() {
@@ -234,6 +333,17 @@ fn choice_field(
         help: real.help.clone(),
     };
     (field, values)
+}
+
+/// The choice of a model other than `own`, in place of the setting `real`.
+fn other_model(session: &Session, real: &ParamDef, own: Option<ObjectId>) -> Field {
+    let document = session.editor().document();
+    let models = document
+        .objects()
+        .map(|object| object.id())
+        .filter(|&other| is_kind(document, other, MODEL) && Some(other) != own)
+        .map(|other| (name_of(session, other), Value::Ref(Some(other))));
+    choice_field("with", real, models)
 }
 
 /// The choice of where `nodes` can go.

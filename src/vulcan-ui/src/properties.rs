@@ -8,7 +8,9 @@ use egui::emath::round_to_decimals;
 use vulcan_cmd::CommandId;
 use vulcan_cmd::objects::{PlaceTarget, place_target};
 use vulcan_cmd::plate::picked_resin;
-use vulcan_graph::scene::{self, EDIT_SUPPORTS, PLACE, PLATE, SLICE, SUPPORTS};
+use vulcan_graph::scene::{
+    self, BOOLEAN, CUT, EDIT_SUPPORTS, HOLES, MODEL, PLACE, PLATE, SKIN, SLICE, SUPPORTS,
+};
 use vulcan_graph::{
     Document, GestureId, KindId, Object, ObjectId, ParamDef, ParamName, ParamType, ParamValues,
     Unit, Value,
@@ -22,6 +24,7 @@ use crate::icons::ICON_FAMILY;
 use crate::lists::{is_kind, kind_is, model_of};
 use crate::panel_context::{follow_focus, scrolled_rows};
 use crate::property_heading::rows_by_property;
+use crate::shape::{self, holes, paint};
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
 use crate::support::{edit_list, rule_cards};
@@ -112,8 +115,9 @@ pub(crate) fn fill_in(ctx: &egui::Context, cx: &mut PanelContext<'_>, setting: P
 }
 
 /// The settings that have their own switches and commands, or that the program keeps for itself.
-const HIDDEN: [&str; 11] = [
+const HIDDEN: [&str; 14] = [
     "label",
+    "mark",
     "on",
     "fold",
     "node",
@@ -123,6 +127,8 @@ const HIDDEN: [&str; 11] = [
     "kept_frames",
     "kept_key",
     "kept_roles",
+    "kept_skins",
+    "kept_spare",
     "offset",
 ];
 
@@ -146,6 +152,9 @@ impl PanelView for PropertiesView {
 #[derive(Clone, Copy)]
 enum Writer {
     Step(ObjectId),
+    /// The plane and the kept side of a Cut step of a model, which its own command writes so
+    /// that the second half follows.
+    Cut(ObjectId, ObjectId),
     Objects,
 }
 
@@ -167,6 +176,7 @@ impl Writer {
     fn command(self) -> CommandId {
         let id = match self {
             Writer::Step(_) => "step.set",
+            Writer::Cut(..) => "shape.set_cut",
             Writer::Objects => "object.set",
         };
         CommandId::parse(id).expect("a built-in command id is valid")
@@ -177,6 +187,15 @@ impl Writer {
         let param = |name: &str| ParamName::new(name).expect("a built-in name is valid");
         let target = match self {
             Writer::Step(step) => (param("step"), Value::Ref(Some(step))),
+            Writer::Cut(model, step) => {
+                return [
+                    (param("model"), Value::Ref(Some(model))),
+                    (param("step"), Value::Ref(Some(step))),
+                    (setting.clone(), Value::List(vec![value])),
+                ]
+                .into_iter()
+                .collect();
+            }
             Writer::Objects => (param("objects"), Value::RefList(objects.to_vec())),
         };
         [
@@ -273,6 +292,8 @@ impl Columns {
 fn shown_name(strings: &Strings, def: &ParamDef) -> String {
     let name = def.label.as_str();
     let unit = match def.ty {
+        // A direction has no unit.
+        ParamType::Point3 if name == "Normal" => return name.to_owned(),
         ParamType::Point3 => Unit::Millimetre,
         ParamType::Rotation => Unit::Radian,
         _ => return name.to_owned(),
@@ -337,7 +358,23 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
     {
         edit_list(ui, cx, model, &[step]);
     }
+    if let [id] = existing[..] {
+        if kind_is(first, MODEL) {
+            shape::model_notes(ui, cx, id);
+        } else if kind_is(first, BOOLEAN) {
+            shape::with_row(ui, cx, id);
+        }
+    }
     setting_rows(ui, cx, &existing, focus_wanted);
+    if let [step] = existing[..] {
+        if kind_is(first, HOLES) {
+            holes::list(ui, cx, step);
+        } else if kind_is(first, SKIN) {
+            paint::line(ui, cx, step);
+        } else if kind_is(first, CUT) {
+            shape::cut_buttons(ui, cx, step);
+        }
+    }
 }
 
 /// Draws a field for each setting the objects `ids` share, and queues a command for each change.
@@ -382,6 +419,7 @@ pub(crate) fn setting_rows(
                 && !(supports.is_some() && name == "rule_list")
                 && !(later && OF_FIRST_SUPPORTS.contains(&name))
                 && !(on_supports.is_some() && SCALE_OF_PLACE.contains(&name))
+                && !(objects.len() == 1 && shape::unused(first, name))
         })
         .collect();
     let properties = kind
@@ -398,7 +436,12 @@ pub(crate) fn setting_rows(
             ui.weak(&group.label);
         }
         for def in defs {
-            let writer = Writer::of(&objects, def.name.as_str());
+            let writer = Writer::of(&objects, def.name.as_str()).map(|writer| match writer {
+                Writer::Step(step) if kind_is(first, CUT) => {
+                    shape::owner(session, step).map_or(writer, |model| Writer::Cut(model, step))
+                }
+                _ => writer,
+            });
             let enabled = writer.is_some_and(|writer| session.is_enabled(&writer.command()));
             let env = EditorEnv { strings, enabled };
             let values: Vec<&Value> = objects
@@ -414,6 +457,8 @@ pub(crate) fn setting_rows(
                     let own = def.default.as_ref();
                     own.filter(|default| goes_back(def, default))
                 })
+                // A plane has no usual place to go back to.
+                .filter(|_| !shape::places_plane(first, def.name.as_str()))
                 .filter(|&default| enabled && values.iter().any(|&value| value != default));
             let name = def.label.as_str();
             let write = |cx: &mut PanelContext<'_>, edit: ParamEdit, gesture: Option<GestureId>| {
@@ -471,6 +516,9 @@ pub(crate) fn setting_rows(
                             }
                             _ => default_text(def, default, strings),
                         });
+                    }
+                    if is_step && let [step] = existing[..] {
+                        shape::under_field(ui, cx, step, def.name.as_str());
                     }
                 });
                 if let Some(default) = default {

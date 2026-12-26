@@ -7,16 +7,18 @@ use std::time::{Duration, Instant};
 use glam::{DAffine3, DVec3, Vec3};
 use serde_json::{Value as Json, json};
 use vulcan_geom::Mesh;
-use vulcan_graph::scene::{MODEL, PLATE};
-use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
+use vulcan_graph::scene::{self, MODEL, PLATE};
+use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value, built_in_name};
 use vulcan_io::write_stl;
 use vulcan_profile::{Kind, MachineValues, Profile};
 use vulcan_task::PoolConfig;
 
+use crate::checks::CheckState;
 use crate::control::json::request_from_json;
 use crate::control::{ControlAnswer, PendingCall};
 use crate::engine::{Engine, EngineConfig};
 use crate::fixtures::cmd;
+use crate::slice::SliceState;
 use crate::{FixAct, JobState, Problem, plate};
 
 /// A folder for one test, moved to the recycle bin at the end.
@@ -271,4 +273,157 @@ fn profiles_slice_and_layer_are_read_over_control() {
     };
     assert_eq!(picture.width, 256);
     assert!(picture.png.starts_with(b"\x89PNG"));
+}
+
+/// The problems left after the button of a failed Repair step has been pressed, for a box of which
+/// only the first `triangles` triangles are there.
+fn rebuilt(test: &str, triangles: usize) -> Vec<String> {
+    let mut scene = Scene::new(test, "knob", |all| all.truncate(triangles));
+    let model = Value::Ref(Some(scene.first(MODEL)));
+    let kind = Value::Text("step.repair".to_owned());
+    scene.run("step.add", &[("model", model), ("kind", kind)]);
+    let problems = scene.problems();
+    let [(text, problem)] = &problems[..] else {
+        panic!("{problems:?}");
+    };
+    assert!(text.starts_with("Could not close this model:"), "{text}");
+    let Some(FixAct::Run { command, params }) = problem.fixes.last().map(|fix| &fix.act) else {
+        panic!("{problem:?}");
+    };
+
+    scene.engine.run(command, params, None).unwrap();
+    scene.settle();
+
+    scene.problems().into_iter().map(|(text, _)| text).collect()
+}
+
+#[test]
+fn rebuild_closes_the_model_or_says_why_not() {
+    let closed = rebuilt("rebuild-one", 1);
+    assert!(
+        !closed.iter().any(|text| text.contains("close")),
+        "{closed:?}"
+    );
+    let flat = rebuilt("rebuild-flat", 2);
+    assert_eq!(
+        flat,
+        ["This model encloses no space, so it cannot be drawn anew."]
+    );
+}
+
+#[test]
+fn a_hollow_model_without_supports_does_not_say_it_has_no_islands() {
+    let mut scene = Scene::new("islands", "knob", |_| {});
+    // A model without supports is drawn in layers of the thickness of the plate's resin.
+    scene.slice();
+    let model = scene.first(MODEL);
+    let kind = Value::Text("step.hollow".to_owned());
+    scene.run(
+        "step.add",
+        &[("model", Value::Ref(Some(model))), ("kind", kind)],
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while scene
+        .engine
+        .checks(model)
+        .is_none_or(|checks| checks.state != CheckState::Ready)
+    {
+        assert!(Instant::now() < deadline, "the check did not end");
+        scene.engine.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let read = scene
+        .call("read_checks", json!({ "model": model.raw() }))
+        .to_json();
+    assert_eq!(read["supported"], json!(false), "{read}");
+    assert_eq!(read.get("islands"), None, "{read}");
+    let params = ParamValues::from([(built_in_name("model"), Value::Ref(Some(model)))]);
+    let next = scene.engine.run(&cmd("support.next_island"), &params, None);
+    let refusal = next.unwrap_err().message();
+    assert_eq!(
+        scene.engine.session().registry().text(&refusal),
+        "Add supports to have the model checked for islands."
+    );
+}
+
+#[test]
+fn a_stroke_partly_cut_away_says_so_and_confirm_keeps_what_is_left() {
+    let mut scene = Scene::new("partly", "knob", |_| {});
+    let model = scene.first(MODEL);
+    let spot = |x: f64| Value::Spot {
+        at: DVec3::new(x, 5.0, 10.0),
+        facing: DVec3::Z,
+        origin: 0,
+    };
+    let spots = Value::List(vec![spot(2.0), spot(5.0), spot(8.0)]);
+    let on = ("model", Value::Ref(Some(model)));
+    scene.run("shape.paint", &[on.clone(), ("spots", spots)]);
+    // A cut before the paint takes away the half beyond x = 5.
+    let import = scene::steps_of(scene.engine.session().editor().document(), model)[0];
+    let kind = Value::Text("step.cut".to_owned());
+    let after = Value::Ref(Some(import));
+    scene.run("step.add", &[on, ("kind", kind), ("after", after)]);
+    let cut = scene::steps_of(scene.engine.session().editor().document(), model)[1];
+    for (setting, value) in [
+        ("at", Value::Point3(DVec3::X * 5.0)),
+        ("normal", Value::Point3(DVec3::X)),
+        ("keep", Value::Choice("other".to_owned())),
+    ] {
+        let step = ("step", Value::Ref(Some(cut)));
+        let name = ("name", Value::Text(setting.to_owned()));
+        scene.run("step.set", &[step, name, ("value", value)]);
+    }
+
+    let problems = scene.problems();
+    let [(text, problem)] = &problems[..] else {
+        panic!("{problems:?}");
+    };
+    assert_eq!(text, "Part of stroke 1 is gone.");
+    let [confirm, remove] = &problem.fixes[..] else {
+        panic!("{problem:?}");
+    };
+    let FixAct::Run { command, params } = &remove.act else {
+        panic!("{remove:?}");
+    };
+    assert_eq!(command.to_string(), "step.remove_item");
+    assert!(!params.is_empty());
+    let FixAct::Run { command, params } = &confirm.act else {
+        panic!("{confirm:?}");
+    };
+
+    scene.engine.run(command, params, None).unwrap();
+    scene.settle();
+
+    let problems = scene.problems();
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn plugs_of_holes_switched_off_are_empty_and_the_plate_is_still_sliced() {
+    let mut scene = Scene::new("no-plugs", "block", |_| {});
+    let model = Value::Ref(Some(scene.first(MODEL)));
+    let hollow = Value::Text(scene::HOLLOW.to_owned());
+    scene.run("step.add", &[("model", model.clone()), ("kind", hollow)]);
+    let spot = Value::Spot {
+        at: DVec3::new(5.0, 5.0, 10.0),
+        facing: DVec3::Z,
+        origin: 2,
+    };
+    let plug = ("plug", Value::Bool(true));
+    scene.run("shape.add_hole", &[("model", model), ("spot", spot), plug]);
+    let document = scene.engine.session().editor().document();
+    let step = document
+        .objects()
+        .find(|object| object.kind().to_string() == scene::HOLES)
+        .map(vulcan_graph::Object::id)
+        .expect("the hole has its step");
+    let off = ("on", Value::Bool(false));
+    scene.run("step.set_on", &[("step", Value::Ref(Some(step))), off]);
+
+    let said: Vec<String> = scene.problems().into_iter().map(|(text, _)| text).collect();
+    assert!(said.iter().all(|text| !text.contains("plugs")), "{said:?}");
+    scene.slice();
+    let plate = scene.first(PLATE);
+    assert_eq!(scene.engine.slice(plate).state, SliceState::Ready);
 }

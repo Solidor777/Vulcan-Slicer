@@ -237,6 +237,9 @@ fn row(
                             on_support,
                         };
                         ask_re_place(ui.ctx(), Some(wanted));
+                        // The click that answers is no dab of the brush.
+                        let select = Value::Choice("select".to_owned());
+                        run(cx, "view.tool", vec![("tool", select)], None);
                     }
                     if button(ui, EditsText::Remove, EditsText::RemoveEdit) {
                         run(cx, "support.remove_lost", target(), None);

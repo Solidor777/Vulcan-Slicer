@@ -34,6 +34,8 @@ pub(super) struct Areas {
 pub(super) struct Seen {
     /// The unit normal out of the model, in world coordinates.
     pub(super) normal: DVec3,
+    /// The middle of the area, in world coordinates.
+    pub(super) middle: DVec3,
     /// The outline on the screen.
     outline: Vec<Pos2>,
     /// How far the middle of the outline is from the eye.
@@ -96,6 +98,7 @@ impl Areas {
                 if let Some(outline) = outline {
                     seen.push(Seen {
                         normal: area.normal,
+                        middle,
                         outline,
                         depth: (middle - camera.eye).dot(forward),
                     });

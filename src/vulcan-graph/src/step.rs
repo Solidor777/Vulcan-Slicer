@@ -3,13 +3,15 @@
 
 use std::sync::Arc;
 
-use glam::{DAffine3, Vec3};
+use glam::{DAffine3, DVec3, Vec3};
+use vulcan_geom::Spot;
+use vulcan_geom::anchor::AnchorState;
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_io::MeshStore;
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::eval::SavedSupports;
-use crate::scene::{FOLD, colour_def, def, link_def, node_def, numbers_def, text_def};
+use crate::scene::{FOLD, MODEL, colour_def, def, link_def, node_def, numbers_def, text_def};
 use crate::{
     Bodies, BodyRole, Catalog, CatalogError, ChoiceOption, KindId, KindSchema, Message,
     OPTIONS_GROUP, ParamGroup, ParamName, ParamSchema, ParamType, ParamValues, QualifiedName,
@@ -42,8 +44,8 @@ pub enum Work<'a> {
 
 /// A step that makes bodies.
 pub trait ShapeStep: Send + Sync {
-    /// The part of the placement the result depends on.
-    fn reads(&self) -> PlacementUse;
+    /// The part of the placement the result depends on with these settings.
+    fn reads(&self, settings: &ParamValues) -> PlacementUse;
     /// Makes the result.
     fn run(&self, call: StepCall<'_>) -> Result<StepOutput, StepError>;
     /// Whether the project keeps the supports this step gives, so that they are not made again
@@ -82,6 +84,18 @@ pub struct InputDef {
     pub needed: bool,
     /// What the link into it carries.
     pub carries: Carries,
+    /// What the link leads to.
+    pub from: InputFrom,
+}
+
+/// What the link of an input leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputFrom {
+    /// A step, whose result is taken.
+    Step,
+    /// A model, taken as it stands before its supports, where it stands relative to the model
+    /// that holds the step.
+    Model,
 }
 
 /// The part of the placement a shape step depends on.
@@ -89,6 +103,10 @@ pub struct InputDef {
 pub enum PlacementUse {
     /// None of it.
     Nothing,
+    /// Only the size: see [`StepCall::size`].
+    Size,
+    /// The size and the way up: see [`StepCall::up`].
+    SizeAndUp,
     /// Turn, scale and height, but not the sideways position.
     TurnScaleHeight,
     /// All of it.
@@ -101,6 +119,13 @@ pub struct StepCall<'a> {
     pub settings: &'a ParamValues,
     /// The results of the inputs, in the order of [`StepType::inputs`].
     pub inputs: &'a [Option<Arc<Bodies>>],
+    /// Plate millimetres per unit of each imported axis at the end of the model's steps. (1, 1, 1)
+    /// for a step that reads neither [`PlacementUse::Size`] nor [`PlacementUse::SizeAndUp`].
+    pub size: DVec3,
+    /// The upward direction of the plate at the end of the model's steps, in imported coordinates
+    /// times [`size`](StepCall::size), of length 1. +Z for a step that does not read
+    /// [`PlacementUse::SizeAndUp`].
+    pub up: DVec3,
     /// Where meshes are read from.
     pub meshes: &'a MeshStore,
     /// The search trees of meshes, each built once for as long as its mesh lives.
@@ -121,6 +146,19 @@ pub struct StepOutput {
     pub facts: String,
     /// What the person should know about the result.
     pub warnings: Vec<Message>,
+    /// How the places the settings name on the surface fared.
+    pub places: Vec<PlaceFound>,
+}
+
+/// How one place on the surface that a setting names fared.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlaceFound {
+    /// The number of the setting's item.
+    pub item: u32,
+    /// How it fared.
+    pub state: AnchorState,
+    /// Where the place was found.
+    pub to: Option<Spot>,
 }
 
 /// Why a shape step has no result.
@@ -181,12 +219,11 @@ impl StepTypes {
             let mut shared = common_defs(step.version());
             // Any kind: a link may lead to a step of a kind this program does not know.
             shared.extend(step.inputs().iter().map(|input| {
-                link_def(
-                    input.name.as_str(),
-                    &input.label,
-                    &[],
-                    "The step this one takes its input from.",
-                )
+                let (kinds, help): (&[&str], _) = match input.from {
+                    InputFrom::Step => (&[], "The step this one takes its input from."),
+                    InputFrom::Model => (&[MODEL], "The model this step reads."),
+                };
+                link_def(input.name.as_str(), &input.label, kinds, help)
             }));
             let mut groups = own.params.groups().to_vec();
             if !groups.is_empty() {
@@ -234,8 +271,18 @@ fn common_defs(version: u32) -> Vec<crate::ParamDef> {
         item: Box::new(ParamType::Choice {
             options: vec![
                 role(BodyRole::Part, "Part"),
+                role(BodyRole::Cavity, "Cavity"),
+                role(BodyRole::Infill, "Infill"),
                 role(BodyRole::Support, "Support"),
             ],
+        }),
+        min_len: 0,
+        max_len: usize::MAX,
+    };
+    let skins = ParamType::List {
+        item: Box::new(ParamType::Text {
+            multiline: false,
+            max_chars: usize::MAX,
         }),
         min_len: 0,
         max_len: usize::MAX,
@@ -277,6 +324,23 @@ fn common_defs(version: u32) -> Vec<crate::ParamDef> {
             roles,
             Some(Value::List(Vec::new())),
             "What each mesh of the kept result is for.",
+        ),
+        def(
+            "kept_skins",
+            "Kept skins",
+            skins,
+            Some(Value::List(Vec::new())),
+            "The skin of each mesh of the kept result; empty for none.",
+        ),
+        def(
+            "kept_spare",
+            "Kept spare pieces",
+            ParamType::Int {
+                min: 0,
+                max: i64::MAX,
+            },
+            Some(Value::Int(0)),
+            "How many of the kept meshes, from the end, are spare pieces.",
         ),
     ]
 }

@@ -22,7 +22,7 @@ mod object;
 mod schema;
 mod value;
 
-pub use bodies::{Bodies, Body, BodyRole, Supports};
+pub use bodies::{Bodies, Body, BodyPart, BodyRole, Supports};
 pub use catalog::{Catalog, CatalogError};
 pub use document::{Document, DocumentContent};
 pub use editor::{EditError, Editor, Transaction};

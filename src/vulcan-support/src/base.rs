@@ -3,9 +3,9 @@
 //! The braces between neighbouring trunks.
 
 use glam::{Vec2, Vec3};
+use vulcan_geom::Buckets;
 use vulcan_task::{Cancelled, TaskContext};
 
-use crate::buckets::Buckets;
 use crate::clear::{Beam, clear};
 use crate::mesher::{trunk_axis_at, trunk_radius_at_mm};
 use crate::placed::Placed;

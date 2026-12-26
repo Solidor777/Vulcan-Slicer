@@ -92,8 +92,8 @@ pub fn value_to_json(value: &Value) -> Json {
         Value::Items(items) => {
             json!({ "items": items.iter().map(item_to_json).collect::<Vec<_>>() })
         }
-        Value::Spot { at, facing } => {
-            json!({ "spot": { "at_mm": point(*at), "facing": point(*facing) } })
+        Value::Spot { at, facing, origin } => {
+            json!({ "spot": { "at_mm": point(*at), "facing": point(*facing), "origin": origin } })
         }
     }
 }
@@ -164,6 +164,10 @@ pub fn value_from_json(json: &Json) -> Option<Value> {
         "spot" => Value::Spot {
             at: point_from_json(inner.get("at_mm")?)?,
             facing: point_from_json(inner.get("facing")?)?,
+            origin: match inner.get("origin") {
+                Some(origin) => u32::try_from(origin.as_u64()?).ok()?,
+                None => 0,
+            },
         },
         _ => return None,
     })

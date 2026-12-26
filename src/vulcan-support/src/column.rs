@@ -243,7 +243,9 @@ fn onto_surface(placed: &Placed<'_>, contact: Vec3, profile: &SupportProfile) ->
 
 /// Whether `contact` already sits on the model's surface.
 fn on_surface(placed: &Placed<'_>, contact: Vec3) -> bool {
-    placed.surface_at(contact, None, ON_SURFACE_MM).is_some()
+    placed
+        .surface_at(contact, None, ON_SURFACE_MM, None)
+        .is_some()
 }
 
 /// Where a trunk of `radius_mm` carrying `tips` dropped from `from` lands, or why it has nowhere:
@@ -511,7 +513,7 @@ pub(crate) fn face_normal(placed: &Placed<'_>, contact: Vec3) -> Option<Vec3> {
 /// Which way a tip leaves the surface at `contact`, and the face's outward normal: [`leaned`]
 /// for a face looking down or sat on, else straight down; on an edge the lowest face wins.
 fn tip_direction(placed: &Placed<'_>, contact: Vec3) -> (Vec3, Option<Vec3>) {
-    let Some(found) = placed.surface_at(contact, None, f32::INFINITY) else {
+    let Some(found) = placed.surface_at(contact, None, f32::INFINITY, None) else {
         return (-Vec3::Z, None);
     };
     let mut normal = found.normal.as_vec3();

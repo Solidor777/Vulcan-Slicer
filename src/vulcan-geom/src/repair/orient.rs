@@ -11,13 +11,46 @@ mod nesting;
 use super::topology::{Components, EdgeUse, agree, edge_groups, edge_uses};
 use crate::Mesh;
 
+/// The shells of a mesh, the faces joined across shared edges, and which way each faces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shells {
+    /// For each face, the number of its shell, counted in the order of the shells' first faces.
+    pub of_face: Vec<u32>,
+    /// For each shell, whether no edge of it is used an odd number of times.
+    pub closed: Vec<bool>,
+    /// For each shell, six times its signed volume in mm³: negative for a closed shell that faces
+    /// inwards.
+    pub six_volume: Vec<f32>,
+}
+
+impl Shells {
+    /// The shells of `mesh`, whose corners must be joined.
+    pub fn of(mesh: &Mesh, task: &TaskContext) -> Result<Shells, Cancelled> {
+        let uses = edge_uses(mesh, task)?;
+        let (links, open) = links(mesh.faces.len(), &uses, task)?;
+        let joins = links.iter().map(|link| link.faces);
+        let (of_face, shells) = Components::joined(mesh.faces.len(), joins, task)?.labels();
+        Ok(Shells {
+            closed: closed_shells(&of_face, shells, &open),
+            six_volume: six_volumes(mesh, &of_face, shells),
+            of_face,
+        })
+    }
+
+    /// For each shell, the smallest closed shell wholly around it, or `None`; an open shell
+    /// neither holds nor is held. `mesh` is the mesh the shells are of.
+    pub fn holders(&self, mesh: &Mesh, task: &TaskContext) -> Result<Vec<Option<u32>>, Cancelled> {
+        nesting::holders(mesh, &self.of_face, &self.closed, &self.six_volume, task)
+    }
+}
+
 /// Makes every face wind the same way and turns closed shells outwards, a cavity's inwards, and
 /// returns how many shells were turned inside out as a whole. The corners of the mesh must be
 /// joined. The winding spreads from face to face across shared edges, which needs no rays and
 /// works on a shell that is still open; a shell's volume then tells which way it faces, and ray
 /// crossing parity [O'Rourke, "Computational Geometry in C", 1998, section 7.5] which shells lie
 /// inside which.
-pub(super) fn orient_outward(mesh: &mut Mesh, task: &TaskContext) -> Result<usize, Cancelled> {
+pub fn orient_outward(mesh: &mut Mesh, task: &TaskContext) -> Result<usize, Cancelled> {
     if mesh.faces.is_empty() {
         return Ok(0);
     }
@@ -35,31 +68,35 @@ pub(super) fn orient_outward(mesh: &mut Mesh, task: &TaskContext) -> Result<usiz
     for (face, wanted) in mesh.faces.iter_mut().zip(&flip) {
         turned(face, *wanted);
     }
-    let invert = shells_to_invert(mesh, &shell, shells, &touches_open_edge, task)?;
+    let invert = shells_to_invert(mesh, &shell, shells, &touches_open_edge, task)?.invert;
     for (face, shell) in mesh.faces.iter_mut().zip(&shell) {
         turned(face, invert[*shell as usize]);
     }
     Ok(invert.iter().filter(|wanted| **wanted).count())
 }
 
-/// How many shells [`orient_outward`] would turn inside out as a whole in a mesh without open
-/// edges, whose edge uses are `uses`. Such a mesh already winds each shell one way.
-pub(super) fn inward_shells(
+/// For a mesh without open edges, whose edge uses are `uses`: how many shells [`orient_outward`]
+/// would turn inside out as a whole, and how many cavities it would leave facing inwards. Such a
+/// mesh already winds each shell one way.
+pub(super) fn facing(
     mesh: &Mesh,
     uses: &[EdgeUse],
     task: &TaskContext,
-) -> Result<usize, Cancelled> {
+) -> Result<(usize, usize), Cancelled> {
     let (links, open) = links(mesh.faces.len(), uses, task)?;
     let joins = links.iter().map(|link| link.faces);
     let (shell, shells) = Components::joined(mesh.faces.len(), joins, task)?.labels();
-    let invert = shells_to_invert(mesh, &shell, shells, &open, task)?;
-    Ok(invert.iter().filter(|wanted| **wanted).count())
+    let turning = shells_to_invert(mesh, &shell, shells, &open, task)?;
+    let inward = turning.invert.iter().filter(|wanted| **wanted).count();
+    Ok((inward, turning.cavities))
 }
 
 /// The links between faces across shared edges, and for each face whether it has an edge an odd
 /// number of faces use, which leaves its shell open. An edge two faces use links them. An edge
 /// more faces use, four where two bodies touch, is split between the faces that belong together:
-/// two faces of it that are joined across other edges are linked to each other.
+/// two faces of it that are joined across other edges are linked to each other. A face left over,
+/// as where a surface runs twice over one triangle, is linked to one walking the edge the other
+/// way, so that it stays part of a closed shell.
 fn links(
     faces: usize,
     uses: &[EdgeUse],
@@ -88,9 +125,29 @@ fn links(
         task.check()?;
         let mut by_body: Vec<&EdgeUse> = group.iter().collect();
         by_body.sort_by_key(|one| body[one.face as usize]);
-        for run in by_body.chunk_by(|a, b| body[a.face as usize] == body[b.face as usize]) {
-            if let [first, second] = run {
-                links.push(Link::between(first, second));
+        let same_body = |a: &&EdgeUse, b: &&EdgeUse| body[a.face as usize] == body[b.face as usize];
+        let mut left = Vec::new();
+        for run in by_body.chunk_by(same_body) {
+            match run {
+                [first, second] if agree(first, second) => {
+                    links.push(Link::between(first, second));
+                }
+                _ => left.extend_from_slice(run),
+            }
+        }
+        let (forward, backward): (Vec<&EdgeUse>, Vec<&EdgeUse>) =
+            left.into_iter().partition(|one| one.forward);
+        let pairs = forward.len().min(backward.len());
+        for (first, second) in forward.iter().zip(&backward) {
+            links.push(Link::between(first, second));
+        }
+        // What is left walks the edge one way, so two of a body there are wound against each
+        // other.
+        for rest in [&forward[pairs..], &backward[pairs..]] {
+            for run in rest.chunk_by(same_body) {
+                if let [first, second] = run {
+                    links.push(Link::between(first, second));
+                }
             }
         }
     }
@@ -234,6 +291,13 @@ impl Parity {
     }
 }
 
+/// Which shells face the wrong way, and how many face inwards as they should.
+struct Turning {
+    invert: Vec<bool>,
+    /// The closed shells inside another that face inwards and stay so.
+    cavities: usize,
+}
+
 /// Closed shells to turn inside out: one with nothing around it when it is wound inwards,
 /// one inside another whenever that one is turned, so a cavity stays a cavity.
 fn shells_to_invert(
@@ -242,17 +306,48 @@ fn shells_to_invert(
     shells: usize,
     touches_open_edge: &[bool],
     task: &TaskContext,
-) -> Result<Vec<bool>, Cancelled> {
-    let mut open = vec![false; shells];
+) -> Result<Turning, Cancelled> {
+    let volume = six_volumes(mesh, shell, shells);
+
+    let closed = closed_shells(shell, shells, touches_open_edge);
+    // With every closed shell wound outwards, nesting turns none of them.
+    if !(0..shells).any(|s| closed[s] && volume[s] < 0.0) {
+        return Ok(Turning {
+            invert: vec![false; shells],
+            cavities: 0,
+        });
+    }
+    let holder = nesting::holders(mesh, shell, &closed, &volume, task)?;
+    // A holder encloses more than what it holds, so it is decided first.
+    let mut order: Vec<usize> = (0..shells).filter(|&s| closed[s]).collect();
+    order.sort_by(|a, b| volume[*b].abs().total_cmp(&volume[*a].abs()));
+    let mut invert = vec![false; shells];
+    let mut cavities = 0;
+    for s in order {
+        invert[s] = match holder[s] {
+            Some(around) => invert[around as usize],
+            None => volume[s] < 0.0,
+        };
+        cavities += usize::from(holder[s].is_some() && volume[s] < 0.0 && !invert[s]);
+    }
+    Ok(Turning { invert, cavities })
+}
+
+/// For each shell, whether none of its faces is marked in `touches_open_edge`.
+fn closed_shells(shell: &[u32], shells: usize, touches_open_edge: &[bool]) -> Vec<bool> {
+    let mut closed = vec![true; shells];
     for (face, is_open) in touches_open_edge.iter().enumerate() {
         if *is_open {
-            open[shell[face] as usize] = true;
+            closed[shell[face] as usize] = false;
         }
     }
+    closed
+}
 
-    // Six times each signed volume, by the divergence theorem. In f64 about a corner of the
-    // shell: f32 terms far from the origin cancel to noise, which outweighs a small shell's
-    // volume and reads it as inside out.
+/// Six times each shell's signed volume, by the divergence theorem. In f64 about a corner of the
+/// shell: f32 terms far from the origin cancel to noise, which outweighs a small shell's volume
+/// and reads it as inside out.
+fn six_volumes(mesh: &Mesh, shell: &[u32], shells: usize) -> Vec<f32> {
     let mut origin = vec![None; shells];
     let mut sum = vec![0.0_f64; shells];
     for (index, &s) in shell.iter().enumerate() {
@@ -261,23 +356,5 @@ fn shells_to_invert(
         let [a, b, c] = corners.map(|corner| corner - from);
         sum[s as usize] += a.dot(b.cross(c));
     }
-    let volume: Vec<f32> = sum.into_iter().map(|sum| sum as f32).collect();
-
-    let closed: Vec<bool> = open.iter().map(|open| !open).collect();
-    // With every closed shell wound outwards, nesting turns none of them.
-    if !(0..shells).any(|s| closed[s] && volume[s] < 0.0) {
-        return Ok(vec![false; shells]);
-    }
-    let holder = nesting::holders(mesh, shell, &closed, &volume, task)?;
-    // A holder encloses more than what it holds, so it is decided first.
-    let mut order: Vec<usize> = (0..shells).filter(|&s| closed[s]).collect();
-    order.sort_by(|a, b| volume[*b].abs().total_cmp(&volume[*a].abs()));
-    let mut invert = vec![false; shells];
-    for s in order {
-        invert[s] = match holder[s] {
-            Some(around) => invert[around as usize],
-            None => volume[s] < 0.0,
-        };
-    }
-    Ok(invert)
+    sum.into_iter().map(|sum| sum as f32).collect()
 }

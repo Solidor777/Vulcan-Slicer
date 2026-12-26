@@ -1,6 +1,6 @@
 ---
 name: vulcan-codebase-window
-description: Use before reading, planning, writing or reviewing code under src/vulcan-ui/ (other than the 3D view) or src/vulcan/, or any work on Vulcan Slicer panels, menus, docking, dialogs, settings, the Support and Preview workspaces, rule cards, the Profiles window, the machine and resin bar, the graph workspace, strings, themes, the profiler panel or simulated input. Says what lives where, the rules that bite and how to add a panel.
+description: Use before reading, planning, writing or reviewing code under src/vulcan-ui/ (other than the 3D view) or src/vulcan/, or any work on Vulcan Slicer panels, menus, docking, dialogs, settings, the Support and Preview workspaces, rule cards, the settings of the shape steps, lists of drain holes, painted areas, the Profiles window, the machine and resin bar, the graph workspace, strings, themes, the profiler panel or simulated input. Says what lives where, the rules that bite and how to add a panel.
 ---
 
 # Vulcan codebase: the window
@@ -19,6 +19,7 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 | `builtin_tree.rs`, `menu_skeleton.rs`, `menu.rs`, `sections.rs` | Menus |
 | `lists/` | Objects, Steps, History, Problems, Tasks (`ListsUiMod`); `fix_button` draws a `Fix` |
 | `preview/` | `PreviewUiMod`: the layer, Slice settings and summary panels; `Follow` asks for the layer picture |
+| `shape/` | What the Settings panel and the lists add for the shape steps, attached models and tools |
 | `support/` | `SupportUiMod`: the Rules panel and its cards, the Islands and Hand edits panels |
 | `profiles/` | The machine and resin bar (`plate_bar`, not in Graph) and `ProfilesWindow` (`app.profiles`) |
 | `pictures.rs` | `ViewPictures`, the preview pictures of print files |
@@ -50,6 +51,14 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 - A type that is both `vulcan_cmd::Mod` and `UiMod` (`ListsUiMod`, `View3dUiMod`, `PreviewUiMod`, `ProfilerUiMod`) goes into both lists in `ShellApp::new`. `GraphUiMod` is only a `UiMod`; its panel `graph.view` is registered by `GraphMod` in `vulcan-cmd`.
 - Settings files are written through `SettingsFile`. Paths are built with `std::path` from `AppDirs`.
 - Times shown to a person are local time.
+
+## The steps that change the shape
+
+- Their settings form comes from the schema. `shape::unused` leaves out what the chosen option does not use; `shape::under_field` puts a button under a field; `HIDDEN` in `properties.rs` names what the form never shows.
+- What the form cannot draw is added around it in `properties.rs`: the Boolean card (`shape::with_row`: the other model, with buttons to go to it and change it; "Print it too" stands under Clearance), the list of holes (`holes::list`), the painted area of a Skin step (`paint::line`: how many strokes and fills, Paint, Clear), the buttons of a Cut, and on a model what it is attached to or cuts (`model_notes`).
+- A painted support rule's card has the Paint button (`paint::on_card`): it selects the step, shows Support and turns the tool on. All painted rules of a step share one area, and the card says so.
+- Join, Subtract and Intersect from the menus take the other model from the next click in the view (`asks::menu_effect`, `view.pick_other`).
+- The "Add step" list leaves out the kinds that come with what they read (`asks::addable_kinds`).
 
 ## Add a panel
 

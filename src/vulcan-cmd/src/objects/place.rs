@@ -9,15 +9,15 @@ use vulcan_geom::Box3;
 use vulcan_graph::copies;
 use vulcan_graph::eval::visible;
 use vulcan_graph::frames::{turn_angles, turn_matrix, turn_of};
-use vulcan_graph::scene::{self, GROUP, MODEL, PLACE, SUPPORTS};
+use vulcan_graph::scene::{self, GROUP, MODEL, PLACE};
 use vulcan_graph::{
     Document, KindId, ObjectId, ParamDef, ParamType, ParamValues, Transaction, Unit, Value,
 };
 
-use vulcan_ops::supports::starting_base;
-
+use super::attach::ATTACHED;
+use super::cutters::Cutters;
 use super::object::{BAD_CENTRE, UNEVEN_GROUP, refusal};
-use super::{is_kind, name, setting};
+use super::{is_attached, is_kind, name, setting};
 use crate::{CommandContext, CommandError, Session, Shapes};
 
 /// The settings of a Place step that hold its three factors.
@@ -378,30 +378,21 @@ fn holds_frame(document: &Document, step: ObjectId) -> bool {
             .is_some_and(|object| object.value(&name("frozen")) == Some(&Value::Bool(true)))
 }
 
-/// How far, in millimetres, the supports of `model` raise it as it is drawn. The first step
-/// that is on and makes supports sets it; the frames of the model leave it out.
+/// How far, in millimetres, the supports of `model` raise it as it is drawn: not at all while a
+/// step before the ones that stand it on supports is shown.
 pub(super) fn lift_mm(session: &Session, model: ObjectId) -> f64 {
     let document = session.editor().document();
-    let shown = session.shown().get(&model);
-    let mut lift_mm = 0.0;
-    for step in scene::steps_of(document, model) {
-        if let Some(object) = document.object(step)
-            && scene::stands_on_supports(document, step)
-            && is_on(document, step)
-        {
-            // Hand edits alone lift the model as a new Supports step does.
-            lift_mm = if is_kind(object, SUPPORTS) {
-                number(object.values(), "lift", 0.0)
-            } else {
-                f64::from(starting_base().lift_mm)
-            };
-            break;
-        }
-        if shown == Some(&step) {
-            break;
-        }
+    let steps = scene::steps_of(document, model);
+    let shown = session
+        .shown()
+        .get(&model)
+        .and_then(|shown| steps.iter().position(|step| step == shown));
+    let stands =
+        |&step: &ObjectId| scene::stands_on_supports(document, step) && is_on(document, step);
+    match shown {
+        Some(at) if !steps[..=at].iter().any(stands) => 0.0,
+        _ => scene::lift_mm(document, model),
     }
-    lift_mm
 }
 
 /// How the settings of `record`, a Place step of `model`, are drawn: `carried`, `seen` and `axes`
@@ -630,7 +621,7 @@ fn turn_placed(now: &mut Placed, by: DMat3, centre: Option<DVec3>) {
 
 /// Puts a new Place with the settings `values` after the last step of `model`, as its own. It
 /// goes after an own Place that is off or frozen, which [`scene::insert_step`] would keep last.
-fn append_own(
+pub(super) fn append_own(
     edit: &mut Transaction<'_>,
     model: ObjectId,
     pivot: DVec3,
@@ -645,10 +636,12 @@ fn append_own(
     Ok(())
 }
 
-/// Moves, turns or scales `nodes`, none of which moves with another of them.
+/// Moves, turns or scales `nodes`, none of which moves with another of them. The cutters of what
+/// moves go along, except those under `meant`, the nodes that the person moves.
 pub(super) fn transform(
     context: &mut CommandContext<'_>,
     nodes: &[ObjectId],
+    meant: &[ObjectId],
     how: &Transform,
 ) -> Result<(), CommandError> {
     let document = context.session().editor().document();
@@ -666,6 +659,11 @@ pub(super) fn transform(
         && (factors.x != factors.y || factors.y != factors.z)
     {
         return Err(refusal(UNEVEN_GROUP));
+    }
+    // An attached model takes its place and turn from its parent.
+    if !matches!(how, Transform::Scale(..)) && nodes.iter().any(|&node| is_attached(document, node))
+    {
+        return Err(refusal(ATTACHED));
     }
     let placed: Vec<(ObjectId, Placed, Option<Pair>)> = nodes
         .iter()
@@ -689,7 +687,9 @@ pub(super) fn transform(
     let mut done = BTreeSet::new();
     // Copies share a new Place too: one is put in, after the step they all have.
     let mut added = BTreeSet::new();
-    let made = context.edit(|edit| {
+    let cutters = Cutters::of(context);
+    let meant = models_under(document, meant).into_iter().collect();
+    let (made, said) = context.edit(|edit| {
         let mut made = Vec::new();
         for ((node, was, pair), shown) in placed.into_iter().zip(shown) {
             let is_group = groups.contains(&node);
@@ -767,8 +767,12 @@ pub(super) fn transform(
                 }
             }
         }
-        Ok(made)
+        let said = cutters.keep(edit, &meant)?;
+        Ok((made, said))
     })?;
+    if let Some(said) = said {
+        context.say(said);
+    }
     for (model, step) in made {
         context.show_step(model, Some(step));
     }

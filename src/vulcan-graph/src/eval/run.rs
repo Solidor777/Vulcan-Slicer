@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use glam::DAffine3;
+use glam::{DAffine3, DVec3};
 use vulcan_geom::Mesh;
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_io::{MeshIoError, MeshStore};
@@ -12,7 +12,7 @@ use vulcan_task::TaskContext;
 
 use super::SavedSupports;
 use super::key::snap;
-use super::store::Stored;
+use super::store::{Stored, StoredBody};
 use crate::step::{StepCall, StepError, StepType, Work};
 use crate::{Bodies, Body, ParamValues, Supports, Value};
 
@@ -21,16 +21,18 @@ vulcan_prof::group!(pub(super) EVAL, "eval");
 /// `bodies` with the plate-to-plate matrix `matrix` applied to every body, to the supports'
 /// description and to the frame.
 pub(super) fn moved(matrix: DAffine3, bodies: &Bodies) -> Bodies {
-    Bodies {
-        bodies: bodies
-            .bodies
+    let placed = |bodies: &[Body]| {
+        bodies
             .iter()
             .map(|body| Body {
-                mesh: Arc::clone(&body.mesh),
                 placement: matrix * body.placement,
-                role: body.role,
+                ..body.clone()
             })
-            .collect(),
+            .collect()
+    };
+    Bodies {
+        bodies: placed(&bodies.bodies),
+        spare: placed(&bodies.spare),
         supports: bodies
             .supports
             .as_ref()
@@ -47,12 +49,20 @@ pub(super) fn moved_supports(matrix: DAffine3, supports: &Supports) -> Supports 
     }
 }
 
-/// Runs a shape step on its inputs, each with the matrix that takes its stored result to the space
-/// the step works in.
+/// What a shape step is given besides its settings.
+pub(super) struct Given<'a> {
+    /// The results of the inputs, each with the matrix that takes its stored result to the space
+    /// the step works in.
+    pub(super) inputs: &'a [Option<(Arc<Bodies>, DAffine3)>],
+    /// The size and the way up: see [`StepCall`].
+    pub(super) measures: (DVec3, DVec3),
+}
+
+/// Runs a shape step on what it is `given`.
 pub(super) fn run_step(
     step: &dyn StepType,
     settings: &ParamValues,
-    inputs: &[Option<(Arc<Bodies>, DAffine3)>],
+    given: Given<'_>,
     meshes: &MeshStore,
     surfaces: &SurfaceCache,
     saved: Option<&SavedSupports>,
@@ -63,13 +73,15 @@ pub(super) fn run_step(
         unreachable!("only shape steps are run on the workers");
     };
     let started = Instant::now();
-    let inputs: Vec<Option<Arc<Bodies>>> = inputs
+    let (size, up) = given.measures;
+    let inputs: Vec<Option<Arc<Bodies>>> = given
+        .inputs
         .iter()
         .map(|input| {
             input.as_ref().map(|(bodies, matrix)| {
                 let mut placed = moved(*matrix, bodies);
                 placed.frame = snap(placed.frame);
-                for body in &mut placed.bodies {
+                for body in placed.bodies.iter_mut().chain(&mut placed.spare) {
                     body.placement = snap(body.placement);
                 }
                 if let Some(supports) = &mut placed.supports {
@@ -82,6 +94,8 @@ pub(super) fn run_step(
     let output = shape.run(StepCall {
         settings,
         inputs: &inputs,
+        size,
+        up,
         meshes,
         surfaces,
         context,
@@ -99,17 +113,25 @@ pub(super) fn run_step(
             })
             .unwrap_or_else(|| mesh.hash())
     };
-    let parts = output
-        .bodies
-        .bodies
-        .iter()
-        .map(|body| (hash(&body.mesh), body.placement, body.role))
-        .collect();
-    let mut stored = Stored::dropped(output.bodies.frame, parts);
+    let by_hash = |bodies: &[Body]| {
+        bodies
+            .iter()
+            .map(|body| StoredBody {
+                hash: hash(&body.mesh),
+                placement: body.placement,
+                role: body.role,
+                skin: body.skin.clone(),
+            })
+            .collect()
+    };
+    let parts = by_hash(&output.bodies.bodies);
+    let spare = by_hash(&output.bodies.spare);
+    let mut stored = Stored::dropped(output.bodies.frame, parts, spare);
     stored.supports.clone_from(&output.bodies.supports);
     stored.held = Some(Arc::new(output.bodies));
     stored.facts = output.facts;
     stored.warnings = output.warnings;
+    stored.places = output.places;
     stored.time = Some(started.elapsed());
     Ok(stored)
 }
@@ -117,19 +139,22 @@ pub(super) fn run_step(
 /// The bodies of a dropped result.
 pub(super) fn read_back(stored: &Stored, meshes: &MeshStore) -> Result<Bodies, MeshIoError> {
     vulcan_prof::scope!(EVAL, "eval.read_back");
-    let bodies = stored
-        .parts
-        .iter()
-        .map(|&(hash, placement, role)| {
-            meshes.get(hash).map(|mesh| Body {
-                mesh,
-                placement,
-                role,
+    let read = |parts: &[StoredBody]| {
+        parts
+            .iter()
+            .map(|part| {
+                meshes.get(part.hash).map(|mesh| Body {
+                    mesh,
+                    placement: part.placement,
+                    role: part.role,
+                    skin: part.skin.clone(),
+                })
             })
-        })
-        .collect::<Result<_, _>>()?;
+            .collect::<Result<_, _>>()
+    };
     Ok(Bodies {
-        bodies,
+        bodies: read(&stored.parts)?,
+        spare: read(&stored.spare)?,
         supports: stored.supports.clone(),
         frame: stored.frame,
     })

@@ -12,7 +12,7 @@ const BUCKETS: usize = 256;
 
 /// One face's use of one undirected edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct EdgeUse {
+pub(crate) struct EdgeUse {
     /// Vertex indices, lower first, so that both faces sharing an edge produce one key.
     pub edge: (u32, u32),
     pub face: u32,
@@ -41,7 +41,7 @@ pub(super) fn sorted<T: Ord + Send>(
 }
 
 /// Every edge use in the mesh, sorted so uses of the same edge are adjacent.
-pub(super) fn edge_uses(mesh: &Mesh, task: &TaskContext) -> Result<Vec<EdgeUse>, Cancelled> {
+pub(crate) fn edge_uses(mesh: &Mesh, task: &TaskContext) -> Result<Vec<EdgeUse>, Cancelled> {
     let parts = task.map_chunks(&mesh.faces, PIECE, |at, part| {
         let mut uses = Vec::with_capacity(part.len() * 3);
         for (face, corners) in (at * PIECE..).zip(part) {
@@ -60,7 +60,7 @@ pub(super) fn edge_uses(mesh: &Mesh, task: &TaskContext) -> Result<Vec<EdgeUse>,
 }
 
 /// Groups a sorted [`edge_uses`] result into one slice per distinct edge.
-pub(super) fn edge_groups(uses: &[EdgeUse]) -> impl Iterator<Item = &[EdgeUse]> {
+pub(crate) fn edge_groups(uses: &[EdgeUse]) -> impl Iterator<Item = &[EdgeUse]> {
     uses.chunk_by(|a, b| a.edge == b.edge)
 }
 

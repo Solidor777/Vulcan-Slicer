@@ -20,6 +20,7 @@ const MAX_PASSES: usize = 4;
 /// laid into edges.
 pub(super) fn stitch_seams(
     mesh: &mut Mesh,
+    from: &mut Vec<u32>,
     tolerance_mm: f32,
     task: &TaskContext,
 ) -> Result<usize, Cancelled> {
@@ -33,7 +34,7 @@ pub(super) fn stitch_seams(
             break;
         }
         inserted += splits.iter().map(|split| split.inside.len()).sum::<usize>();
-        apply(mesh, &splits);
+        apply(mesh, from, &splits);
     }
     Ok(inserted)
 }
@@ -222,13 +223,14 @@ fn has_area(mesh: &Mesh, face: [u32; 3]) -> bool {
 }
 
 /// Puts each split face's fan in its place, the first face where the face was.
-fn apply(mesh: &mut Mesh, splits: &[Split]) {
+fn apply(mesh: &mut Mesh, from: &mut Vec<u32>, splits: &[Split]) {
     for split in splits {
         let Some(fan) = split.fan(mesh) else {
             continue;
         };
         mesh.faces[split.face as usize] = fan[0];
         mesh.faces.extend_from_slice(&fan[1..]);
+        from.resize(mesh.faces.len(), from[split.face as usize]);
     }
 }
 

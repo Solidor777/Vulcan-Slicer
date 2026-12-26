@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use glam::DVec3;
 use vulcan_geom::Spot;
 use vulcan_graph::history_list::HistoryRow;
+use vulcan_graph::step::PlaceFound;
 use vulcan_graph::{
     Document, KindId, Message, Object, ObjectId, ParamDef, ParamSchema, ParamValues,
 };
@@ -127,7 +128,8 @@ pub enum ControlRequest {
         /// The dots along the longer side of the picture.
         longest_side: u32,
     },
-    /// Reads the loose islands and suction cups of a supported model.
+    /// Reads the loose islands, suction cups and pockets of trapped resin of a model with supports
+    /// or a hollow.
     ReadChecks {
         /// The model.
         model: ObjectId,
@@ -333,6 +335,8 @@ pub struct ResultInfo {
     pub error: Option<Message>,
     /// Whether the result matches the present settings.
     pub up_to_date: bool,
+    /// How the places the step's settings name on the surface fared.
+    pub places: Vec<PlaceFound>,
     /// The sentences of the warnings and the error.
     pub texts: Texts,
 }
@@ -437,6 +441,10 @@ pub struct ProjectState {
     pub status: String,
     /// The step each model is shown at, for the models not shown at their last step.
     pub shown: BTreeMap<ObjectId, ObjectId>,
+    /// The models that shape another one and are not printed.
+    pub tools: BTreeSet<ObjectId>,
+    /// The model each attached model is attached to.
+    pub attached: BTreeMap<ObjectId, ObjectId>,
     /// The runs that ended in a crash and left a project to recover.
     pub crashed: Vec<CrashedProject>,
     /// What is wrong with the project.

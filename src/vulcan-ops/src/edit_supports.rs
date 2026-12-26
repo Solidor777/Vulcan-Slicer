@@ -4,12 +4,14 @@
 use std::sync::{Arc, LazyLock};
 
 use glam::{DAffine3, DVec3, Vec3};
+use vulcan_geom::anchor::{HELD_MM, REACH_MM};
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_geom::{Mesh, Spot};
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::EDIT_SUPPORTS;
 use vulcan_graph::step::{
-    Carries, InputDef, PlacementUse, ShapeStep, StepCall, StepError, StepOutput, StepType, Work,
+    Carries, InputDef, InputFrom, PlacementUse, ShapeStep, StepCall, StepError, StepOutput,
+    StepType, Work,
 };
 use vulcan_graph::{
     Bodies, Body, Item, ItemKind, KindId, KindSchema, Message, ParamDef, ParamSchema, ParamType,
@@ -32,6 +34,21 @@ use crate::supports::{
 
 #[cfg(test)]
 mod tests;
+
+/// The English text of each message of this module, by key.
+pub(crate) const TEXTS: [(&str, &str); 8] = [
+    (
+        NO_SUPPORTS,
+        "The model has no supports, so the hand edits are not done.",
+    ),
+    (POINT_AT_MODEL, "Point at the model."),
+    (NO_SUPPORT_HERE, "No support has a tip here."),
+    (NO_ROOM_HERE, "There is no room for a support here."),
+    (NO_BRACE_HERE, "No brace fits between these two supports."),
+    (FOOT_IN_MODEL, "The foot would stand in the model."),
+    (LEANS_TOO_FAR, "This support would lean too far."),
+    (STOOD_ON, "Another support stands on this one."),
+];
 
 /// The key of the message for edits of a model that has no supports.
 pub(crate) const NO_SUPPORTS: &str = "ops.no_supports_to_edit";
@@ -57,12 +74,6 @@ pub(crate) const LEANS_TOO_FAR: &str = "ops.leans_too_far";
 /// The key of the message for a change to a support that another stands on.
 pub(crate) const STOOD_ON: &str = "ops.stood_on";
 
-/// Up to how far from where it was put an edit counts as done there, mm.
-const HELD_MM: f64 = 0.05;
-
-/// How far from a spot the surface it names may be, mm.
-const REACH_MM: f32 = 0.5;
-
 /// The most edits a step holds, and the most spots one edit names.
 const MOST_EDITS: usize = 100_000;
 
@@ -74,6 +85,7 @@ static INPUTS: LazyLock<[InputDef; 1]> = LazyLock::new(|| {
         label: "Input".to_owned(),
         needed: true,
         carries: Carries::Bodies,
+        from: InputFrom::Step,
     }]
 });
 
@@ -108,7 +120,7 @@ impl StepType for EditSupportsStep {
 }
 
 impl ShapeStep for EditSupportsStep {
-    fn reads(&self) -> PlacementUse {
+    fn reads(&self, _: &ParamValues) -> PlacementUse {
         PlacementUse::TurnScaleHeight
     }
 
@@ -135,9 +147,13 @@ fn edited(
         Some(supports) => supports.set.moved(&supports.placement),
         None if edits.is_empty() => {
             return Ok(StepOutput {
-                bodies: input.clone(),
+                bodies: Bodies {
+                    spare: Vec::new(),
+                    ..input.clone()
+                },
                 facts: "no supports".to_owned(),
                 warnings: Vec::new(),
+                places: Vec::new(),
             });
         }
         None => {
@@ -280,6 +296,7 @@ pub fn described(bodies: &Bodies, placement: &DAffine3) -> Bodies {
                 ..body.clone()
             })
             .collect(),
+        spare: Vec::new(),
         supports: bodies.supports.clone(),
         frame: back * bodies.frame,
     }
@@ -655,7 +672,9 @@ impl Hand<'_, '_> {
         // A normal goes by the inverse transpose, which keeps it square to its face.
         let facing = self.model.frame.matrix3.inverse().transpose() * spot.facing;
         let facing = facing.normalize_or_zero().as_vec3();
-        let hit = self.placed.surface_at(near, Some(facing), REACH_MM)?;
+        let hit = self
+            .placed
+            .surface_at(near, Some(facing), REACH_MM as f32, Some(spot.origin))?;
         Some(hit.distance_mm)
     }
 
@@ -676,7 +695,7 @@ fn message(key: &str) -> Message {
 /// The spot the setting `setting` holds.
 fn spot(values: &ParamValues, setting: &str) -> Spot {
     match values.get(&name(setting)) {
-        Some(&Value::Spot { at, facing }) => Spot { at, facing },
+        Some(&Value::Spot { at, facing, origin }) => Spot { at, facing, origin },
         _ => unreachable!("`{setting}` is a spot that is always held"),
     }
 }
@@ -689,7 +708,7 @@ fn spots(values: &ParamValues) -> Vec<Spot> {
     spots
         .iter()
         .map(|value| match value {
-            &Value::Spot { at, facing } => Spot { at, facing },
+            &Value::Spot { at, facing, origin } => Spot { at, facing, origin },
             _ => unreachable!("a list of spots holds only spots"),
         })
         .collect()

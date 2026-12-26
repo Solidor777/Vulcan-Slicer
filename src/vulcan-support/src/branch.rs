@@ -10,11 +10,11 @@
 use std::collections::HashMap;
 
 use glam::Vec3;
+use vulcan_geom::Buckets;
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::SUPPORT;
 use crate::base::braceable;
-use crate::buckets::Buckets;
 use crate::clear::{Beam, clear};
 use crate::column::{
     Column, LAST_RESORT_SLOPE_DEG, MAX_LEAN_PER_DROP, SupportPoint, columns, has_head, landing,

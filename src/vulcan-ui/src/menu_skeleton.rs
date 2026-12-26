@@ -62,6 +62,8 @@ pub(crate) enum DynamicList {
     Recent,
     /// The panels of the window.
     Panels,
+    /// The steps that Add step also offers in the Object menu, each as its kind's name.
+    Steps,
 }
 
 /// A section that mods place entries into.
@@ -123,7 +125,10 @@ pub(crate) const MENUS: [MenuSpec; 6] = [
         sections: &[
             named(OBJECT_GROUP, &[Slot::Placed]),
             named(OBJECT_TRANSFORM, &[Slot::Placed]),
-            named(OBJECT_MORE, &[Slot::Placed]),
+            named(
+                OBJECT_MORE,
+                &[Slot::Placed, Slot::Dynamic(DynamicList::Steps)],
+            ),
         ],
         keep_open: false,
     },

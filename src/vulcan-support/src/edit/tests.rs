@@ -54,7 +54,7 @@ fn under_a_plate(work: impl FnOnce(Scene<'_, '_>, &TaskContext) + Send + 'static
                 .into_iter()
                 .map(|mesh| {
                     let tree = SurfaceTree::new(&mesh, task).expect("not cancelled");
-                    (Arc::new(mesh), Arc::new(tree), DAffine3::IDENTITY)
+                    (Arc::new(mesh), Arc::new(tree), DAffine3::IDENTITY, true)
                 })
                 .collect();
             let model = ModelParts {
@@ -123,6 +123,7 @@ fn under(x: f64, y: f64) -> Spot {
     Spot {
         at: DVec3::new(x, y, 30.0),
         facing: -DVec3::Z,
+        origin: 0,
     }
 }
 
@@ -205,6 +206,7 @@ fn a_tip_is_not_found_from_the_other_side() {
     let other_side = Spot {
         at: DVec3::new(0.0, 0.0, 30.3),
         facing: DVec3::Z,
+        origin: 0,
     };
 
     assert_eq!(

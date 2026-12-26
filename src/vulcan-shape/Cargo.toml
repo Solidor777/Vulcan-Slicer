@@ -1,0 +1,22 @@
+[package]
+name = "vulcan-shape"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vulcan Slicer changing the shape of a model"
+
+[lib]
+doctest = false
+
+[features]
+# Records scope times. Off in every shipping build.
+profile = ["vulcan-prof/profile", "vulcan-task/profile", "vulcan-geom/profile"]
+
+[dependencies]
+vulcan-prof = { workspace = true }
+vulcan-task = { workspace = true }
+vulcan-geom = { workspace = true }
+glam = { workspace = true }
+manifold-csg = { workspace = true }
+thiserror = { workspace = true }

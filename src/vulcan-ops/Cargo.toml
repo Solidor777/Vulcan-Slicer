@@ -11,16 +11,20 @@ doctest = false
 
 [features]
 # Records scope times. Off in every shipping build.
-profile = ["vulcan-prof/profile", "vulcan-graph/profile", "vulcan-geom/profile", "vulcan-profile/profile", "vulcan-support/profile", "vulcan-task/profile"]
+profile = ["vulcan-prof/profile", "vulcan-graph/profile", "vulcan-geom/profile", "vulcan-profile/profile", "vulcan-support/profile", "vulcan-shape/profile", "vulcan-task/profile"]
 
 [dependencies]
 vulcan-prof = { workspace = true }
 vulcan-graph = { workspace = true }
 vulcan-geom = { workspace = true }
 vulcan-support = { workspace = true }
+vulcan-shape = { workspace = true }
 vulcan-task = { workspace = true }
 vulcan-profile = { workspace = true }
 glam = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+vulcan-io = { workspace = true }

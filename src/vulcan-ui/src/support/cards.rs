@@ -10,6 +10,7 @@ use vulcan_profile::{Group, Kind, fields};
 use super::rules::run;
 use crate::editors::{Suffix, show_field_with};
 use crate::invoke::edited;
+use crate::shape::paint;
 use crate::strings::define_texts;
 use crate::units::{DECIMALS, to_display};
 use crate::{EditorEnv, FieldValue, PanelContext, Strings};
@@ -23,6 +24,7 @@ define_texts! {
         Tree => "support.tree" = "tree",
         Islands => "support.islands" = "islands",
         Lowest => "support.lowest" = "lowest points",
+        Painted => "support.painted" = "painted areas",
         /// Placeholder: `from`.
         Overhangs => "support.overhangs" = "overhangs from {from}°",
         /// Placeholders: `from`, `to`.
@@ -128,6 +130,7 @@ pub(crate) fn sentence(strings: &Strings, item: &Item) -> String {
     let mut place = match item.kind.as_str() {
         "islands" => strings.text(CardText::Islands).to_owned(),
         "lowest" => strings.text(CardText::Lowest).to_owned(),
+        "painted" => strings.text(CardText::Painted).to_owned(),
         "overhangs" if to >= 90.0 => strings.format(CardText::Overhangs, &angles[..1]),
         "overhangs" => strings.format(CardText::OverhangsTo, &angles),
         _ => {
@@ -255,6 +258,9 @@ pub(super) fn card<P: std::any::Any + Send + Sync>(
                 }
             }
         });
+        if item.kind.as_str() == "painted" {
+            paint::on_card(ui, cx, card.step, painted_rules(cx, card.step));
+        }
         if open {
             ui.separator();
             place(ui, cx, card);
@@ -264,6 +270,18 @@ pub(super) fn card<P: std::any::Any + Send + Sync>(
     });
     ui.data_mut(|data| data.insert_temp(open_id, open));
     frame.response.rect
+}
+
+/// How many painted rules the step `step` has.
+fn painted_rules(cx: &PanelContext<'_>, step: ObjectId) -> usize {
+    let object = cx.session().editor().document().object(step);
+    match object.and_then(|object| object.value(&built_in_name("rules"))) {
+        Some(Value::Items(rules)) => rules
+            .iter()
+            .filter(|rule| rule.kind.as_str() == "painted")
+            .count(),
+        _ => 0,
+    }
 }
 
 /// Queues the item command `id` on the rule of `card`.
@@ -297,7 +315,7 @@ fn change_item(
 }
 
 /// Draws the field of the setting `def` of `item`, named `name`, and returns its change.
-fn field(
+pub(crate) fn field(
     ui: &mut egui::Ui,
     strings: &Strings,
     def: &ParamDef,

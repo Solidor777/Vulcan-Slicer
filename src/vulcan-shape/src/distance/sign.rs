@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Encrust contributors
+//! Which side of the surface a point is on.
+
+use glam::Vec3;
+use vulcan_geom::Mesh;
+use vulcan_task::{Cancelled, TaskContext};
+
+use super::par_ranges;
+use super::scatter::{ClosestPoint, Triangle, triangle};
+use super::shells::is_one_manifold_shell;
+use super::winding::Winding;
+
+/// The faces or vertices one piece of a parallel loop takes.
+const PIECE: usize = 4096;
+
+/// Barycentric slack within which the nearest point counts as sitting on an edge or a
+/// vertex rather than inside the face. A hundredth of a percent of the triangle, which is
+/// well past the error of a projection onto it.
+const ON_THE_SEAM: f32 = 1e-4;
+
+/// The squared sine of a triangle's angle at its first corner under which its barycentrics
+/// are not trusted: about six degrees, where `f32` cancellation is still a tenth of
+/// [`ON_THE_SEAM`].
+const WELL_SHAPED: f32 = 1e-2;
+
+/// The steps along the axes to the points asked round a point on a face, unlike each other so that
+/// none of them lies on a face along an axis or along a diagonal. On a face itself the winding
+/// number says nothing.
+const ROUND: Vec3 = Vec3::new(1.0, 0.83, 0.67);
+
+/// The side-of-the-surface question, answered by whichever way the surface allows.
+///
+/// The two answers differ only on a surface that is not one closed manifold shell, which is
+/// where the pseudonormal is not defined.
+pub(crate) enum Signer<'a> {
+    /// The angle-weighted pseudonormal of the nearest point. Nearly free, and exact only
+    /// while the mesh is closed and consistently wound.
+    Pseudonormal(Pseudonormals),
+    /// The generalised winding number. Costs a hierarchy and a traversal per voxel, and
+    /// degrades gracefully around holes and self-intersections.
+    Winding(Winding),
+    /// The winding number of a whole mesh the signed surface was taken out of.
+    Whole(&'a Winding, &'a Mesh),
+}
+
+impl<'a> Signer<'a> {
+    pub(crate) fn new(mesh: &Mesh, task: &TaskContext) -> Result<Self, Cancelled> {
+        Ok(if is_one_manifold_shell(mesh, task)? {
+            Self::Pseudonormal(Pseudonormals::build(mesh, task)?)
+        } else {
+            Self::Winding(Winding::build(mesh, task)?)
+        })
+    }
+
+    /// The signer of a surface of several shells taken out of `whole`, asked through
+    /// `winding`, built over `whole`: the shells left out change no point's side.
+    pub(crate) fn of_shells((whole, winding): (&'a Mesh, &'a Winding)) -> Self {
+        Self::Whole(winding, whole)
+    }
+
+    /// Whether a question costs a traversal, so a field should ask as few as it can.
+    pub(crate) fn is_costly(&self) -> bool {
+        !matches!(self, Self::Pseudonormal(_))
+    }
+
+    /// Whether `point`, which lies on a face, is inside the solid all the same, as on the part of
+    /// a face that reaches into another shell: everything round it, `off_mm` along each axis, is
+    /// inside. A single closed shell has no such point.
+    pub(crate) fn is_buried(&self, mesh: &Mesh, point: Vec3, off_mm: f32) -> bool {
+        let (winding, whole) = match self {
+            Self::Pseudonormal(_) => return false,
+            Self::Winding(winding) => (winding, mesh),
+            Self::Whole(winding, whole) => (*winding, *whole),
+        };
+        (0..8).all(|corner| {
+            let side = |axis: u32| if corner >> axis & 1 == 0 { -1.0 } else { 1.0 };
+            let off = Vec3::new(side(0), side(1), side(2)) * ROUND * off_mm;
+            winding.is_inside(whole, point + off)
+        })
+    }
+
+    /// Whether `point` is inside the surface. `found` is its nearest point, which the
+    /// pseudonormal needs and the winding number ignores.
+    pub(crate) fn is_inside(&self, mesh: &Mesh, point: Vec3, found: &ClosestPoint) -> bool {
+        match self {
+            Self::Pseudonormal(normals) => {
+                (point - found.point).dot(normals.at(mesh, point, found)) < 0.0
+            }
+            Self::Winding(winding) => winding.is_inside(mesh, point),
+            Self::Whole(winding, whole) => winding.is_inside(whole, point),
+        }
+    }
+}
+
+/// An edge, as its two ends with the lower first, and its normal.
+type EdgeNormal = ((u32, u32), Vec3);
+
+/// The angle-weighted pseudonormals of Baerentzen and Aanaes, "Signed distance computation
+/// using the angle weighted pseudonormal", 2005: one per face, one per vertex and one per
+/// edge, so that a nearest point landing on a seam is signed by the seam's own normal rather
+/// than by whichever face happened to win.
+pub(crate) struct Pseudonormals {
+    face: Vec<Vec3>,
+    vertex: Vec<Vec3>,
+    /// Sorted by seam, for a binary search.
+    edge: Vec<EdgeNormal>,
+}
+
+/// A face's unit normal and its interior angle at each corner, in radians.
+type Measured = (Vec3, [f32; 3]);
+
+impl Pseudonormals {
+    /// Faces are measured in parallel, and every sum is then taken in face order, so the
+    /// normals come out the same bits whatever the threads did.
+    pub(crate) fn build(mesh: &Mesh, task: &TaskContext) -> Result<Self, Cancelled> {
+        let measured: Vec<Measured> = par_ranges(task, mesh.faces.len(), PIECE, |faces| {
+            faces.map(|face| measure(mesh, face)).collect()
+        })?;
+        let around = Around::of(mesh);
+        let vertex = vertex_normals(&around, &measured, task)?;
+        let face: Vec<Vec3> = measured.into_iter().map(|(normal, _)| normal).collect();
+        let edge = edge_normals(mesh, &around, &face, task)?;
+        Ok(Self { face, vertex, edge })
+    }
+
+    /// Normal to sign `point` against at its nearest point: the face's, the edge's or the
+    /// vertex's, depending on where inside its triangle the point landed.
+    fn at(&self, mesh: &Mesh, point: Vec3, found: &ClosestPoint) -> Vec3 {
+        let corners = &mesh.faces[found.face];
+        let triangle = triangle(mesh, found.face);
+        let face = self.face[found.face];
+
+        let edge1 = triangle.b - triangle.a;
+        let edge2 = triangle.c - triangle.a;
+        let to_point = found.point - triangle.a;
+        let (d00, d01, d11) = (edge1.dot(edge1), edge1.dot(edge2), edge2.dot(edge2));
+        let determinant = d00 * d11 - d01 * d01;
+        // Cancellation can leave a sliver's determinant at zero or below it, so a face
+        // with no area is a sliver too: its seams still have normals where it has none.
+        if determinant <= WELL_SHAPED * d00 * d11 {
+            return self.on_a_sliver(corners, [triangle.a, triangle.b, triangle.c], point, found);
+        }
+
+        let (d20, d21) = (to_point.dot(edge1), to_point.dot(edge2));
+        let beta = (d11 * d20 - d01 * d21) / determinant;
+        let gamma = (d00 * d21 - d01 * d20) / determinant;
+        let alpha = 1.0 - beta - gamma;
+
+        for (weight, corner) in [(alpha, 0), (beta, 1), (gamma, 2)] {
+            if weight > 1.0 - ON_THE_SEAM {
+                return self.vertex_normal(corners[corner]);
+            }
+        }
+        for (weight, ends) in [(alpha, (1, 2)), (beta, (2, 0)), (gamma, (0, 1))] {
+            if weight < ON_THE_SEAM {
+                return self.edge_normal(corners[ends.0], corners[ends.1], face);
+            }
+        }
+        face
+    }
+
+    /// [`Self::at`] on a triangle too thin for its barycentrics, which lose the seam to
+    /// cancellation there: told apart by where the offset points and which corner or
+    /// edge is nearest instead. The face normal on the wrong side of a thin edge would
+    /// invert a whole block of the field.
+    fn on_a_sliver(
+        &self,
+        corners: &[u32; 3],
+        points: [Vec3; 3],
+        point: Vec3,
+        found: &ClosestPoint,
+    ) -> Vec3 {
+        let face = self.face[found.face];
+        // A nearest point inside the face lies straight under `point`.
+        let offset = point - found.point;
+        if offset.dot(face).abs() >= (1.0 - ON_THE_SEAM) * offset.length() {
+            return face;
+        }
+
+        let longest = (0..3)
+            .map(|corner| (points[(corner + 1) % 3] - points[corner]).length())
+            .fold(0.0, f32::max);
+        let (corner, from_corner) =
+            nearest_of((0..3).map(|corner| (corner, (found.point - points[corner]).length())));
+        if from_corner <= ON_THE_SEAM * longest {
+            return self.vertex_normal(corners[corner]);
+        }
+
+        let (edge, _) = nearest_of((0..3).map(|corner| {
+            let (from, to) = (points[corner], points[(corner + 1) % 3]);
+            (
+                corner,
+                (found.point - closest_on_segment(found.point, from, to)).length(),
+            )
+        }));
+        self.edge_normal(corners[edge], corners[(edge + 1) % 3], face)
+    }
+
+    fn vertex_normal(&self, vertex: u32) -> Vec3 {
+        self.vertex[vertex as usize]
+    }
+
+    fn edge_normal(&self, one: u32, other: u32, face: Vec3) -> Vec3 {
+        self.edge
+            .binary_search_by_key(&seam(one, other), |(seam, _)| *seam)
+            .map_or(face, |at| self.edge[at].1)
+    }
+}
+
+/// The entry with the smallest distance.
+fn nearest_of(entries: impl Iterator<Item = (usize, f32)>) -> (usize, f32) {
+    entries.fold((0, f32::INFINITY), |best, entry| {
+        if entry.1 < best.1 { entry } else { best }
+    })
+}
+
+/// The point of the segment from `from` to `to` nearest `point`.
+fn closest_on_segment(point: Vec3, from: Vec3, to: Vec3) -> Vec3 {
+    let span = to - from;
+    let squared = span.length_squared();
+    if squared <= 0.0 {
+        return from;
+    }
+    from + span * ((point - from).dot(span) / squared).clamp(0.0, 1.0)
+}
+
+/// What [`Pseudonormals`] needs of face `index`.
+fn measure(mesh: &Mesh, index: usize) -> Measured {
+    let Triangle { a, b, c } = triangle(mesh, index);
+    let points = [a, b, c];
+    let angles = std::array::from_fn(|corner| {
+        let here = points[corner];
+        let (first, second) = (points[(corner + 1) % 3], points[(corner + 2) % 3]);
+        (first - here)
+            .normalize_or_zero()
+            .dot((second - here).normalize_or_zero())
+            .clamp(-1.0, 1.0)
+            .acos()
+    });
+    let normal = triangle(mesh, index).normal_unnormalized();
+    (normal.normalize_or_zero(), angles)
+}
+
+/// The corners of the faces around each vertex, as `face * 3 + corner`, a vertex's
+/// own stretch of them in face order.
+struct Around {
+    start: Vec<u32>,
+    corners: Vec<u32>,
+}
+
+impl Around {
+    fn of(mesh: &Mesh) -> Self {
+        let mut start = vec![0u32; mesh.vertices.len() + 1];
+        for corners in &mesh.faces {
+            for vertex in corners {
+                start[*vertex as usize + 1] += 1;
+            }
+        }
+        for vertex in 1..start.len() {
+            start[vertex] += start[vertex - 1];
+        }
+        let mut next = start.clone();
+        let mut around = vec![0u32; start[mesh.vertices.len()] as usize];
+        for (face, corners) in mesh.faces.iter().enumerate() {
+            for (corner, vertex) in corners.iter().enumerate() {
+                let slot = &mut next[*vertex as usize];
+                around[*slot as usize] = (face * 3 + corner) as u32;
+                *slot += 1;
+            }
+        }
+        Self {
+            start,
+            corners: around,
+        }
+    }
+
+    /// The corners at `vertex`, each as its face and which corner of it.
+    fn at(&self, vertex: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.corners[self.start[vertex] as usize..self.start[vertex + 1] as usize]
+            .iter()
+            .map(|at| (*at as usize / 3, *at as usize % 3))
+    }
+}
+
+/// Each vertex's face normals weighted by their angle there, summed in face order.
+fn vertex_normals(
+    around: &Around,
+    measured: &[Measured],
+    task: &TaskContext,
+) -> Result<Vec<Vec3>, Cancelled> {
+    par_ranges(task, around.start.len() - 1, PIECE, |vertices| {
+        vertices
+            .map(|vertex| {
+                around.at(vertex).fold(Vec3::ZERO, |sum, (face, corner)| {
+                    let (normal, angles) = measured[face];
+                    sum + normal * angles[corner]
+                })
+            })
+            .collect()
+    })
+}
+
+/// Each edge's face normals summed in face order, sorted by seam. An edge is gathered at
+/// its lower vertex, and an edge from a vertex to itself only where it leaves it.
+fn edge_normals(
+    mesh: &Mesh,
+    around: &Around,
+    face: &[Vec3],
+    task: &TaskContext,
+) -> Result<Vec<EdgeNormal>, Cancelled> {
+    par_ranges(task, around.start.len() - 1, PIECE, |vertices| {
+        vertices
+            .flat_map(|vertex| {
+                let here = vertex as u32;
+                let mut walks: Vec<(u32, usize)> = Vec::new();
+                for (on, corner) in around.at(vertex) {
+                    let corners = mesh.faces[on];
+                    let (after, before) = (corners[(corner + 1) % 3], corners[(corner + 2) % 3]);
+                    if here <= after {
+                        walks.push((after, on));
+                    }
+                    if here < before {
+                        walks.push((before, on));
+                    }
+                }
+                // Stable, so each edge's faces stay in face order.
+                walks.sort_by_key(|(other, _)| *other);
+                let mut edges: Vec<EdgeNormal> = Vec::new();
+                for (other, on) in walks {
+                    match edges.last_mut() {
+                        Some(((_, last), sum)) if *last == other => *sum += face[on],
+                        _ => edges.push(((here, other), Vec3::ZERO + face[on])),
+                    }
+                }
+                edges
+            })
+            .collect()
+    })
+}
+
+/// An edge key that does not care which way round the two faces walk it.
+fn seam(one: u32, other: u32) -> (u32, u32) {
+    if one <= other {
+        (one, other)
+    } else {
+        (other, one)
+    }
+}

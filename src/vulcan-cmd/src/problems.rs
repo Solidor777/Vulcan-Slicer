@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use glam::DVec3;
 use vulcan_graph::{
-    Message, Object, ObjectId, ParamValues, QualifiedName, Value, built_in_name as name,
+    Message, Object, ObjectId, ParamName, ParamValues, QualifiedName, Value, built_in_name as name,
 };
 use vulcan_profile::Library;
 
@@ -41,11 +41,45 @@ const LOOSE_SPOTS: &str = "problem.loose_spots";
 const CUP: &str = "problem.cup";
 const UNCHECKED: &str = "problem.unchecked";
 const REPAIR: &str = "problem.repair";
+const REBUILD: &str = "problem.rebuild";
+const TRAPPED: &str = "problem.trapped";
+const ADD_HOLE: &str = "problem.add_hole";
+const HOLE_MOVED: &str = "problem.hole_moved";
+const STROKE_MOVED: &str = "problem.stroke_moved";
+const FILL_MOVED: &str = "problem.fill_moved";
+const HOLE_LOST: &str = "problem.hole_lost";
+const STROKE_LOST: &str = "problem.stroke_lost";
+const STROKE_PARTLY: &str = "problem.stroke_partly";
+const FILL_LOST: &str = "problem.fill_lost";
+const ATTACHMENT_MOVED: &str = "problem.attachment_moved";
+const ATTACHMENT_LOST: &str = "problem.attachment_lost";
+const CONFIRM: &str = "problem.confirm";
+const REPLACE: &str = "problem.replace";
 pub(crate) const ARRANGE: &str = "problem.arrange";
 const DROP: &str = "problem.drop";
 const SHOW: &str = "problem.show";
 
-const TEXTS: [(&str, &str); 27] = [
+const TEXTS: [(&str, &str); 41] = [
+    (HOLE_MOVED, "Hole {number} moved by {distance} mm."),
+    (STROKE_MOVED, "Stroke {number} moved by {distance} mm."),
+    (FILL_MOVED, "Fill {number} moved by {distance} mm."),
+    (HOLE_LOST, "Hole {number} has lost its place."),
+    (STROKE_LOST, "Stroke {number} has lost its place."),
+    (STROKE_PARTLY, "Part of stroke {number} is gone."),
+    (FILL_LOST, "Fill {number} has lost its place."),
+    (
+        ATTACHMENT_MOVED,
+        "The attachment of {name} moved by {distance} mm.",
+    ),
+    (
+        ATTACHMENT_LOST,
+        "The attachment of {name} has lost its place.",
+    ),
+    (CONFIRM, "Confirm"),
+    (REPLACE, "Re-place"),
+    (TRAPPED, "Resin stays inside: {amount} has no way out."),
+    (ADD_HOLE, "Add a hole"),
+    (REBUILD, "Rebuild"),
     (OPEN_EDGE, "{name} is not closed: 1 open edge."),
     (OPEN_EDGES, "{name} is not closed: {count} open edges."),
     (LEFT, "{name} sticks out {distance} mm on the left."),
@@ -181,13 +215,66 @@ pub(crate) fn strayed(plate: ObjectId, model: ObjectId, name_of: &str, stray: St
     }
 }
 
-/// The button that adds a repair step to `model`.
-fn repair(model: ObjectId) -> Fix {
-    let params = ParamValues::from([
+/// The settings of a `step.add` that adds a repair step to `model`.
+fn a_repair(model: ObjectId) -> ParamValues {
+    ParamValues::from([
         (name("model"), Value::Ref(Some(model))),
         (name("kind"), Value::Text("step.repair".to_owned())),
-    ]);
+    ])
+}
+
+/// The button that adds a repair step to `model`.
+fn repair(model: ObjectId) -> Fix {
+    run(REPAIR, "step.add", a_repair(model))
+}
+
+/// The button that adds a repair step to `model` after its step `after`.
+pub(crate) fn repair_before(model: ObjectId, after: ObjectId) -> Fix {
+    let mut params = a_repair(model);
+    params.insert(name("after"), Value::Ref(Some(after)));
     run(REPAIR, "step.add", params)
+}
+
+/// The button that has the Repair step `step` draw the surface anew.
+pub(crate) fn rebuild(step: ObjectId) -> Fix {
+    let params = ParamValues::from([
+        (name("step"), Value::Ref(Some(step))),
+        (name("name"), Value::Text("rebuild".to_owned())),
+        (name("value"), Value::Bool(true)),
+    ]);
+    run(REBUILD, "step.set", params)
+}
+
+/// Whether `why`, the reason of a failed step, is that the mesh of its own model is not closed.
+pub(crate) fn is_not_closed(why: &Message) -> bool {
+    let key = why.key().to_string();
+    // The message about the model that a step cuts with says nothing about this mesh.
+    key.starts_with("ops.still_open")
+        || (key.ends_with("_not_closed") && key != "ops.cutter_not_closed")
+}
+
+/// The problem of a model with resin shut in at `at`, in world millimetres, which holds
+/// `volume_mm3` cubic millimetres; `drill` offers to add a drain hole.
+pub(crate) fn trapped(model: ObjectId, volume_mm3: f64, at: DVec3, drill: bool) -> Problem {
+    let amount = if volume_mm3 < 100.0 {
+        format!("{volume_mm3:.0} mm3")
+    } else {
+        format!("{:.1} ml", volume_mm3 / 1000.0)
+    };
+    let add_hole = || {
+        let tool = Value::Choice("drain_hole".to_owned());
+        let params = ParamValues::from([(name("tool"), tool)]);
+        run(ADD_HOLE, "view.tool", params)
+    };
+    Problem {
+        text: message(TRAPPED).with_arg(name("amount"), Value::Text(amount)),
+        model: Some(model),
+        step: None,
+        fixes: [go_to(at)]
+            .into_iter()
+            .chain(drill.then(add_hole))
+            .collect(),
+    }
 }
 
 /// The problem of a model whose mesh has `edges` open edges.
@@ -276,6 +363,153 @@ pub(crate) fn peels_hard(layer: u32, force_n: f64, limit_n: f64) -> Problem {
         model: None,
         step: None,
         fixes: vec![button(GO_TO, FixAct::ShowLayer(layer))],
+    }
+}
+
+/// An item of a step that names places on the surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Placed {
+    Hole,
+    Stroke,
+    Fill,
+}
+
+impl Placed {
+    /// The item of the kind `kind`, if its places are reported by it.
+    pub(crate) fn of(kind: &str) -> Option<Placed> {
+        match kind {
+            "hole" => Some(Placed::Hole),
+            "stroke" => Some(Placed::Stroke),
+            "fill" => Some(Placed::Fill),
+            _ => None,
+        }
+    }
+
+    /// The tool that places it anew.
+    fn tool(self) -> &'static str {
+        match self {
+            Placed::Hole => "drain_hole",
+            Placed::Stroke | Placed::Fill => "paint",
+        }
+    }
+}
+
+/// One item of a list of a step, by its number.
+#[derive(Debug, Clone)]
+pub(crate) struct ItemOf {
+    pub(crate) model: ObjectId,
+    pub(crate) step: ObjectId,
+    pub(crate) setting: ParamName,
+    pub(crate) number: u32,
+}
+
+impl ItemOf {
+    /// The button that writes the item's places where they are found.
+    fn confirm(&self) -> Fix {
+        let number = Value::Int(self.number.into());
+        let params = ParamValues::from([
+            (name("step"), Value::Ref(Some(self.step))),
+            (name("item"), Value::List(vec![number])),
+        ]);
+        confirm(params, self.model)
+    }
+
+    /// The button that takes the item out of its list.
+    fn remove(&self) -> Fix {
+        let params = ParamValues::from([
+            (name("step"), Value::Ref(Some(self.step))),
+            (name("setting"), Value::Text(self.setting.to_string())),
+            (name("item"), Value::Int(self.number.into())),
+        ]);
+        run(REMOVE, "step.remove_item", params)
+    }
+
+    fn problem(&self, text: Message, fixes: Vec<Fix>) -> Problem {
+        Problem {
+            text: text.with_arg(name("number"), Value::Int(self.number.into())),
+            model: Some(self.model),
+            step: Some(self.step),
+            fixes,
+        }
+    }
+}
+
+/// The button that writes a place where it was found.
+fn confirm(mut params: ParamValues, model: ObjectId) -> Fix {
+    params.insert(name("model"), Value::Ref(Some(model)));
+    run(CONFIRM, "shape.confirm_place", params)
+}
+
+/// The button that selects the model or its step and turns on the tool that places anew.
+fn place_again(model: ObjectId, step: Option<ObjectId>, tool: &str) -> Fix {
+    let tool = tool.to_owned();
+    button(REPLACE, FixAct::Replace { model, step, tool })
+}
+
+/// `text` with the distance `by_mm` that a place moved.
+fn moved_by(text: Message, by_mm: f32) -> Message {
+    text.with_arg(name("distance"), Value::Text(format!("{by_mm:.1}")))
+}
+
+/// The problem of the item `item` whose place moved by `by_mm` to `at`, in world millimetres.
+pub(crate) fn place_moved(item: &ItemOf, what: Placed, by_mm: f32, at: DVec3) -> Problem {
+    let key = match what {
+        Placed::Hole => HOLE_MOVED,
+        Placed::Stroke => STROKE_MOVED,
+        Placed::Fill => FILL_MOVED,
+    };
+    let fixes = vec![go_to(at), item.confirm()];
+    item.problem(moved_by(message(key), by_mm), fixes)
+}
+
+/// The problem of the item `item` whose place is gone.
+pub(crate) fn place_lost(item: &ItemOf, what: Placed) -> Problem {
+    let key = match what {
+        Placed::Hole => HOLE_LOST,
+        Placed::Stroke => STROKE_LOST,
+        Placed::Fill => FILL_LOST,
+    };
+    let again = place_again(item.model, Some(item.step), what.tool());
+    item.problem(message(key), vec![again, item.remove()])
+}
+
+/// The problem of the stroke `item` of which some places are gone.
+pub(crate) fn place_partly(item: &ItemOf) -> Problem {
+    let fixes = vec![item.confirm(), item.remove()];
+    item.problem(message(STROKE_PARTLY), fixes)
+}
+
+/// The problem of the hole `item` that meets no cavity, as `warning` says it, at `at`.
+pub(crate) fn meets_no_cavity(item: &ItemOf, warning: Message, at: DVec3) -> Problem {
+    Problem {
+        text: warning,
+        model: Some(item.model),
+        step: Some(item.step),
+        fixes: vec![go_to(at), item.remove()],
+    }
+}
+
+/// The problem of the attachment of `model` that moved by `by_mm`, now at `at`.
+pub(crate) fn attachment_moved(model: ObjectId, name_of: &str, by_mm: f32, at: DVec3) -> Problem {
+    Problem {
+        text: moved_by(named(ATTACHMENT_MOVED, name_of), by_mm),
+        model: Some(model),
+        step: None,
+        fixes: vec![go_to(at), confirm(ParamValues::new(), model)],
+    }
+}
+
+/// The problem of the attachment of `model` of which a place is gone.
+pub(crate) fn attachment_lost(model: ObjectId, name_of: &str) -> Problem {
+    let params = ParamValues::from([(name("objects"), Value::RefList(vec![model]))]);
+    Problem {
+        text: named(ATTACHMENT_LOST, name_of),
+        model: Some(model),
+        step: None,
+        fixes: vec![
+            place_again(model, None, "attach"),
+            run(REMOVE, "object.detach", params),
+        ],
     }
 }
 

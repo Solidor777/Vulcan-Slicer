@@ -33,7 +33,7 @@ macro_rules! define_texts {
         $vis enum $name {
             $(
                 $(#[doc = $doc])*
-                #[doc = concat!("English: \"", $english, "\".")]
+                #[doc = concat!("English: `", $english, "`.")]
                 $variant,
             )*
         }

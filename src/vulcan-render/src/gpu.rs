@@ -91,6 +91,9 @@ pub enum ItemKind {
     Marking,
     /// A mesh that shows what is not there yet, half see-through. A pick and a cut leave it out.
     Ghost,
+    /// An object drawn half see-through, such as one that only shapes another. It is picked, and
+    /// a cut opens it without a face.
+    Faint,
 }
 
 /// The share of its colour a dimmed item keeps.
@@ -296,6 +299,8 @@ pub struct ViewRenderer {
     markings: Vec<(GpuBlock, u32)>,
     /// Those of ghosts.
     ghosts: Vec<(GpuBlock, u32)>,
+    /// Those of faint objects.
+    faint: Vec<(GpuBlock, u32)>,
     /// One instance per scene item of the picture.
     instances: Option<wgpu::Buffer>,
     /// Whether the picture of object numbers matches the drawn one.
@@ -390,7 +395,7 @@ fn push_instance(bytes: &mut Vec<u8>, item: &SceneItem) {
     let share = if item.dimmed { DIMMED_SHARE } else { 1.0 };
     let [r, g, b] = base.map(|c| (c * share * 255.0).round() as u8);
     let opacity = match item.kind {
-        ItemKind::Ghost => GHOST_OPACITY,
+        ItemKind::Ghost | ItemKind::Faint => GHOST_OPACITY,
         ItemKind::Solid | ItemKind::Marking => 255,
     };
     bytes.extend_from_slice(&[r, g, b, opacity]);
@@ -506,7 +511,7 @@ impl ViewRenderer {
             let (depth_compare, depth_write, blend) = match kind {
                 ItemKind::Solid => (wgpu::CompareFunction::Less, true, None),
                 ItemKind::Marking => (wgpu::CompareFunction::LessEqual, true, None),
-                ItemKind::Ghost => (
+                ItemKind::Ghost | ItemKind::Faint => (
                     wgpu::CompareFunction::Less,
                     false,
                     Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -584,7 +589,7 @@ impl ViewRenderer {
             ),
             marking_pipeline: make(
                 "view markings",
-                "shade_fs",
+                "marking_fs",
                 COLOUR_FORMAT,
                 SAMPLES,
                 ItemKind::Marking,
@@ -609,6 +614,7 @@ impl ViewRenderer {
             blocks: Vec::new(),
             markings: Vec::new(),
             ghosts: Vec::new(),
+            faint: Vec::new(),
             instances: None,
             pick_fresh: false,
             pick: None,
@@ -728,6 +734,7 @@ impl ViewRenderer {
         self.blocks.clear();
         self.markings.clear();
         self.ghosts.clear();
+        self.faint.clear();
         self.redraws += 1;
         // The box around the objects, in world millimetres.
         let mut around: Option<Box3> = None;
@@ -749,6 +756,7 @@ impl ViewRenderer {
                 ItemKind::Solid => &mut self.blocks,
                 ItemKind::Marking => &mut self.markings,
                 ItemKind::Ghost => &mut self.ghosts,
+                ItemKind::Faint => &mut self.faint,
             };
             for block in held.blocks.iter().flatten() {
                 if blocks::in_view(&block.bounds, &to_clip) {
@@ -836,6 +844,12 @@ impl ViewRenderer {
                 self.instances.as_ref(),
                 &self.ghosts,
             );
+            paint_blocks(
+                &mut pass,
+                &self.ghost_pipeline,
+                self.instances.as_ref(),
+                &self.faint,
+            );
             #[cfg(feature = "profile")]
             if let Some(scope) = scope {
                 scope.end(&mut pass);
@@ -912,6 +926,12 @@ impl ViewRenderer {
                 &self.pick_pipeline,
                 self.instances.as_ref(),
                 &self.blocks,
+            );
+            paint_blocks(
+                &mut pass,
+                &self.pick_pipeline,
+                self.instances.as_ref(),
+                &self.faint,
             );
             #[cfg(feature = "profile")]
             if let Some(scope) = scope {

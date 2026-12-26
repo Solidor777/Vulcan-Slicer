@@ -166,6 +166,10 @@ impl BenchState {
                     self.engine_mut().cancel_job(id);
                 }
                 PanelEffect::AskGhost(model, ask) => self.engine_mut().ask_ghost(model, ask),
+                PanelEffect::AskHole(model, ask) => self.engine_mut().ask_hole(model, ask),
+                PanelEffect::AskSkin(model) => {
+                    self.engine_mut().skinned(model);
+                }
             }
         }
         self.engine_mut().pump();

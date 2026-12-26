@@ -4,7 +4,7 @@
 
 Vulcan Slicer is an open-source slicer for resin and filament 3D printers, written in Rust for Windows, macOS and Linux.
 
-**Status: early.** The program opens, places and groups STL models, keeps every change as an editable step, and saves projects. It does not slice yet, and there is nothing to download. To try it, build it from source.
+**Status: early.** The program turns a model file into a print file for the Anycubic Photon P1 Max: it places, hollows, drills, cuts, joins and attaches models, gives them skins, adds supports, checks for islands, suction and trapped resin, slices, and shows every layer. No print made with it has been tested yet. It does not slice for filament printers yet, and there is nothing to download. To try it, build it from source.
 
 ## What it will do
 
@@ -18,6 +18,8 @@ The full design is in `docs/superpowers/specs/2026-12-22-vulcan-slicer-design.md
 ## Working on it
 
 You need Node.js 22 and pnpm. `pnpm install` also sets up the git hooks. `pnpm gate:commit` runs the quick checks and `pnpm gate:push` runs all of them. `cargo run --release` builds and starts the program.
+
+Building also needs git, CMake and a C++ compiler (Visual Studio Build Tools, the Xcode command line tools, or gcc or clang), because the library that cuts and joins solids is written in C++. The first build also needs the network to fetch that library. You can instead name a prebuilt library in `MANIFOLD3D_LIB_DIR`.
 
 ## Licence
 

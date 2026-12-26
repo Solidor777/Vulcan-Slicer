@@ -5,10 +5,14 @@ use std::sync::{Arc, LazyLock};
 
 use glam::{DAffine3, DVec3};
 use vulcan_geom::Mesh;
+use vulcan_geom::anchor::Surface;
+use vulcan_geom::paint::Painted;
+use vulcan_geom::skin::{Calm, Skin};
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::step::{
-    Carries, InputDef, PlacementUse, ShapeStep, StepCall, StepError, StepOutput, StepType, Work,
+    Carries, InputDef, InputFrom, PlaceFound, PlacementUse, ShapeStep, StepCall, StepError,
+    StepOutput, StepType, Work,
 };
 use vulcan_graph::{
     Bodies, Body, BodyRole, ChoiceOption, Item, KindId, KindSchema, Message, ParamDef, ParamSchema,
@@ -18,14 +22,48 @@ use vulcan_profile::{Kind, fields};
 use vulcan_support::find::Where;
 use vulcan_support::mesher;
 use vulcan_support::placed::{Clearances, ModelParts, Placed};
-use vulcan_support::rules::{Rule, run};
+use vulcan_support::rules::{Rule, Surfaced, run};
 use vulcan_support::{Base, Braces, Group, NoStand, Raft, Shape, SupportSet, SupportType};
 use vulcan_task::{Cancelled, TaskContext};
 
 use crate::import::grouped;
+use crate::paint::{find_on, paint_marks, paint_setting};
 
 #[cfg(test)]
 mod tests;
+
+/// The English text of each message of this module, by key.
+pub(crate) const TEXTS: [(&str, &str); 8] = [
+    (NO_SUPPORT_TYPE, "There is no support type named {name}."),
+    (
+        RAFT_LEFT_OUT,
+        "The raft is left out, because the model rises less than the raft is thick.",
+    ),
+    (
+        UNSUPPORTED[0].1,
+        "1 spot could not be supported: no room for a tip.",
+    ),
+    (
+        UNSUPPORTED[0].2,
+        "{count} spots could not be supported: no room for a tip.",
+    ),
+    (
+        UNSUPPORTED[1].1,
+        "1 spot could not be supported: there is nothing below to stand on.",
+    ),
+    (
+        UNSUPPORTED[1].2,
+        "{count} spots could not be supported: there is nothing below to stand on.",
+    ),
+    (
+        UNSUPPORTED[2].1,
+        "1 spot could not be supported: the surface is not there.",
+    ),
+    (
+        UNSUPPORTED[2].2,
+        "{count} spots could not be supported: the surface is not there.",
+    ),
+];
 
 /// The key of the message for a rule whose support type is nowhere.
 pub(crate) const NO_SUPPORT_TYPE: &str = "ops.no_support_type";
@@ -48,6 +86,9 @@ pub(crate) const UNSUPPORTED: [(NoStand, &str, &str); 3] = [
 /// The share of the work that is done when only the mesh is left.
 const MESHING: f32 = 0.9;
 
+/// How far beyond half a tip's width the skin starts to come back round a tip, mm.
+const CALM_MARGIN_MM: f32 = 0.2;
+
 static SCHEMA: LazyLock<KindSchema> = LazyLock::new(schema);
 
 static INPUTS: LazyLock<[InputDef; 1]> = LazyLock::new(|| {
@@ -56,6 +97,7 @@ static INPUTS: LazyLock<[InputDef; 1]> = LazyLock::new(|| {
         label: "Input".to_owned(),
         needed: true,
         carries: Carries::Bodies,
+        from: InputFrom::Step,
     }]
 });
 
@@ -89,7 +131,7 @@ impl StepType for SupportsStep {
 }
 
 impl ShapeStep for SupportsStep {
-    fn reads(&self) -> PlacementUse {
+    fn reads(&self, _: &ParamValues) -> PlacementUse {
         PlacementUse::TurnScaleHeight
     }
 
@@ -120,8 +162,10 @@ pub(crate) fn support(
         .or_else(|| incoming.map(|supports| supports.set.as_ref()))
         .map_or_else(|| base(settings), |set| set.base);
     let model = model_parts(input, base.lift_mm, surfaces, task)?;
+    let (painted, places) = painted(&model, settings, task)?;
     if let Some(set) = saved {
-        return finished(input, &model, set.clone(), task);
+        let output = finished(input, &model, set.clone(), task)?;
+        return Ok(StepOutput { places, ..output });
     }
     let mut start = match incoming {
         Some(supports) => supports.set.moved(&supports.placement),
@@ -137,8 +181,50 @@ pub(crate) fn support(
         .map(|item| rule(item, &start.types))
         .collect::<Result<Vec<_>, _>>()?;
     let layer_mm = number(settings, "layer");
-    let set = run(&model, &rules, start, layer_mm, task)?;
-    finished(input, &model, set, task)
+    let surfaced: Vec<Surfaced> = input
+        .bodies
+        .iter()
+        .filter(|body| body.role != BodyRole::Support)
+        .zip(painted)
+        .map(|(body, paint)| Surfaced {
+            skin: body.skin.clone(),
+            paint,
+        })
+        .collect();
+    let set = run(&model, &surfaced, &rules, start, layer_mm, task)?;
+    let output = finished(input, &model, set, task)?;
+    Ok(StepOutput { places, ..output })
+}
+
+/// The painted area of each part of `model` by the `paint` of `settings`, in the parts' order, and
+/// how each mark fared. A part that takes no tips has none.
+fn painted(
+    model: &ModelParts,
+    settings: &ParamValues,
+    task: &TaskContext,
+) -> Result<(Vec<Option<Painted>>, Vec<PlaceFound>), Cancelled> {
+    let marks = paint_marks(settings);
+    let surfaces: Vec<Surface<'_>> = model
+        .parts
+        .iter()
+        .filter(|(.., tips)| *tips)
+        .map(|(mesh, tree, ..)| Surface { mesh, tree })
+        .collect();
+    // The frame turns and scales along the imported axes.
+    let frame = model.frame.matrix3;
+    let size = DVec3::new(
+        frame.x_axis.length(),
+        frame.y_axis.length(),
+        frame.z_axis.length(),
+    );
+    let (areas, places) = find_on(&marks, &surfaces, size, task)?;
+    let mut areas = areas.into_iter();
+    let painted = model
+        .parts
+        .iter()
+        .map(|(.., tips)| if *tips { areas.next() } else { None })
+        .collect();
+    Ok((painted, places))
 }
 
 /// Adds to `set` each type of `own` whose name no type of it has yet.
@@ -150,7 +236,8 @@ pub(crate) fn add_types(set: &mut SupportSet, own: impl IntoIterator<Item = Supp
     }
 }
 
-/// The bodies of `bodies` with the role Part, as supports meet them, raised by `lift_mm`.
+/// The bodies of `bodies` that are not supports, as supports meet them, raised by `lift_mm`; tips
+/// may stand on the parts among them.
 /// Bodies that carry supports have been raised already and stay where they are; the frame, which
 /// never holds the lift, is raised in both cases.
 pub fn model_parts(
@@ -168,10 +255,11 @@ pub fn model_parts(
     let parts = bodies
         .bodies
         .iter()
-        .filter(|body| body.role == BodyRole::Part)
+        .filter(|body| body.role != BodyRole::Support)
         .map(|body| {
             let tree = surfaces.of(&body.mesh, task)?;
-            Ok((Arc::clone(&body.mesh), tree, raise * body.placement))
+            let tips = body.role == BodyRole::Part;
+            Ok((Arc::clone(&body.mesh), tree, raise * body.placement, tips))
         })
         .collect::<Result<_, Cancelled>>()?;
     Ok(ModelParts {
@@ -202,9 +290,9 @@ pub fn support_type(values: &ParamValues) -> SupportType {
     }
 }
 
-/// The result of the step: the parts of `model`, the supports of `set` meshed as one body, which
-/// is there also when there are none, and what a person should know about them. `input` gives the
-/// frame.
+/// The result of the step: the bodies of `input` where `model` has them, each skin fading out round
+/// the tips, the supports of `set` meshed as one body, which is there also when there are none, and what a person should know about
+/// them. `model` is that of [`model_parts`] of `input`, which also gives the frame.
 pub fn finished(
     input: &Bodies,
     model: &ModelParts,
@@ -216,13 +304,15 @@ pub fn finished(
     let mesh = mesher::mesh(&mut set, &Placed::new(model, &clearances), task)?;
     let facts = facts(set.tips.len(), &mesh);
     let warnings = warnings(&set);
-    let mut bodies: Vec<Body> = model
-        .parts
+    let mut bodies: Vec<Body> = input
+        .bodies
         .iter()
-        .map(|(mesh, _, placement)| Body {
-            mesh: Arc::clone(mesh),
+        .filter(|body| body.role != BodyRole::Support)
+        .zip(&model.parts)
+        .map(|(body, (_, _, placement, _))| Body {
             placement: *placement,
-            role: BodyRole::Part,
+            skin: body.skin.as_deref().map(|skin| calmed(skin, &set, model)),
+            ..body.clone()
         })
         .collect();
     // The description's coordinates are the ones the step works in.
@@ -230,11 +320,13 @@ pub fn finished(
         mesh: Arc::new(mesh),
         placement: DAffine3::IDENTITY,
         role: BodyRole::Support,
+        skin: None,
     });
     task.set_progress(1.0);
     Ok(StepOutput {
         bodies: Bodies {
             bodies,
+            spare: Vec::new(),
             supports: Some(Supports {
                 set: Arc::new(set),
                 placement: DAffine3::IDENTITY,
@@ -243,6 +335,31 @@ pub fn finished(
         },
         facts,
         warnings,
+        places: Vec::new(),
+    })
+}
+
+/// `skin` fading out round each tip of `set`, whose description is in the coordinates of `model`.
+fn calmed(skin: &Skin, set: &SupportSet, model: &ModelParts) -> Arc<Skin> {
+    let back = model.frame.inverse();
+    let calm = set
+        .trees
+        .iter()
+        .flat_map(|tree| {
+            tree.nodes().iter().enumerate().filter_map(|(node, at)| {
+                at.point?;
+                let tip = back.transform_point3(at.position.as_dvec3()) * skin.size;
+                let size = &set.groups[usize::from(tree.head_group(node))].size;
+                Some(Calm {
+                    at: tip.as_vec3(),
+                    radius_mm: size.tip_mm / 2.0 + CALM_MARGIN_MM,
+                })
+            })
+        })
+        .collect();
+    Arc::new(Skin {
+        calm,
+        ..skin.clone()
     })
 }
 
@@ -354,6 +471,7 @@ fn rule(item: &Item, types: &[SupportType]) -> Result<Rule, StepError> {
     let place = match item.kind.as_str() {
         "islands" => Where::Islands,
         "lowest" => Where::Lowest,
+        "painted" => Where::Painted,
         "overhangs" => {
             let (from_deg, to_deg) = angles();
             Where::Overhangs { from_deg, to_deg }
@@ -380,7 +498,7 @@ fn rule(item: &Item, types: &[SupportType]) -> Result<Rule, StepError> {
         number: item.number,
         place,
         height_mm: limits("height_from", "height_to"),
-        area_mm2: if place == Where::Lowest {
+        area_mm2: if matches!(place, Where::Lowest | Where::Painted) {
             [0.0, f32::INFINITY]
         } else {
             limits("area_from", "area_to")
@@ -475,6 +593,7 @@ fn schema() -> KindSchema {
             "The name of the list the rules came from.",
         ),
         of_rule_list("types"),
+        paint_setting(),
         length(
             "lift",
             "Lift",

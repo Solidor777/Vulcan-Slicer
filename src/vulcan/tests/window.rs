@@ -22,7 +22,7 @@ use vulcan_cmd::control::{
 use vulcan_cmd::{JobState, Key, KeyChord, Modifiers};
 use vulcan_ui::{AppDirs, FileDialogs, PendingPick, ShellApp, ShellConfig};
 
-use crate::common::{Folder, assert_corners, write_stl};
+use crate::common::{Folder, assert_corners, write_box, write_stl};
 
 /// A remote server that hands the window's control calls to the test.
 struct Server(Arc<Mutex<Option<ControlHandle>>>);
@@ -184,7 +184,13 @@ impl Window {
             assert!(Instant::now() < deadline, "a job did not end");
             std::thread::sleep(Duration::from_millis(5));
         }
-        self.run_tool("wait", json!({ "until": "steps_ready" }));
+        // One wait ends at its limit whether or not the steps are ready.
+        while !matches!(
+            self.run_tool("wait", json!({ "until": "steps_ready", "limit_s": 1 })),
+            ControlAnswer::Waited { reached: true }
+        ) {
+            assert!(Instant::now() < deadline, "the steps were not worked out");
+        }
         frames(&mut self.harness);
     }
 
@@ -542,6 +548,9 @@ fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
     let model = Place::Control("first".to_owned());
     let double = MouseAction::DoubleClick(model, MouseButton::Primary);
     window.mouse(double, Modifiers::default());
+    window.until("the steps of the model are laid out", |window| {
+        window.places("Place").len() > 1 && !window.places("Output of Import").is_empty()
+    });
 
     // Dropping the step added last on the wire behind the import moves it there.
     let added = window.places("Place")[1];
@@ -763,7 +772,9 @@ fn supports_by_rules_and_by_hand_to_a_print_file() {
     window.settle();
     let at = window.on_screen(island[0]);
     window.click_at(at, MouseButton::Primary);
-    assert_eq!(window.supports(model).0, supports + 1);
+    window.until("a support is added", |window| {
+        window.supports(model).0 == supports + 1
+    });
     assert!(window.islands(model).is_empty());
 
     // Drag a tip at the front edge of the table, which the view from below shows clear of
@@ -774,8 +785,9 @@ fn supports_by_rules_and_by_hand_to_a_print_file() {
     window.click_at(from, MouseButton::Primary);
     window.drag(vec![from, to]);
     let held_both = |window: &mut Window| {
-        let edits = window.supports(model).2;
-        assert_eq!(edits.matches("state: Held").count(), 2, "{edits}");
+        window.until("both hand edits are held", |window| {
+            window.supports(model).2.matches("state: Held").count() == 2
+        });
     };
     held_both(&mut window);
 
@@ -804,4 +816,113 @@ fn supports_by_rules_and_by_hand_to_a_print_file() {
     window.picks.queue(&[&saved]);
     window.press("Mod+Shift+E");
     assert!(saved.exists());
+}
+
+impl Window {
+    /// Draws frames until `done`: a worker finds what a click is on.
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Window) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !done(self) {
+            assert!(Instant::now() < deadline, "not so: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+            self.settle();
+        }
+    }
+
+    /// Selects the model named `model` and frames it.
+    fn frame(&mut self, model: &str) {
+        self.click_first(model);
+        self.press("Home");
+    }
+
+    /// Clicks the middle of the 3D view, where the framed model is.
+    fn click_middle(&mut self) {
+        let controls = self.controls();
+        let view = controls
+            .iter()
+            .find(|control| control.name == "3D View" && control.kind == "panel");
+        let [left, top, width, height] = view.expect("the 3D view").rect;
+        self.click_at(
+            [left + width / 2.0, top + height / 2.0],
+            MouseButton::Primary,
+        );
+    }
+
+    /// Frames `model`, selects `other` and clicks `model`, which the Attach tool takes as a first
+    /// click and so selects.
+    fn first_click(&mut self, model: &str, other: &str) {
+        self.frame(model);
+        self.click_first(other);
+        let other = self.selected();
+        self.click_middle();
+        self.until("the click selects its model", |window| {
+            window.selected() != other
+        });
+    }
+
+    fn selected(&mut self) -> Vec<u64> {
+        let ControlAnswer::Project(state) = self.run_tool("read_project", json!({})) else {
+            panic!("the project is read");
+        };
+        state.selection.iter().map(|id| id.raw()).collect()
+    }
+
+    /// How many items the setting `setting` of each object of the kind `kind` holds.
+    fn items(&mut self, kind: &str, setting: &str) -> Vec<usize> {
+        let held = self.held();
+        let of_kind = held.objects.iter().filter(|object| object.1 == kind);
+        of_kind
+            .map(|object| match object.2.get(setting) {
+                Some(vulcan_cmd::Value::Items(items)) => items.len(),
+                _ => 0,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn the_four_tools_answer_the_pointer() {
+    let folder = Folder::new("tools");
+    let (first, second) = (folder.file("base.stl"), folder.file("rider.stl"));
+    write_box(&first, [20.0, 20.0, 20.0]);
+    write_box(&second, [6.0, 6.0, 6.0]);
+    let mut window = Window::open(&folder.file("data"));
+    window.picks.queue(&[&first, &second]);
+    window.click_last("Import");
+
+    window.click_leftmost("Drain hole");
+    window.frame("base");
+    window.click_middle();
+    window.until("a hole", |window| {
+        window.items("step.holes", "holes") == [1]
+    });
+
+    window.click_leftmost("Paint");
+    window.click_middle();
+    window.until("a stroke", |window| {
+        window.items("step.skin", "paint") == [1]
+    });
+
+    // Esc forgets the first click of an attachment, so the next click is a first one again.
+    window.click_leftmost("Attach");
+    window.first_click("rider", "base");
+    window.press("Escape");
+    window.first_click("base", "rider");
+    assert_eq!(window.items("scene.model", "attach"), [0, 0]);
+    window.press("Escape");
+    window.first_click("rider", "base");
+    window.frame("base");
+    window.click_middle();
+    window.until("the rider is attached", |window| {
+        window.items("scene.model", "attach") == [0, 1]
+    });
+
+    window.click_leftmost("Cut");
+    window.click_first("base");
+    let cut = window.places("Cut").into_iter();
+    let cut = cut
+        .max_by(|a, b| a[0].total_cmp(&b[0]))
+        .expect("the Cut button");
+    window.click_at(cut, MouseButton::Primary);
+    window.until("a cut", |window| window.items("step.cut", "at").len() == 1);
 }

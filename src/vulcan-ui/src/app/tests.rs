@@ -749,8 +749,10 @@ impl Window {
         }
     }
 
-    /// Slices as the Slice command of the menu does, and waits until the job has ended.
+    /// Waits until every step is worked out, which Slice needs, slices as the Slice command of the
+    /// menu does, and waits until the job has ended.
     fn slice(&mut self) {
+        self.settle();
         let run = CommandId::parse(CMD_SLICE).unwrap();
         self.app().invoke(&run);
         self.finish_jobs();
@@ -976,6 +978,7 @@ impl Window {
         let spot = Value::Spot {
             at: glam::DVec3::splat(50.0),
             facing: glam::DVec3::NEG_Z,
+            origin: 0,
         };
         let values = serde_json::json!({ "spots": value_to_json(&Value::List(vec![spot])) });
         self.edit(
@@ -1043,6 +1046,47 @@ fn re_place_goes_to_support_and_ends_with_its_edit_its_project_and_the_workspace
     window.click("Remove edit 1");
     window.settle();
     assert!(!window.re_placing(), "the edit is gone");
+}
+
+#[test]
+fn re_place_ends_the_brush_in_the_support_workspace() {
+    let mut window = Window::new(None);
+    window.change_project();
+    window.lost_edit();
+    let support = Value::Choice("support".to_owned());
+    window.edit("workspace.show", &[("workspace", support)]);
+    let edits = PanelId::parse(EDITS_PANEL).unwrap();
+    window.app().dock.show_panel(&edits);
+    window.edit("view.tool", &[("tool", Value::Choice("paint".to_owned()))]);
+    window.wait_for_label("Re-place edit 1");
+    assert_eq!(window.app().tool(), "paint");
+    window.click("Re-place edit 1");
+    window.frames();
+    assert!(window.re_placing());
+    assert_eq!(window.app().tool(), "select");
+}
+
+#[test]
+fn a_brush_left_on_in_prepare_is_off_in_support() {
+    let mut window = Window::new(None);
+    window.change_project();
+    window.edit("view.tool", &[("tool", Value::Choice("paint".to_owned()))]);
+    assert_eq!(window.app().tool(), "paint");
+    let support = Value::Choice("support".to_owned());
+    window.edit("workspace.show", &[("workspace", support)]);
+    assert_eq!(window.app().tool(), "select");
+}
+
+#[test]
+fn esc_ends_the_brush_in_prepare() {
+    let mut window = Window::new(None);
+    window.change_project();
+    window.edit("view.tool", &[("tool", Value::Choice("paint".to_owned()))]);
+    window.frames();
+    assert_eq!(window.app().tool(), "paint");
+    window.harness.key_press(egui::Key::Escape);
+    window.frames();
+    assert_eq!(window.app().tool(), "select");
 }
 
 #[test]

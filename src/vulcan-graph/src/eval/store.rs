@@ -6,10 +6,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glam::DAffine3;
+use vulcan_geom::skin::Skin;
 use vulcan_geom::{Mesh, MeshHash};
 
 use super::key::Key;
+use crate::step::PlaceFound;
 use crate::{Bodies, BodyRole, Message, Supports};
+
+/// A body of a stored result, its mesh by hash.
+#[derive(Debug, Clone)]
+pub(super) struct StoredBody {
+    pub(super) hash: MeshHash,
+    pub(super) placement: DAffine3,
+    pub(super) role: BodyRole,
+    pub(super) skin: Option<Arc<Skin>>,
+}
 
 /// One result. A dropped one keeps everything but its meshes, which are read back by hash.
 #[derive(Debug, Clone)]
@@ -17,12 +28,15 @@ pub(super) struct Stored {
     /// The bodies, while they are in memory.
     pub(super) held: Option<Arc<Bodies>>,
     pub(super) frame: DAffine3,
-    /// The mesh, placement and role of each body.
-    pub(super) parts: Vec<(MeshHash, DAffine3, BodyRole)>,
+    /// Each of the bodies.
+    pub(super) parts: Vec<StoredBody>,
+    /// Each of the spare pieces.
+    pub(super) spare: Vec<StoredBody>,
     /// The description of the supports, which stays when the meshes are dropped.
     pub(super) supports: Option<Supports>,
     pub(super) facts: String,
     pub(super) warnings: Vec<Message>,
+    pub(super) places: Vec<PlaceFound>,
     pub(super) time: Option<Duration>,
     /// When it was last used, on the store's own count.
     used: u64,
@@ -30,14 +44,20 @@ pub(super) struct Stored {
 
 impl Stored {
     /// A result that is not in memory.
-    pub(super) fn dropped(frame: DAffine3, parts: Vec<(MeshHash, DAffine3, BodyRole)>) -> Stored {
+    pub(super) fn dropped(
+        frame: DAffine3,
+        parts: Vec<StoredBody>,
+        spare: Vec<StoredBody>,
+    ) -> Stored {
         Stored {
             held: None,
             frame,
             parts,
+            spare,
             supports: None,
             facts: String::new(),
             warnings: Vec::new(),
+            places: Vec::new(),
             time: None,
             used: 0,
         }
@@ -91,7 +111,7 @@ impl Store {
             .values()
             .filter_map(|entry| entry.held.as_ref())
         {
-            for body in &bodies.bodies {
+            for body in bodies.bodies.iter().chain(&bodies.spare) {
                 let count = holders.entry(Arc::as_ptr(&body.mesh)).or_default();
                 if *count == 0 {
                     total += body.mesh.bytes();
@@ -120,12 +140,13 @@ impl Store {
             let Some(bodies) = entry.held.take() else {
                 continue;
             };
-            for (body, part) in bodies.bodies.iter().zip(&entry.parts) {
+            let held = bodies.bodies.iter().chain(&bodies.spare);
+            for (body, part) in held.zip(entry.parts.iter().chain(&entry.spare)) {
                 if let Some(count) = holders.get_mut(&Arc::as_ptr(&body.mesh)) {
                     *count -= 1;
                     if *count == 0 {
                         total -= body.mesh.bytes();
-                        freed.push((part.0, Arc::clone(&body.mesh)));
+                        freed.push((part.hash, Arc::clone(&body.mesh)));
                     }
                 }
             }

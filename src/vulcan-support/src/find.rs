@@ -11,6 +11,7 @@ mod islands;
 mod low;
 mod parts;
 mod sample;
+mod sheets;
 
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,8 @@ use field::{Field, Grid, Span};
 pub use islands::Island;
 use islands::{Trace, standing_on_nothing, take_dust};
 use sample::{end_reach, sample_ends, sample_piece, sample_rim};
+pub use sheets::{SHEET_CELL_MM, Sheet};
+use sheets::{Tally, counts};
 
 /// The cells rules work on: a few across a tip and coarse enough that a layer 50 mm deep is a few
 /// hundred rows.
@@ -99,6 +102,9 @@ pub struct Ask {
     /// and its rim count the whole face, seen from below; an island the layer it begins with; a
     /// lowest point has no area.
     pub area_mm2: [f32; 2],
+    /// Whether the surfaces are wanted besides the spots; only [`Where::Overhangs`] and
+    /// [`Where::Painted`] have any.
+    pub sheets: bool,
 }
 
 /// A spot an ask found.
@@ -121,6 +127,9 @@ pub struct Finds {
     pub by_ask: Vec<Vec<Candidate>>,
     /// Every part that begins in the air, from the lowest up.
     pub islands: Vec<Island>,
+    /// For each ask its surfaces, from the lowest up; empty when not asked for. The limits of
+    /// height and area hold for them as for the spots.
+    pub sheets: Vec<Vec<Sheet>>,
 }
 
 /// One body of a model.
@@ -256,6 +265,7 @@ pub fn find(
     let mut finds = Finds {
         by_ask: vec![Vec::new(); asks.len()],
         islands: Vec::new(),
+        sheets: vec![Vec::new(); asks.len()],
     };
     // The low points with nothing right under them. Where parts of a model overlap, the low points
     // of one lie inside another, which holds them.
@@ -272,6 +282,7 @@ pub fn find(
     // For each ask the faces its overhangs make, and for each of its spots on one a piece of it.
     let mut faces: Vec<Faces> = asks.iter().map(|_| Faces::default()).collect();
     let mut on_faces: Vec<Vec<Option<u32>>> = vec![Vec::new(); asks.len()];
+    let mut tallies: Vec<Tally> = asks.iter().map(|_| Tally::default()).collect();
     let numbers: Vec<usize> = (0..count).collect();
     for block in numbers.chunks(BLOCK) {
         let read = task.map_chunks(block, 1, |_, one| {
@@ -355,6 +366,9 @@ pub fn find(
             task.check()?;
             for (ask, new) in of_layer.into_iter().enumerate() {
                 let first = faces[ask].add(*number, window, new.pieces);
+                for (piece, under) in (first..).zip(&new.under) {
+                    tallies[ask].add(piece, *number as f32 * layer, under);
+                }
                 for (spot, piece) in new.spots {
                     finds.by_ask[ask].push(spot);
                     on_faces[ask].push(piece.map(|piece| first + piece));
@@ -382,6 +396,16 @@ pub fn find(
             climb.lets(ask, spot.at.z, spot.area_mm2)
         });
     }
+    for ((ask, sheets), (faces, tally)) in asks
+        .iter()
+        .zip(&mut finds.sheets)
+        .zip(faces.iter_mut().zip(tallies))
+    {
+        task.check()?;
+        *sheets = tally.sheets(faces, GRID, |cells, z| {
+            climb.lets(ask, z, GRID.area_mm2(cells))
+        });
+    }
     climb.lowest(&open, &mut finds.by_ask);
     Ok(finds)
 }
@@ -392,8 +416,11 @@ struct OfLayer {
     /// The spots, by row and column, each with the piece of `pieces` it is on where the area of
     /// that piece's face is still to be judged.
     spots: Vec<(Candidate, Option<u32>)>,
-    /// The overhanging pieces of the layer, for an ask that limits the area of their faces.
+    /// The overhanging pieces of the layer, for an ask that limits the area of their faces or
+    /// wants their surfaces.
     pieces: Vec<Field>,
+    /// For each of `pieces` its cells in the sheet cells, for an ask that wants the surfaces.
+    under: Vec<Vec<([i32; 2], u32)>>,
 }
 
 /// What every layer of one climb shares.
@@ -499,6 +526,7 @@ impl Climb<'_> {
                 let by_face = angles.is_some() && ask.area_mm2 != [0.0, f32::INFINITY];
                 let mut found: Vec<([i32; 2], Candidate, Option<u32>)> = Vec::new();
                 let mut faces = Vec::new();
+                let mut under = Vec::new();
                 let mut add = |cell: [i32; 2],
                                at: Vec3,
                                area_mm2: f32,
@@ -574,9 +602,19 @@ impl Climb<'_> {
                             for cell in sample(piece, &room) {
                                 add(cell, on_layer(cell), area_mm2, None, face);
                             }
-                            if by_face {
+                            if by_face || ask.sheets {
                                 faces.push(piece.clone());
                             }
+                        }
+                        if ask.sheets && !rim {
+                            let mut reached = rise.reached(&pieces, min_mm);
+                            if ask.place == Where::Painted {
+                                let (from_mm, reach_mm) = self.paint_ray(z, rise.rise_mm);
+                                for cells in &mut reached {
+                                    *cells = Brushed::of(&self.brushed, cells, from_mm, reach_mm);
+                                }
+                            }
+                            under = reached.iter().map(|cells| counts(cells, GRID)).collect();
                         }
                     }
                 }
@@ -585,6 +623,7 @@ impl Climb<'_> {
                 OfLayer {
                     spots: found.into_iter().map(|(_, spot, on)| (spot, on)).collect(),
                     pieces: faces,
+                    under,
                 }
             })
             .collect()

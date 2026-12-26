@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The `.pp1m` print file: a ZIP of two preview pictures, one image per layer and the settings,
-//! the form of the Anycubic PWSZ family.
+//! Print files: one description of a print, written in the form a machine reads, and read back.
 
 mod code;
+mod form;
 mod layers;
+mod narrow;
+mod pwsz;
 mod reader;
 mod scene;
 mod settings;
@@ -16,13 +18,32 @@ use std::path::Path;
 use vulcan_io::{file_name, io_failure};
 
 pub use code::layer_png;
-pub use layers::{LayerFacts, LayerFile, Layers, PackedLayer, pack, write_pp1m};
+pub use layers::{LayerFacts, LayerFile, Layers, PackedLayer, pack, write_print};
+pub use narrow::{LeftOut, MoveSetting, Narrowed, narrowed};
 pub use reader::PrintFile;
 
 use crate::raster::{Edges, Screen};
 
-/// The sizes of the two preview pictures of a print file, dots across and down, smallest first.
-pub const PREVIEW_SIZES: [[u32; 2]; 2] = [[224, 168], [336, 252]];
+/// The form of a print file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// The ZIP of the Anycubic PWSZ family.
+    Pwsz,
+}
+
+/// What kind of file a machine reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileKind {
+    /// The form of the file.
+    pub format: Format,
+    /// The ending of its name, lower case, without the point.
+    pub ending: String,
+}
+
+/// The sizes of the pictures a print file of the kind `file` shows, dots across and down.
+pub fn picture_sizes(file: &FileKind) -> &'static [[u32; 2]] {
+    form::form_of(file).picture_sizes()
+}
 
 /// A picture of the plate that a print file shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +153,8 @@ pub struct PrintSettings {
     pub density_g_ml: f64,
     /// The temperature the vat is heated to, degrees Celsius.
     pub vat_celsius: f64,
+    /// The kind of file the machine reads.
+    pub file: FileKind,
 }
 
 /// Why a print file could not be written or read. The text is one plain sentence for a person.
@@ -157,6 +180,9 @@ pub enum PrintError {
     /// The caller asked to stop.
     #[error("Stopped.")]
     Stopped,
+    /// The layers are larger than the file's form can address.
+    #[error("This file would be larger than its format allows.")]
+    TooLarge,
 }
 
 impl PrintError {
@@ -165,17 +191,6 @@ impl PrintError {
         match io_failure(path, error) {
             Some((file, reason)) => PrintError::Io { file, reason },
             None => PrintError::DiskFull,
-        }
-    }
-
-    /// The error of a failed operation on the archive at `path`.
-    fn zip(path: &Path, error: zip::result::ZipError) -> PrintError {
-        match error {
-            zip::result::ZipError::Io(error) => PrintError::io(path, &error),
-            other => PrintError::Io {
-                file: file_name(path),
-                reason: other.to_string(),
-            },
         }
     }
 }

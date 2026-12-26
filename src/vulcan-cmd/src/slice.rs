@@ -24,7 +24,7 @@ use vulcan_graph::{
 };
 use vulcan_io::MeshStore;
 use vulcan_resin::estimate::{print_time_s, resin_ml};
-use vulcan_resin::print::{Layers, layer_png};
+use vulcan_resin::print::{Layers, layer_png, narrowed};
 use vulcan_resin::raster::LayerRuns;
 use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
@@ -518,7 +518,7 @@ impl PlateSlice {
                 .now
                 .incomplete
                 .is_none()
-                .then(|| print_time_s(settings, count)),
+                .then(|| print_time_s(&narrowed(settings).settings, count)),
             resin_ml: ml,
             weight_g: (settings.density_g_ml > 0.0).then_some(ml * settings.density_g_ml),
             peel: peel(&made.pulls_n, self.now.peel_limit_n),

@@ -40,6 +40,7 @@ fn ask(place: Where) -> Ask {
         inset_mm: 0.2,
         height_mm: [0.0, f32::INFINITY],
         area_mm2: [0.0, f32::INFINITY],
+        sheets: false,
     }
 }
 

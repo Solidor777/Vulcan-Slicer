@@ -5,9 +5,9 @@
 
 use serde_json::{Value, json};
 
+use super::pwsz::PICTURE_SIZES;
 use super::scene::micron;
-use super::{LayerFacts, Moves, PREVIEW_SIZES, PrintSettings};
-use crate::estimate::{print_time_s, resin_ml};
+use super::{Moves, PrintSettings};
 
 /// The entry that names the program.
 pub(super) const SOFTWARE: &str = "software_info.conf";
@@ -56,12 +56,12 @@ pub(super) fn layers_controller(settings: &PrintSettings, layers: u32) -> Vec<u8
 }
 
 /// What the print costs and takes, as the machine shows it before it starts.
-pub(super) fn print_info(settings: &PrintSettings, layers: &[LayerFacts]) -> Vec<u8> {
+pub(super) fn print_info(time_s: f64, resin_ml: f64) -> Vec<u8> {
     text(&json!({
         "cost": 0.0,
         "currency": "$",
-        "print_time": print_time_s(settings, layers.len() as u32).round() as u64,
-        "volume": resin_ml(layers, settings.layer_mm),
+        "print_time": time_s.round() as u64,
+        "volume": resin_ml,
     }))
 }
 
@@ -93,13 +93,13 @@ fn machine_type(settings: &PrintSettings) -> Value {
     let screen = &settings.screen;
     let [width_px, height_px] = screen.pixels;
     let [width_mm, depth_mm] = screen.size_mm;
-    let [preview, preview2] = PREVIEW_SIZES;
+    let [preview, preview2] = PICTURE_SIZES;
     json!({
         "child_screen": [{ "x": 0, "y": 0, "width": width_px, "height": height_px }],
         "cloudprev_back_color": [0.007_812_5, 0.281_25, 0.390_625],
         "cloudprev_imag_size": [800, 600],
         "key_image_format": "pwszImg",
-        "key_suffix": "pp1m",
+        "key_suffix": settings.file.ending,
         "max_file_version": 518,
         "max_samples": 16,
         "name": settings.machine,

@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
+use super::layers::write_as;
 use super::*;
 use crate::raster::{LayerRuns, Run};
 
@@ -74,6 +76,10 @@ fn settings() -> PrintSettings {
         film: "Test film".to_owned(),
         density_g_ml: 1.15,
         vat_celsius: 30.0,
+        file: FileKind {
+            format: Format::Pwsz,
+            ending: "pp1m".to_owned(),
+        },
     }
 }
 
@@ -82,18 +88,22 @@ fn layer(runs: &[(u32, u8)]) -> LayerRuns {
     LayerRuns::from_runs(PIXELS[0], PIXELS[1], runs)
 }
 
-fn previews() -> [Picture; 2] {
-    PREVIEW_SIZES.map(|size| Picture {
-        size,
-        rgba: vec![255; (size[0] * size[1] * 4) as usize],
-    })
+fn previews() -> Vec<Picture> {
+    picture_sizes(&settings().file)
+        .iter()
+        .map(|&size| Picture {
+            size,
+            rgba: vec![255; (size[0] * size[1] * 4) as usize],
+        })
+        .collect()
 }
 
 /// Packs `layers` into a file in `folder`.
 fn packed(folder: &Path, settings: &PrintSettings, layers: &[LayerRuns]) -> Layers {
     let mut file = LayerFile::create(&folder.join("layers.zip")).unwrap();
     for (index, runs) in (0..).zip(layers) {
-        file.add(pack(index, runs, &settings.screen)).unwrap();
+        file.add(pack(index, runs, &settings.screen, &settings.file))
+            .unwrap();
     }
     file.finish().unwrap()
 }
@@ -122,7 +132,7 @@ fn a_print_file_reads_back_the_same() {
         with_greys(|(grey, _)| grey),
     ];
     let layers = packed(&folder.0, &settings, &drawn);
-    write_pp1m(&target, &settings, &layers, &previews(), &mut |_| true).unwrap();
+    write_print(&target, &settings, &layers, &previews(), &mut |_| true).unwrap();
 
     let mut file = PrintFile::open(&target).unwrap();
     // What the file has no place for comes back as its start value.
@@ -141,6 +151,22 @@ fn a_print_file_reads_back_the_same() {
 }
 
 #[test]
+fn greys_in_a_layer_tell_that_edges_are_smooth() {
+    let folder = Folder::new("smooth-by-greys");
+    let target = folder.0.join("print.pp1m");
+    let settings = settings();
+    assert!(!settings.edges.smooth);
+    let layers = packed(
+        &folder.0,
+        &settings,
+        &[layer(&[(100, 0), (20, 119), (50, 255)])],
+    );
+    write_print(&target, &settings, &layers, &previews(), &mut |_| true).unwrap();
+
+    assert!(PrintFile::open(&target).unwrap().settings().edges.smooth);
+}
+
+#[test]
 fn empty_names_are_left_out() {
     let folder = Folder::new("empty-names");
     let target = folder.0.join("print.pp1m");
@@ -148,7 +174,7 @@ fn empty_names_are_left_out() {
     settings.resin_maker.clear();
     settings.film.clear();
     let layers = packed(&folder.0, &settings, &[layer(&[])]);
-    write_pp1m(&target, &settings, &layers, &previews(), &mut |_| true).unwrap();
+    write_print(&target, &settings, &layers, &previews(), &mut |_| true).unwrap();
 
     let mut zip = zip::ZipArchive::new(File::open(&target).unwrap()).unwrap();
     let mut text = String::new();
@@ -174,9 +200,115 @@ fn a_save_that_cannot_be_written_keeps_the_old_file() {
     let mut layers = packed(&folder.0, &settings, &[layer(&[])]);
     // A layer that the file of layers does not hold stops the writing part way through.
     layers.facts.push(layers.facts[0]);
+    layers.ends.push(layers.ends[0] + 1);
 
-    let written = write_pp1m(&target, &settings, &layers, &previews(), &mut |_| true);
+    let written = write_print(&target, &settings, &layers, &previews(), &mut |_| true);
 
     assert!(matches!(written, Err(PrintError::Io { .. })));
     assert_eq!(fs::read(&target).unwrap(), b"the old file");
+}
+
+/// The FNV-1a hash of `bytes`, the same on every system and compiler.
+fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The entries of the print file at `path`, each as its name and its bytes as they are stored.
+/// The entry that names the system and the version of the program is left out, and the version in
+/// the scene entry is blanked, so that the rest is the same on every system and for every version.
+fn lasting_bytes(path: &Path) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+    let mut bytes = Vec::new();
+    for index in 0..zip.len() {
+        let name = zip
+            .by_index_raw(index)
+            .unwrap()
+            .name()
+            .unwrap()
+            .into_owned();
+        if name == "software_info.conf" {
+            continue;
+        }
+        bytes.extend_from_slice(name.as_bytes());
+        if name == "scene.slice" {
+            let start = bytes.len();
+            let mut entry = zip.by_index(index).unwrap();
+            entry.read_to_end(&mut bytes).unwrap();
+            // The program's name and version, behind the mark of the entry.
+            bytes[start + 16..start + 80].fill(0);
+        } else {
+            let mut entry = zip.by_index_raw(index).unwrap();
+            entry.read_to_end(&mut bytes).unwrap();
+        }
+    }
+    bytes
+}
+
+#[test]
+fn a_pp1m_is_written_as_it_was() {
+    let folder = Folder::new("as-it-was");
+    let target = folder.0.join("print.pp1m");
+    let settings = settings();
+    let drawn = [
+        layer(&[]),
+        layer(&[(100, 0), (10_000, 255)]),
+        layer(&[(20, 1), (20, 100), (20, 255)]),
+    ];
+    let layers = packed(&folder.0, &settings, &drawn);
+    write_print(&target, &settings, &layers, &previews(), &mut |_| true).unwrap();
+
+    assert_eq!(hash(&lasting_bytes(&target)), 0x5417_d602_f455_c60a);
+}
+
+/// A form that addresses no more than 32 bits of bytes, and is never to be written.
+struct Limited;
+
+impl Form for Limited {
+    fn holds(&self) -> Holds {
+        Holds {
+            moving: Moving::Full,
+            second_stage: true,
+            resting: Resting::Each,
+            three_full_layers: false,
+        }
+    }
+
+    fn picture_sizes(&self) -> &'static [[u32; 2]] {
+        &[]
+    }
+
+    fn most_bytes(&self) -> Option<u64> {
+        Some(4_294_967_295)
+    }
+
+    fn code(&self, _: u32, _: &LayerRuns) -> Vec<u8> {
+        unreachable!("the test codes no layer")
+    }
+
+    fn write(
+        &self,
+        _: &mut dyn WriteSeek,
+        _: &Job<'_>,
+        _: &mut dyn FnMut(f32) -> bool,
+    ) -> std::io::Result<bool> {
+        unreachable!("a file over the limit is not begun")
+    }
+}
+
+#[test]
+fn a_file_over_the_limit_is_refused_before_it_is_begun() {
+    let folder = Folder::new("over-limit");
+    let target = folder.0.join("print.pp1m");
+    let layers = Layers {
+        path: folder.0.join("layers"),
+        facts: Vec::new(),
+        ends: vec![5_000_000_000],
+    };
+
+    let written = write_as(&Limited, &target, &settings(), &layers, &[], &mut |_| true);
+
+    assert!(matches!(written, Err(PrintError::TooLarge)));
+    assert!(!target.exists());
 }

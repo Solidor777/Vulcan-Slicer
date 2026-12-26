@@ -210,7 +210,7 @@ fn slice(
             };
             let packed = {
                 vulcan_prof::scope!(crate::CMD, "slice.pack");
-                pack(layer, &runs, &prepared.screen)
+                pack(layer, &runs, &prepared.screen, &prepared.file)
             };
             let mut writer = writing();
             let drawn = Drawn {

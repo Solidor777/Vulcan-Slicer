@@ -10,7 +10,7 @@ use vulcan_graph::{
     Document, Message, Object, ObjectId, ParamName, ParamValues, QualifiedName, Transaction, Value,
 };
 use vulcan_profile::{Kind, MachineValues, Profile};
-use vulcan_resin::print::{Moves, PrintSettings, Travel};
+use vulcan_resin::print::{FileKind, Format, Moves, PrintSettings, Travel};
 use vulcan_resin::raster::{Edges, Screen};
 
 use crate::objects::arrange_command;
@@ -148,6 +148,10 @@ pub fn print_settings(document: &Document, plate: ObjectId) -> Option<PrintSetti
         film: words("film")?,
         density_g_ml: number("density")?,
         vat_celsius: number("vat_temperature")?,
+        file: FileKind {
+            format: Format::Pwsz,
+            ending: "pp1m".to_owned(),
+        },
     })
 }
 

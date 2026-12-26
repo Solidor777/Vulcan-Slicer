@@ -9,7 +9,8 @@ use vulcan_task::{Pool, PoolConfig, Queue, TaskEnd};
 
 use super::*;
 use crate::print::{
-    LayerFile, Moves, PREVIEW_SIZES, Picture, PrintSettings, Travel, pack, write_pp1m,
+    FileKind, Format, LayerFile, Moves, Picture, PrintSettings, Travel, pack, picture_sizes,
+    write_print,
 };
 use crate::raster::{Edges, Run};
 
@@ -68,6 +69,10 @@ fn settings() -> PrintSettings {
         film: String::new(),
         density_g_ml: 1.1,
         vat_celsius: 25.0,
+        file: FileKind {
+            format: Format::Pwsz,
+            ending: "pp1m".to_owned(),
+        },
     }
 }
 
@@ -91,14 +96,19 @@ fn print_file(folder: &Path, name: &str, layers: &[LayerRuns]) -> PrintFile {
     let settings = settings();
     let mut packed = LayerFile::create(&folder.join(format!("{name}.zip"))).unwrap();
     for (index, runs) in (0..).zip(layers) {
-        packed.add(pack(index, runs, &settings.screen)).unwrap();
+        packed
+            .add(pack(index, runs, &settings.screen, &settings.file))
+            .unwrap();
     }
-    let previews = PREVIEW_SIZES.map(|size| Picture {
-        size,
-        rgba: vec![255; (size[0] * size[1] * 4) as usize],
-    });
+    let previews: Vec<Picture> = picture_sizes(&settings.file)
+        .iter()
+        .map(|&size| Picture {
+            size,
+            rgba: vec![255; (size[0] * size[1] * 4) as usize],
+        })
+        .collect();
     let path = folder.join(format!("{name}.pp1m"));
-    write_pp1m(
+    write_print(
         &path,
         &settings,
         &packed.finish().unwrap(),

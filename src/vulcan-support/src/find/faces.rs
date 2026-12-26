@@ -56,7 +56,8 @@ impl Faces {
         self.pieces[root as usize].1
     }
 
-    fn root(&mut self, mut at: u32) -> u32 {
+    /// The piece that names the face piece `id` is part of.
+    pub(super) fn root(&mut self, mut at: u32) -> u32 {
         while self.pieces[at as usize].0 != at {
             let up = self.pieces[self.pieces[at as usize].0 as usize].0;
             self.pieces[at as usize].0 = up;

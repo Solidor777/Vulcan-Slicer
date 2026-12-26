@@ -43,6 +43,25 @@ pub(super) struct Rise<'a> {
 }
 
 impl Rise<'_> {
+    /// For each of `pieces`, which are overhangs of this layer, the cells the layer adds within
+    /// `min_mm` of it, itself among them: a face reaches on to what holds it, where no lean is
+    /// left to measure. No cell is given twice.
+    pub fn reached(&self, pieces: &[Field], min_mm: f32) -> Vec<Field> {
+        let fresh = self.layer.without(self.below);
+        let step = self.grid.cells_of(min_mm);
+        let mut taken = Field::default();
+        pieces
+            .iter()
+            .map(|piece| {
+                let near = fresh
+                    .without(&fresh.uncarried_by(piece, step))
+                    .without(&taken);
+                taken = taken.with(&near);
+                near
+            })
+            .collect()
+    }
+
     /// The pieces that lean past `from_deg` from the vertical and not past `to_deg`; 90 degrees
     /// takes in a level face. A piece narrower than `min_mm` counts only where the band the layer
     /// leans out by over the rise is wider than that.

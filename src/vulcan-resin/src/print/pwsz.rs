@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Encrust contributors
+//! The `.pp1m` form of the Anycubic PWSZ family: a ZIP of two preview pictures, one image per
+//! layer and the settings.
+
+use std::io::{self, Cursor, Seek, Write};
+
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
+use super::{code, scene, settings};
+use crate::raster::LayerRuns;
+
+/// The sizes of the two preview pictures, smallest first.
+pub(super) const PICTURE_SIZES: [[u32; 2]; 2] = [[224, 168], [336, 252]];
+
+/// The writer of the form. It holds every setting.
+pub(super) struct Pwsz;
+
+impl Form for Pwsz {
+    fn holds(&self) -> Holds {
+        Holds {
+            moving: Moving::Full,
+            second_stage: true,
+            resting: Resting::Each,
+            three_full_layers: false,
+        }
+    }
+
+    fn picture_sizes(&self) -> &'static [[u32; 2]] {
+        &PICTURE_SIZES
+    }
+
+    fn most_bytes(&self) -> Option<u64> {
+        None
+    }
+
+    /// A ZIP of the layer's one entry, so that the entry can be moved into the file without
+    /// deflating it again.
+    fn code(&self, index: u32, runs: &LayerRuns) -> Vec<u8> {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        entry(&mut zip, &layer_name(index), &code::encode(runs))
+            .and_then(|()| zip.finish())
+            .expect("a ZIP is written to memory")
+            .into_inner()
+    }
+
+    fn write(
+        &self,
+        out: &mut dyn WriteSeek,
+        job: &Job<'_>,
+        step: &mut dyn FnMut(f32) -> bool,
+    ) -> io::Result<bool> {
+        let (settings, layers) = (job.settings, job.layers);
+        let count = layers.facts.len() as u32;
+        let mut zip = ZipWriter::new(out);
+        for (index, picture) in job.pictures.iter().enumerate() {
+            let png = code::png_of(picture.size, png::ColorType::Rgba, &picture.rgba);
+            let name = format!("preview_images/preview_{index}.png");
+            entry(&mut zip, &name, &png)?;
+        }
+        let ahead = [
+            (settings::SOFTWARE, settings::software_info()),
+            (
+                settings::LAYERS,
+                settings::layers_controller(settings, count),
+            ),
+            (settings::MACHINE, settings::machine(settings)),
+        ];
+        for (name, bytes) in &ahead {
+            entry(&mut zip, name, bytes)?;
+        }
+        for (index, packed) in (0..count).zip(layers.codes()?) {
+            if !step(index as f32 / count as f32) {
+                return Ok(false);
+            }
+            let mut packed = ZipArchive::new(Cursor::new(packed?))?;
+            zip.raw_copy_file(packed.by_index_raw(0)?)?;
+        }
+        // These entries state what the layers add up to; a reader looks an entry up by name,
+        // not by place.
+        let behind = [
+            (
+                "print_info.json",
+                settings::print_info(job.time_s, job.resin_ml),
+            ),
+            ("scene.slice", scene::scene_slice(settings, &layers.facts)),
+            (
+                "calc_layer_volumes.data",
+                scene::layer_volumes(settings, &layers.facts),
+            ),
+        ];
+        for (name, bytes) in &behind {
+            entry(&mut zip, name, bytes)?;
+        }
+        zip.finish()?;
+        Ok(true)
+    }
+}
+
+/// The entry a layer is in, counted from 0.
+pub(super) fn layer_name(index: u32) -> String {
+    format!("layer_images/layer_{index}.pw0Img")
+}
+
+fn entry(
+    zip: &mut ZipWriter<impl Write + Seek>,
+    name: &str,
+    bytes: &[u8],
+) -> zip::result::ZipResult<()> {
+    // Deflated, as in known files: a run-length layer still shrinks to a fiftieth.
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    zip.start_file(name, options)?;
+    zip.write_all(bytes)?;
+    Ok(())
+}

@@ -3,48 +3,52 @@
 //! Reading a print file back: its settings at once, each layer when asked.
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{self, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use zip::ZipArchive;
 use zip::result::ZipError;
 
-use super::layers::layer_name;
+use super::pwsz::layer_name;
 use super::settings::{LAYERS, MACHINE, PLAIN_ANTI_COUNT};
-use super::{Moves, PrintError, PrintSettings, Travel, code, file_name};
+use super::{FileKind, Format, Moves, PrintError, PrintSettings, Travel, code, file_name};
 use crate::raster::{Edges, LayerRuns, Screen};
 
 /// A print file with its settings read and its layers still in it. It reads the files of this
-/// program and of others that write the same form.
+/// program and of others that write the same forms.
 ///
-/// The form has no place for some of the [`PrintSettings`], so these are not read back and hold
-/// their start values: the screen is mirrored, the faintest grey is 0, the blur is 0 and there
-/// is no smoothing between layers. A movement without a second stage holds no speeds for one.
+/// What a file does not hold reads back as 0, as an empty text or, for the smoothing of edges,
+/// as on. A PWSZ file has no place for these of the [`PrintSettings`]: the faintest grey, the
+/// blur, the smoothing between layers, and the speeds of a second stage that is not there. Its
+/// screen reads as mirrored.
 pub struct PrintFile {
     path: PathBuf,
-    zip: ZipArchive<BufReader<File>>,
+    open: Open,
     settings: PrintSettings,
     layers: u32,
 }
 
+/// A file as its layers are read from it, by its form.
+enum Open {
+    Pwsz(ZipArchive<BufReader<File>>),
+}
+
 impl PrintFile {
-    /// Opens the print file at `path`.
+    /// Opens the print file at `path`. Its first bytes tell its form, never its ending.
     pub fn open(path: &Path) -> Result<PrintFile, PrintError> {
-        let file = File::open(path).map_err(|error| PrintError::io(path, &error))?;
-        let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|error| broken(path, error))?;
-        let machine = json(&mut zip, path, MACHINE)?;
-        let layers = json(&mut zip, path, LAYERS)?;
-        let (Some(layers), Some(settings)) = (whole(&layers["count"]), settings_of(&machine))
-        else {
-            return Err(not_a_print_file(path));
+        let failed = |error: io::Error| match error.kind() {
+            io::ErrorKind::UnexpectedEof => not_a_print_file(path),
+            _ => PrintError::io(path, &error),
         };
-        Ok(PrintFile {
-            path: path.to_owned(),
-            zip,
-            settings,
-            layers,
-        })
+        let mut file = File::open(path).map_err(failed)?;
+        let mut first = [0; 2];
+        file.read_exact(&mut first).map_err(failed)?;
+        file.rewind().map_err(failed)?;
+        match &first {
+            b"PK" => open_zip(path, file),
+            _ => Err(not_a_print_file(path)),
+        }
     }
 
     /// What the file states.
@@ -59,11 +63,39 @@ impl PrintFile {
 
     /// The pixels of layer `index`, counted from 0.
     pub fn layer(&mut self, index: u32) -> Result<LayerRuns, PrintError> {
-        let data = read(&mut self.zip, &self.path, &layer_name(index))?;
-        let runs = code::decode(&data).ok_or_else(|| not_a_print_file(&self.path))?;
+        let runs = match &mut self.open {
+            Open::Pwsz(zip) => code::decode(&read(zip, &self.path, &layer_name(index))?),
+        };
+        let runs = runs.ok_or_else(|| not_a_print_file(&self.path))?;
         let [width, height] = self.settings.screen.pixels;
         Ok(LayerRuns::from_runs(width, height, runs))
     }
+}
+
+/// Opens the ZIP `file` as a print file of the form that the names of its entries tell.
+fn open_zip(path: &Path, file: File) -> Result<PrintFile, PrintError> {
+    let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|error| broken(path, error))?;
+    if zip.index_for_name(MACHINE).is_none() {
+        return Err(not_a_print_file(path));
+    }
+    let machine = json(&mut zip, path, MACHINE)?;
+    let layers = json(&mut zip, path, LAYERS)?;
+    let (Some(layers), Some(settings)) = (whole(&layers["count"]), settings_of(&machine)) else {
+        return Err(not_a_print_file(path));
+    };
+    let mut opened = PrintFile {
+        path: path.to_owned(),
+        open: Open::Pwsz(zip),
+        settings,
+        layers,
+    };
+    // Other programs state the count of a file without smoothing in smoothed files too, so the
+    // greys of a layer decide.
+    if !opened.settings.edges.smooth && layers > 0 {
+        let middle = opened.layer(layers / 2)?;
+        opened.settings.edges.smooth = middle.runs().any(|run| !matches!(run.grey, 0 | 255));
+    }
+    Ok(opened)
 }
 
 /// The settings the machine entry states. `None` where the screen or the resin is missing.
@@ -116,6 +148,10 @@ fn settings_of(machine: &Value) -> Option<PrintSettings> {
         film: string(&property["film_name"]),
         density_g_ml: number(&property["density"]),
         vat_celsius: number(&property["target_temperature"]),
+        file: FileKind {
+            format: Format::Pwsz,
+            ending: string(&kind["key_suffix"]),
+        },
     })
 }
 

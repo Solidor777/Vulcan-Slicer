@@ -278,15 +278,18 @@ The name offered is the project's, with the machine's ending. The file dialog sh
 - `.ctb` is written in version 3, not 4.
 - The format is a value of the machine, not a choice when saving: a printer reads one format.
 
-## 11. Left out, for the owner to decide
+## 11. Added by the owner
 
-Nobody asked for these. They are not built unless the owner says so.
+On 2026-12-26 the owner agreed to these. They are part of the milestone.
 
-1. **Newer Anycubic printers** (Mono 4 Ultra, M7, M7 Pro, M7 Max, P1). They use the format we write already; only the ending and the machine values differ (*read* in UVtools). Small.
-2. **Resin settings read from a `.goo`, `.ctb` or older Anycubic file,** as today from `.pp1m`. Without it these people type every value by hand. Small, since the tests need readers anyway.
-3. **`.prz`** for the Phrozen Sonic Mini 8K S: `.goo` under another ending. Small.
-4. **`.ctb` version 4** for the Elegoo Mars 2 and Mars 2 Pro and the UniFormation GKtwo. Every such file carries the vendor's notice against reverse engineering.
-5. **`.photon` and `.cbddlp`** for the first Anycubic Photon and its time.
-6. **Light power** as a resin setting for `.goo` and `.ctb`.
+1. **Newer Anycubic printers:** Mono 4 Ultra, M7, M7 Pro, M7 Max, P1. They use the format we write already; only the ending and the machine values differ (*read* in UVtools).
+2. **Resin settings read from a `.goo`, plain `.ctb` or older Anycubic file,** as today from `.pp1m`. Settings only, no layers. This part of the readers is in the program; what reads layers stays in the tests and the comparison example. A setting the file does not hold stays empty.
+3. **`.prz`** for the Phrozen Sonic Mini 8K S: `.goo` under another ending, with one kind of layer code left out.
+
+## 12. Not built unless the owner says so
+
+1. **`.ctb` version 4** for the Elegoo Mars 2 and Mars 2 Pro and the UniFormation GKtwo. Every such file carries the vendor's notice against reverse engineering.
+2. **`.photon` and `.cbddlp`** for the first Anycubic Photon and its time.
+3. **Light power** as a resin setting for `.goo` and `.ctb`.
 
 The layer heights of the new machines keep our own range, marked as ours.

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use vulcan_graph::scene::PLATE;
 use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
 use vulcan_profile::{Kind, Profile};
-use vulcan_resin::print::{LayerFile, Moves, PREVIEW_SIZES, Picture, PrintSettings, Travel};
-use vulcan_resin::print::{pack, write_pp1m};
+use vulcan_resin::print::{FileKind, Format, LayerFile, Moves, Picture, PrintSettings, Travel};
+use vulcan_resin::print::{pack, picture_sizes, write_print};
 use vulcan_resin::raster::{Edges, LayerRuns, Run, Screen};
 use vulcan_task::PoolConfig;
 
@@ -172,13 +172,17 @@ fn print_file(folder: &std::path::Path, settings: &PrintSettings) -> PathBuf {
         grey: 0,
     };
     let runs = LayerRuns::from_runs(width, height, [empty]);
-    file.add(pack(0, &runs, &settings.screen)).unwrap();
-    let previews = PREVIEW_SIZES.map(|size| Picture {
-        size,
-        rgba: vec![255; (size[0] * size[1] * 4) as usize],
-    });
+    file.add(pack(0, &runs, &settings.screen, &settings.file))
+        .unwrap();
+    let previews: Vec<Picture> = picture_sizes(&settings.file)
+        .iter()
+        .map(|&size| Picture {
+            size,
+            rgba: vec![255; (size[0] * size[1] * 4) as usize],
+        })
+        .collect();
     let layers = file.finish().unwrap();
-    write_pp1m(&target, settings, &layers, &previews, &mut |_| true).unwrap();
+    write_print(&target, settings, &layers, &previews, &mut |_| true).unwrap();
     target
 }
 
@@ -223,6 +227,10 @@ fn a_resin_reads_out_of_a_print_file() {
         film: "Test film".to_owned(),
         density_g_ml: 1.15,
         vat_celsius: 30.0,
+        file: FileKind {
+            format: Format::Pwsz,
+            ending: "pp1m".to_owned(),
+        },
     };
     let path = print_file(&bench.folder, &settings);
 

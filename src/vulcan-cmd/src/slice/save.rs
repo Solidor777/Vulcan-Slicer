@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use vulcan_graph::{ParamValues, Value, built_in_name as name};
 use vulcan_io::MeshIoError;
-use vulcan_resin::print::{PREVIEW_SIZES, Picture, PrintError, write_pp1m};
+use vulcan_resin::print::{Picture, PrintError, picture_sizes, write_print};
 use vulcan_task::Queue;
 
 use super::input::mesh_of;
@@ -62,18 +62,21 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
                 .map_err(|error| {
                     CommandError::Failed(plain(format!("Could not save: {error}.")))
                 })?;
-            let previews = PREVIEW_SIZES.map(|size| {
-                let rgba = pictures
-                    .as_ref()
-                    .and_then(|pictures| pictures.draw(&bodies, plate_mm, size))
-                    .unwrap_or_else(|| BACKGROUND.repeat((size[0] * size[1]) as usize));
-                Picture { size, rgba }
-            });
+            let previews: Vec<Picture> = picture_sizes(&settings.file)
+                .iter()
+                .map(|&size| {
+                    let rgba = pictures
+                        .as_ref()
+                        .and_then(|pictures| pictures.draw(&bodies, plate_mm, size))
+                        .unwrap_or_else(|| BACKGROUND.repeat((size[0] * size[1]) as usize));
+                    Picture { size, rgba }
+                })
+                .collect();
             let mut step = |share| {
                 task.set_progress(share);
                 task.check().is_ok()
             };
-            write_pp1m(&path, &settings, &made.layers, &previews, &mut step)
+            write_print(&path, &settings, &made.layers, &previews, &mut step)
                 .map_err(|error: PrintError| CommandError::Failed(plain(error.to_string())))?;
             let finish: JobFinish = Box::new(|_| Ok(()));
             Ok(finish)

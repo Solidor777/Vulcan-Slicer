@@ -10,6 +10,7 @@ mod clearances;
 pub mod column;
 pub mod edit;
 pub mod find;
+pub mod fins;
 #[cfg(test)]
 mod fixtures;
 mod groups;

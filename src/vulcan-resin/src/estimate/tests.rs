@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use super::*;
-use crate::print::Travel;
+use crate::print::{FileKind, Format, Travel};
 use crate::raster::{Edges, Screen};
 
 #[test]
@@ -51,6 +51,10 @@ fn the_time_adds_exposure_rests_and_moves() {
         film: String::new(),
         density_g_ml: 1.1,
         vat_celsius: 20.0,
+        file: FileKind {
+            format: Format::Pwsz,
+            ending: "pp1m".to_owned(),
+        },
     };
     // Exposures 32, 32, then the two transition layers 22 and 12, then 2: 100 s.
     // Movement and rests: 2 x 17 + 3 x 8 = 58 s.

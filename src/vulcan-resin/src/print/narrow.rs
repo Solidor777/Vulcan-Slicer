@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Fitting the settings to what a form of print file holds. A value that has no place gives way
+//! to the safer side: distances add up, speeds take the slower one, rests add up or take the
+//! longer one, so that the print is given no less time and no rougher movement than asked.
+
+use std::collections::BTreeSet;
+
+use super::form::{Holds, Moving, Resting, form_of};
+use super::{Moves, PrintSettings};
+
+#[cfg(test)]
+mod tests;
+
+/// A setting of the movement of bottom or normal layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MoveSetting {
+    /// The distance of the first lift.
+    Lift1,
+    /// The speed of the first lift.
+    Lift1Speed,
+    /// The distance of the second lift.
+    Lift2,
+    /// The speed of the second lift.
+    Lift2Speed,
+    /// The first speed of the way down.
+    Return1Speed,
+    /// The second speed of the way down.
+    Return2Speed,
+    /// The wait before the light goes on.
+    RestBeforeExposure,
+    /// The wait after the light goes off.
+    RestBeforeLift,
+    /// The wait at the top of the lift.
+    RestAfterLift,
+}
+
+/// A setting that the file does not state as it was set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOut {
+    /// The number of bottom layers.
+    BottomLayers,
+    /// A setting of the movement.
+    Move {
+        /// Whether it is that of the bottom layers.
+        bottom: bool,
+        /// Which setting.
+        setting: MoveSetting,
+    },
+}
+
+/// Settings fitted to a form of print file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Narrowed {
+    /// What the file states.
+    pub settings: PrintSettings,
+    /// What gave way, in the order of the resin's settings: bottom before normal.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// `settings` as the form of their file holds them.
+pub fn narrowed(settings: &PrintSettings) -> Narrowed {
+    narrowed_to(settings, form_of(&settings.file).holds())
+}
+
+/// The settings of the movement that gave way. The order is that of [`LeftOut`] values: bottom
+/// layers first, then by setting.
+#[derive(Default)]
+struct Gone(BTreeSet<(bool, MoveSetting)>);
+
+impl Gone {
+    /// Takes note that `setting` of the bottom or the normal layers was `set` and the file states
+    /// `written`. A value of 0 asks for nothing, so it cannot give way.
+    fn note(&mut self, bottom: bool, setting: MoveSetting, set: f64, written: f64) {
+        if set != 0.0 && set != written {
+            self.0.insert((!bottom, setting));
+        }
+    }
+}
+
+pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
+    let mut out = settings.clone();
+    let mut gone = Gone::default();
+    if !holds.second_stage {
+        one_stage(&mut out.bottom, true, &mut gone);
+        one_stage(&mut out.normal, false, &mut gone);
+    }
+    match holds.moving {
+        Moving::Full => {}
+        Moving::BottomLift => {
+            let (bottom, normal) = (&mut out.bottom, &mut out.normal);
+            let slower = bottom.down_speed_mm_s[0].min(normal.down_speed_mm_s[0]);
+            for (moves, is_bottom) in [(bottom, true), (normal, false)] {
+                let set = moves.down_speed_mm_s[0];
+                gone.note(is_bottom, MoveSetting::Return1Speed, set, slower);
+                moves.down_speed_mm_s[0] = slower;
+            }
+        }
+        Moving::Nothing => {
+            no_moves(&mut out.bottom, true, &mut gone);
+            no_moves(&mut out.normal, false, &mut gone);
+        }
+    }
+    match holds.resting {
+        Resting::Each => {}
+        Resting::OnePause => {
+            one_pause(&mut out.bottom, true, &mut gone);
+            one_pause(&mut out.normal, false, &mut gone);
+        }
+        Resting::OneBeforeExposure => {
+            let longer = out
+                .bottom
+                .rest_before_exposure_s
+                .max(out.normal.rest_before_exposure_s);
+            for (moves, bottom) in [(&mut out.bottom, true), (&mut out.normal, false)] {
+                let set = moves.rest_before_exposure_s;
+                gone.note(bottom, MoveSetting::RestBeforeExposure, set, longer);
+                moves.rest_before_exposure_s = longer;
+                no_rest_round_the_lift(moves, bottom, &mut gone);
+            }
+        }
+        Resting::Nothing => {
+            for (moves, bottom) in [(&mut out.bottom, true), (&mut out.normal, false)] {
+                let set = moves.rest_before_exposure_s;
+                gone.note(bottom, MoveSetting::RestBeforeExposure, set, 0.0);
+                moves.rest_before_exposure_s = 0.0;
+                no_rest_round_the_lift(moves, bottom, &mut gone);
+            }
+        }
+    }
+    let mut left_out = Vec::new();
+    if holds.three_full_layers {
+        out.transition_layers =
+            (settings.bottom_layers + settings.transition_layers).saturating_sub(3);
+        out.bottom_layers = 3;
+        if settings.bottom_layers != 3 {
+            left_out.push(LeftOut::BottomLayers);
+        }
+    }
+    left_out.extend(gone.0.into_iter().map(|(normal, setting)| LeftOut::Move {
+        bottom: !normal,
+        setting,
+    }));
+    Narrowed {
+        settings: out,
+        left_out,
+    }
+}
+
+/// Makes one stage of two: the whole distance at the slower speeds.
+fn one_stage(moves: &mut Moves, bottom: bool, gone: &mut Gone) {
+    let [first, second] = moves.lift;
+    if second.height_mm <= 0.0 {
+        return;
+    }
+    let [down, last_down] = moves.down_speed_mm_s;
+    gone.note(bottom, MoveSetting::Lift2, second.height_mm, 0.0);
+    gone.note(bottom, MoveSetting::Lift2Speed, second.speed_mm_s, 0.0);
+    gone.note(bottom, MoveSetting::Return2Speed, last_down, 0.0);
+    moves.lift[0].height_mm = first.height_mm + second.height_mm;
+    moves.lift[0].speed_mm_s = first.speed_mm_s.min(second.speed_mm_s);
+    moves.lift[1].height_mm = 0.0;
+    moves.lift[1].speed_mm_s = 0.0;
+    moves.down_speed_mm_s = [down.min(last_down), 0.0];
+}
+
+fn no_moves(moves: &mut Moves, bottom: bool, gone: &mut Gone) {
+    let [first, second] = &mut moves.lift;
+    let [down, last_down] = &mut moves.down_speed_mm_s;
+    for (setting, value) in [
+        (MoveSetting::Lift1, &mut first.height_mm),
+        (MoveSetting::Lift1Speed, &mut first.speed_mm_s),
+        (MoveSetting::Lift2, &mut second.height_mm),
+        (MoveSetting::Lift2Speed, &mut second.speed_mm_s),
+        (MoveSetting::Return1Speed, down),
+        (MoveSetting::Return2Speed, last_down),
+    ] {
+        gone.note(bottom, setting, *value, 0.0);
+        *value = 0.0;
+    }
+}
+
+/// Adds the three rests into the one before exposure.
+fn one_pause(moves: &mut Moves, bottom: bool, gone: &mut Gone) {
+    moves.rest_before_exposure_s += moves.rest_before_lift_s + moves.rest_after_lift_s;
+    no_rest_round_the_lift(moves, bottom, gone);
+}
+
+fn no_rest_round_the_lift(moves: &mut Moves, bottom: bool, gone: &mut Gone) {
+    for (setting, value) in [
+        (MoveSetting::RestBeforeLift, &mut moves.rest_before_lift_s),
+        (MoveSetting::RestAfterLift, &mut moves.rest_after_lift_s),
+    ] {
+        gone.note(bottom, setting, *value, 0.0);
+        *value = 0.0;
+    }
+}

@@ -313,6 +313,9 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-support/src/column/refit.rs` | Encrust, `crates/core-supports/src/column/refit.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/column/room.rs` | Encrust, `crates/core-supports/src/column/room.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/pad.rs` | Encrust, `crates/core-supports/src/pad.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-support/src/fins/lay.rs` | support-fins, web/fins/traced.js, cdfa245, translated | MIT |
+| `src/vulcan-support/src/fins/band.rs` | support-fins, web/fins/traced.js, cdfa245, translated | MIT |
+| `src/vulcan-resin/src/print/pwsz.rs` | Encrust, `crates/format-anycubic/src/pwsz.rs`, commit `47b062e`, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/mesher.rs` | Encrust, `crates/core-supports/src/mesher.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/mesher/tube.rs` | Encrust, `crates/core-supports/src/mesher/tube.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/mesher/foot.rs` | Encrust, `crates/core-supports/src/mesher/foot.rs`, 47b062e8, changed | AGPL-3.0-only |

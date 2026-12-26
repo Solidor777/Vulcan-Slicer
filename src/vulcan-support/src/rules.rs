@@ -26,7 +26,7 @@ mod tests;
 /// How far round a tip a spot is held, as a share of the spacing of the tip's group. Spots of one
 /// layer are a spacing apart, so less than the whole spacing keeps each of them, and more than
 /// half of it leaves no room for another between two tips.
-const HELD_WITHIN: f32 = 0.75;
+pub(crate) const HELD_WITHIN: f32 = 0.75;
 
 /// A tip this near a spot stands at it, mm.
 const SAME_PLACE_MM: f32 = 0.1;
@@ -150,6 +150,7 @@ pub fn run(
             inset_mm: rule.group.size.tip_mm / 2.0,
             height_mm: rule.height_mm,
             area_mm2: rule.area_mm2,
+            sheets: false,
         })
         .collect();
     let finds = find(&solids, layer_mm, &asks, task)?;

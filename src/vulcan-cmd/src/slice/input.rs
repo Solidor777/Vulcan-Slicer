@@ -17,7 +17,7 @@ use vulcan_graph::{
 };
 use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_profile::MachineValues;
-use vulcan_resin::print::PrintSettings;
+use vulcan_resin::print::{FileKind, PrintSettings};
 use vulcan_resin::raster::{Edges, Screen};
 use vulcan_task::{Cancelled, TaskContext};
 
@@ -80,11 +80,13 @@ pub(crate) fn mesh_of(source: &MeshSource, meshes: &MeshStore) -> Result<Arc<Mes
     }
 }
 
-/// Everything the pixels of a slice depend on.
+/// Everything the layers of a slice depend on.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct SliceKey {
     /// None until the plate has a machine and a resin.
     cut: Option<Cut>,
+    /// The kind of print file the layers are coded for; none where `cut` is.
+    file: Option<FileKind>,
     models: Vec<ModelKey>,
 }
 
@@ -117,6 +119,8 @@ pub(super) struct Prepared {
     pub(super) owners: Vec<Vec<ObjectId>>,
     pub(super) screen: Screen,
     pub(super) edges: Edges,
+    /// The kind of print file the layers are coded for.
+    pub(super) file: FileKind,
     /// How many cuts make one layer.
     pub(super) cuts: u32,
     pub(super) layer_mm: f64,
@@ -268,6 +272,7 @@ pub(super) fn read(
             edges: print.edges,
             smooth_between_layers: print.smooth_between_layers,
         }),
+        file: print.as_ref().map(|print| print.file.clone()),
         models: found.keys.clone(),
     };
     let incomplete = incomplete(document, plate);
@@ -529,6 +534,7 @@ fn prepare(
         owners,
         screen: print.screen,
         edges: print.edges,
+        file: print.file.clone(),
         cuts,
         layer_mm: print.layer_mm,
         layers,
@@ -620,7 +626,10 @@ pub(super) fn difference(
     let called = |id| names.get(&id).map_or("", String::as_str);
     match (key.cut, now.key.cut) {
         (Some(old), Some(new)) => {
-            if old.screen != new.screen || old.height_mm != new.height_mm {
+            if old.screen != new.screen
+                || old.height_mm != new.height_mm
+                || key.file != now.key.file
+            {
                 return Some(message(MACHINE));
             }
             if old.layer_mm != new.layer_mm {

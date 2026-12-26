@@ -30,7 +30,8 @@ Remove an entry when it is done.
 
 - **Gaps, plug sizes, drain holes and skins are not tried in real resin.** Test prints settle them.
 - **A hole with a clearance can be up to 0.25 mm wider than asked round a very large cutter,** and the step says so. It is never narrower.
-- **Joining or cutting with a file of many thousand separate shells is slow.** The large job has 24,495 of them.
+- **Hollowing, joining or cutting a file of many thousand separate shells takes very long.** The large job has 24,495 of them, because its supports are in the file. Hollowing it was stopped after 17 minutes on six processors, nearly all of it on one; [Stop] ends it at once. Joining many shells at a time instead of one after the other would help.
+- **Hollowing a model of 2.3 million triangles took 15.9 s on a busy computer** (one run, 2026-12-26; the goal is 10 s). Models of 23,000 and 78,000 triangles took 1.0 and 0.8 s (goal 3 s). Measure again on a quiet computer.
 - **A cutter that has another shape step after its Hollow step cuts as a hollow body,** and leaves its core standing in the hole.
 - **A message about a cutter that also cuts another part shows from the first moment of a drag,** not at its end.
 - **Paint is hard to see on a selected model,** because both are orange, and so is a drill hole seen from straight above.

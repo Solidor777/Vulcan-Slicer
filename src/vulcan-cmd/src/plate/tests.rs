@@ -347,20 +347,21 @@ fn the_first_printer_takes_the_models_to_the_middle_of_its_plate() {
     let kind = KindId::parse(MODEL).unwrap();
     let document = bench.engine.session().editor().document();
     let model = document.objects_of_kind(&kind).next().unwrap().id();
-    let middle = |bench: &Bench| {
+    let middle = |bench: &mut Bench| {
+        bench.settle();
         let centre = bench.engine.world_box(model).unwrap().centre();
         [centre.x, centre.y]
     };
-    let before = middle(&bench);
+    let before = middle(&mut bench);
 
     let plate = Value::Ref(Some(bench.plate()));
     let name = Value::Text("Elegoo Saturn".to_owned());
     bench.run("plate.set_machine", &[("plate", plate), ("name", name)]);
 
     // The plate of the printer is 192 by 120 mm.
-    assert_eq!(middle(&bench), [96.0, 60.0]);
+    assert_eq!(middle(&mut bench), [96.0, 60.0]);
     bench.run("edit.undo", &[]);
-    assert_eq!(middle(&bench), before);
+    assert_eq!(middle(&mut bench), before);
     let document = bench.engine.session().editor().document();
     assert!(machine(document, bench.plate()).is_none());
 }

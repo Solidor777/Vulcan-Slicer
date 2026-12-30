@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Encrust contributors
-//! The pieces of a layer that stand on nothing, read on a grid finer than any printer's pixel.
+//! The pieces of a layer that stand on nothing, read on a grid of 0.02 mm: about the smallest
+//! pixel of the built-in machines, not finer than every one.
 
 use glam::Vec3;
 

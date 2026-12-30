@@ -304,7 +304,7 @@ pub fn add_scene_kinds(catalog: &mut Catalog) -> Result<(), CatalogError> {
         point(
             "size",
             "Size",
-            DVec3::new(285.5, 214.0, 300.0),
+            DVec3::new(200.0, 200.0, 200.0),
             "Width, depth and height of the build space.",
         ),
         link_def("last", "Last step", &[], "The end of its steps."),

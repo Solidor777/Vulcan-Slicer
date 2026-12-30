@@ -20,6 +20,7 @@ use vulcan_task::PoolConfig;
 
 use super::{EditMod, ObjectMod, SelectMod, name};
 use crate::engine::{Engine, EngineConfig};
+use crate::fixtures::pick_printer;
 use crate::{CommandId, JobState, Mod, Registry, Selection, Session, Shapes};
 
 /// Frames worked out from the records, and a 10 mm cube for every model. It counts how often a
@@ -404,6 +405,7 @@ impl Scene {
                 Value::Path(path)
             })
             .collect();
+        pick_printer(&folder.join("data"));
         let engine = Engine::new(EngineConfig {
             data: folder.join("data"),
             pool: PoolConfig {

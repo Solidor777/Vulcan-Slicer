@@ -11,6 +11,9 @@ use crate::raster::{LayerRuns, Run};
 /// The pictures a layer is made of when written.
 pub(super) const PLANES: u8 = 8;
 
+/// The least grey that is lit in a picture, the threshold of the first.
+pub(super) const LEAST_GREY: u8 = (255 / (PLANES as u32 + 1) + 1) as u8;
+
 /// The most pixels one byte of a picture covers.
 const MAX_RUN: u32 = 125;
 

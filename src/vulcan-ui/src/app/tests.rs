@@ -15,7 +15,7 @@ use vulcan_graph::{ObjectId, Value, scene};
 use vulcan_profile::{Kind, Profile};
 
 use super::*;
-use crate::fixtures::{ScratchDir, scratch_dir};
+use crate::fixtures::{ScratchDir, pick_printer, scratch_dir};
 use crate::profiles::OpenProfiles;
 use crate::properties::slice_step;
 
@@ -78,6 +78,7 @@ impl FileDialogs for Cancelled {
 impl Window {
     fn new(server: Option<Box<dyn RemoteServer>>) -> Window {
         let folder = scratch_dir();
+        pick_printer(&folder.join("data"));
         let dirs = AppDirs {
             config: folder.join("config"),
             data: folder.join("data"),

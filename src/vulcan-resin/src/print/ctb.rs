@@ -68,6 +68,7 @@ impl Form for Ctb {
             second_stage: false,
             resting: Resting::OnePause,
             fades_from_first: false,
+            least_grey: 1,
         }
     }
 

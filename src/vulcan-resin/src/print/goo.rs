@@ -64,6 +64,7 @@ impl Form for Goo {
             second_stage: true,
             resting: Resting::Each,
             fades_from_first: false,
+            least_grey: 1,
         }
     }
 
@@ -186,8 +187,10 @@ fn header(job: &Job<'_>) -> Vec<u8> {
         f32s(&mut out, &normal[stage]);
     }
     u16s(&mut out, &[LIGHT_POWER, LIGHT_POWER]);
-    // Each layer's own entry counts.
-    out.push(1);
+    // The settings of this header count, not each layer's own entry. The printer works out the
+    // transition layers from their number. UVtools warns that some printers start at a wrong height
+    // when the entries count.
+    out.push(0);
     u32s(&mut out, &[job.time_s.round() as u32]);
     // The volume in cubic millimetres, the weight in grams and the cost.
     f32s(

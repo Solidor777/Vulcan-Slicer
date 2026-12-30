@@ -42,8 +42,9 @@ const GRID: Grid = Grid { pitch_mm: 0.1 };
 /// The fine cells across one of [`GRID`]'s.
 const FINE: i32 = 5;
 
-/// The cells islands are read on: finer than any printer's pixel, so that a piece a printed stack
-/// sees standing on nothing is seen here too.
+/// The cells islands are read on: 0.02 mm, about the smallest pixel of the built-in machines,
+/// though not finer than every one, so that a piece a printed stack sees standing on nothing is
+/// seen here too unless it is smaller than that.
 const FINE_GRID: Grid = Grid {
     pitch_mm: GRID.pitch_mm / FINE as f32,
 };

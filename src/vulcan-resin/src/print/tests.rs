@@ -272,6 +272,7 @@ impl Form for Limited {
             second_stage: true,
             resting: Resting::Each,
             fades_from_first: false,
+            least_grey: 1,
         }
     }
 

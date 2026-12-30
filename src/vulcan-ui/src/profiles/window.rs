@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The Profiles window. Changes to a profile stay in it until the person saves them.
 
-use egui::{Button, Modifiers, TextEdit, Ui};
+use egui::{Button, ComboBox, Modifiers, PopupCloseBehavior, TextEdit, Ui};
 use serde_json::{Map, Value as Json};
 use vulcan_cmd::plate::{left_out_of, machine};
 use vulcan_graph::{ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Kind, MachineValues, Profile, ProfileError, fields};
 
-use super::machines::{LIST_HEIGHT, machine_list};
+use super::machines::{LIST_HEIGHT, first_listed, machine_list};
 use super::rows::{Edits, Filter, Marks, rows};
 use super::{OpenProfiles, ProfileText, invoke, kind_value, run};
 use crate::PanelContext;
@@ -44,6 +44,8 @@ enum NameFor {
 struct Naming {
     what: NameFor,
     name: String,
+    /// The machine that a new machine is a copy of; empty for an empty one.
+    from: String,
 }
 
 /// What turns away from the profile shown, and so waits while it has unsaved changes.
@@ -128,6 +130,7 @@ impl ProfilesWindow {
         self.naming = Some(Naming {
             what,
             name: String::new(),
+            from: String::new(),
         });
     }
 
@@ -191,16 +194,20 @@ impl ProfilesWindow {
 
     /// The profile shown, as it is saved.
     fn saved(&mut self, cx: &PanelContext<'_>) -> Profile {
-        let library = cx.library();
         if let Some((kind, name)) = &self.wanted
-            && library.get(*kind, name).is_some()
+            && cx.library().get(*kind, name).is_some()
         {
             self.shown = self.wanted.take();
             self.edits = Edits::default();
         }
         let shown = self.shown.as_ref();
-        let found = shown.and_then(|(kind, name)| library.get(*kind, name));
-        let profile = found.unwrap_or(&library.all(Kind::Machine)[0]).clone();
+        let found = shown.and_then(|(kind, name)| cx.library().get(*kind, name).cloned());
+        let profile = found.unwrap_or_else(|| {
+            let name = first_listed(cx);
+            let library = cx.library();
+            let first = library.get(Kind::Machine, &name);
+            first.expect("a listed machine is in the library").clone()
+        });
         self.shown = Some((profile.kind, profile.name.clone()));
         profile
     }
@@ -381,13 +388,13 @@ impl ProfilesWindow {
         ui.separator();
         // A resin's rows say what the files of the plate's machine leave out.
         let document = cx.session().editor().document();
-        let marks = slice_step(document)
+        let printer = slice_step(document)
             .filter(|_| saved.kind == Kind::Resin)
-            .and_then(|(plate, _)| machine(document, plate))
-            .map(|machine| Marks {
-                ending: MachineValues::of(&machine).file_ending,
-                settings: left_out_of(&machine, &draft),
-            });
+            .and_then(|(plate, _)| machine(document, plate));
+        let marks = printer.as_ref().map(|machine| Marks {
+            ending: MachineValues::of(machine).file_ending,
+            settings: left_out_of(machine, &draft),
+        });
         let height = ui.available_height() - ui.spacing().interact_size.y * 2.0;
         egui::ScrollArea::vertical()
             .max_height(height)
@@ -398,7 +405,8 @@ impl ProfilesWindow {
                         find: &self.find,
                         changed_only: self.changed_only,
                     };
-                    rows(ui, strings, saved, &mut self.edits, &filter, marks.as_ref());
+                    let (marks, printer) = (marks.as_ref(), printer.as_ref());
+                    rows(ui, strings, saved, &mut self.edits, &filter, marks, printer);
                 });
             });
         ui.separator();
@@ -432,7 +440,7 @@ impl ProfilesWindow {
         };
         let own = naming.what == NameFor::Rename && naming.name == saved.name;
         let taken = !own && cx.library().get(kind, &naming.name).is_some();
-        let (mut create, mut cancel) = (false, false);
+        let (mut free, mut create, mut cancel) = (false, false, false);
         ui.horizontal(|ui| {
             let label = ui.label(strings.text(ProfileText::Name));
             ui.add(TextEdit::singleline(&mut naming.name).char_limit(255))
@@ -443,10 +451,21 @@ impl ProfilesWindow {
                 _ => ProfileText::Create,
             };
             let button = Button::new(strings.text(text));
-            let free = !naming.name.is_empty() && !taken && !own;
-            create = ui.add_enabled(free, button).clicked();
-            cancel = ui.button(strings.text(ProfileText::Cancel)).clicked();
+            free = !naming.name.is_empty() && !taken && !own;
+            // A machine is asked for one thing more, which stands above its buttons.
+            if naming.what != NameFor::Machine {
+                create = ui.add_enabled(free, button).clicked();
+                cancel = ui.button(strings.text(ProfileText::Cancel)).clicked();
+            }
         });
+        if naming.what == NameFor::Machine {
+            start_from(ui, cx, &mut naming.from);
+            ui.horizontal(|ui| {
+                let button = Button::new(strings.text(ProfileText::Create));
+                create = ui.add_enabled(free, button).clicked();
+                cancel = ui.button(strings.text(ProfileText::Cancel)).clicked();
+            });
+        }
         if taken {
             let name = naming.name.clone();
             let message = ProfileError::NameTaken { name }.to_string();
@@ -454,19 +473,21 @@ impl ProfilesWindow {
         }
         if create {
             let (what, name) = (naming.what, naming.name.clone());
-            self.make(cx, saved, what, kind, name);
+            let from = naming.from.clone();
+            self.make(cx, saved, (what, from), kind, name);
         }
         if create || cancel {
             self.naming = None;
         }
     }
 
-    /// Queues making the profile of `kind` called `name`.
+    /// Queues making the profile of `kind` called `name`; a new machine as a copy of `from`, when
+    /// that names one.
     fn make(
         &mut self,
         cx: &mut PanelContext<'_>,
         saved: &Profile,
-        what: NameFor,
+        (what, from): (NameFor, String),
         kind: Kind,
         name: String,
     ) {
@@ -481,7 +502,10 @@ impl ProfilesWindow {
             return;
         }
         let text = Value::Text(name.clone());
-        let settings = vec![("kind", kind_value(kind)), ("name", text)];
+        let mut settings = vec![("kind", kind_value(kind)), ("name", text)];
+        if what == NameFor::Machine {
+            settings.push(("from", Value::Text(from)));
+        }
         run(cx, "profile.new", settings);
         let values = match what {
             NameFor::Machine | NameFor::SupportType | NameFor::Rename => None,
@@ -531,9 +555,13 @@ impl ProfilesWindow {
             .filter(|field| self.edits.changed().contains(&field.def.name))
             .map(|field| {
                 let name = field.def.name.as_str();
-                // A profile's text leaves out what is not filled in: an empty text or a 0.
+                // A profile's text leaves out what is not filled in: an empty text or choice, a
+                // point of zeros or a 0.
                 let value = all.remove(name).unwrap_or_else(|| match field.def.ty {
-                    ParamType::Text { .. } => Json::String(String::new()),
+                    ParamType::Text { .. } | ParamType::Choice { .. } => {
+                        Json::String(String::new())
+                    }
+                    ParamType::Point3 => Json::from(vec![0; 3]),
                     _ => Json::from(0),
                 });
                 (name.to_owned(), value)
@@ -616,6 +644,42 @@ impl ProfilesWindow {
             }
         }
     }
+}
+
+/// The drop-down that names the machine a new one is a copy of, into `from`.
+fn start_from(ui: &mut Ui, cx: &PanelContext<'_>, from: &mut String) {
+    let strings = cx.strings();
+    let name = strings.text(ProfileText::StartFrom);
+    let empty = strings.text(ProfileText::EmptyMachine);
+    ui.horizontal(|ui| {
+        let label = ui.label(name);
+        let shown = if from.is_empty() {
+            empty
+        } else {
+            from.as_str()
+        };
+        ComboBox::from_id_salt("new_machine_from")
+            .selected_text(shown)
+            // A click in the search field keeps the list open; choosing closes it.
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .height(LIST_HEIGHT * 2.0)
+            .show_ui(ui, |ui| {
+                ui.set_width(LIST_WIDTH);
+                if ui.selectable_label(from.is_empty(), empty).clicked() {
+                    from.clear();
+                    ui.close();
+                }
+                let id = egui::Id::unique("new_machine_machines");
+                let current = Some(from.as_str()).filter(|from| !from.is_empty());
+                if let Some(chosen) = machine_list(ui, cx, id, current, true, LIST_HEIGHT) {
+                    *from = chosen;
+                    ui.close();
+                }
+            })
+            .response
+            .labelled_by(label.id)
+            .accessible_name(name);
+    });
 }
 
 /// The rules of a list, a sentence each.

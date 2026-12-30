@@ -75,7 +75,10 @@ fn printer(folder: &Folder, layer_mm: f64) -> Vec<(&'static str, Value)> {
         "vulcan": "machine",
         "version": 1,
         "name": "Small",
-        "values": { "size": [60, 40, 40], "pixels_x": 600, "pixels_y": 400 },
+        "values": {
+            "size": [60, 40, 40], "pixels_x": 600, "pixels_y": 400,
+            "print_name": "Small", "file_type": "pwsz", "file_ending": "pp1m",
+        },
     });
     std::fs::write(&machine, small.to_string()).unwrap();
     let values = json!({

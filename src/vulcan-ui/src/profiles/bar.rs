@@ -7,7 +7,7 @@ use vulcan_cmd::slice::Refusal;
 use vulcan_graph::{ObjectId, ParamName, Value, built_in_name};
 use vulcan_profile::{Kind, MachineValues, fields};
 
-use super::machines::{LIST_HEIGHT, machine_list};
+use super::machines::{LIST_HEIGHT, first_listed, machine_list};
 use super::{OpenProfiles, ProfileText, invoke, run};
 use crate::properties::slice_step;
 use crate::{PanelContext, Strings};
@@ -43,7 +43,7 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk
     ui.horizontal(|ui| {
         let of = machine.as_deref();
         if picker(ui, cx, plate, PlateProfile::Machine, of, of) == Some(Entry::Open) {
-            let name = machine.clone().unwrap_or_else(|| first_machine(cx));
+            let name = machine.clone().unwrap_or_else(|| first_listed(cx));
             open = Some(BarAsk::Profiles(OpenProfiles::Show(Kind::Machine, name)));
         }
         match picker(ui, cx, plate, PlateProfile::Resin, resin.as_deref(), of) {
@@ -60,7 +60,7 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk
                     }
                     Some(name) => BarAsk::Profiles(OpenProfiles::Show(Kind::Resin, name.clone())),
                     None => {
-                        let name = first_machine(cx);
+                        let name = first_listed(cx);
                         BarAsk::Profiles(OpenProfiles::Show(Kind::Machine, name))
                     }
                 });
@@ -132,11 +132,6 @@ fn action(ui: &mut Ui, cx: &PanelContext<'_>, text: &str, refusal: Option<&Refus
     clicked
 }
 
-/// The name of the machine that comes with the program, which the library lists first.
-fn first_machine(cx: &PanelContext<'_>) -> String {
-    cx.library().all(Kind::Machine)[0].name.clone()
-}
-
 /// An entry of a drop-down that is not a profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
@@ -180,7 +175,7 @@ fn picker(
     let mut entry = None;
     let mut drop_down =
         ComboBox::from_id_salt(command).selected_text(picked.unwrap_or_else(|| match held {
-            PlateProfile::Machine => "",
+            PlateProfile::Machine => strings.text(ProfileText::ChoosePrinter),
             PlateProfile::Resin => strings.text(ProfileText::ChooseResin),
         }));
     if held == PlateProfile::Machine {

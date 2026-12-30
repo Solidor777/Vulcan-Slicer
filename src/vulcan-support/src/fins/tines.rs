@@ -3,8 +3,8 @@
 // Translated from support-fins (MIT)
 //! The tines that hold the model over the edge of a fin: where they stand and their shells.
 //!
-//! Source: `emitPins` of support-fins, the upright pins for resin, each checked against the model before
-//! it is placed. Chosen because a resin print needs its supports joined to it; the pins are
+//! Source: `emitPins` of support-fins, the upright pins for resin, each checked against the model
+//! before it is placed. Chosen because a resin print needs its supports joined to it; the pins are
 //! round here, as the tips of the other supports are.
 
 use glam::{Vec2, Vec3};

@@ -4,7 +4,7 @@
 
 Vulcan Slicer is an open-source slicer for resin and filament 3D printers, written in Rust for Windows, macOS and Linux.
 
-**Status: early.** The program turns a model file into a print file for the Anycubic Photon P1 Max: it places, hollows, drills, cuts, joins and attaches models, gives them skins, adds supports, checks for islands, suction and trapped resin, slices, and shows every layer. No print made with it has been tested yet. It does not slice for filament printers yet, and there is nothing to download. To try it, build it from source.
+**Status: early.** The program turns a model file into a print file for a resin printer. 65 printers of Anycubic, Creality, Elegoo, EPAX, Peopoly, Phrozen, Prusa and QIDI are built in, and you can add your own if it reads the same kinds of file: Anycubic's newer and older formats, `.goo`, unencrypted `.ctb` or `.sl1`. Only the files for the Anycubic Photon P1 Max have been compared with those of another slicer. No print made with it has been tested yet. It places, hollows, drills, cuts, joins and attaches models, gives them skins, adds supports, checks for islands, suction and trapped resin, slices, and shows every layer. It does not slice for filament printers yet, and there is nothing to download. To try it, build it from source.
 
 ## What it will do
 

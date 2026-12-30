@@ -2,14 +2,15 @@
 //! Fitting the settings to what a form of print file holds. Where the form states one value for
 //! several, distances add up, speeds take the slower one, and rests add up or take the longer
 //! one. What a form has no place for at all is left out: the rests round the lift, or every rest,
-//! and the movement of a printer that moves by itself. A printer that fades from
-//! the first layer on gets 1 bottom layer, and its fade is as long as the bottom and transition
-//! layers together: further bottom layers are lit for less than the full bottom exposure.
+//! and the movement of a printer that moves by itself. A printer that fades from the first layer on
+//! gets 1 bottom layer, and its fade is as long as the bottom and transition layers together:
+//! further bottom layers are lit for less than the full bottom exposure. A faintest grey below the
+//! least grey a form holds as lit is raised to it, so that no lit pixel is written as dark.
 
 use std::collections::BTreeSet;
 
 use super::form::{Holds, Moving, Resting, form_of};
-use super::{Moves, PrintSettings};
+use super::{FileKind, Moves, PrintSettings};
 
 #[cfg(test)]
 mod tests;
@@ -49,6 +50,8 @@ pub enum LeftOut {
         /// Which setting.
         setting: MoveSetting,
     },
+    /// The faintest grey, raised to the least one the file holds.
+    FaintestGrey,
 }
 
 /// Settings fitted to a form of print file.
@@ -63,6 +66,12 @@ pub struct Narrowed {
 /// `settings` as the form of their file holds them.
 pub fn narrowed(settings: &PrintSettings) -> Narrowed {
     narrowed_to(settings, form_of(&settings.file).holds())
+}
+
+/// Whether files of this kind state how the plate moves. Where they do not, the printer moves by
+/// itself and no setting of the movement changes what is written.
+pub fn states_movement(file: &FileKind) -> bool {
+    form_of(file).holds().moving != Moving::Nothing
 }
 
 /// The settings of the movement that gave way. The order is that of [`LeftOut`] values: bottom
@@ -143,6 +152,11 @@ pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
         bottom: !normal,
         setting,
     }));
+    let faintest = settings.edges.faintest_grey;
+    if faintest != 0 && faintest < holds.least_grey {
+        out.edges.faintest_grey = holds.least_grey;
+        left_out.push(LeftOut::FaintestGrey);
+    }
     Narrowed {
         settings: out,
         left_out,

@@ -2,17 +2,20 @@
 
 use std::time::{Duration, Instant};
 
-use vulcan_graph::{ParamName, Value};
+use vulcan_graph::scene::MODEL;
+use vulcan_graph::{KindId, ParamName, Value};
 use vulcan_profile::{Kind, Library, Profile};
 use vulcan_resin::print::{LayerFile, Picture, PrintFile, pack, picture_sizes, write_print};
 use vulcan_resin::raster::{Rings, draw};
 
-use super::{changes, left_out, left_out_of, machine, picked_resin, print_settings};
-use crate::JobState;
+use super::{
+    changes, left_out, left_out_of, machine, missing, picked_resin, print_settings, tried,
+};
 use crate::engine::Ran;
 use crate::fixtures::cmd;
 use crate::profiles::lock;
 use crate::profiles::tests::Bench;
+use crate::{CommandError, JobState};
 
 /// Runs a job command and pumps until it has ended well.
 fn finish(bench: &mut Bench, command: &str, settings: &[(&str, Value)]) {
@@ -219,4 +222,239 @@ fn a_layer_for_the_sl1_is_as_prusa_states_the_screen() {
     assert_eq!(read.settings().screen.pixels, [2560, 1440]);
     assert_eq!(read.settings().screen.size_mm, [120.96, 68.04]);
     assert_eq!(read.layer(0).unwrap(), drawn);
+}
+
+#[test]
+fn a_new_project_takes_the_printer_picked_last() {
+    let mut bench = Bench::without_printer("picked-last");
+    let plate = Value::Ref(Some(bench.plate()));
+    let name = Value::Text("Elegoo Saturn".to_owned());
+    bench.run("plate.set_machine", &[("plate", plate), ("name", name)]);
+
+    bench.run("file.new", &[("discard", Value::Bool(true))]);
+
+    let document = bench.engine.session().editor().document();
+    let held = machine(document, bench.plate()).expect("the new plate has a machine");
+    assert_eq!(held.name, "Elegoo Saturn");
+}
+
+/// Imports a solid of four faces.
+fn import_solid(bench: &mut Bench) {
+    let path = bench.folder.join("solid.stl");
+    let mut text = String::from("solid t\n");
+    for triangle in [
+        ["0 0 0", "0 10 0", "10 0 0"],
+        ["0 0 0", "10 0 0", "0 0 10"],
+        ["0 0 0", "0 0 10", "0 10 0"],
+        ["10 0 0", "0 10 0", "0 0 10"],
+    ] {
+        text.push_str("facet normal 0 0 0\nouter loop\n");
+        for corner in triangle {
+            text.push_str(&format!("vertex {corner}\n"));
+        }
+        text.push_str("endloop\nendfacet\n");
+    }
+    text.push_str("endsolid t\n");
+    std::fs::write(&path, text).unwrap();
+    let paths = Value::List(vec![Value::Path(path)]);
+    finish(bench, "file.import", &[("paths", paths)]);
+}
+
+#[test]
+fn slicing_without_a_printer_is_refused() {
+    let mut bench = Bench::without_printer("no-printer");
+    import_solid(&mut bench);
+
+    let refused = bench
+        .engine
+        .run(&cmd("slice.run"), &Default::default(), None);
+
+    let Err(CommandError::Failed(why)) = refused else {
+        panic!("the slice was not refused");
+    };
+    let said = bench.engine.session().registry().text(&why);
+    assert_eq!(said, "Choose a printer first.");
+}
+
+#[test]
+fn a_new_machine_holds_no_numbers_of_another_and_is_not_tried() {
+    let mut bench = Bench::new("new-machine");
+    let mine = [
+        ("kind", Value::Choice("machine".to_owned())),
+        ("name", Value::Text("Mine".to_owned())),
+    ];
+    bench.run("profile.new", &mine);
+    let mine = || {
+        lock(&bench.library)
+            .get(Kind::Machine, "Mine")
+            .cloned()
+            .unwrap()
+    };
+
+    let asked: Vec<&str> = mine()
+        .missing()
+        .iter()
+        .map(|field| field.def.name.as_str())
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "print_name",
+            "size",
+            "pixels_x",
+            "pixels_y",
+            "file_type",
+            "file_ending"
+        ]
+    );
+    let mut ended = mine();
+    let kind = ParamName::new("file_type").unwrap();
+    ended.set(&kind, Value::Choice("pwsz".to_owned())).unwrap();
+    let ending = ParamName::new("file_ending").unwrap();
+    ended.set(&ending, Value::Text("pp1m".to_owned())).unwrap();
+    assert!(!tried(&ended));
+}
+
+#[test]
+fn a_resin_for_the_sl1_is_complete_without_lifts() {
+    let bench = Bench::new("sl1-complete");
+    let sl1 = lock(&bench.library)
+        .get(Kind::Machine, "Prusa SL1")
+        .cloned();
+    let mut resin = Profile::new(Kind::Resin, "No lifts");
+    for (setting, value) in [
+        ("layer_height", 0.05),
+        ("exposure", 2.0),
+        ("bottom_exposure", 30.0),
+    ] {
+        let setting = ParamName::new(setting).unwrap();
+        let Value::Number { unit, .. } = resin.values[&setting] else {
+            panic!("{} is a number", setting.as_str());
+        };
+        resin.set(&setting, Value::Number { value, unit }).unwrap();
+    }
+
+    let asked = missing(sl1.as_ref(), &resin);
+
+    let asked: Vec<&str> = asked.iter().map(|field| field.def.name.as_str()).collect();
+    assert_eq!(asked, Vec::<&str>::new());
+}
+
+#[test]
+fn the_first_printer_takes_the_models_to_the_middle_of_its_plate() {
+    let mut bench = Bench::without_printer("first-printer");
+    import_solid(&mut bench);
+    let kind = KindId::parse(MODEL).unwrap();
+    let document = bench.engine.session().editor().document();
+    let model = document.objects_of_kind(&kind).next().unwrap().id();
+    let middle = |bench: &Bench| {
+        let centre = bench.engine.world_box(model).unwrap().centre();
+        [centre.x, centre.y]
+    };
+    let before = middle(&bench);
+
+    let plate = Value::Ref(Some(bench.plate()));
+    let name = Value::Text("Elegoo Saturn".to_owned());
+    bench.run("plate.set_machine", &[("plate", plate), ("name", name)]);
+
+    // The plate of the printer is 192 by 120 mm.
+    assert_eq!(middle(&bench), [96.0, 60.0]);
+    bench.run("edit.undo", &[]);
+    assert_eq!(middle(&bench), before);
+    let document = bench.engine.session().editor().document();
+    assert!(machine(document, bench.plate()).is_none());
+}
+
+#[test]
+fn a_ctb_printer_asks_for_the_speed_of_a_second_lift() {
+    let bench = Bench::new("ctb-second-lift");
+    let ctb = lock(&bench.library)
+        .get(Kind::Machine, "Elegoo Saturn")
+        .cloned();
+    let mut resin = Profile::new(Kind::Resin, "Half a lift");
+    let setting = ParamName::new("normal_lift_2").unwrap();
+    resin.set(&setting, Value::mm(3.0)).unwrap();
+
+    let asked = missing(ctb.as_ref(), &resin);
+
+    let asked: Vec<&str> = asked.iter().map(|field| field.def.name.as_str()).collect();
+    for speed in ["normal_lift_2_speed", "normal_return_2_speed"] {
+        assert!(asked.contains(&speed), "{speed}: {asked:?}");
+    }
+}
+
+/// A machine of one's own, copied from the Elegoo Saturn, that the plate uses.
+fn use_own_machine(bench: &mut Bench) {
+    let text = |text: &str| Value::Text(text.to_owned());
+    let kind = ("kind", Value::Choice("machine".to_owned()));
+    let from = ("from", text("Elegoo Saturn"));
+    bench.run("profile.new", &[kind, ("name", text("Mine")), from]);
+    let plate = Value::Ref(Some(bench.plate()));
+    bench.run(
+        "plate.set_machine",
+        &[("plate", plate), ("name", text("Mine"))],
+    );
+}
+
+/// Saves `values` as settings of the machine called `machine`.
+fn save_machine(bench: &mut Bench, machine: &str, values: &str) {
+    let settings = [
+        ("kind", Value::Choice("machine".to_owned())),
+        ("name", Value::Text(machine.to_owned())),
+        ("values", Value::Text(values.to_owned())),
+    ];
+    bench.run("profile.set", &settings);
+}
+
+/// The name of the machine of a new project.
+fn of_new_project(bench: &mut Bench) -> Option<String> {
+    bench.run("file.new", &[("discard", Value::Bool(true))]);
+    let document = bench.engine.session().editor().document();
+    machine(document, bench.plate()).map(|machine| machine.name)
+}
+
+#[test]
+fn a_new_project_takes_no_printer_that_lacks_a_setting() {
+    let mut bench = Bench::new("kept-incomplete");
+    use_own_machine(&mut bench);
+
+    save_machine(&mut bench, "Mine", r#"{"pixels_x": 0}"#);
+
+    assert_eq!(of_new_project(&mut bench), None);
+}
+
+#[test]
+fn a_new_project_takes_the_copy_that_a_built_in_printer_was_saved_as() {
+    let mut bench = Bench::new("kept-copy");
+
+    save_machine(&mut bench, "Photon P1 Max", r#"{"mirrored": false}"#);
+
+    let kept = of_new_project(&mut bench);
+    assert_eq!(kept.as_deref(), Some("My Photon P1 Max"));
+    let settings = [
+        ("kind", Value::Choice("machine".to_owned())),
+        ("name", Value::Text("Shop".to_owned())),
+        ("plate", Value::Ref(Some(bench.plate()))),
+    ];
+    bench.run("profile.save_from_project", &settings);
+    assert_eq!(of_new_project(&mut bench).as_deref(), Some("Shop"));
+}
+
+#[test]
+fn saving_a_printer_in_use_incomplete_says_that_the_plate_keeps_its_values() {
+    let mut bench = Bench::new("plate-keeps");
+    use_own_machine(&mut bench);
+
+    save_machine(&mut bench, "Mine", r#"{"file_type": ""}"#);
+
+    let session = bench.engine.session();
+    let said: Vec<String> = session
+        .said()
+        .iter()
+        .map(|message| session.registry().text(message))
+        .collect();
+    assert_eq!(
+        said,
+        ["Mine has no print file type, so the plate keeps the earlier values."]
+    );
 }

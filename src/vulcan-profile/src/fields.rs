@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use vulcan_graph::{ChoiceOption, ItemKind, ParamDef, ParamName, ParamType, Unit, Value};
 
+use crate::machines::LAYER_MM;
 use crate::support::{rule_items, type_item};
 
 /// What a profile describes.
@@ -88,6 +89,9 @@ impl Field {
                 text.is_empty()
                     && matches!(&self.def.default, Some(Value::Text(start)) if start.is_empty())
             }
+            Value::Choice(choice) => choice.is_empty(),
+            Value::Int(int) => self.zero_is_empty && *int == 0,
+            Value::Point3(size) => self.zero_is_empty && size.min_element() <= 0.0,
             _ => false,
         }
     }
@@ -109,9 +113,6 @@ pub fn fields(kind: Kind) -> &'static [Field] {
 
 /// The longest text a setting holds, in characters.
 const TEXT_CHARS: usize = 255;
-
-/// The ending of the print files of the Photon P1 Max, where a new machine starts.
-pub(crate) const P1_MAX_ENDING: &str = "pp1m";
 
 pub(crate) fn field(name: &str, label: &str, ty: ParamType, default: Value, help: &str) -> Field {
     Field {
@@ -193,14 +194,15 @@ fn needed(field: Field) -> Field {
     }
 }
 
-/// The settings of a machine. A new machine starts from the values of the Photon P1 Max.
+/// The settings of a machine. A new machine states no name in print files, size, pixels or file
+/// kind. It mirrors the image, as every built-in machine does, and takes the layer range of the
+/// built-in machines whose maker's is not known.
 fn machine_fields() -> Vec<Field> {
     let layer = |name: &str, label: &str, start: f64, help: &str| {
         number(name, label, Unit::Millimetre, 1.0, start, help)
     };
-    let pixels = |name: &str, label: &str, start: i64, help: &str| {
-        whole(name, label, 1, 100_000, start, help)
-    };
+    let pixels =
+        |name: &str, label: &str, help: &str| needed(whole(name, label, 0, 100_000, 0, help));
     let limit = |name: &str, label: &str, start: f64, help: &str| Field {
         group: Some(Group::Limits),
         ..ranged(name, label, Unit::Newton, [0.1, 1000.0], start, help)
@@ -217,21 +219,21 @@ fn machine_fields() -> Vec<Field> {
     );
     version.def.default = Some(Value::Choice("517".to_owned()));
     vec![
-        text(
+        needed(text(
             "print_name",
             "Name in print files",
-            "Anycubic Photon P1 Max",
+            "",
             "The machine's name as its own print files write it.",
-        ),
-        field(
+        )),
+        needed(field(
             "size",
             "Build size",
             ParamType::Point3,
-            Value::Point3([285.5, 214.0, 300.0].into()),
+            Value::Point3(Default::default()),
             "The width, depth and height that can be printed, in millimetres.",
-        ),
-        pixels("pixels_x", "Pixels across", 11520, "The screen's width."),
-        pixels("pixels_y", "Pixels deep", 8640, "The screen's depth."),
+        )),
+        pixels("pixels_x", "Pixels across", "The screen's width."),
+        pixels("pixels_y", "Pixels deep", "The screen's depth."),
         yes_no(
             "mirrored",
             "Image mirrored",
@@ -241,13 +243,13 @@ fn machine_fields() -> Vec<Field> {
         layer(
             "layer_min",
             "Thinnest layer",
-            0.02,
+            LAYER_MM[0],
             "The smallest layer height. Except for the Photon P1 Max, this range is ours, not the maker's.",
         ),
         layer(
             "layer_max",
             "Thickest layer",
-            0.15,
+            LAYER_MM[1],
             "The largest layer height. Except for the Photon P1 Max, this range is ours, not the maker's.",
         ),
         limit(
@@ -262,10 +264,11 @@ fn machine_fields() -> Vec<Field> {
             10.0,
             "The largest pull of a suction cup wanted, a force that is not calibrated for this printer.",
         ),
-        print_file(choice(
+        print_file(needed(choice(
             "file_type",
             "Type",
             &[
+                ("", "Not chosen"),
                 ("pwsz", "Anycubic, newer"),
                 ("anycubic", "Anycubic, older"),
                 ("goo", ".goo"),
@@ -273,11 +276,11 @@ fn machine_fields() -> Vec<Field> {
                 ("sl1", ".sl1"),
             ],
             "The format of the print files the machine reads.",
-        )),
+        ))),
         print_file(text(
             "file_ending",
             "Ending",
-            P1_MAX_ENDING,
+            "",
             "The ending of the machine's print files, without the point.",
         )),
         print_file(version),
@@ -566,7 +569,7 @@ fn resin_fields() -> Vec<Field> {
             Unit::Millimetre,
             0.5,
             0.0,
-            "How far the edge is softened.",
+            "How far the edge is softened, in whole pixels of the machine.",
         ),
         yes_no(
             "smooth_between_layers",

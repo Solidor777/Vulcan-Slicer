@@ -403,7 +403,10 @@ fn from_a_file_to_a_saved_print_file() {
         "vulcan": "machine",
         "version": 1,
         "name": "Small",
-        "values": { "size": [60, 40, 20], "pixels_x": 600, "pixels_y": 400 },
+        "values": {
+            "size": [60, 40, 20], "pixels_x": 600, "pixels_y": 400,
+            "print_name": "Small", "file_type": "pwsz", "file_ending": "pp1m",
+        },
     });
     std::fs::write(&machine, text.to_string()).unwrap();
     let part = folder.file("box.stl");
@@ -732,7 +735,10 @@ fn supports_by_rules_and_by_hand_to_a_print_file() {
         "vulcan": "machine",
         "version": 1,
         "name": "Small",
-        "values": { "size": [80, 60, 40], "pixels_x": 800, "pixels_y": 600 },
+        "values": {
+            "size": [80, 60, 40], "pixels_x": 800, "pixels_y": 600,
+            "print_name": "Small", "file_type": "pwsz", "file_ending": "pp1m",
+        },
     });
     std::fs::write(&machine, text.to_string()).unwrap();
     let part = folder.file("table.stl");
@@ -933,6 +939,10 @@ fn a_fin_is_drawn_and_deleted_with_the_pointer() {
     let part = folder.file("table.stl");
     std::fs::write(&part, table_with_a_pin()).unwrap();
     let mut window = Window::open(&folder.file("data"));
+    let params = json!({ "plate": { "ref": 2 }, "name": { "text": "Photon P1 Max" } });
+    let choose = json!({ "command": "plate.set_machine", "params": params });
+    window.run_tool("run_command", choose);
+    window.settle();
     window.picks.queue(&[&part]);
     window.click_last("Import");
     window.press("Mod+2");

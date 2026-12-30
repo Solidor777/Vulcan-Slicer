@@ -209,7 +209,7 @@ fn a_ctb_file_reads_back_as_it_was_narrowed() {
         for (&set, &back) in set.iter().zip(&back) {
             let most = if matches!(set, 0 | 255) { 0 } else { 2 };
             assert!(
-                set.abs_diff(back) <= most,
+                set.abs_diff(back) <= most && (set > 0) == (back > 0),
                 "layer {index}: {set} read back as {back}"
             );
         }

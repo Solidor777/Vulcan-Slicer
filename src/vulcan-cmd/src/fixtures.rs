@@ -2,7 +2,7 @@
 //! Test fixtures: a small mod of text notes, a mod that clashes with it, and helpers that parse
 //! names.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ use vulcan_graph::{
     built_in_name as name,
 };
 use vulcan_io::write_stl;
+use vulcan_profile::{Library, photon_p1_max};
 use vulcan_task::PoolConfig;
 
 use crate::engine::{Engine, EngineConfig};
@@ -27,6 +28,14 @@ use crate::{
 /// The command id `text`.
 pub(crate) fn cmd(text: &str) -> CommandId {
     CommandId::parse(text).unwrap()
+}
+
+/// Picks the built-in Anycubic Photon P1 Max as the printer of new projects, for an engine that
+/// then opens with the data folder `data`.
+pub(crate) fn pick_printer(data: &Path) {
+    let name = photon_p1_max().name;
+    let mut library = Library::open(&data.join("profiles"));
+    library.pick_machine(&name).unwrap();
 }
 
 /// The qualified name `text`.
@@ -83,7 +92,7 @@ impl Mod for ClashMod {
 }
 
 /// A folder of one test, recycled when the test ends.
-struct Folder(PathBuf);
+pub(crate) struct Folder(pub(crate) PathBuf);
 
 impl Drop for Folder {
     fn drop(&mut self) {
@@ -151,6 +160,7 @@ impl Scene {
         let folder = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&folder).unwrap();
         let folder = Folder(folder);
+        pick_printer(&folder.0.join("data"));
         let engine = Engine::new(EngineConfig {
             data: folder.0.join("data"),
             pool: PoolConfig {

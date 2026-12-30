@@ -62,6 +62,7 @@ impl Form for Sl1 {
             second_stage: false,
             resting: Resting::Nothing,
             fades_from_first: true,
+            least_grey: 1,
         }
     }
 

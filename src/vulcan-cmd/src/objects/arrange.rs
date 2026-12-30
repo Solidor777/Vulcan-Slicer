@@ -14,6 +14,7 @@ use vulcan_task::Queue;
 use super::object::{NOTHING, reference, refusal};
 use super::place::{self, Motion, Transform, models_under};
 use super::{command_id, given_ref, link, name, parts_of, schema, setting};
+use crate::slice::NO_MACHINE;
 use crate::{CommandDef, CommandError, JobFinish, JobKind, JobStart, JobWork, KeyChord, Shapes};
 
 pub(super) const CHANGED: &str = "object.arrange_changed";
@@ -42,6 +43,10 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
     let Some(&Value::Point3(size)) = plate.value(&name("size")) else {
         return Err(refusal(NOTHING));
     };
+    // The size of a plate without a printer is not a build volume.
+    if crate::plate::machine(document, plate.id()).is_none() {
+        return Err(refusal(NO_MACHINE));
+    }
     let tools = start.shapes.tools();
     let mut nodes = Vec::new();
     let mut outlines = Vec::new();

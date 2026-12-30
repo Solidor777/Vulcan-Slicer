@@ -11,6 +11,7 @@ use egui_kittest::Harness;
 use vulcan_cmd::engine::{Engine, EngineConfig, Ran};
 use vulcan_cmd::{JobState, PanelId, Platform};
 use vulcan_graph::{ObjectId, ParamValues, Value};
+use vulcan_profile::{Library, photon_p1_max};
 use vulcan_task::PoolConfig;
 
 use vulcan_cmd::{CommandDef, CommandId, KeyChord, Mod, Registrar, Registry, RegistryError};
@@ -21,6 +22,14 @@ use vulcan_graph::{
 use crate::icons::install_fonts;
 use crate::panel_context::{PaneFocus, PanelEffect, PanelEnv};
 use crate::{GraphUiMod, NavigationMap, PanelContext, PanelView, Strings};
+
+/// Picks the built-in Anycubic Photon P1 Max as the printer of new projects, for a program that
+/// then opens with the data folder `data`.
+pub(crate) fn pick_printer(data: &Path) {
+    let name = photon_p1_max().name;
+    let mut library = Library::open(&data.join("profiles"));
+    library.pick_machine(&name).unwrap();
+}
 
 /// Strings over a registry with no mods.
 pub(crate) fn strings() -> Strings {
@@ -191,6 +200,7 @@ impl PanelBench {
     /// A bench whose engine also has the commands of `mods`.
     pub(crate) fn with_mods(view: Box<dyn PanelView>, mods: Vec<Box<dyn Mod>>) -> PanelBench {
         let folder = scratch_dir();
+        pick_printer(&folder.join("data"));
         let engine = Engine::new(EngineConfig {
             data: folder.join("data"),
             pool: PoolConfig {

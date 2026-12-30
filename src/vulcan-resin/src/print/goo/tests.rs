@@ -117,6 +117,9 @@ fn written(folder: &Folder, form: &Goo, settings: &PrintSettings, drawn: &[Layer
 
 fn read(path: &Path) -> (PrintSettings, u32, GooFile) {
     let name = path.file_name().unwrap().to_string_lossy();
+    // The printer goes by the header, not by the entries of the layers.
+    let entries_count = fs::read(path).unwrap()[HEADER_BYTES as usize - 32];
+    assert_eq!(entries_count, 0);
     open(BufReader::new(File::open(path).unwrap()), &name).unwrap()
 }
 

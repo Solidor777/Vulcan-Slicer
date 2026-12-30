@@ -5,14 +5,14 @@ use std::collections::BTreeSet;
 
 use vulcan_graph::{ParamName, Value};
 
-use crate::fields::P1_MAX_ENDING;
+use crate::built_in::P1_MAX_ENDING;
 use crate::{Kind, Profile, photon_p1_max};
 
 #[cfg(test)]
 mod tests;
 
 /// The smallest and largest layer height of the machines of the table, in millimetres.
-const LAYER_MM: [f64; 2] = [0.01, 0.2];
+pub(crate) const LAYER_MM: [f64; 2] = [0.01, 0.2];
 
 /// The format of the files a machine reads.
 #[derive(Clone, Copy)]
@@ -78,7 +78,9 @@ const fn row(
 /// The two Prusa machines take their screen from PrusaSlicer's own presets,
 /// `resources/presets/prusa-research-sla/PrusaResearchSLA/preset-sla-printer.yaml`, where x is
 /// the wide side, as the `.sl1` files state it.
-/// Neither list gives the version of the Photon Mono 4; it is taken to be that of the Mono 2.
+/// Neither list gives the version of the Photon Mono 4; it is taken to be that of the Mono 2. The
+/// screen of the Mars 4 DLP is the one on the maker's specification page,
+/// wiki.elegoo.com/mars/spec, not the one of UVtools.
 /// No value of this table has been tried on a printer.
 #[rustfmt::skip]
 const MACHINES: [Machine; 64] = [
@@ -171,16 +173,20 @@ pub fn file_endings() -> Vec<&'static str> {
     endings.into_iter().collect()
 }
 
-/// The built-in machines: the Photon P1 Max, then those of the table.
+/// The built-in machines, by maker, then name: those of the table, with the Photon P1 Max at its
+/// place among the Anycubic ones.
 pub(crate) fn profiles() -> Vec<Profile> {
-    [photon_p1_max()]
-        .into_iter()
-        .chain(MACHINES.iter().map(profile))
-        .collect()
+    let p1_max = photon_p1_max();
+    // The table's Anycubic names carry the maker before the model.
+    let called = format!("Anycubic {}", p1_max.name);
+    let at = MACHINES.partition_point(|machine| *machine.name < *called);
+    let mut all: Vec<Profile> = MACHINES.iter().map(profile).collect();
+    all.insert(at, p1_max);
+    all
 }
 
-/// The profile of one machine of the table. What the table does not give is as on the Photon P1
-/// Max, except the range of layer heights.
+/// The profile of one machine of the table. What the table does not give starts as on a new
+/// machine.
 fn profile(machine: &Machine) -> Profile {
     let text = |text: &str| Value::Text(text.to_owned());
     let choice = |id: &str| Value::Choice(id.to_owned());
@@ -196,6 +202,7 @@ fn profile(machine: &Machine) -> Profile {
         ("size", Value::Point3(machine.size_mm.into())),
         ("pixels_x", Value::Int(machine.pixels[0].into())),
         ("pixels_y", Value::Int(machine.pixels[1].into())),
+        ("mirrored", Value::Bool(true)),
         ("layer_min", Value::mm(LAYER_MM[0])),
         ("layer_max", Value::mm(LAYER_MM[1])),
         ("file_type", choice(file_type)),

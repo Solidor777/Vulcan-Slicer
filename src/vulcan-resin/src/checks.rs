@@ -74,7 +74,7 @@ impl Climb {
         if let Some(below) = &self.below {
             for (piece, (shape, held)) in (0..).zip(layer.pieces().iter().zip(held(&layer, below)))
             {
-                if !held && shape.area_mm2 >= MIN_ISLAND_MM2 {
+                if !held && shape.area_mm2 >= MIN_ISLAND_MM2 && shape.lit_pixels > 1 {
                     self.islands.push(LooseIsland {
                         layer: self.layers,
                         at_mm: layer.lower_left(layer.pixel_near_middle(piece)),

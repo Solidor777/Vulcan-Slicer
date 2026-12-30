@@ -8,7 +8,7 @@ use vulcan_graph::{
     Catalog, Document, KindId, KindSchema, ParamGroup, ParamSchema, ParamValues, QualifiedName,
     Value,
 };
-use vulcan_profile::{Group, Kind, MachineValues, fields, photon_p1_max};
+use vulcan_profile::{Group, Kind, MachineValues, Profile, fields};
 
 /// The Slice step. A command runs it; its settings are the resin values in use.
 pub(crate) struct Slice {
@@ -77,17 +77,16 @@ impl StepType for Slice {
     }
 }
 
-/// A new project: one plate for the built-in machine with its Slice step. `catalog` holds the
-/// scene kinds and the step kinds of this crate.
-pub fn new_project(catalog: &Catalog) -> Document {
-    let machine = photon_p1_max();
-    let plate = ParamValues::from([
-        (name("machine"), Value::Text(machine.to_text())),
-        (
-            name("size"),
-            Value::Point3(MachineValues::of(&machine).size_mm),
-        ),
-    ]);
+/// A new project: one plate for `machine` with its Slice step. Without a machine the plate names
+/// none and has the size every plate starts with, which is only drawn. `catalog` holds the scene
+/// kinds and the step kinds of this crate.
+pub fn new_project(catalog: &Catalog, machine: Option<&Profile>) -> Document {
+    let mut plate = ParamValues::new();
+    if let Some(machine) = machine {
+        plate.insert(name("machine"), Value::Text(machine.to_text()));
+        let size = MachineValues::of(machine).size_mm;
+        plate.insert(name("size"), Value::Point3(size));
+    }
     let slice = KindId::parse(SLICE).expect("a built-in kind id is valid");
     scene::new_document_with(catalog, plate, &slice, ParamValues::new())
 }

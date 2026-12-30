@@ -33,6 +33,7 @@ define_texts! {
         /// Placeholder: `percent`.
         Checking => "support.checking" = "Checking layers, {percent}%",
         Unchecked => "support.unchecked" = "The layers could not be checked.",
+        NoPrinter => "support.no_printer" = "Choose a printer first.",
         MakeFirst => "support.make_first" = "The supports have to be made first.",
         /// Placeholders: `name`, `count`.
         Title => "support.islands_title" = "{name} ({count})",
@@ -77,8 +78,17 @@ impl PanelView for IslandsView {
 
 fn islands(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
     let strings = cx.strings();
-    let Some(checks) = cx.checks(model).filter(|checks| checks.supported) else {
-        ui.weak(strings.text(RulesText::NoSupports));
+    let checks = cx.checks(model);
+    let no_printer = checks
+        .as_ref()
+        .is_some_and(|checks| checks.state == CheckState::NoPrinter);
+    let Some(checks) = checks.filter(|checks| checks.supported) else {
+        // A hollow model without supports is still looked through for cups and trapped resin.
+        if no_printer {
+            ui.label(strings.text(IslandsText::NoPrinter));
+        } else {
+            ui.weak(strings.text(RulesText::NoSupports));
+        }
         return;
     };
     let document = cx.session().editor().document();
@@ -98,7 +108,7 @@ fn islands(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
         .collect();
     let checking = match checks.state {
         CheckState::Checking { progress } => Some(progress),
-        CheckState::Ready | CheckState::Failed => None,
+        CheckState::Ready | CheckState::Failed | CheckState::NoPrinter => None,
     };
     if let Some(progress) = checking {
         // A step that failed or was stopped gives no layers to check.
@@ -117,6 +127,8 @@ fn islands(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
         }
     } else if checks.state == CheckState::Failed {
         ui.label(strings.text(IslandsText::Unchecked));
+    } else if no_printer {
+        ui.label(strings.text(IslandsText::NoPrinter));
     } else if checks.islands.is_empty() && unreached.is_empty() {
         ui.label(strings.text(IslandsText::Held));
     }

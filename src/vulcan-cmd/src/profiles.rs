@@ -32,7 +32,15 @@ pub(crate) fn lock(library: &SharedLibrary) -> MutexGuard<'_, Library> {
 
 const RENAME_STAYS: &str = "profile.rename_stays";
 
-const TEXTS: [(&str, &str); 1] = [(RENAME_STAYS, "Renaming a profile cannot be undone.")];
+const PLATE_KEEPS: &str = "profile.plate_keeps";
+
+const TEXTS: [(&str, &str); 2] = [
+    (RENAME_STAYS, "Renaming a profile cannot be undone."),
+    (
+        PLATE_KEEPS,
+        "{machine} has no {setting}, so the plate keeps the earlier values.",
+    ),
+];
 
 /// The most characters of the settings that one change of a profile gives.
 const VALUES_CHARS: usize = 1 << 20;
@@ -64,7 +72,16 @@ impl Mod for ProfileMod {
                 "profile.new",
                 "New profile",
                 new,
-                vec![kind_setting(None), name_setting(None)],
+                vec![
+                    kind_setting(None),
+                    name_setting(None),
+                    line(
+                        "from",
+                        "Start from",
+                        Some(Value::Text(String::new())),
+                        "The profile of the same kind to copy; empty for none.",
+                    ),
+                ],
             ),
             (
                 "profile.set",
@@ -292,12 +309,22 @@ fn new(
     library: &SharedLibrary,
     params: &ParamValues,
 ) -> Result<(), CommandError> {
-    let profile = Profile::new(kind_of(params), new_name(params, "name")?);
-    save_new(&mut lock(library), profile)
+    let (kind, name) = (kind_of(params), new_name(params, "name")?);
+    let mut saved = lock(library);
+    let from = text(params, "from");
+    let profile = if from.is_empty() {
+        Profile::new(kind, name)
+    } else {
+        let mut copy = found(&saved, kind, from)?;
+        name.clone_into(&mut copy.name);
+        copy
+    };
+    save_new(&mut saved, profile)
 }
 
 /// Changes the settings given, each of which loses its check mark, and takes the profile to the
-/// plates that use it. A change of the built-in machine goes to a copy of it.
+/// plates that use it. A change of the built-in machine goes to a copy of it, which is then also
+/// the printer of new projects when a plate moves to it.
 fn set(
     context: &mut CommandContext<'_>,
     library: &SharedLibrary,
@@ -308,13 +335,36 @@ fn set(
         .map_err(|_| refusal("The values are not a JSON object.".to_owned()))?;
     let mut saved = lock(library);
     let mut profile = found(&saved, kind, old)?;
-    if saved.is_built_in(kind, old) {
+    let forked = saved.is_built_in(kind, old);
+    if forked {
         profile.name = saved.free_name(kind, &format!("My {old}"));
     }
     change(&mut profile, given)?;
     saved.save(profile.clone()).map_err(failure)?;
     drop(saved);
-    context.edit(|edit| plate::update(edit, old, &profile))
+    let document = context.session().editor().document();
+    let in_use = kind == Kind::Machine
+        && document.objects().any(|object| {
+            object.kind().to_string() == PLATE
+                && plate::machine(document, object.id()).is_some_and(|used| used.name == old)
+        });
+    context.edit(|edit| plate::update(edit, old, &profile))?;
+    if in_use {
+        match plate::lacking(&profile) {
+            Some(field) => {
+                let key =
+                    QualifiedName::parse(PLATE_KEEPS).expect("a built-in message key is valid");
+                let machine = Value::Text(profile.name.clone());
+                let why = Message::new(key)
+                    .with_arg(name("machine"), machine)
+                    .with_arg(name("setting"), Value::Text(plate::called(field)));
+                context.say(why);
+            }
+            None if forked => plate::keep_printer(context, library, &profile.name),
+            None => {}
+        }
+    }
+    Ok(())
 }
 
 /// Sets the settings of `given`, read as the `values` of a profile file are.
@@ -536,7 +586,11 @@ fn save_from_project(
     context.edit(|edit| {
         plate::update(edit, wanted, &profile)?;
         plate::pick(edit, at, &profile)
-    })
+    })?;
+    if held_as == PlateProfile::Machine {
+        plate::keep_printer(context, library, wanted);
+    }
+    Ok(())
 }
 
 /// The resin that the print file `file` was written with, called `name`; when that is empty, as the

@@ -6,11 +6,14 @@ use vulcan_graph::{Item, ParamName, ParamType, ParamValues, Value};
 use crate::support::STARTING_RULES;
 use crate::{Kind, Profile, fields, machines};
 
-/// The name of the starting machine.
+/// The name of the Anycubic Photon P1 Max among the built-in machines.
 const MACHINE: &str = "Photon P1 Max";
 
-/// The starting machine, the Anycubic Photon P1 Max, which comes with the program. Its values are the
-/// starting values of a machine.
+/// The ending of the print files of the Photon P1 Max.
+pub(crate) const P1_MAX_ENDING: &str = "pp1m";
+
+/// The Anycubic Photon P1 Max, which comes with the program: the one machine whose print files have
+/// been compared with those of its maker's program.
 ///
 /// Sources:
 /// - 11520 x 8640 pixels and the mirrored image: the machine list of UVtools and the PrusaSlicer
@@ -19,7 +22,22 @@ const MACHINE: &str = "Photon P1 Max";
 /// - Layers of 0.02 to 0.15 mm: Anycubic's support wiki.
 /// - `.pp1m`: the files Anycubic's slicer writes for this machine.
 pub fn photon_p1_max() -> Profile {
-    Profile::new(Kind::Machine, MACHINE)
+    let mut machine = Profile::new(Kind::Machine, MACHINE);
+    let text = |text: &str| Value::Text(text.to_owned());
+    for (setting, value) in [
+        ("print_name", text("Anycubic Photon P1 Max")),
+        ("size", Value::Point3([285.5, 214.0, 300.0].into())),
+        ("pixels_x", Value::Int(11520)),
+        ("pixels_y", Value::Int(8640)),
+        ("mirrored", Value::Bool(true)),
+        ("layer_min", Value::mm(0.02)),
+        ("layer_max", Value::mm(0.15)),
+        ("file_type", Value::Choice("pwsz".to_owned())),
+        ("file_ending", text(P1_MAX_ENDING)),
+    ] {
+        machine.values.insert(named(setting), value);
+    }
+    machine
 }
 
 /// The built-in profiles of `kind`, in the order they are listed.

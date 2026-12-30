@@ -277,7 +277,7 @@ pub fn functions() -> Vec<FunctionDef> {
         },
         FunctionDef {
             name: "read_slice",
-            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, the ending of the machine's print files, the resin settings they cannot hold, tried (whether the printer's files have been tried on a real one), and why it cannot be sliced or saved.",
+            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, the ending of the machine's print files, the resin settings they cannot hold, tried (whether files for this printer have been compared with those of another program; false means they are untested), and why it cannot be sliced or saved.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "plate": { "type": "integer", "minimum": 1 } },
@@ -298,7 +298,7 @@ pub fn functions() -> Vec<FunctionDef> {
         },
         FunctionDef {
             name: "read_checks",
-            description: "Reads the loose islands, suction cups and pockets of trapped resin of a model with supports or a hollow: each with its layer counted from 0 and its place in mm, and whether the check is ready. A model that has no supports says so with supported false and lists no islands.",
+            description: "Reads the loose islands, suction cups and pockets of trapped resin of a model with supports or a hollow: each with its layer counted from 0 and its place in mm, and whether the check is ready. The state is no_printer while no printer is chosen, and no check runs then. A model that has no supports says so with supported false and lists no islands.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "model": { "type": "integer", "minimum": 1 } },
@@ -1397,6 +1397,7 @@ fn checks_json(checks: &ModelChecks) -> Json {
         CheckState::Checking { progress } => json!({ "checking": { "progress": progress } }),
         CheckState::Ready => json!("ready"),
         CheckState::Failed => json!("failed"),
+        CheckState::NoPrinter => json!("no_printer"),
     };
     let islands = checks.islands.iter().map(|island| {
         json!({

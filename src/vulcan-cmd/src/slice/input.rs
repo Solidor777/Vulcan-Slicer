@@ -17,14 +17,14 @@ use vulcan_graph::{
 };
 use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_profile::MachineValues;
-use vulcan_resin::print::{FileKind, PrintSettings};
+use vulcan_resin::print::{FileKind, PrintSettings, narrowed};
 use vulcan_resin::raster::{Edges, Screen};
 use vulcan_task::{Cancelled, TaskContext};
 
 use super::{
     ADDED, ANTI_ALIASING, BROKEN, BUSY, CHANGED, FILL_IN, HIDDEN, LAYER_HEIGHT, LAYER_RANGE,
-    MACHINE, MISSING, MOVED, NO_LAYER_HEIGHT, NO_RESIN, NOTHING, OUTSIDE, REMOVED, RESIN, Refusal,
-    SHOW, TOOL, UNREADABLE,
+    MACHINE, MISSING, MOVED, NO_LAYER_HEIGHT, NO_MACHINE, NO_RESIN, NOTHING, OUTSIDE, REMOVED,
+    RESIN, Refusal, SHOW, TOOL, UNREADABLE,
 };
 use crate::mesh_facts::Lookup;
 use crate::problems::{ARRANGE, Side, Stray, button, message, named, run_on, title};
@@ -275,7 +275,7 @@ pub(super) fn read(
             screen: print.screen,
             height_mm: print.build_height_mm,
             layer_mm: print.layer_mm,
-            edges: print.edges,
+            edges: narrowed(print).settings.edges,
             smooth_between_layers: print.smooth_between_layers,
         }),
         file: print.as_ref().map(|print| print.file.clone()),
@@ -484,6 +484,10 @@ fn prepare(
     if key.models.is_empty() {
         return Err(refused(message(NOTHING)));
     }
+    // Only a plate with a machine has a range of layer heights.
+    if layer_range_mm.is_none() {
+        return Err(refused(message(NO_MACHINE)));
+    }
     let Some(print) = print else {
         return Err(refused(message(NO_RESIN)));
     };
@@ -541,7 +545,7 @@ fn prepare(
         plan: Mutex::default(),
         owners,
         screen: print.screen,
-        edges: print.edges,
+        edges: narrowed(print).settings.edges,
         file: print.file.clone(),
         cuts,
         layer_mm: print.layer_mm,
@@ -612,7 +616,8 @@ fn incomplete(document: &Document, plate: ObjectId) -> Option<Refusal> {
             value.clone_from(used);
         }
     }
-    let field = *resin.missing().first()?;
+    let machine = plate::machine(document, plate);
+    let field = *plate::missing(machine.as_ref(), &resin).first()?;
     let why: Message = message(MISSING)
         .with_arg(name("resin"), Value::Text(resin.name.clone()))
         .with_arg(name("setting"), Value::Text(field.def.label.to_lowercase()));

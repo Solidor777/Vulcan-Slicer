@@ -23,7 +23,7 @@ use vulcan_task::{Pool, PoolConfig, Queue, TaskContext};
 use super::{SeenLayer, SliceInfo, SliceState, lock};
 use crate::checks::{CheckState, ModelChecks};
 use crate::engine::{Engine, EngineConfig, Ran};
-use crate::fixtures::cmd;
+use crate::fixtures::{cmd, pick_printer};
 use crate::mesh_facts::Lookup;
 use crate::{CommandError, FixAct, JobId, JobState, Problem};
 
@@ -149,6 +149,7 @@ impl Plate {
 
     /// An engine with the `boxes` as one model in the middle of the plate.
     fn holding(folder: &Folder, workers: usize, resin: &Profile, boxes: &[(Vec3, Vec3)]) -> Plate {
+        pick_printer(&folder.0.join(format!("data-{workers}")));
         let mut engine = Engine::new(EngineConfig {
             data: folder.0.join(format!("data-{workers}")),
             pool: PoolConfig {

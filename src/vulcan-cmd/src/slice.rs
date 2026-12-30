@@ -61,6 +61,8 @@ const MISSING: &str = "slice.missing";
 const NO_SLICE: &str = "slice.no_slice";
 const WRONG_ENDING: &str = "slice.wrong_ending";
 const NO_ENDING: &str = "slice.no_ending";
+/// The message of what needs a printer on a plate without one.
+pub(crate) const NO_MACHINE: &str = "slice.no_machine";
 const LOST_EDIT: &str = "slice.lost_edit";
 const LOST_EDITS: &str = "slice.lost_edits";
 const OUT_OF_DATE: &str = "slice.out_of_date";
@@ -81,7 +83,7 @@ const AGAIN: &str = "slice.again";
 const START: &str = "slice.start";
 const SHOW: &str = "slice.show";
 
-const TEXTS: [(&str, &str); 31] = [
+const TEXTS: [(&str, &str); 32] = [
     (TOOL, "{name} now shapes another model"),
     (NOTHING, "Nothing to slice. Add a model in Prepare."),
     (NO_RESIN, "Choose a resin first."),
@@ -98,6 +100,7 @@ const TEXTS: [(&str, &str); 31] = [
     (NO_SLICE, "There is no slice yet."),
     (WRONG_ENDING, "This printer reads .{ending} files."),
     (NO_ENDING, "The machine has no ending for its print files."),
+    (NO_MACHINE, "Choose a printer first."),
     (LOST_EDIT, "1 hand edit lost its place. Save anyway?"),
     (
         LOST_EDITS,
@@ -522,6 +525,11 @@ impl PlateSlice {
     }
 
     fn cannot_save(&self, plate: ObjectId) -> Option<Refusal> {
+        // Only a plate with a machine has an ending, filled in or not.
+        if self.now.ending.is_none() {
+            let why = message(NO_MACHINE);
+            return Some(Refusal { why, fix: None });
+        }
         if let Some(broken) = &self.now.broken {
             return Some(broken.clone());
         }

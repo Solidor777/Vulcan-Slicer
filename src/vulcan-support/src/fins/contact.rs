@@ -3,9 +3,10 @@
 // Translated from support-fins (MIT)
 //! The edge of a fin: the heights its stations take from the model's surface.
 //!
-//! With tines the edge stays the gap under the surface, by the passes of `lowerSag` and `settleTop` of support-fins.
-//! Chosen because a straight edge between two stations can otherwise pass nearer a curved or
-//! sloped underside than the gap. Without tines the edge lies in the model and joins it.
+//! With tines the edge stays the gap under the surface, by the passes of `lowerSag` and
+//! `settleTop` of support-fins. Chosen because a straight edge between two stations can otherwise
+//! pass nearer a curved or sloped underside than the gap. Without tines the edge lies in the model
+//! and joins it.
 
 use glam::{Vec2, Vec3};
 

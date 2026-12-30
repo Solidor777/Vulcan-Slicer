@@ -1332,13 +1332,14 @@ impl Engine {
         let islands = match checks {
             None => Err(message(NO_SUPPORTS_CHECKED)),
             // Islands found before are stepped through while the layers are checked anew.
-            Some(checks) if !checks.islands.is_empty() => {
+            Some(checks) if !checks.islands.is_empty() && checks.state != CheckState::NoPrinter => {
                 Ok(checks.islands.iter().map(|island| island.at).collect())
             }
             Some(checks) => match checks.state {
                 CheckState::Ready => Ok(Vec::new()),
                 CheckState::Checking { .. } => Err(message(NOT_CHECKED)),
                 CheckState::Failed => Err(message(CHECK_FAILED)),
+                CheckState::NoPrinter => Err(message(crate::slice::NO_MACHINE)),
             },
         };
         self.session.set_found_islands(islands);

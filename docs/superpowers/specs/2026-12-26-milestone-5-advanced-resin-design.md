@@ -46,7 +46,7 @@ A new person sees no change: the starting rules keep today's supports, and fins 
 - **On the card:** Type, Shape and Spacing. With Fin chosen, Spacing is the distance from fin to fin. "Join earlier supports" then speaks of the normal supports that fill in. Lean stays hidden, as it is today for shapes without it.
 - **In the type's sizes:** a group Fin with Tines, Gap and Tine distance. Gap and Tine distance are grey while Tines is off, with "Switch Tines on to use this."
 - **In the bar of the Add tool:** Type and Shape, as today.
-- **Machine list:** grouped by maker, with a search field on top. Each entry shows its file ending. The Photon P1 Max stays first and stays the starting machine.
+- **Machine list:** grouped by maker, with a search field on top. Each entry shows its file ending. No printer comes first and none is chosen at the start; a new project takes the one picked last.
 - **Untested, said once per place, in weak text:** under Shape when Fin is chosen ("Sizes not yet tried in resin"), on the machine's page in the Profiles window, and in the status bar after saving. No dialog, no warning colour, nothing in Problems: the person can do nothing about it there.
 
 ## 3. Fins
@@ -199,7 +199,7 @@ The count in the bar covers only filled in settings that steer the print; names 
 Notes on each:
 
 - **Older Anycubic.** The layer code is the one of our `.pp1m` files, except for the Photon S. Versions follow UVtools' machine list. It gives none for the Mono 4; we write 517, as for the Mono 2 (*inferred*).
-- **`.goo`.** Version 5, which the Jupiter 2 reads, is another format and is not written.
+- **`.goo`.** Version 5, which the Jupiter 2 reads, is another format and is not written. The mark that makes each layer's own entry count is off: the header says the same, and a printer was reported to start at a wrong height with it on (*read*, https://github.com/sn4k3/UVtools/issues/1040).
 - **`.ctb`.** The list gives no version for the first Elegoo Mars; it gets 3 like the others (*inferred*). Layers are scrambled with a number that stands openly in the file. UVtools draws it at random; ours is fixed, so that the same project gives the same file. **Version 4 is not written:** UVtools' writer puts the vendor's notice against reverse engineering into every such file (*read*), and the approved design left out encrypted `.ctb` partly for such a notice.
 - **`.sl1`.** The printer tilts its vat and moves by its own settings, so our lifts and rests have no place. The printer lights only the first layer at the full bottom exposure and fades from there, in even steps, until the normal exposure is reached at the last layer of a given number (*read*, in Prusa's own printer program). We write bottom plus transition layers, plus one, as that number, so that every layer meant to be lit longer is; the hint says so. The file states the printer's model code, which the printer checks, and not the name of the machine profile. Newer versions of PrusaSlicer also write the tilt settings; we have no such values and leave that file out. The time shown is the exposures alone, with "at least".
 - **Light power** has a field in `.goo` and `.ctb`, and we have no setting for it. Full power is written, UVtools' own value.

@@ -4,7 +4,9 @@
 
 use super::pieces::Cured;
 
-/// A piece smaller than this is a speck of edge grey, not an island worth naming, mm^2.
+/// A piece smaller than this is a speck of edge grey, not an island worth naming, mm^2. A single
+/// pixel of a coarse screen is larger than this, and a lone one is no island either: a hard edge
+/// can leave it at a model's rim where the printed layer joins it to the part.
 pub(super) const MIN_ISLAND_MM2: f64 = 0.01;
 
 /// Whether each piece of `above` shares a pixel with the layer `below` it, one flag a piece.

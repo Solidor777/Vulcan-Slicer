@@ -155,8 +155,7 @@ fn a_machine_is_found_by_part_of_its_name() {
     bench.harness.get_by_label("Elegoo");
     bench.harness.get_by_label("Elegoo Saturn 3");
     bench.harness.get_by_label("Elegoo Saturn 3 Ultra");
-    let first = bench.engine().library().all(Kind::Machine)[0].name.clone();
-    for gone in ["Elegoo Saturn 4", "Anycubic", first.as_str()] {
+    for gone in ["Elegoo Saturn 4", "Anycubic", "Photon P1 Max"] {
         assert!(bench.harness.query_by_label(gone).is_none(), "{gone}");
     }
 
@@ -167,8 +166,7 @@ fn a_machine_is_found_by_part_of_its_name() {
         .harness
         .event(egui::Event::Text("mars 5 ultra".to_owned()));
     bench.harness.run();
-    let none = "Not here? Printers with encrypted files are not supported.";
-    bench.harness.get_by_label(none);
+    bench.harness.get_by_label("Not here? Make it with New.");
     assert!(bench.harness.query_by_label("Elegoo").is_none());
 }
 
@@ -230,4 +228,47 @@ fn gap_is_grey_without_tines() {
 
     set_tines(&mut bench, true);
     assert!(!grey(&bench));
+}
+
+#[test]
+fn a_machine_that_is_partly_filled_in_is_saved_as_typed() {
+    let mut window = ProfilesWindow::default();
+    window.open(OpenProfiles::Show(Kind::Machine, "Mine".to_owned()));
+    let mut bench = PanelBench::new(Box::new(window));
+    let kind = || Value::Choice("machine".to_owned());
+    let name = || Value::Text("Mine".to_owned());
+    bench.run("profile.new", &[("kind", kind()), ("name", name())]);
+    let values = Value::Text(r#"{"file_type": "goo"}"#.to_owned());
+    bench.run(
+        "profile.set",
+        &[("kind", kind()), ("name", name()), ("values", values)],
+    );
+    // The window was drawn before the machine was there.
+    bench.harness.get_by_label("Mine").click();
+    bench.harness.run();
+
+    let type_of_file = bench.harness.get_by_role_and_label(Role::ComboBox, "Type");
+    type_of_file.click();
+    bench.harness.run();
+    bench.harness.get_by_label("Not chosen").click();
+    bench.harness.run();
+    let width = bench
+        .harness
+        .get_by_role_and_label(Role::SpinButton, "Build size X");
+    width.click();
+    bench.harness.run();
+    bench
+        .harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    bench.harness.event(egui::Event::Text("218".to_owned()));
+    bench.harness.key_press(egui::Key::Enter);
+    bench.harness.run();
+    bench.harness.get_by_label("Save").click();
+    bench.harness.run();
+
+    let library = bench.engine().library();
+    let saved = library.get(Kind::Machine, "Mine").unwrap();
+    let value = |setting: &str| saved.values.get(&built_in_name(setting)).cloned();
+    assert_eq!(value("size"), Some(Value::Point3([218.0, 0.0, 0.0].into())));
+    assert_eq!(value("file_type"), Some(Value::Choice(String::new())));
 }

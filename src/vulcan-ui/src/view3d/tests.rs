@@ -1508,6 +1508,19 @@ fn escape_takes_the_first_click_back() {
     let places = [FIN[0], DVec3::new(5.0, 2.0, 0.0)];
     let [from, to] = places.map(|end| shown_at(&mut bench, &ui_mod, model, end));
     assert!(painted(&bench, "Click where the fin begins"));
+    // A tip that waits for its new place takes the next click, so the bar names no fin.
+    let tip = RePlace {
+        project: bench.engine().session().project(),
+        step: model,
+        item: 1,
+        on_support: false,
+        fin_end: false,
+    };
+    ask_re_place(&bench.harness.ctx, Some(tip));
+    settle(&mut bench);
+    assert!(!painted(&bench, "Click where the fin begins"));
+    ask_re_place(&bench.harness.ctx, None);
+    settle(&mut bench);
     click(&mut bench, from);
     settle(&mut bench);
     assert!(painted(&bench, "Click where it ends"));

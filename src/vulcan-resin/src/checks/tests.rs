@@ -187,3 +187,54 @@ fn two_chambers_joined_higher_up_are_one_pocket() {
 
     assert_one_pocket(&found, 475.0);
 }
+
+#[test]
+fn a_lone_coarse_pixel_is_no_island_and_two_joined_ones_are() {
+    let screen = Screen {
+        pixels: [40, 40],
+        size_mm: [40.0 * 0.137; 2],
+        mirrored: false,
+    };
+    let edges = Edges {
+        smooth: false,
+        faintest_grey: 0,
+        blur_mm: 0.0,
+    };
+    // A box over whole pixels, `low` to `high`.
+    let over = |low: [f32; 2], high: [f32; 2]| {
+        solid(
+            low.map(|pixel| pixel * 0.137),
+            high.map(|pixel| pixel * 0.137),
+        )
+    };
+    let cured = |rings: &[Vec<Vec2>]| {
+        let points = rings.concat();
+        let ring_ends: Vec<u32> = (1..=rings.len() as u32).map(|ring| ring * 4).collect();
+        let cut = Rings {
+            points: &points,
+            ring_ends: &ring_ends,
+        };
+        cure(&draw(&[cut], &screen, &edges), screen.pixels, [0.137; 2])
+    };
+    let block = over([2.0, 2.0], [10.0, 10.0]);
+    let mut climb = Climb::new();
+    climb.push(cured(std::slice::from_ref(&block)), 0.05);
+
+    climb.push(
+        cured(&[
+            block,
+            over([20.0, 20.0], [21.0, 21.0]),
+            over([30.0, 30.0], [32.0, 31.0]),
+        ]),
+        0.05,
+    );
+    let found = climb.finish();
+
+    assert_eq!(found.islands.len(), 1, "{:?}", found.islands);
+    let two_pixels = 2.0 * 0.137 * 0.137;
+    assert!(
+        (found.islands[0].area_mm2 - two_pixels).abs() < 1e-9,
+        "{:?}",
+        found.islands
+    );
+}

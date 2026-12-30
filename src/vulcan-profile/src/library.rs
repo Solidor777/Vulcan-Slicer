@@ -14,6 +14,9 @@ use crate::{Kind, Profile, ProfileError, built_in};
 #[cfg(test)]
 mod tests;
 
+/// The file of the folder that names the machine a person picked last.
+const PICKED_MACHINE: &str = "last-machine.txt";
+
 /// The profiles a person can pick, each saved one in a file of its own.
 #[derive(Debug)]
 pub struct Library {
@@ -25,6 +28,8 @@ pub struct Library {
     built_ins: [usize; Kind::ALL.len()],
     /// The file of each saved profile.
     files: BTreeMap<(Kind, String), PathBuf>,
+    /// The name of the machine picked last.
+    picked_machine: Option<String>,
     /// The files that could not be taken, by path.
     faults: Vec<(String, ProfileError)>,
 }
@@ -40,12 +45,28 @@ impl Library {
             built_ins: profiles.each_ref().map(Vec::len),
             profiles,
             files: BTreeMap::new(),
+            picked_machine: None,
             faults: Vec::new(),
         };
         for kind in Kind::ALL {
             library.read_folder(kind);
         }
+        library.read_picked_machine();
         library
+    }
+
+    /// The machine picked last. None before one was picked, and when the library no longer has
+    /// it.
+    pub fn picked_machine(&self) -> Option<&Profile> {
+        self.get(Kind::Machine, self.picked_machine.as_deref()?)
+    }
+
+    /// Keeps `name` as the machine picked last.
+    pub fn pick_machine(&mut self, name: &str) -> Result<(), ProfileError> {
+        fs::create_dir_all(&self.folder).map_err(failed)?;
+        write(&self.folder.join(PICKED_MACHINE), name)?;
+        self.picked_machine = Some(name.to_owned());
+        Ok(())
     }
 
     /// Every profile of `kind`.
@@ -121,6 +142,9 @@ impl Library {
         self.files.insert((kind, to.to_owned()), path);
         self.put(profile);
         let old = self.delete(kind, from)?;
+        if kind == Kind::Machine && self.picked_machine.as_deref() == Some(from) {
+            self.pick_machine(to)?;
+        }
         if kind == Kind::Machine {
             let setting = ParamName::new("machine").expect("a built-in name is valid");
             let before = Value::Text(from.to_owned());
@@ -171,6 +195,18 @@ impl Library {
             return Err(ProfileError::BuiltIn);
         }
         self.get(kind, name).ok_or_else(|| unknown(name))
+    }
+
+    /// Takes the name of the machine picked last from its file.
+    fn read_picked_machine(&mut self) {
+        let path = self.folder.join(PICKED_MACHINE);
+        match fs::read_to_string(&path) {
+            Ok(name) => self.picked_machine = Some(name),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => self
+                .faults
+                .push((path.display().to_string(), failed(error))),
+        }
     }
 
     fn list(&mut self, kind: Kind) -> &mut Vec<Profile> {

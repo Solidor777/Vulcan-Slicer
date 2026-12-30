@@ -36,9 +36,10 @@ impl Drop for Folder {
 pub const FIRST: [f64; 3] = [10.0, 20.0, 30.0];
 pub const SECOND: [f64; 3] = [10.0, 20.0, 30.0];
 
-/// Where Import puts the two meshes on the default plate, side by side 5 mm apart.
-const FIRST_SHIFT: [f64; 3] = [130.25, 97.0, 0.0];
-const SECOND_SHIFT: [f64; 3] = [145.25, 97.0, 0.0];
+/// Where Import puts the two meshes on the plate of a project without a printer, side by side
+/// 5 mm apart.
+const FIRST_SHIFT: [f64; 3] = [87.5, 90.0, 0.0];
+const SECOND_SHIFT: [f64; 3] = [102.5, 90.0, 0.0];
 
 /// The faces of the tetrahedron with its right angle at the origin and its other corners `size`
 /// away along x, y and z.

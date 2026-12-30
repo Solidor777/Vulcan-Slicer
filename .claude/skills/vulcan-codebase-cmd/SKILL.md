@@ -51,6 +51,7 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 - `support.place_fin` draws a fin between two spots; `support.move_fin` names a fin by its two ends. `support.remove` and `support.set_type` take `fins`, two spots to a fin. The chosen fins are `SupportSelection::fins`.
 - A ghost is asked as `GhostAsk::AddFin` or `MoveFin`; the window shows the newest answer.
 - `slice.save` writes the form of the plate's machine (`MachineValues::file_type`, `file_ending`, `file_version`) and refuses another ending. A person's own ending is normalised where `MachineValues` reads it.
+- A new project has no printer: `machine(document, plate)` is None until one is chosen, `plate::lacking` names what a chosen one still lacks, and slicing and the checks say so. The machine picked last is kept for the next new project.
 - `plate::left_out` names the resin settings the form cannot hold; `plate::tried` is false for machines whose files have not been compared, and `read_slice` answers it as `tried`.
 - The format is part of the slice: layers are coded for it on the workers, so another format means slicing again.
 
@@ -59,7 +60,7 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 - Items of a list (rules, support types, hand edits) are changed by the `step.*_item` commands. A new list needs no commands of its own.
 - A hand edit is tried on a worker on the supports as they are (`try_edit`) before it is recorded, so one that cannot be done is refused with its reason and leaves no history entry.
 - A shortcut can be limited to a workspace or a panel (`KeyLimit`): B and Delete act on supports in the Support workspace only.
-- A check that failed is `CheckState::Failed` and says so; it never reads as "no islands".
+- A check that failed is `CheckState::Failed` and says so; it never reads as "no islands". Without a printer it is `CheckState::NoPrinter`.
 - A mod registers ids only in its own namespace (the part before the dot), for kinds, commands, panels and messages alike.
 - Every command or kind with settings must have them grouped (`ParamSchema::with_groups` or `grouped_as_options`), else registration fails with `UngroupedParams`.
 - A command's id is also a message key and its label the English, so no message may share it. Labels are also history labels.

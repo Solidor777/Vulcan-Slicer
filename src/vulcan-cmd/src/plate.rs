@@ -9,13 +9,13 @@ use vulcan_graph::scene::{self, PLATE, SLICE};
 use vulcan_graph::{
     Document, Message, Object, ObjectId, ParamName, ParamValues, QualifiedName, Transaction, Value,
 };
-use vulcan_profile::{Kind, MachineValues, Profile};
+use vulcan_profile::{Field, Group, Kind, MachineValues, Profile, photon_p1_max};
 use vulcan_resin::print::{
-    FileKind, Format, LeftOut, MoveSetting, Moves, PrintSettings, Travel, narrowed,
+    FileKind, Format, LeftOut, MoveSetting, Moves, PrintSettings, Travel, narrowed, states_movement,
 };
 use vulcan_resin::raster::{Edges, Screen};
 
-use crate::objects::arrange_command;
+use crate::objects::{arrange_command, shift_on_plate};
 use crate::profiles::{
     SharedLibrary, command_id, found, lock, name_setting, plate_of, plate_setting, refusal, schema,
     text,
@@ -29,9 +29,12 @@ mod tests;
 const DROPPED_ONE: &str = "plate.change_dropped";
 const DROPPED: &str = "plate.changes_dropped";
 
-const TEXTS: [(&str, &str); 2] = [
+const INCOMPLETE: &str = "plate.incomplete";
+
+const TEXTS: [(&str, &str); 3] = [
     (DROPPED_ONE, "{count} change to {resin} was dropped."),
     (DROPPED, "{count} changes to {resin} were dropped."),
+    (INCOMPLETE, "{machine} has no {setting}."),
 ];
 
 /// The resin picked for `plate`, with the values it had when picked. None when none is.
@@ -108,12 +111,33 @@ pub fn left_out_of(machine: &Profile, resin: &Profile) -> Vec<ParamName> {
         .map_or_else(Vec::new, |settings| names_left_out(&settings))
 }
 
+/// The settings of `resin` that have to be filled in for `machine` and are not. Those of the
+/// movement are not among them for a machine that moves by itself. Without a machine, all that a
+/// resin needs is.
+pub fn missing(machine: Option<&Profile>, resin: &Profile) -> Vec<&'static Field> {
+    let mut missing = resin.missing();
+    if machine.is_some_and(|machine| !states_movement(&file_kind(MachineValues::of(machine)))) {
+        missing.retain(|field| field.group != Some(Group::Movement));
+    }
+    missing
+}
+
+/// The first setting that `machine` lacks to stand on a plate. A missing ending only keeps a
+/// print file from being saved.
+pub(crate) fn lacking(machine: &Profile) -> Option<&'static Field> {
+    machine
+        .missing()
+        .into_iter()
+        .find(|field| field.def.name.as_str() != "file_ending")
+}
+
 /// The names of the resin settings that give way when `settings` are written to their file.
 pub(crate) fn names_left_out(settings: &PrintSettings) -> Vec<ParamName> {
     let left_out = narrowed(settings).left_out.into_iter();
     left_out
         .map(|gone| match gone {
             LeftOut::BottomLayers => name("bottom_layers"),
+            LeftOut::FaintestGrey => name("faintest_grey"),
             LeftOut::Move { bottom, setting } => {
                 let prefix = if bottom { "bottom" } else { "normal" };
                 let setting = match setting {
@@ -140,11 +164,36 @@ pub fn file_ending(document: &Document, plate: ObjectId) -> Option<String> {
     Some(MachineValues::of(&machine).file_ending).filter(|ending| !ending.is_empty())
 }
 
-/// Whether print files for `machine` have been compared with those of its maker's program: those
-/// of the newer Anycubic format with the ending `pp1m`.
+/// Whether print files for `machine` have been compared with those of its maker's program. Only
+/// those of the built-in Anycubic Photon P1 Max have.
 pub fn tried(machine: &Profile) -> bool {
-    let values = MachineValues::of(machine);
-    values.file_type == "pwsz" && values.file_ending == "pp1m"
+    *machine == photon_p1_max()
+}
+
+/// The kind of print file that `machine` reads.
+fn file_kind(machine: MachineValues) -> FileKind {
+    let format = match machine.file_type.as_str() {
+        "anycubic" => Format::Anycubic {
+            version: machine.file_version,
+        },
+        "goo" => Format::Goo,
+        "ctb" => Format::Ctb,
+        "sl1" => Format::Sl1,
+        _ => Format::Pwsz,
+    };
+    FileKind {
+        format,
+        ending: machine.file_ending,
+    }
+}
+
+/// How a sentence names the setting `field` of a machine.
+pub(crate) fn called(field: &Field) -> String {
+    match field.def.name.as_str() {
+        // Its label stands under the heading that says what it is the type of.
+        "file_type" => "print file type".to_owned(),
+        _ => field.def.label.to_lowercase(),
+    }
 }
 
 /// What a print file for `machine` states of the resin called `resin`, whose settings `value`
@@ -155,15 +204,6 @@ fn settings_of<'a>(
     value: impl Fn(&str) -> Option<&'a Value>,
 ) -> Option<PrintSettings> {
     let machine = MachineValues::of(machine);
-    let format = match machine.file_type.as_str() {
-        "anycubic" => Format::Anycubic {
-            version: machine.file_version,
-        },
-        "goo" => Format::Goo,
-        "ctb" => Format::Ctb,
-        "sl1" => Format::Sl1,
-        _ => Format::Pwsz,
-    };
     let number = |setting: &str| match value(setting)? {
         Value::Number { value, .. } => Some(*value),
         _ => None,
@@ -202,7 +242,7 @@ fn settings_of<'a>(
             mirrored: machine.mirrored,
         },
         build_height_mm: machine.size_mm.z,
-        machine: machine.print_name,
+        machine: machine.print_name.clone(),
         layer_mm: number("layer_height")?,
         exposure_s: number("exposure")?,
         bottom_exposure_s: number("bottom_exposure")?,
@@ -222,10 +262,7 @@ fn settings_of<'a>(
         film: words("film")?,
         density_g_ml: number("density")?,
         vat_celsius: number("vat_temperature")?,
-        file: FileKind {
-            format,
-            ending: machine.file_ending,
-        },
+        file: file_kind(machine),
     })
 }
 
@@ -272,12 +309,16 @@ pub(crate) fn other_machine(
 }
 
 /// Takes the changed `profile` to every plate that uses the one called `old`. Values that the
-/// project has changed stay changed.
+/// project has changed stay changed. A plate keeps its machine when the changed one lacks a
+/// setting a plate needs.
 pub(crate) fn update(
     edit: &mut Transaction<'_>,
     old: &str,
     profile: &Profile,
 ) -> Result<(), CommandError> {
+    if profile.kind == Kind::Machine && lacking(profile).is_some() {
+        return Ok(());
+    }
     let document = edit.document();
     let plates: Vec<(ObjectId, Vec<ParamName>)> = document
         .objects()
@@ -384,7 +425,8 @@ impl Mod for PlateMod {
 }
 
 /// Picks the profile of `kind` that the run names. Another resin drops the project's changes to
-/// the one before it; picking the same one again keeps them.
+/// the one before it; picking the same one again keeps them. With the first machine of a plate,
+/// what stands on it keeps its place relative to the middle of the plate.
 fn set_profile(
     context: &mut CommandContext<'_>,
     library: &SharedLibrary,
@@ -394,11 +436,28 @@ fn set_profile(
     let plate = plate_of(params)?;
     let profile = found(&lock(library), kind.kind(), text(params, "name"))?;
     let document = context.session().editor().document();
-    if document
+    let Some(object) = document
         .object(plate)
-        .is_none_or(|object| object.kind().to_string() != PLATE)
-    {
+        .filter(|object| object.kind().to_string() == PLATE)
+    else {
         return Err(refusal("There is no such plate.".to_owned()));
+    };
+    // How far the middle of the plate moves when it gets its first machine.
+    let mut shift = None;
+    if kind == PlateProfile::Machine {
+        if let Some(field) = lacking(&profile) {
+            let key = QualifiedName::parse(INCOMPLETE).expect("a built-in message key is valid");
+            let why = Message::new(key)
+                .with_arg(name("machine"), Value::Text(profile.name.clone()))
+                .with_arg(name("setting"), Value::Text(called(field)));
+            return Err(CommandError::Failed(why));
+        }
+        if machine(document, plate).is_none()
+            && let Some(&Value::Point3(size)) = object.value(&name("size"))
+        {
+            let grown = MachineValues::of(&profile).size_mm - size;
+            shift = Some((grown.truncate() / 2.0).extend(0.0));
+        }
     }
     let mut kept = Vec::new();
     let mut dropped = None;
@@ -412,11 +471,30 @@ fn set_profile(
             dropped = Some(dropped_message(changed.len(), before.name));
         }
     }
+    if let Some(by) = shift {
+        shift_on_plate(context, plate, by)?;
+    }
     context.edit(|edit| write(edit, plate, &profile, &kept))?;
+    if kind == PlateProfile::Machine {
+        keep_printer(context, library, &profile.name);
+    }
     if let Some(message) = dropped {
         context.say(message);
     }
     Ok(())
+}
+
+/// Keeps `printer` as the one new projects get. Where that cannot be written, the person is told and
+/// goes on with the printer chosen.
+pub(crate) fn keep_printer(
+    context: &mut CommandContext<'_>,
+    library: &SharedLibrary,
+    printer: &str,
+) {
+    let kept = lock(library).pick_machine(printer);
+    if let Err(error) = kept {
+        context.say(crate::command::plain(error.to_string()));
+    }
 }
 
 /// The sentence that says how many changes to `resin` were dropped.

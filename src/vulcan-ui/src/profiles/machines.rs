@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The list the plate's machine and the Profiles window pick a machine from: a search field, the
-//! library's first machine, the person's own, then the built-in ones under their makers.
+//! person's own machines, then the built-in ones under their makers.
 
 use egui::{Align, Button, Id, Key, Modifiers, RichText, ScrollArea, TextEdit, Ui};
 use vulcan_profile::{Kind, MachineValues, Profile, maker};
@@ -109,7 +109,8 @@ pub(super) fn machine_list(
     }
 
     if entries.is_empty() {
-        ui.add(egui::Label::new(strings.text(ProfileText::NoMachine)).wrap());
+        ui.add(egui::Label::new(strings.text(ProfileText::NoMachine)).wrap())
+            .on_hover_text(strings.text(ProfileText::NoMachineKinds));
     }
     let marked = search.cursor.as_deref().or(current);
     let show = search.show;
@@ -124,7 +125,12 @@ pub(super) fn machine_list(
                     ui.weak(heading);
                 }
                 let selected = marked == Some(entry.name.as_str());
-                let ending = RichText::new(format!(".{}", entry.ending)).weak();
+                let ending = match entry.ending.as_str() {
+                    // A machine of one's own may not state its ending yet.
+                    "" => String::new(),
+                    ending => format!(".{ending}"),
+                };
+                let ending = RichText::new(ending).weak();
                 let button = Button::selectable(selected, entry.text.as_str())
                     .right_text(ending)
                     .min_size(egui::vec2(ui.available_width(), 0.0));
@@ -146,6 +152,12 @@ pub(super) fn machine_list(
     chosen
 }
 
+/// The name of the machine that the list shows first.
+pub(super) fn first_listed(cx: &PanelContext<'_>) -> String {
+    // The list of an empty query holds every machine, and the built-in ones are always there.
+    entries(cx, "").swap_remove(0).name
+}
+
 /// The machines that hold every word of `query` in their maker, name or ending, in the order they
 /// are listed.
 fn entries(cx: &PanelContext<'_>, query: &str) -> Vec<Entry> {
@@ -153,21 +165,15 @@ fn entries(cx: &PanelContext<'_>, query: &str) -> Vec<Entry> {
     let library = cx.library();
     let query = query.to_lowercase();
     let machines = library.all(Kind::Machine);
-    // The library's first machine leads the list under no heading.
-    let (first, rest) = machines.split_at(1);
-    let (built_in, own): (Vec<&Profile>, Vec<&Profile>) = rest
+    let (built_in, own): (Vec<&Profile>, Vec<&Profile>) = machines
         .iter()
         .partition(|machine| library.is_built_in(Kind::Machine, &machine.name));
     let yours = strings.text(ProfileText::Yours);
-    let listed = first
-        .iter()
-        .map(|machine| (None, machine))
-        .chain(own.into_iter().map(|machine| (Some(yours), machine)))
-        .chain(
-            built_in
-                .into_iter()
-                .map(|machine| (maker(&machine.name), machine)),
-        );
+    let listed = own.into_iter().map(|machine| (Some(yours), machine)).chain(
+        built_in
+            .into_iter()
+            .map(|machine| (maker(&machine.name), machine)),
+    );
     let mut above = None;
     let mut entries = Vec::new();
     for (heading, machine) in listed {

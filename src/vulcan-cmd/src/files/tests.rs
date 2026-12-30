@@ -14,7 +14,7 @@ use vulcan_task::PoolConfig;
 use super::kind;
 use crate::JobState;
 use crate::engine::{Engine, EngineConfig, Ran};
-use crate::fixtures::cmd;
+use crate::fixtures::{cmd, pick_printer};
 
 /// A folder for one test, moved to the recycle bin at the end.
 struct Folder(PathBuf);
@@ -28,6 +28,7 @@ impl Folder {
     }
 
     fn engine(&self) -> Engine {
+        pick_printer(&self.0.join("data"));
         Engine::new(EngineConfig {
             data: self.0.join("data"),
             pool: PoolConfig {

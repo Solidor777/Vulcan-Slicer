@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use glam::DVec3;
 use serde_json::{Map, Value as Json, json};
 use vulcan_graph::{Item, ItemKind, ParamName, ParamType, ParamValues, SchemaError, Value};
 
@@ -88,15 +89,18 @@ impl Profile {
         Ok(profile)
     }
 
-    /// The JSON of the profile's file. Settings not filled in are left out.
+    /// The JSON of the profile's file. Settings not filled in are left out; a point of which some
+    /// parts are filled in is kept.
     pub fn to_text(&self) -> String {
         let values: Map<String, Json> = self
             .values
             .iter()
             .filter(|(name, value)| {
-                fields(self.kind)
-                    .iter()
-                    .any(|field| field.def.name == **name && !field.is_empty(value))
+                fields(self.kind).iter().any(|field| {
+                    let part_filled =
+                        matches!(value, Value::Point3(typed) if *typed != DVec3::ZERO);
+                    field.def.name == **name && (!field.is_empty(value) || part_filled)
+                })
             })
             .filter_map(|(name, value)| Some((name.as_str().to_owned(), json_of(value)?)))
             .collect();

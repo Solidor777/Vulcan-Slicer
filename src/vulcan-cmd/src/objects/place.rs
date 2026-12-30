@@ -17,7 +17,7 @@ use vulcan_graph::{
 use super::attach::ATTACHED;
 use super::cutters::Cutters;
 use super::object::{BAD_CENTRE, UNEVEN_GROUP, refusal};
-use super::{is_attached, is_kind, name, setting};
+use super::{is_attached, is_kind, link, name, setting};
 use crate::{CommandContext, CommandError, Session, Shapes};
 
 /// The settings of a Place step that hold its three factors.
@@ -634,6 +634,25 @@ pub(super) fn append_own(
     let step = edit.insert(&kind, values)?;
     edit.set(model, &name("last"), Value::Ref(Some(step)))?;
     Ok(())
+}
+
+/// Moves every model and group that stands on `plate` by `by`, in plate coordinates. What hangs on
+/// one of them goes along with it.
+pub(crate) fn shift_on_plate(
+    context: &mut CommandContext<'_>,
+    plate: ObjectId,
+    by: DVec3,
+) -> Result<(), CommandError> {
+    let document = context.session().editor().document();
+    let mut nodes = scene::members(document, None);
+    nodes.retain(|&node| link(document, node, "plate") == Some(plate));
+    let motion = Motion {
+        turn: DMat3::IDENTITY,
+        centre: None,
+        shift: by,
+    };
+    let motions = nodes.iter().map(|&node| (node, motion)).collect();
+    transform(context, &nodes, &[], &Transform::Each(motions))
 }
 
 /// Moves, turns or scales `nodes`, none of which moves with another of them. The cutters of what

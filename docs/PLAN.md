@@ -12,14 +12,17 @@ Rules for every milestone:
 - We walk through its design together, then a task-by-task plan is written for that milestone only.
 - Copied code gets its `docs/PROVENANCE.md` line in the same commit.
 
-## Milestone 5: Advanced resin
+## Milestone 5b: Print checks, repairs and views
 
-- Support fins for resin. The source project's sizes are for FDM and its authors have not tested its resin mode, so starting sizes come from our normal supports and are marked untested until milestone 12.
-  - Tines can be switched off. The fins then touch the model and join to it. In the source project, fins without tines end short of the model and hold nothing.
-  - With tines on, the gap between the fins and the model is a setting.
-- Other resin files: older Anycubic, `.goo`, plain `.ctb`, `.sl1`. Tested by reading them back and with UVtools, since those printers are not here.
+The design is `docs/superpowers/specs/2026-12-30-print-checks-and-views-design.md`, the plan `docs/superpowers/plans/2026-12-30-print-checks-and-views.md`. (Your words of 2026-12-30.)
 
-**Done when:** fins hold every overhang they claim to in the test models, and each file format reads back unchanged.
+- One list of all that can spoil a print: islands, overhangs, resin traps, suction cups, touching bounds, print height, empty layers. Each with its remedies.
+- Three repairs of the layers, off at the start: remove specks, join gaps, skip empty layers.
+- X-ray and wireframe. Issues, supports and holes stand out in them.
+- A graph of the peel force of each layer, and the model in its colours.
+- The other views of UVtools: comparisons, outlines, rulers and measuring in the layer picture; colours by overhang and layer kind, balance, box, play and turntable in the 3D view; a table and one picture of all layers.
+
+**Done when:** each of the seven kinds is found on a model made for it, each remedy works and can be undone in the window, a file without repairs is the same byte for byte as before, and x-ray draws 2.2 million triangles in 33 ms or less.
 
 ## Milestone 6: Use and looks
 
@@ -34,6 +37,7 @@ You asked for this before the work on filament. It needs no printer. Where each 
 **Use**
 
 - Go through the whole program as a newcomer would, in the real window: from choosing a printer to a saved print file, then every tool, panel and dialog. Hold it against section 9 of the design and the rules and complaints in `docs/research/history-and-ux.md`. List every place where a person has to guess, search, wait or click too often, or where things that belong together look different. Go through the list with you if you are there, then mend it. (Your words of 2026-12-29; "good UX" in your first message.)
+- Names in the window are brief, and longer descriptions stand in the hover text. Go through every text once. (Your words of 2026-12-30.)
 - Commands that cannot run are greyed and say why: "Ungroup", "Replace file", "Fold". (`docs/TODO.md`, "Bugs".)
 - Two controls are no longer both named "Cut". (`docs/TODO.md`, "Changing the shape".)
 - A message about a cutter that also cuts another part waits for the end of a drag. (`docs/TODO.md`, "Changing the shape".)
@@ -68,6 +72,37 @@ You asked for this before the work on filament. It needs no printer. Where each 
 - You fold three steps of one model into a node, paste it onto another model, and it works there with the same settings. A step switched to template is seen faintly while you change a later one.
 - Each fault above is gone when you try it in the window, and the list of the walk has no open entry.
 - While the largest job slices, no frame of the view takes longer than 33 ms, the limit set for the first trials.
+
+## Milestone 6b: Exposure of parts
+
+The design is `docs/superpowers/specs/2026-12-30-exposure-of-parts-design.md`. You answered its questions on 2026-12-30.
+
+- Supports get an exposure time of their own. Where a support reaches into the model, the model's time counts. Bottom and transition layers keep one time. (Your words of 2026-12-30.)
+- Any part can have a time of its own, not only supports: two models on one plate can be lit for two different times. (Your words of 2026-12-30.)
+- One command makes the plate for calibration: copies with rising times and number tags. (Your words of 2026-12-30.)
+- As many printers as possible. The machine's profile says how: the same height lit again (`.ctb`; `.goo` with a switch), Anycubic's second picture, or a darker grey where a printer takes only one exposure in a layer. The last is off at the start and needs a test with each resin. (Your words of 2026-12-30.)
+
+**Done when:** with no second time set, every file is the same byte for byte as before; with one set, each pixel of the model gets the model's time and each other support pixel the supports'; UVtools opens the files with repeated heights.
+
+## Milestone 6c: More resin printers
+
+From the audit you asked for on 2026-12-30: 65 of the 154 printers UVtools knows are served.
+
+- Files for Creality's Halot printers (`.cxdlp`, `.cxdlpv4`): 13 more printers, the most any one family adds. Encrypted files stay out.
+- Light power as a setting of a resin. `.goo` and `.ctb` files get full power today.
+- Print files saved by Photon Workshop for the newest Anycubic printers can be opened.
+- For each kind of file, layers compared pixel by pixel with those of another slicer. Only files for the P1 Max were.
+
+**Done when:** each new kind of file reads back unchanged and opens in UVtools, and the comparison holds for every kind that another slicer here can write.
+
+## Milestone 6d: Printers that read G-code in a ZIP
+
+Your yes of 2026-12-30. UVtools lists 25 resin printers that read such files (Nova3D, some Phrozen and others). They are said to be the only ones that can light a height twice without moving the plate.
+
+- Write and read these files, with machine profiles for the printers.
+- Exposure of parts works with them from the start.
+
+**Done when:** the files read back unchanged and open in UVtools.
 
 ## Milestone 7: FDM core (experimental)
 
@@ -132,7 +167,8 @@ You asked for this before the work on filament. It needs no printer. Where each 
 - Resin prints on your P1 Max with your own profiles: size, supports, hollow and drained parts, clearance fits, skins and fins. Fix what they show.
 - Tune support sizes and the peel and suction limits from the results.
 - Measure a printed part to settle the screen size in the P1 Max profile.
-- Look for a volunteer with an FDM printer.
+- One small supported part with a long extra time for supports: is the second picture lit, and does the plate move between?
+- Look for volunteers with an FDM printer, an Elegoo that reads `.goo`, and a printer that reads `.ctb`.
 - Installers for all three systems, with the app icon, and a user guide.
 
 **Done when:** the resin prints pass, and the release says plainly what is still experimental.

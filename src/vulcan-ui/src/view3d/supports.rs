@@ -56,13 +56,15 @@ const SHAPES: [(Shape, View3dText); 4] = [
     (Shape::Fin, View3dText::Fin),
 ];
 
-/// What the next click does while a fin is drawn: it places the fin's first end, or with
-/// `drawing` its second.
-pub(super) fn fin_click(drawing: bool) -> View3dText {
-    if drawing {
-        View3dText::ClickFinEnd
-    } else {
-        View3dText::ClickFinStart
+/// What the next click does to a fin; `None` when it does nothing to one. A lost end that waits
+/// for its new place goes first. Else, when the Add tool `draws` fins, the click places the first
+/// end, or with `drawing` the second.
+pub(super) fn fin_click(ctx: &egui::Context, draws: bool, drawing: bool) -> Option<View3dText> {
+    match asked_re_place(ctx) {
+        Some(wanted) => wanted.fin_end.then_some(View3dText::ClickFinMoved),
+        None if !draws => None,
+        None if drawing => Some(View3dText::ClickFinEnd),
+        None => Some(View3dText::ClickFinStart),
     }
 }
 
@@ -609,7 +611,8 @@ impl SupportView {
     }
 
     /// The bar of the Support workspace: the type and shape of what the Add tool puts, with what a
-    /// click does when that is a fin, or the type of the chosen supports and fins. Returns what the Add tool puts from now on.
+    /// click does when that is a fin, or the type of the chosen supports and fins. Returns what the
+    /// Add tool puts from now on.
     pub(super) fn bar(
         &mut self,
         ui: &mut Ui,
@@ -620,7 +623,7 @@ impl SupportView {
         let strings = cx.strings();
         let mut next = tooling.clone();
         let label = strings.text(View3dText::SupportType);
-        let puts_fin_end = asked_re_place(ui.ctx()).is_some_and(|wanted| wanted.fin_end);
+        let hint = fin_click(ui.ctx(), tooling.draws_fins(), self.drawing_fin());
         if tooling.tool == SupportTool::Add {
             let names = type_names(cx, shown_model(cx.session()));
             if let Some(index) = drop_down(ui, label, &tooling.type_name, &names) {
@@ -633,15 +636,13 @@ impl SupportView {
             if let Some(index) = drop_down(ui, label, current, &shapes) {
                 next.shape = SHAPES[index].0;
             }
-            if puts_fin_end {
-                ui.label(strings.text(View3dText::ClickFinMoved));
-            } else if tooling.draws_fins() {
-                ui.label(strings.text(fin_click(self.drawing_fin())));
+            if let Some(hint) = hint {
+                ui.label(strings.text(hint));
             }
             return next;
         }
-        if puts_fin_end {
-            ui.label(strings.text(View3dText::ClickFinMoved));
+        if let Some(hint) = hint {
+            ui.label(strings.text(hint));
         }
         let chosen = cx.session().supports().model;
         let model = models.iter().find(|model| Some(model.id) == chosen);

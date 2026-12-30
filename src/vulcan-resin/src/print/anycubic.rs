@@ -45,6 +45,7 @@ impl Form for Anycubic {
             second_stage: full,
             resting: Resting::OneBeforeExposure,
             fades_from_first: false,
+            least_grey: if self.on_off { planes::LEAST_GREY } else { 1 },
         }
     }
 

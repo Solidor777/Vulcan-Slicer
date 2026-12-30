@@ -11,6 +11,7 @@ Written for the design in `docs/superpowers/specs/2026-12-22-vulcan-slicer-desig
 | `pancakeslicer-nonplanar.md` | Non-planar slicing |
 | `support-fins.md` | Support fins |
 | `thick-inner-layers.md` | Thick layers inside and fine layers outside, from a fork of OrcaSlicer. Written on 2026-12-29 |
+| `exposure-zones.md` | Exposure times for parts of a layer: supports with their own time, calibration files, what files and printers can take. Written on 2026-12-30 |
 | `flip-fixtures.md` | Print fixtures, from the video transcript |
 | `seamwright-reuse.md` | What to reuse from Seamwright |
 | `blender-graph-and-ui.md` | Node evaluation, caching and editor layout in Blender |
@@ -31,7 +32,8 @@ Where reports disagree, the design document holds the decision.
 | I-changed-a-thing/OrcaSlicer | 214482a113fa8d7846c513c8113024ae525436ff (fork, branch fine-layers-preview) |
 | blender | f0e5cc322b7db46af1ebbfea0ffecbaa04959c52 |
 | zimengxiong/pancakeslicer | 703a3680f53aa2ab9114c4e8872f96ba36942a13 |
-| sn4k3/UVtools | 56aa4622a3b6d5f413853ac95762675ca30e4290 (scratch clone, removed) |
+| sn4k3/UVtools | 56aa4622a3b6d5f413853ac95762675ca30e4290 (print file forms) |
+| sn4k3/UVtools | 7793720ba646e36269a8b441dc0f35333fac9e69 (exposure-zones.md) |
 | vvvlladimir/Encrust | 47b062e85194ca59650fcbbeedf2f1d7c7034636 (scratch clone, removed) |
 | prusa3d/sl1/sla-fw (gitlab.com) | 410b115cd4d00f857bf6c3d2653be9c0489d7220 (read online; the printer program of the Prusa SL1) |
 | connorslade/mslicer | 83cfcda62b0392e6dec52408bf9976a86db21e9a (scratch clone, removed) |

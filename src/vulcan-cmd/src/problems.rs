@@ -43,6 +43,7 @@ const UNCHECKED: &str = "problem.unchecked";
 const REPAIR: &str = "problem.repair";
 const REBUILD: &str = "problem.rebuild";
 const TRAPPED: &str = "problem.trapped";
+const THIN_TIP: &str = "problem.thin_tip";
 const ADD_HOLE: &str = "problem.add_hole";
 const HOLE_MOVED: &str = "problem.hole_moved";
 const STROKE_MOVED: &str = "problem.stroke_moved";
@@ -59,7 +60,7 @@ pub(crate) const ARRANGE: &str = "problem.arrange";
 const DROP: &str = "problem.drop";
 const SHOW: &str = "problem.show";
 
-const TEXTS: [(&str, &str); 41] = [
+const TEXTS: [(&str, &str); 42] = [
     (HOLE_MOVED, "Hole {number} moved by {distance} mm."),
     (STROKE_MOVED, "Stroke {number} moved by {distance} mm."),
     (FILL_MOVED, "Fill {number} moved by {distance} mm."),
@@ -79,6 +80,10 @@ const TEXTS: [(&str, &str); 41] = [
     (REPLACE, "Re-place"),
     (TRAPPED, "Resin stays inside: {amount} has no way out."),
     (ADD_HOLE, "Add a hole"),
+    (
+        THIN_TIP,
+        "Support type {name}: the smallest tip that prints here is {tip} mm.",
+    ),
     (REBUILD, "Rebuild"),
     (OPEN_EDGE, "{name} is not closed: 1 open edge."),
     (OPEN_EDGES, "{name} is not closed: {count} open edges."),
@@ -274,6 +279,18 @@ pub(crate) fn trapped(model: ObjectId, volume_mm3: f64, at: DVec3, drill: bool) 
             .into_iter()
             .chain(drill.then(add_hole))
             .collect(),
+    }
+}
+
+/// The problem of the support type `type_name`, used on `model`, whose tip is thinner than the
+/// smallest that the printer makes, `smallest_mm` millimetres.
+pub(crate) fn thin_tip(model: ObjectId, type_name: &str, smallest_mm: f64) -> Problem {
+    let smallest = Value::Text(format!("{smallest_mm:.2}"));
+    Problem {
+        text: named(THIN_TIP, type_name).with_arg(name("tip"), smallest),
+        model: Some(model),
+        step: None,
+        fixes: Vec::new(),
     }
 }
 

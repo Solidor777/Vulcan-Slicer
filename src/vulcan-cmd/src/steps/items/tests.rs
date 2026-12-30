@@ -10,7 +10,7 @@ use vulcan_task::PoolConfig;
 use super::super::{name, register_kind};
 use crate::command::setting;
 use crate::engine::{Engine, EngineConfig};
-use crate::fixtures::cmd;
+use crate::fixtures::{cmd, pick_printer};
 use crate::{CommandDef, Mod, Registrar, RegistryError};
 
 /// A step with a list of items of two kinds, and a command that adds one to the project.
@@ -71,6 +71,7 @@ impl Mod for ListMod {
 fn items_are_changed_by_number_and_undone() {
     let folder = std::env::temp_dir().join(format!("vulcan-items-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
+    pick_printer(&folder.join("data"));
     let mut engine = Engine::new(EngineConfig {
         data: folder.join("data"),
         pool: PoolConfig {

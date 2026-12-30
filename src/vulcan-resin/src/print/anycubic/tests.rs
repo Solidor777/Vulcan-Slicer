@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::print::layers::write_as;
-use crate::print::narrow::narrowed_to;
+use crate::print::narrow::{LeftOut, narrowed_to};
 use crate::print::{LayerFacts, Layers, Picture};
 
 /// A folder of a test's own, moved to the recycle bin at the end.
@@ -214,6 +214,19 @@ fn a_photon_s_layer_is_eight_pictures_added_up() {
     assert_eq!((read[0], read[255]), (0, 255));
     for (grey, &back) in (0..=255u8).zip(&read) {
         assert!(grey.abs_diff(back) <= 32, "{grey} read back as {back}");
+    }
+    // A faintest grey that the pictures would hold as dark is raised to the least they light.
+    for (set, held, gave_way) in [
+        (0, 0, false),
+        (1, 29, true),
+        (28, 29, true),
+        (29, 29, false),
+    ] {
+        settings.edges.faintest_grey = set;
+        let narrowed = narrowed_to(&settings, form.holds());
+        assert_eq!(narrowed.settings.edges.faintest_grey, held, "{set}");
+        let listed = narrowed.left_out.contains(&LeftOut::FaintestGrey);
+        assert_eq!(listed, gave_way, "{set}");
     }
 }
 

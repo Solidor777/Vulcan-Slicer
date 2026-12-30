@@ -74,12 +74,17 @@ fn every_machine_is_a_valid_profile_and_only_the_listed_have_long_pixels() {
 }
 
 #[test]
-fn the_starting_machine_stays_first() {
+fn the_p1_max_stands_among_the_anycubic_machines() {
     let machines = built_in(Kind::Machine);
-    let first = MachineValues::of(&machines[0]);
-    assert_eq!(first.name, "Photon P1 Max");
-    assert_eq!(first.file_type, "pwsz");
-    assert_eq!(first.file_ending, "pp1m");
+    let at = machines
+        .iter()
+        .position(|machine| machine.name == "Photon P1 Max")
+        .expect("the P1 Max is built in");
+    assert_eq!(machines[at - 1].name, "Anycubic Photon P1");
+    assert_eq!(machines[at + 1].name, "Anycubic Photon S");
+    let p1_max = MachineValues::of(&machines[at]);
+    assert_eq!(p1_max.file_type, "pwsz");
+    assert_eq!(p1_max.file_ending, "pp1m");
 
     for machine in &machines {
         assert!(maker(&machine.name).is_some(), "{}", machine.name);

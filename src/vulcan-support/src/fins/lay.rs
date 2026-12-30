@@ -5,8 +5,8 @@
 //! at one spacing, one grid for surfaces above each other, and one line along the middle of a
 //! strip.
 //!
-//! Source: `tracedWalls` of support-fins and its `layout`. Chosen because it lays long lines that leave channels between
-//! them, where laying patch by patch scatters short walls at random angles.
+//! Source: `tracedWalls` of support-fins and its `layout`. Chosen because it lays long lines that
+//! leave channels between them, where laying patch by patch scatters short walls at random angles.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 

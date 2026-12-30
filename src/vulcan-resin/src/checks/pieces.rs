@@ -18,6 +18,8 @@ use crate::raster::LayerRuns;
 pub(super) struct Piece {
     /// Cured area, square millimetres; a grey pixel counts for the share of light it gets.
     pub area_mm2: f64,
+    /// The lit pixels, whatever their greys.
+    pub lit_pixels: u64,
     /// Centre of the cured area, millimetres from the screen's top left corner.
     pub centre_mm: [f64; 2],
     /// The piece's peel force, newtons. The numbers rest on published pulls and one print of
@@ -252,6 +254,7 @@ impl Roots {
 /// Area and its first and second moments about the screen's top left corner, millimetres.
 #[derive(Debug, Clone, Copy, Default)]
 struct Moments {
+    lit_pixels: u64,
     area: f64,
     x: f64,
     y: f64,
@@ -268,6 +271,7 @@ impl Moments {
         let (y0, y1) = (f64::from(row) * py, f64::from(row + 1) * py);
         let (across, down) = ((x1 - x0) * weight, (y1 - y0) * weight);
 
+        self.lit_pixels += u64::from(columns.end - columns.start);
         self.area += across * (y1 - y0);
         self.x += down * (x1 * x1 - x0 * x0) / 2.0;
         self.xx += down * (x1.powi(3) - x0.powi(3)) / 3.0;
@@ -276,6 +280,7 @@ impl Moments {
     }
 
     fn merge(&mut self, other: &Self) {
+        self.lit_pixels += other.lit_pixels;
         self.area += other.area;
         self.x += other.x;
         self.y += other.y;
@@ -289,6 +294,7 @@ impl Moments {
             (self.xx - self.x * self.x / self.area) + (self.yy - self.y * self.y / self.area);
         Piece {
             area_mm2: self.area,
+            lit_pixels: self.lit_pixels,
             centre_mm: [self.x / self.area, self.y / self.area],
             pull_n: pull_n(self.area, polar),
         }

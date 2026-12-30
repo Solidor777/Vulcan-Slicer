@@ -14,7 +14,7 @@ use vulcan_task::PoolConfig;
 
 use super::{SharedLibrary, lock};
 use crate::engine::{Engine, EngineConfig, Ran};
-use crate::fixtures::cmd;
+use crate::fixtures::{Folder, cmd, pick_printer};
 use crate::plate;
 
 /// An engine in a folder of the test's own that is moved to
@@ -23,12 +23,24 @@ pub(crate) struct Bench {
     pub(crate) folder: PathBuf,
     pub(crate) library: SharedLibrary,
     pub(crate) engine: Engine,
+    /// Goes after the engine, which holds files in it.
+    _recycled: Folder,
 }
 
 impl Bench {
     pub(crate) fn new(test: &str) -> Bench {
+        pick_printer(&Bench::folder_of(test).join("data"));
+        Bench::without_printer(test)
+    }
+
+    fn folder_of(test: &str) -> PathBuf {
         let name = format!("vulcan-profiles-{test}-{}", std::process::id());
-        let folder = std::env::temp_dir().join(name);
+        std::env::temp_dir().join(name)
+    }
+
+    /// An engine in which no printer was ever picked.
+    pub(crate) fn without_printer(test: &str) -> Bench {
+        let folder = Bench::folder_of(test);
         fs::create_dir_all(&folder).unwrap();
         let engine = Engine::new(EngineConfig {
             data: folder.join("data"),
@@ -44,6 +56,7 @@ impl Bench {
         .unwrap();
         let library = Arc::clone(&engine.library);
         Bench {
+            _recycled: Folder(folder.clone()),
             folder,
             library,
             engine,
@@ -107,15 +120,6 @@ impl Bench {
             resin.set(&setting, Value::Number { value, unit }).unwrap();
         }
         lock(&self.library).save(resin).unwrap();
-    }
-}
-
-impl Drop for Bench {
-    fn drop(&mut self) {
-        // A panic here would hide the failure of a test that is already unwinding.
-        if let Err(error) = vulcan_io::recycle(&self.folder) {
-            eprintln!("{} stays: {error}", self.folder.display());
-        }
     }
 }
 

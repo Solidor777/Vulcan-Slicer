@@ -46,7 +46,7 @@ pub(crate) fn document_text(strings: &Strings, session: &Session) -> String {
 }
 
 /// What the status bar says once the print file of the plate in `document` is saved; none when
-/// files for its machine have been tried on a real one.
+/// files for its machine have been compared with those of another program.
 pub(crate) fn saved_print(strings: &Strings, document: &Document) -> Option<String> {
     let (plate, _) = slice_step(document)?;
     let machine = machine(document, plate)?;

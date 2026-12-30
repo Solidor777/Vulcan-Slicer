@@ -10,12 +10,13 @@ use crate::raster::{LayerRuns, Run};
 /// The longest run of a layer the code can state.
 const LONGEST_RUN: u32 = 0x0FFF_FFFF;
 
-/// Compresses a layer. A grey keeps its upper seven bits.
+/// Compresses a layer. A grey keeps its upper seven bits, and a lit one gets at least the lowest
+/// lit code, so that grey 1 is not written as dark.
 pub(super) fn encode(layer: &LayerRuns) -> Vec<u8> {
     let mut data = Vec::new();
     let mut open: Option<(u8, u32)> = None;
     for run in layer.runs() {
-        let grey7 = run.grey >> 1;
+        let grey7 = (run.grey >> 1).max(u8::from(run.grey > 0));
         match &mut open {
             Some((grey, length)) if *grey == grey7 => *length += run.length,
             _ => {

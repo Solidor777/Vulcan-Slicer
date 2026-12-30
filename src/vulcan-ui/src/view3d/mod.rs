@@ -20,7 +20,7 @@ mod view;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use eframe::egui::{Pos2, Rect};
+use eframe::egui::{self, Pos2, Rect};
 
 use self::bars::View3dText;
 pub(crate) use self::holes::{HoleRef, keep_picked_hole, pick_hole, picked_hole};
@@ -323,12 +323,12 @@ impl View3dUiMod {
         lock(&self.shared).support_tool.id()
     }
 
-    /// What the next click does while the Add tool draws fins; `None` with any other tool or
-    /// shape.
-    pub(crate) fn fin_hint(&self) -> Option<View3dText> {
+    /// What the next click in the Support workspace does to a fin; `None` when it does nothing to
+    /// one.
+    pub(crate) fn fin_hint(&self, ctx: &egui::Context) -> Option<View3dText> {
         let shared = lock(&self.shared);
         let draws = shared.support_tool == SupportTool::Add && shared.add_shape == Shape::Fin;
-        draws.then(|| supports::fin_click(shared.drawing_fin))
+        supports::fin_click(ctx, draws, shared.drawing_fin)
     }
 
     /// Where the point `world`, in millimetres, is on the screen in the 3D view drawn last, in
@@ -338,7 +338,7 @@ impl View3dUiMod {
         let (camera, rect, _) = lock(&self.shared).drawn?;
         let size = DVec2::new(rect.width().into(), rect.height().into());
         let at = camera.project(world, size)?;
-        let at = rect.min + eframe::egui::vec2(at.x as f32, at.y as f32);
+        let at = rect.min + egui::vec2(at.x as f32, at.y as f32);
         rect.contains(at).then_some(at)
     }
 }

@@ -77,6 +77,7 @@ fn what_a_form_cannot_hold_gives_way_to_the_safer_side() {
         second_stage: true,
         resting: Resting::Each,
         fades_from_first: false,
+        least_grey: 1,
     };
     let bottom = |setting| LeftOut::Move {
         bottom: true,

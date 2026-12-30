@@ -20,7 +20,7 @@ use vulcan_task::PoolConfig;
 use crate::FixAct;
 use crate::JobState;
 use crate::engine::{Engine, EngineConfig};
-use crate::fixtures::cmd;
+use crate::fixtures::{cmd, pick_printer};
 use crate::profiles::{SharedLibrary, lock};
 
 /// An engine that holds a 10 mm cube, and the library its support commands use.
@@ -71,6 +71,7 @@ impl Bench {
             .collect();
         let mesh = Mesh::new(corners, faces);
         write_stl(&path, &[(mesh.into(), DAffine3::IDENTITY)], &mut |_| true).unwrap();
+        pick_printer(&folder.join("data"));
         let engine = Engine::new(EngineConfig {
             data: folder.join("data"),
             pool: PoolConfig {

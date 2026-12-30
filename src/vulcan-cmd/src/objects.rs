@@ -25,7 +25,7 @@ pub(crate) use lay::lay_down;
 pub use object::ObjectMod;
 pub(crate) use object::check_colour;
 pub(crate) use object::{Removal, free_offset, reference};
-pub(crate) use place::{FACTORS, before_supports, is_live};
+pub(crate) use place::{FACTORS, before_supports, is_live, shift_on_plate};
 pub use place::{PlaceFrame, PlaceTarget, Placed, Record, common_centre, place_target, placed};
 pub use select::SelectMod;
 

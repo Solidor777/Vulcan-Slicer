@@ -16,9 +16,9 @@ use vulcan_ops::supports::SupportsStep;
 use vulcan_task::PoolConfig;
 
 use super::*;
-use crate::JobState;
 use crate::engine::{EngineConfig, Ran};
-use crate::fixtures::cmd;
+use crate::fixtures::{cmd, pick_printer};
+use crate::{CommandError, JobState};
 
 /// A folder for one test, moved to the recycle bin at the end.
 struct Folder(PathBuf);
@@ -70,8 +70,17 @@ impl Supported {
     /// A slab 2 mm thick with a block 5 mm wide 10 mm above it, in one mesh, with a Supports
     /// step that has no rules and lifts nothing.
     fn hanging_block(test: &str) -> Supported {
-        let folder =
-            std::env::temp_dir().join(format!("vulcan-checks-{test}-{}", std::process::id()));
+        pick_printer(&Supported::folder_of(test).join("data"));
+        Supported::without_printer(test)
+    }
+
+    fn folder_of(test: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("vulcan-checks-{test}-{}", std::process::id()))
+    }
+
+    /// The same, in an engine in which no printer was ever picked.
+    fn without_printer(test: &str) -> Supported {
+        let folder = Supported::folder_of(test);
         fs::create_dir_all(&folder).unwrap();
         let folder = Folder(folder);
         let mut mesh = Mesh::default();
@@ -246,4 +255,66 @@ fn a_check_that_fails_is_not_shown_as_done() {
         problem.model == Some(model) && problem.text.key().to_string() == "problem.unchecked"
     });
     assert!(told);
+}
+
+#[test]
+fn without_a_printer_the_checks_ask_for_one_and_run_once_it_is_chosen() {
+    let mut supported = Supported::without_printer("no-printer");
+    let model = supported.model;
+    let checks = supported.engine.checks(model).unwrap();
+    assert_eq!(checks.state, CheckState::NoPrinter);
+    let next = cmd("support.next_island");
+    let settings = ParamValues::from([(name("model"), Value::Ref(Some(model)))]);
+    let Err(CommandError::Failed(why)) = supported.engine.run(&next, &settings, None) else {
+        panic!("the next island was not refused");
+    };
+    let said = supported.engine.session().registry().text(&why);
+    assert_eq!(said, "Choose a printer first.");
+
+    let kind = KindId::parse(scene::PLATE).unwrap();
+    let document = supported.engine.session().editor().document();
+    let plate = document.objects_of_kind(&kind).next().unwrap().id();
+    let printer = Value::Text("Elegoo Saturn".to_owned());
+    supported.run(
+        "plate.set_machine",
+        [("plate", Value::Ref(Some(plate))), ("name", printer)],
+    );
+
+    assert_eq!(supported.checked().islands.len(), 1);
+}
+
+#[test]
+fn a_tip_thinner_than_the_printer_makes_is_named_once_it_stands() {
+    let mut supported = Supported::hanging_block("thin-tip");
+    // A pixel of the Saturn is 0.05 mm.
+    let kind = KindId::parse(scene::PLATE).unwrap();
+    let document = supported.engine.session().editor().document();
+    let plate = document.objects_of_kind(&kind).next().unwrap().id();
+    let printer = Value::Text("Elegoo Saturn".to_owned());
+    supported.run(
+        "plate.set_machine",
+        [("plate", Value::Ref(Some(plate))), ("name", printer)],
+    );
+    let mut thin = item("types", "type");
+    thin.values
+        .insert(name("name"), Value::Text("Medium".to_owned()));
+    thin.values.insert(name("tip"), Value::mm(0.05));
+    supported.set("types", Value::Items(vec![thin]));
+    let told = |engine: &Engine| {
+        let problems = engine.problems().into_iter();
+        problems
+            .filter(|problem| problem.text.key().to_string() == "problem.thin_tip")
+            .map(|problem| engine.session().registry().text(&problem.text))
+            .collect::<Vec<_>>()
+    };
+    supported.checked();
+    assert_eq!(told(&supported.engine), [""; 0]);
+
+    supported.set("rules", Value::Items(vec![item("rules", "islands")]));
+    supported.checked();
+
+    assert_eq!(
+        told(&supported.engine),
+        ["Support type Medium: the smallest tip that prints here is 0.08 mm."]
+    );
 }

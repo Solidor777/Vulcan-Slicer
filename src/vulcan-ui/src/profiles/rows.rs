@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::Ui;
-use vulcan_cmd::plate::tried;
+use vulcan_cmd::plate::{missing, tried};
 use vulcan_graph::{ParamName, ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Field, Group, Kind, Profile, fields};
 
@@ -67,7 +67,8 @@ pub(super) struct Marks {
     pub(super) settings: Vec<ParamName>,
 }
 
-/// Draws the rows of `saved` under `edits` and takes the person's changes into `edits`.
+/// Draws the rows of `saved` under `edits` and takes the person's changes into `edits`. A resin's
+/// needed settings are those that the files of `machine`, the plate's, have room for.
 pub(super) fn rows(
     ui: &mut Ui,
     strings: &Strings,
@@ -75,10 +76,11 @@ pub(super) fn rows(
     edits: &mut Edits,
     filter: &Filter<'_>,
     marks: Option<&Marks>,
+    machine: Option<&Profile>,
 ) {
     let wanted = filter.find.to_lowercase();
     let draft = edits.draft(saved);
-    let missing = draft.missing();
+    let missing = missing(machine, &draft);
     let font = egui::TextStyle::Body.resolve(ui.style());
     // The names stand in a column as wide as the widest, so that the values line up.
     let column = fields(saved.kind)
@@ -199,7 +201,8 @@ fn row(
             enabled: !state.off,
         };
         let current = FieldValue::Single(value.clone());
-        let (change, response) = if field.zero_is_empty {
+        let number = matches!(def.ty, ParamType::Number { .. });
+        let (change, response) = if field.zero_is_empty && number {
             show_number_blank_at_zero(ui, def, &current, &env)
         } else {
             show_field_with(ui, def, &current, &env, Suffix::Shown)

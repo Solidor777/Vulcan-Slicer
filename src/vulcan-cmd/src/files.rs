@@ -11,10 +11,12 @@ use vulcan_graph::built_in_name as name;
 use vulcan_graph::project::{self, LoadWarning, ProjectError, Snapshot, ViewState};
 use vulcan_graph::{Catalog, Editor, History, KindId, ParamDef, ParamType, ParamValues, Value};
 use vulcan_io::{Format, MeshIoError, MeshStore};
+use vulcan_profile::Profile;
 use vulcan_task::{Queue, TaskContext};
 
 use crate::command::{command_id, plain, schema, setting};
-use crate::profiles::SharedLibrary;
+use crate::plate;
+use crate::profiles::{self, SharedLibrary};
 use crate::steps::{StepMod, items};
 use crate::{
     CommandContext, CommandDef, CommandError, JobFinish, JobKind, JobStart, JobWork, KeyChord, Mod,
@@ -62,9 +64,11 @@ pub(crate) fn lock(runs: &SharedRuns) -> MutexGuard<'_, Runs> {
     runs.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A project that holds one plate and counts as saved.
-pub(crate) fn new_editor(catalog: &Arc<Catalog>) -> Editor {
-    let document = vulcan_ops::new_project(catalog);
+/// A project that holds one plate for `machine`, when there is one that a plate can take, and
+/// counts as saved.
+pub(crate) fn new_editor(catalog: &Arc<Catalog>, machine: Option<&Profile>) -> Editor {
+    let machine = machine.filter(|machine| plate::lacking(machine).is_none());
+    let document = vulcan_ops::new_project(catalog, machine);
     Editor::from_parts(document, History::default(), Arc::clone(catalog))
 }
 
@@ -72,6 +76,8 @@ pub(crate) fn new_editor(catalog: &Arc<Catalog>) -> Editor {
 pub(crate) struct FileMod {
     /// The crashed runs.
     pub(crate) runs: SharedRuns,
+    /// The saved profiles, which name the machine of a new project.
+    pub(crate) library: SharedLibrary,
 }
 
 impl Mod for FileMod {
@@ -92,9 +98,14 @@ impl Mod for FileMod {
         let project = |save| path_def("path", save, &["vulcan"], None);
         let overwritten = "The file. An existing file is overwritten.";
         let commands = [
-            command("file.new", "New", new_project)
+            {
+                let library = Arc::clone(&self.library);
+                CommandDef::new(command_id("file.new"), "New", move |context, params| {
+                    new_project(context, &library, params)
+                })
                 .with_shortcut(chord("Mod+N"))
-                .with_params(schema(vec![discard()])),
+                .with_params(schema(vec![discard()]))
+            },
             job("file.open", "Open", open)
                 .with_shortcut(chord("Mod+O"))
                 .with_params(schema(vec![project(false), discard()])),
@@ -239,14 +250,6 @@ fn kind(text: &str) -> KindId {
     KindId::parse(text).expect("a built-in kind id is valid")
 }
 
-fn command(
-    command: &str,
-    label: &str,
-    run: fn(&mut CommandContext<'_>, &ParamValues) -> Result<(), CommandError>,
-) -> CommandDef {
-    CommandDef::new(command_id(command), label, run)
-}
-
 fn job(
     command: &str,
     label: &str,
@@ -339,9 +342,14 @@ fn watch(context: &TaskContext) -> impl FnMut(f32) -> bool {
     }
 }
 
-fn new_project(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+fn new_project(
+    context: &mut CommandContext<'_>,
+    library: &SharedLibrary,
+    params: &ParamValues,
+) -> Result<(), CommandError> {
     may_replace(context.session(), given_up(context.session(), params))?;
-    let editor = new_editor(context.session().registry().catalog());
+    let catalog = context.session().registry().catalog();
+    let editor = new_editor(catalog, profiles::lock(library).picked_machine());
     context.set_project(editor, None, ViewState::default(), Vec::new());
     Ok(())
 }

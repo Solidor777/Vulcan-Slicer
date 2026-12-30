@@ -46,6 +46,8 @@ pub(super) struct Holds {
     /// The printer lights the first layer alone at the full bottom exposure and fades from there,
     /// so the file states no number of bottom layers.
     pub(super) fades_from_first: bool,
+    /// The least grey above 0 that a layer holds as lit; 1 when it holds every one.
+    pub(super) least_grey: u8,
 }
 
 /// Everything that goes into one print file.

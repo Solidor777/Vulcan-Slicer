@@ -48,6 +48,9 @@ pub enum CheckState {
     Ready,
     /// The layers could not be checked: the findings are those of an earlier shape, or none.
     Failed,
+    /// The model's plate has no printer, whose screen the layers are drawn for: the findings are
+    /// those of an earlier shape, or none.
+    NoPrinter,
 }
 
 /// A piece of a layer that touches nothing below it.
@@ -123,6 +126,8 @@ struct Held {
     supported: bool,
     /// Whether it has a hollow, as far as was last known.
     hollow: bool,
+    /// Whether its plate has no printer.
+    no_printer: bool,
     /// What its check is to be made from; none while it is not to be checked.
     wanted: Option<MadeFrom>,
     /// What the last check that ended was made from.
@@ -205,6 +210,7 @@ impl Checks {
             let mut held = before.remove(&id).unwrap_or_else(|| Held {
                 supported,
                 hollow: false,
+                no_printer: false,
                 wanted: None,
                 made_from: None,
                 found: Arc::default(),
@@ -220,6 +226,13 @@ impl Checks {
             held.supported = supported;
             held.hollow = hollow.unwrap_or(held.hollow);
             held.wanted = wanted(document, evaluator, id, supported);
+            held.no_printer = machine(document, id).is_none();
+            // Without a printer no finding holds, and the next one has every model checked anew.
+            if held.no_printer {
+                held.found = Arc::default();
+                held.made_from = None;
+                held.failed = false;
+            }
             self.models.insert(id, held);
         }
         if let Some(running) = &self.running
@@ -311,7 +324,9 @@ impl Checks {
     fn publish(&mut self, evaluator: &Evaluator) -> bool {
         let mut changed = false;
         for (&model, held) in &mut self.models {
-            let state = if held.wanted.is_some() && held.made_from == held.wanted {
+            let state = if held.no_printer {
+                CheckState::NoPrinter
+            } else if held.wanted.is_some() && held.made_from == held.wanted {
                 if held.failed {
                     CheckState::Failed
                 } else {
@@ -366,9 +381,11 @@ impl Checks {
 
     /// What is wrong with the visible models that are checked: their islands, their cups over
     /// the limit of the machine, their trapped resin and the spots their Supports steps could not
-    /// reach.
+    /// reach. A support type in use whose tip is too thin for the printer is named once.
     pub(crate) fn problems(&self, document: &Document, evaluator: &Evaluator) -> Vec<Problem> {
         let mut found = Vec::new();
+        // Each thin type by its name and the smallest tip, with the first model it stands on.
+        let mut thin = BTreeMap::new();
         for (&model, held) in &self.models {
             let Some(object) = document.object(model).filter(|_| visible(document, model)) else {
                 continue;
@@ -411,9 +428,60 @@ impl Checks {
             for step in supports_steps(document, model) {
                 unreached(evaluator, model, step, &mut found);
             }
+            for (type_name, smallest_hundredths) in thin_tips(document, evaluator, model) {
+                thin.entry((type_name, smallest_hundredths))
+                    .or_insert(model);
+            }
         }
+        found.extend(thin.into_iter().map(|((type_name, hundredths), model)| {
+            problems::thin_tip(model, &type_name, f64::from(hundredths) / 100.0)
+        }));
         found
     }
+}
+
+/// The fewest pixels across a support tip that prints.
+const TIP_PIXELS: f64 = 1.5;
+
+/// The support types that hold `model` with a tip thinner than the printer of its plate makes,
+/// each with the smallest tip that prints there, in hundredths of a millimetre.
+fn thin_tips(document: &Document, evaluator: &Evaluator, model: ObjectId) -> Vec<(String, u32)> {
+    let Some(machine) = machine(document, model).map(|profile| MachineValues::of(&profile)) else {
+        return Vec::new();
+    };
+    let Ok(Some(supports)) = evaluator.supports(model, None) else {
+        return Vec::new();
+    };
+    // The longer side of a pixel decides.
+    let pixel_mm = [0, 1]
+        .map(|axis| machine.size_mm[axis] / f64::from(machine.pixels[axis]))
+        .into_iter()
+        .fold(0.0, f64::max);
+    let smallest_mm = TIP_PIXELS * pixel_mm;
+    if !smallest_mm.is_finite() {
+        return Vec::new();
+    }
+    // Rounded up, past what the arithmetic leaves over.
+    let hundredths = (smallest_mm * 100.0 - 1e-6).ceil() as u32;
+    let set = &supports.set;
+    let tips = set.trees.iter().flat_map(|tree| {
+        let nodes = tree.nodes().iter().enumerate();
+        nodes
+            .filter(|(_, node)| node.point.is_some())
+            .map(|(at, _)| tree.head_group(at))
+    });
+    // A fin touches the model with tips of its type only where it has tines.
+    let tines = set
+        .fins
+        .iter()
+        .map(|fin| fin.group)
+        .filter(|&group| set.groups[usize::from(group)].size.tines);
+    let used: BTreeSet<u16> = tips.chain(tines).collect();
+    used.into_iter()
+        .map(|group| &set.groups[usize::from(group)].size)
+        .filter(|size| f64::from(size.tip_mm) < smallest_mm)
+        .map(|size| (size.name.clone(), hundredths))
+        .collect()
 }
 
 /// The Supports steps of `model` that are on, first to last.

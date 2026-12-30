@@ -28,12 +28,12 @@ Remove an entry when it is done.
 
 ## Printers and print files
 
-- **Files for printers other than the Photon P1 Max have not been tried on a printer.** Whether the machine names inside them match what other programs write is not checked either; an import that finds no machine of that name keeps the name as it is.
+- **No print file of Vulcan has been tried on a printer yet.** Those for the Photon P1 Max were compared with files of another slicer, those for nine more printers opened with UVtools. Whether the machine names inside them match what other programs write is not checked either; an import that finds no machine of that name keeps the name as it is.
 - **The built-in machines added with the other formats have a layer height range of our own,** 0.01 to 0.2 mm, not the maker's.
 - **A Prusa SL1 lights only the first layer at the full bottom exposure,** by its own program. A job with many bottom layers gets less light at the bottom there than it asks for. The Profiles window says so; whether prints hold on the plate needs the printer.
 - **An `.sl1` file asks for the fast tilt on every layer,** where PrusaSlicer asks for the slow one on faded and large layers.
 - **Which of the two way-down speeds comes first in the newest Anycubic files is not certain.** Vulcan follows a file at hand; UVtools reads them the other way round.
-- **Newest Anycubic files whose layers are stored as `.pwszImg` cannot be read.** The files at hand and those of UVtools hold `.pw0Img`.
+- **Print files saved by Anycubic's Photon Workshop for its newest printers cannot be read:** it stores the layers as outlines (`.pwszImg`). Vulcan reads those of other slicers, which hold pictures (`.pw0Img`).
 - **A `.goo` file without a second lift states the second lift speed of the resin, which can be 0.** Whether a printer that estimates time divides by it is not known.
 - **A `.goo` file in its light-off delay mode reads back with no rests,** so settings taken from such a file of another program lack the delay.
 - **A job just under 4 GB in an older Anycubic or `.ctb` file can fail late** saying that the file could not be used instead of "larger than its format allows": the check counts the layers only.
@@ -69,9 +69,11 @@ Remove an entry when it is done.
 
 ## Support fins
 
+- **Undoing a drawn fin can leave a neighbouring fin of a rule chosen** when the fins stand about 6 mm or more apart. Delete would then take that one; one undo brings it back.
 - **Sizes of fins, the gap of their tines and fins with tines off are not tried in real resin.** A joined edge may tear the model, and a small gap may fill with half-cured resin. Test prints settle them.
 - **A strip bent by up to about 2 mm along its length can get a straight fin,** which lies beside its curve.
 - **A sloped strip about 5 to 6 mm wide can get no fin at a spacing under 3.3 mm,** since rows across it are too short. Trees hold it. Worked out, not tried.
+- **Fins under a tall overhang use much more resin than trees:** on one test model 104 ml instead of 31 ml, since each fin is a full wall down to its foot.
 - **Lines of fins can zigzag on curved surfaces.**
 - **A wall keeps its distance from the model up to the start of its narrow head only,** so a lip that hangs beside it higher up can stand nearer than the type's Distance from model.
 - **Moving or mirroring a curved fin that a rule placed makes it straight.**
@@ -96,4 +98,4 @@ Remove an entry when it is done.
 - Dropping files from the file manager onto the window. The code path is the same as for Import, but no real drop has been tried.
 - The window on macOS and Linux. The tests run there; nobody has used it there.
 - Saving a print file through the system's file dialog with a printer other than the Photon P1 Max. The window was driven without the dialog.
-- A test model of 2.25 million triangles has 125 pieces that start in the air under its supports, with fins or without. Whether the island check lists those places has not been compared.
+- A test model of 2.25 million triangles has 125 pieces that start in the air under its supports, with fins or without. The island check lists none of them. It leaves out pieces under 0.01 mm², which may be why; their sizes were not measured.

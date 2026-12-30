@@ -5,7 +5,7 @@
 - Every operation is an editable step in a graph. Any step can be changed, re-ordered or previewed later.
 - Built to be driven by others: everything a person can do in the window, a script, a test or an MCP client can do too.
 - Stack: Rust, wgpu, egui. Licence: AGPL-3.0-only.
-- State: milestones 0 to 5 done. A model file becomes a resin print file: import, repair, placement, hollowing, drain holes, booleans with clearance, cuts, attachment, skins, painted areas, supports and support fins by rules and by hand, island, cup and trapped-resin checks, profiles, slicing, preview and saving for the Photon P1 Max and other resin printers (older Anycubic files, `.goo`, plain `.ctb`, `.sl1`), in the window and over MCP. Files for printers other than the Photon P1 Max have not been tried on a printer. Milestone 6 (use and looks) is next.
+- State: milestones 0 to 5 done. A model file becomes a resin print file: import, repair, placement, hollowing, drain holes, booleans with clearance, cuts, attachment, skins, painted areas, supports and support fins by rules and by hand, island, cup and trapped-resin checks, profiles, slicing, preview and saving for the Photon P1 Max and other resin printers (older Anycubic files, `.goo`, plain `.ctb`, `.sl1`), in the window and over MCP. No file of Vulcan has been tried on a printer yet; those for the Photon P1 Max were compared with another slicer's. Milestone 6 (use and looks) is next.
 ## Reference Docs
 | Doc | Role |
 |---|---|
@@ -90,6 +90,13 @@
 - Rust test bodies live in sibling files: `#[cfg(test)] mod tests;` with the body in `<stem>/tests.rs`.
 - A test helper never ships. A public item named like one sits behind `#[cfg(test)]`.
 
+### Window Texts
+- Names of buttons, settings, tabs and steps are brief: one to three words where possible.
+- A longer description goes into the hover text, not beside the control. A line that always shows is one short sentence.
+- Every text goes through the text table, so that a review can read them all in one place.
+- **Good:** a setting "Support exposure" whose hover text says what it does and what happens when it is empty.
+- **Bad:** a paragraph under a list that names every kind of file it can hold.
+
 ### Comments
 - These add to the user-scope comment rules.
 - Cite the source of every algorithm and say why it was chosen.
@@ -127,6 +134,8 @@
   3. Is it the best long-term solution, disregarding churn?
 - The owner cares about the end user's experience, not the particulars of the code. The code must be done well: no dead code, no bugs, nothing that fails to do its job.
 - Work in phases. Design and plan the milestone. Do all its tasks with several agents at once on as few branches as possible, each running only the tests for its own part. When all tasks are done, review them together. When the reviews pass, run all tests and go on to the next milestone.
+- Every 90 minutes of work, do a drift check: hold what is being done against the owner's own words, and stop what serves none of them.
+- Other sessions share the computer (Shadowcat, Seamwright, Titan Game Engine). Agree with them on heavy use of the processor and the graphics card.
 - Keep tests lean. Prove a thing once. Add another proof only for an edge case users are likely to meet.
 - For a technical problem you do not know how to solve, such as graphics or physics simulation, check the matching skill, then research online, before devising a solution.
 - At the end of every milestone, review the rules the session set for itself that the owner did not ask for. For each one, state:

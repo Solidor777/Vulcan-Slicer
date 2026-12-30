@@ -117,10 +117,9 @@ fn within(balls: &Buckets<(Vec3, f32)>, at: Vec3) -> bool {
 /// a tip on the wall of a hollow.
 ///
 /// The tips and fins of `start` hold what is round them, and trees keep their distance from its
-/// fins. A spot on a part that begins in the air is held
-/// only by a tip on that part. Where a spot cannot be supported, the spots near it that it kept
-/// out are tried instead. A spot a rule cannot support is listed with the rule unless a standing
-/// support holds it.
+/// fins. A spot on a part that begins in the air is held only by a tip on that part. Where a spot
+/// cannot be supported, the spots near it that it kept out are tried instead. A spot a rule cannot
+/// support is listed with the rule unless a standing support holds it.
 pub fn run(
     model: &ModelParts,
     surfaced: &[Surfaced],

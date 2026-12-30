@@ -17,7 +17,7 @@ use crate::checks::CheckState;
 use crate::control::json::request_from_json;
 use crate::control::{ControlAnswer, PendingCall};
 use crate::engine::{Engine, EngineConfig};
-use crate::fixtures::cmd;
+use crate::fixtures::{cmd, pick_printer};
 use crate::slice::SliceState;
 use crate::{FixAct, JobState, Problem, plate};
 
@@ -68,6 +68,7 @@ impl Scene {
         change(&mut triangles);
         let mesh = Mesh::new(corners, triangles);
         write_stl(&path, &[(mesh.into(), DAffine3::IDENTITY)], &mut |_| true).unwrap();
+        pick_printer(&folder.join("data"));
         let engine = Engine::new(EngineConfig {
             data: folder.join("data"),
             pool: PoolConfig {

@@ -1133,7 +1133,7 @@ impl ShellApp {
             Workspace::Graph => None,
         };
         // With the Add tool drawing fins, the status bar says what the bar of the tool says.
-        let hint = match self.view.fin_hint() {
+        let hint = match self.view.fin_hint(ui.ctx()) {
             Some(fin) if hint == Some(ShellText::AddSupportHint) => Some(env.strings.text(fin)),
             _ => hint.map(|text| env.strings.text(text)),
         };

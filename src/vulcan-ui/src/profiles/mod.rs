@@ -83,12 +83,16 @@ define_texts! {
         Fin => "profiles.fin" = "Fin",
         PrintFile => "profiles.print_file" = "Print file",
         ChooseResin => "profiles.choose_resin" = "Choose a resin",
+        ChoosePrinter => "profiles.choose_printer" = "Choose a printer",
+        StartFrom => "profiles.start_from" = "Start from",
+        EmptyMachine => "profiles.empty_machine" = "Empty",
         /// Placeholder: `name`.
         Missing => "profiles.missing" = "The resin {name} is not among the saved resins.",
         Yours => "profiles.yours" = "Yours",
         FindMachine => "profiles.find_machine" = "Find a machine",
-        NoMachine => "profiles.no_machine" =
-            "Not here? Printers with encrypted files are not supported.",
+        NoMachine => "profiles.no_machine" = "Not here? Make it with New.",
+        NoMachineKinds => "profiles.no_machine_kinds" =
+            "Files of Anycubic, .goo, .ctb and .sl1 printers are supported. Encrypted files are not.",
         /// Placeholders: `count`, `ending`.
         LeftOut => "profiles.left_out" = "{count} resin settings are not in .{ending} files",
         /// Placeholder: `ending`.

@@ -195,12 +195,13 @@ impl Engine {
                 .collect(),
             ..Runs::default()
         }));
-        let files = FileMod {
-            runs: Arc::clone(&runs),
-        };
         let library = Arc::new(Mutex::new(Library::open(
             &config.data.join(PROFILES_FOLDER),
         )));
+        let files = FileMod {
+            runs: Arc::clone(&runs),
+            library: Arc::clone(&library),
+        };
         let profile = ProfileMod {
             library: Arc::clone(&library),
         };
@@ -256,7 +257,10 @@ impl Engine {
                 .unwrap_or(u64::MAX),
         );
         let mut session = Session::new(Arc::clone(&registry));
-        let editor = files::new_editor(registry.catalog());
+        let editor = files::new_editor(
+            registry.catalog(),
+            profiles::lock(&library).picked_machine(),
+        );
         session.set_project(editor, None, Default::default(), Vec::new());
         let saved = save_key(&session, &[]);
         let facts = FactStore::new(Arc::clone(&meshes));

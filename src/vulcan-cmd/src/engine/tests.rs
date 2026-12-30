@@ -14,7 +14,7 @@ use vulcan_io::{MeshStore, WriteModel, write_models, write_stl};
 use vulcan_task::{PoolConfig, Queue};
 
 use super::{Engine, EngineConfig, Ran};
-use crate::fixtures::cmd;
+use crate::fixtures::{cmd, pick_printer};
 use crate::{JobId, JobState};
 
 /// A folder for one test, moved to the recycle bin at the end.
@@ -34,6 +34,7 @@ impl Folder {
 
     /// An engine that keeps results up to `memory_limit_bytes` of meshes in memory.
     fn engine_holding(&self, memory_limit_bytes: Option<u64>) -> Engine {
+        pick_printer(&self.0.join("data"));
         Engine::new(EngineConfig {
             data: self.0.join("data"),
             pool: PoolConfig {

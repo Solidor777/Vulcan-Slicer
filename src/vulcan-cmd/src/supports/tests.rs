@@ -779,6 +779,14 @@ fn mirror_and_delete_take_tips_and_fins_together() {
     bench.draw_fin([first.clone(), second.clone()]);
     let tip = under(5.0, 14.0, 0.0);
     bench.run("support.place", &[("spot", tip.clone())]);
+    // One end alone names no fin, and is not taken as "the chosen ones".
+    let one_end = ParamValues::from([(name("fins"), Value::List(vec![first.clone()]))]);
+    let refused = bench.engine.run(&cmd("support.remove"), &one_end, None);
+    let registry = bench.engine.session().registry();
+    assert_eq!(
+        registry.text(&refused.unwrap_err().message()),
+        "A fin is named by its two ends."
+    );
     let both = [
         ("spots", Value::List(vec![tip])),
         ("fins", Value::List(vec![first, second])),

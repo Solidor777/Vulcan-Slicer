@@ -18,7 +18,7 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 | `vulcan-cmd/src/jobs.rs` | `Jobs`, `JobStart`, `JobWork`, `JobKind`, `JobFinish` |
 | `vulcan-cmd/src/{objects,steps,files.rs,files,camera.rs}` | History, selection, object (move, lay, drop, copy, arrange, attach), step, graph, file (import, export) and camera commands |
 | `vulcan-cmd/src/slice.rs`, `slice/` | The slice of each plate: `SliceInfo`, `Refusal`, `look_at`, `slice.run`, `slice.save`, `PlatePictures` |
-| `vulcan-cmd/src/supports.rs`, `supports/` | `support.` commands: `rules` (add, rule lists and types to and from profiles), `hand` (place, move, remove, brace, islands), `ghost` (the support a click would make), `read` (`read_supports`, `find_spot`) |
+| `vulcan-cmd/src/supports.rs`, `supports/` | `support.` commands: `rules` (add, rule lists and types to and from profiles), `hand` (place, move, remove, brace, islands, and `support.place_fin`, `support.move_fin`), `ghost` (the support or fin a click would make), `read` (`read_supports`, `find_spot`) |
 | `vulcan-cmd/src/shape.rs`, `shape/` | `ShapeMod`: `shape.join`, `subtract`, `intersect`, `set_tool`, `print_too`, `cut`, `set_cut`, `lay_on_cut`, `add_hole`, `set_plug`, `paint`, `fill`, `clear_paint`, and `confirm_place` (a moved place is written where it is found) |
 | `vulcan-cmd/src/ghosts.rs`, `skinned.rs`, `attached.rs` | The drain hole and attach ghosts and `Engine::tools`; the meshes with their skin that the view draws; how the places of attachments fared |
 | `vulcan-cmd/src/checks.rs` | `ModelChecks`: each supported or hollow model drawn alone and checked in the background for islands, cups and trapped resin; `CheckState` |
@@ -45,6 +45,14 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 - Work that follows the pointer or the picture runs one at a time, and only the newest ask waits (`Latest`): the hole ghost, the skinned meshes. The last answer stays meanwhile.
 - Problems lists trapped resin (`FoundPocket`, where offered with a button that adds a hole) and places that moved or were lost, from the steps' `StepOutput::places` and from attachments.
 - `Engine::skinned` gives none for a body until its mesh is made; export makes its own, with its own face limit.
+
+## Fins and print files
+
+- `support.place_fin` draws a fin between two spots; `support.move_fin` names a fin by its two ends. `support.remove` and `support.set_type` take `fins`, two spots to a fin. The chosen fins are `SupportSelection::fins`.
+- A ghost is asked as `GhostAsk::AddFin` or `MoveFin`; the window shows the newest answer.
+- `slice.save` writes the form of the plate's machine (`MachineValues::file_type`, `file_ending`, `file_version`) and refuses another ending. A person's own ending is normalised where `MachineValues` reads it.
+- `plate::left_out` names the resin settings the form cannot hold; `plate::tried` is false for machines whose files have not been compared, and `read_slice` answers it as `tried`.
+- The format is part of the slice: layers are coded for it on the workers, so another format means slicing again.
 
 ## Rules that bite
 

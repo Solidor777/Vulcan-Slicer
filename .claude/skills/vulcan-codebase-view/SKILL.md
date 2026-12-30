@@ -55,6 +55,12 @@ All four change the project by commands, one `GestureId` per drag. Rays onto a m
 
 Tools (models that cut) are drawn faint, and a body with a skin is drawn with `PanelContext::skinned` once that is made.
 
+## Drawing fins
+
+- With shape Fin in the Add bar, two clicks or a press, drag and release draw a fin (`view3d/supports/fins.rs`). The faint fin is a `GhostAsk`; a second click that comes before its answer is kept.
+- A chosen fin shows three handles, two ends and the middle (`vulcan_support::pick::FinPart`); a drag of one runs `support.move_fin`.
+- While Re-place waits for a fin's end, no faint tree is drawn and the bar asks for the new place of the end.
+
 ## Change the view
 
 - A new overlay or drawing: put geometry and pipelines in `vulcan-render`, pass what it shows in `Scene`, and add it to the comparison there that decides whether to redraw. Text and widgets over the picture are egui in `view3d`.

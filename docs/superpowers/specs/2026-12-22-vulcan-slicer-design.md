@@ -207,7 +207,16 @@ How it works here:
 - Layers are drawn on the CPU straight into the compressed form. One full image is about 95 MB, so images are never all held at once. Your existing jobs run to 5,507 layers.
 - Anti-aliasing: exact edge coverage to grey levels, optional vertical smoothing between layers, optional blur in mm, and a minimum grey per resin. Faint grey may not cure at all.
 - First format: `.pp1m`, for your Anycubic Photon P1 Max (11520 x 8640, 24.8 micron pixels). Your own files confirm the model and the layer coding.
-- Then the other Anycubic files, `.goo`, plain `.ctb` and `.sl1`.
+- Then the other Anycubic files, `.goo`, plain `.ctb` and `.sl1`:
+
+| Format | Endings | Printers |
+|---|---|---|
+| Anycubic PWSZ | `.pp1m`, `.pp1`, `.pm4u`, `.pm7`, `.pm7m`, `.pwsz` | Newer Anycubic |
+| Older Anycubic | one per machine, `.pws` to `.m5sp` | Older Anycubic |
+| `.goo` | `.goo`, `.prz` | Elegoo; `.prz` for one Phrozen |
+| `.ctb`, version 3 | `.ctb` | Those that Chitubox slices for without encryption |
+| `.sl1` | `.sl1`, `.sl1s` | Prusa |
+
 - **Encrypted `.ctb` is left out (my call).** It needs a vendor's hidden keys and carries a notice against reverse engineering.
 - The screen size is a machine profile value. Anycubic states both 24.8 micron pixels (285.696 x 214.272 mm) and 285.5 x 214 mm. Chitubox and Encrust use the second, UVtools the first. The two differ by 0.07% in width and 0.13% in depth. Files cannot settle which is right; a measured print does, in milestone 12.
 

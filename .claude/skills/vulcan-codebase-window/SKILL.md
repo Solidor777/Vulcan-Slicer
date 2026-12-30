@@ -60,6 +60,13 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 - Join, Subtract and Intersect from the menus take the other model from the next click in the view (`asks::menu_effect`, `view.pick_other`).
 - The "Add step" list leaves out the kinds that come with what they read (`asks::addable_kinds`).
 
+## Fins and printers
+
+- A rule card (`support/cards.rs`) offers Fin, greyed with its reason for rules that find no area, labels Spacing "Fin to fin", and writes what the rule made (`made_line`). A type's Fin sizes are greyed while Tines is off (`profiles::off_without_tines`, shared with the Profiles window).
+- The Hand edits list (`support/edits.rs`) names drawn and moved fins; a click on one chooses that fin.
+- The machine list (`profiles/machines.rs`) serves the bar and the Profiles window: grouped by `maker`, with search, each with its ending. "Files for this printer have not been tried on a real one." shows where `vulcan_cmd`'s `tried` is false.
+- Preview draws long pixels at their true shape, from `MachineValues::pixel_mm`.
+
 ## Add a panel
 
 1. In the mod of its namespace, register a `PanelDef` (`id`, `label`, `default_dock`) with `Registrar::panel`. `ListsUiMod` and its `PANELS` table are the pattern.

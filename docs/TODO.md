@@ -21,10 +21,21 @@ Remove an entry when it is done.
 
 - **Opening a saved print file in Photon Workshop** has not been tried. UVtools reads it.
 - **Slicing the large job takes 24 of its 33 to 41 s** (11.7 million triangles, 2,829 layers, from STL to saved file, three runs, 2026-12-24, on a computer two thirds busy; the target is 82 s). Earlier readings of the parts, one by one, added up to 14.5 s. Measure again on a quiet computer.
-- **Every-layer comparison covers two jobs.** Three more models wait for a file from the other slicer.
+- **Vulcan's print time is about 8 % longer than the other slicer states** for the same job (three models at 0.05 mm, 2026-12-26). The cause is not known.
 - **Parts that cut holes in a 3MF or AMF file are not used.** The import says how many. The Subtract step could take them.
 - **Copies are exported as separate meshes,** so a 3MF file does not keep that they are copies.
 - **A profile brought back by a failed move to the recycle bin** shows again at the next start.
+
+## Printers and print files
+
+- **Files for printers other than the Photon P1 Max have not been tried on a printer.** Whether the machine names inside them match what other programs write is not checked either; an import that finds no machine of that name keeps the name as it is.
+- **The built-in machines added with the other formats have a layer height range of our own,** 0.01 to 0.2 mm, not the maker's.
+- **Whether a Prusa SL1 lights three layers at the full bottom exposure and fades from there** needs the printer. The `.sl1` file is written for that.
+- **A `.goo` file without a second lift states the second lift speed of the resin, which can be 0.** Whether a printer that estimates time divides by it is not known.
+- **A `.goo` file in its light-off delay mode reads back with no rests,** so settings taken from such a file of another program lack the delay.
+- **A job just under 4 GB in an older Anycubic or `.ctb` file can fail late** saying that the file could not be used instead of "larger than its format allows": the check counts the layers only.
+- **After another machine is picked, the old layer in Preview is drawn with the new machine's pixel shape** until the plate is sliced again.
+- **Not built:** `.ctb` version 4 (Elegoo Mars 2 and 2 Pro, UniFormation GKtwo), `.photon` and `.cbddlp` (the first Anycubic Photon), and light power as a resin setting.
 
 ## Changing the shape
 
@@ -53,11 +64,32 @@ Remove an entry when it is done.
 - **Supports after a frozen step can be marked as made by an older version** though nothing they depend on changed. They stay as they are until "Work it out again" is pressed.
 - **Two identical supported models can end up with the same supports** when only one of them was worked out again after an update.
 
+## Support fins
+
+- **Sizes of fins, the gap of their tines and fins with tines off are not tried in real resin.** A joined edge may tear the model, and a small gap may fill with half-cured resin. Test prints settle them.
+- **A strip bent by up to about 2 mm along its length can get a straight fin,** which lies beside its curve.
+- **A sloped strip about 5 to 6 mm wide can get no fin at a spacing under 3.3 mm,** since rows across it are too short. Trees hold it. Worked out, not tried.
+- **Lines of fins can zigzag on curved surfaces.**
+- **A wall keeps its distance from the model up to the start of its narrow head only,** so a lip that hangs beside it higher up can stand nearer than the type's Distance from model.
+- **Moving or mirroring a curved fin that a rule placed makes it straight.**
+- **The faint fin can lag the pointer on a large model:** the slowest try took 40 ms on a model of 2.25 million triangles (median 1.8 ms; the goal is 16 ms).
+- **Fitting the foot strips of fins cannot be stopped** (`fins::settle_feet` takes no `TaskContext`), and its time on many fins is not measured.
+
+## Use and looks
+
+- **The import dialog names its file kinds by a row of over thirty endings.**
+- **With shape Fin, the hint of "Fin to fin" speaks of tips.**
+- **The handles of a fin do not light up under the pointer,** and one hidden by the model gives no sign that it can be taken.
+- **The mark "not in file" also stands on resin settings that a format holds in changed form,** such as rests added into one pause.
+
 ## Outside control
 
 - **An error about a setting names its type, not the word to write:** it says `ref_list` where the call needs `{"refs": [5]}`. `list_commands` shows the right form for every setting.
+- **A drawn fin that is not found again reads as `no_support`** over control, the word used for a tip.
 
 ## Not proven
 
 - Dropping files from the file manager onto the window. The code path is the same as for Import, but no real drop has been tried.
 - The window on macOS and Linux. The tests run there; nobody has used it there.
+- Saving a print file through the system's file dialog with a printer other than the Photon P1 Max. The window was driven without the dialog.
+- A test model of 2.25 million triangles has 125 pieces that start in the air under its supports, with fins or without. Whether the island check lists those places has not been compared.

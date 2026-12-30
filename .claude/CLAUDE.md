@@ -5,7 +5,7 @@
 - Every operation is an editable step in a graph. Any step can be changed, re-ordered or previewed later.
 - Built to be driven by others: everything a person can do in the window, a script, a test or an MCP client can do too.
 - Stack: Rust, wgpu, egui. Licence: AGPL-3.0-only.
-- State: milestones 0 to 4 done. A model file becomes a resin print file: import, repair, placement, hollowing, drain holes, booleans with clearance, cuts, attachment, skins, painted areas, supports by rules and by hand, island, cup and trapped-resin checks, profiles, slicing, preview and saving, in the window and over MCP. Milestone 5 (advanced resin) is next.
+- State: milestones 0 to 5 done. A model file becomes a resin print file: import, repair, placement, hollowing, drain holes, booleans with clearance, cuts, attachment, skins, painted areas, supports and support fins by rules and by hand, island, cup and trapped-resin checks, profiles, slicing, preview and saving for the Photon P1 Max and other resin printers (older Anycubic files, `.goo`, plain `.ctb`, `.sl1`), in the window and over MCP. Files for printers other than the Photon P1 Max have not been tried on a printer. Milestone 6 (use and looks) is next.
 ## Reference Docs
 | Doc | Role |
 |---|---|

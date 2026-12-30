@@ -415,6 +415,10 @@ fn model_of(session: &Session, params: &ParamValues) -> Option<ObjectId> {
 
 /// [`model_of`], refused when there is none.
 fn needed_model(session: &Session, params: &ParamValues) -> Result<ObjectId, CommandError> {
+    // An end without its other end names no fin, and what is left then names fewer fins than asked.
+    if !spot_list(params, "fins").len().is_multiple_of(2) {
+        return Err(refusal("A fin is named by its two ends.".to_owned()));
+    }
     model_of(session, params).ok_or_else(|| CommandError::Failed(message("step.no_model")))
 }
 

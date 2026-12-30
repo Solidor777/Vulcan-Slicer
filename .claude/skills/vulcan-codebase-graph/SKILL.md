@@ -16,9 +16,9 @@ None of these crates uses egui. Load `vulcan-codebase-cmd` for the commands that
 | `vulcan-shape` | Closed solids and their booleans (`solid`, on the Manifold library), `hollow`, `infill` patterns, `holes` and plugs, `plane` cut, `larger` (a cutter with clearance), `rebuild`, `distance` grids. It reads no records |
 | `vulcan-io` | STL, OBJ, PLY, 3MF, AMF and FBX (`Format`, `read_models`, `write_models`), `read_stl`, `write_stl`, the mesh files (`MeshStore`), `write_beside`, `recycle` |
 | `vulcan-geom` | `Mesh`, `MeshHash`, `Box3`, `weld`, `repair` (`repair`, `open_edges`, `flaws`), `hull` (`convex_hull`, `flat_areas`), `outlines` (`CutPlan`), `arrange` (`Footprint`, `arrange`), `surface` (`SurfaceTree`, `SurfaceCache`: rays and nearest points), `anchor` (finding a place on a surface again), `paint` (painted areas), `skin` (the texture and the refined mesh), `FaceSet`, camera types in `view` |
-| `vulcan-resin` | `raster` (rings to `LayerRuns` pixels), `print` (`PrintSettings`, layer packing, `write_pp1m`, the reader `PrintFile`), `estimate` (time, resin), `compare` (two print files, pixel by pixel), `checks` (loose islands, suction cups, peel force, read from drawn layers) |
-| `vulcan-support` | `SupportSet` (the description of all supports of a body: tips, trees, braces, results of rules and edits), `find` (spots that want support), `rules` (`run`), `branch` (trees), `column` (heads, landings), `edit` (changes by hand), `mesher`, `pick`, `placed` (the model the supports meet) |
-| `vulcan-profile` | `Profile`, `Library` (saved and built-in), `fields` (the settings of a machine or resin), `photon_p1_max`, `MachineValues` |
+| `vulcan-resin` | `raster` (rings to `LayerRuns` pixels), `print` (`PrintSettings`, layer packing, `write_print`, one writer for each form, the reader `PrintFile`), `estimate` (time, resin), `compare` (two print files, pixel by pixel), `checks` (loose islands, suction cups, peel force, read from drawn layers) |
+| `vulcan-support` | `SupportSet` (the description of all supports of a body: tips, trees, braces, results of rules and edits), `find` (spots that want support, and `Sheet`, an overhanging surface as a height map), `fins` (lines on sheets, walls, tines, feet), `rules` (`run`), `branch` (trees), `column` (heads, landings), `edit` (changes by hand), `mesher`, `pick`, `placed` (the model the supports meet) |
+| `vulcan-profile` | `Profile`, `Library` (saved and built-in), `fields` (the settings of a machine or resin), `support` (those of support types and rules), `photon_p1_max`, `machines` (the other built-in machines), `MachineValues` |
 | `vulcan-task` | `Pool`, `Queue`, `Task`, `TaskContext`, parallel loops over fixed chunks |
 
 Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-deps.mjs` is the table and `pnpm lint:crate-deps` enforces it.
@@ -49,6 +49,25 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
 - **Skin** changes no mesh: `Body::skin` describes it. Slicing, the checks and the support rules push the outlines (`outlines::CutPlan`); the view and export refine a copy of the mesh (`skin::refine::skinned`). Supports fades the skin out round its tips.
 - **Painted areas** are a list of strokes and fills in the setting `paint` (Skin, Supports). `paint::find_paint` works them out on the mesh on each run.
 - **Closed solids.** `solid::Solid::of` takes the bodies of one model and sorts their shells by how they lie; `pieces` gives back parts and cavities (`sort_shells`: a closed inward shell inside the part is a cavity). A step that needs a closed mesh wraps its work in `made::or_repaired`. A cutter of at most `EXACT_MOST_FACES` faces is made larger by a swept ball, a bigger one from a distance grid.
+
+## Support fins
+
+- A fin (`fins::Fin`) is an upright wall in `SupportSet::fins`: pieces of `Station`s between openings, and tines. Its sizes come from the `Group`'s `SupportType` (`tines`, `gap`, `tine_distance` and the tip and trunk sizes).
+- `fins::lay` gives lines for sheets, `fins::stretches` where a wall can stand, `fins::build` the fin, `fins::settle_feet` the foot widths after fins change. Free room is `CHANNEL_MM`; piece lengths are bounded by `LONGEST_PIECE_MM`, `SHORTEST_PIECE_MM` (rules) and `SHORTEST_DRAWN_MM` (by hand).
+- Trees, braces and later fins keep away from walls: `fins::busy` for the walls, `fins::walls` (an `Obstacle`) with `Placed::beside` for trunks and braces. Rebuild the obstacle after the fins change. Nothing stands on a wall or touches it.
+- What a fin holds is its `fins::contacts`, points on the surface, the same meaning as for tips; `HELD_WITHIN` in `rules` times the spacing holds.
+- A rule of fins (`rules`) lays fins under its sheets and grows trees under what they leave. Where a fin keeps a trunk from a listed place, the rules run once more with that tree grown first.
+- A fin is named by the spots of its two ends; a ring (`edit::is_ring`) has both at one place and cannot be moved or mirrored. `edit` adds, moves, removes, retypes and `follow_fin`s. A drawn fin is straight seen from above.
+- Offered for the rule kinds Islands, Overhangs and Painted (`vulcan_profile::support`). A support at one place takes `added_shape`, which has no Fin.
+
+## Print files and machines
+
+- `PrintSettings` is the one description every writer takes. `narrowed` turns it into what a form holds (`Holds`), to the safer side, and names what gave way (`LeftOut`).
+- A writer implements `Form` (`print/form.rs`): `holds`, `picture_sizes`, `most_bytes`, `code` for one layer on a worker, `write`. Shared byte and field helpers are in `print/bytes.rs`.
+- `PrintFile::open` tells the form by the first bytes, never the ending. A broken file is an error, never a panic.
+- Dates in a print file are fixed values.
+- **Add a form:** a `Format` variant, its `Form` and its arm in `form_of`, its reader and arm in `PrintFile`, then the `file_type` choice in `fields`, its mapping in `vulcan-cmd` (`plate.rs`), and a test that writes and reads it back.
+- **Add a machine:** one row of `MACHINES` in `vulcan-profile/src/machines.rs`. `Screen::pixels` is in the order the form takes (see its doc comment). Exposures are not built in. A test lists the machines with long pixels by name.
 
 ## Rules that bite
 

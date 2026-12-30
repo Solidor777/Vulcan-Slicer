@@ -714,3 +714,45 @@ fn a_drawn_fin_has_its_tines_as_far_apart_as_its_type_says() {
         assert!(!set_type.is_empty() && far(&set_type), "{set_type:?}");
     });
 }
+
+#[test]
+fn a_type_that_opens_a_stretch_of_a_fin_says_how_long_it_is() {
+    on_worker(|task| {
+        let mut mesh = Mesh::default();
+        add_box(
+            &mut mesh,
+            Vec3::new(-20.0, -10.0, 10.0),
+            Vec3::new(20.0, 10.0, 12.0),
+        );
+        // A leg beside the middle of the fin, with room for a Medium wall and not for a wider one.
+        add_box(
+            &mut mesh,
+            Vec3::new(-2.0, 1.4, 0.0),
+            Vec3::new(2.0, 4.0, 10.0),
+        );
+        let model = bare(Arc::new(mesh), DAffine3::IDENTITY, task);
+        let given = vec![
+            ("name", Value::Text("Wide".to_owned())),
+            ("trunk", Value::mm(2.4)),
+        ];
+        let wide = item(&EditSupportsStep, "types", "type", 1, given);
+        let ends = [under(-16.0, 0.0), under(16.0, 0.0)].map(spot_value);
+        let given = vec![
+            ("fins", Value::List(ends.to_vec())),
+            ("type", Value::Text("Wide".to_owned())),
+        ];
+        let edits = vec![
+            draw(1, under(-16.0, 0.0), under(16.0, 0.0)),
+            edit_of("set_type", 2, given),
+        ];
+        let lists = vec![("edits", edits), ("types", vec![wide])];
+        let settings = settings(&EditSupportsStep, lists);
+        let made = edited(&model, &settings, &SurfaceCache::default(), task)
+            .expect("the step works")
+            .bodies;
+        let set = set_of(&made);
+        let missing: Vec<f32> = set.edits.iter().map(|edit| edit.missing_mm).collect();
+        assert_eq!(missing[0], 0.0, "{:?}", set.edits);
+        assert!(missing[1] > 4.0 && missing[1] < 12.0, "{:?}", set.edits);
+    });
+}

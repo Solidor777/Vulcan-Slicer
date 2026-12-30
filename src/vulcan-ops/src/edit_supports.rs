@@ -777,6 +777,7 @@ impl Hand<'_> {
         }
         let clearances = Clearances::default();
         let alone = Placed::new(self.model, &clearances);
+        let before: Vec<f32> = self.set.fins.iter().map(|fin| fin.missing_mm).collect();
         let refused = edit::set_fin_type(self.set, &applied.fins, size, &alone);
         for (fin, why) in refused {
             applied.fins.retain(|&named| named != fin);
@@ -787,6 +788,12 @@ impl Hand<'_> {
             let why = Fault::of_fin(why);
             applied.failed.extend(parts.map(|&(part, _)| (part, why)));
         }
+        // What a fin lacked before is not this edit's doing.
+        let opened = applied
+            .fins
+            .iter()
+            .map(|&fin| self.set.fins[fin].missing_mm - before[fin]);
+        applied.missing_mm = opened.fold(0.0, f32::max);
         if !applied.fins.is_empty() {
             *self.walls = Walls::of(self.set, self.task)?;
         }

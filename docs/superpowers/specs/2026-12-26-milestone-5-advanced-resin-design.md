@@ -140,7 +140,7 @@ A drawn fin is an item of the Edit supports step, like any hand edit: two places
 
 Each action is also a command for scripts and MCP.
 
-**After a change of the model.** The two ends are places on the surface and follow the rule for tips: held within 0.05 mm, moved within 0.5 mm, else lost. The line between them is worked out afresh. If the surface there is gone or there is no room, that stretch stays open and the edit says how much is missing. An edit on a rule's fin names it by its ends; when the rule lays its rows anew, the nearest fin of that rule within half a spacing is taken, as is done for tips today.
+**After a change of the model.** The two ends are places on the surface and follow the rule for tips: held within 0.05 mm, moved within 0.5 mm, else lost. The line between them is worked out afresh. If the surface there is gone or there is no room, that stretch stays open and the edit says how much is missing. An edit on a rule's fin names it by its ends; when the rule lays its rows anew, the nearest fin of any rule is taken, each end within half of that fin's spacing, as is done for tips.
 
 ## 4. What resin asks of fins
 

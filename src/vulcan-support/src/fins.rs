@@ -241,7 +241,12 @@ pub fn build(
     placed: &Placed<'_>,
 ) -> Option<Fin> {
     let size = &built_to.size;
-    let apart_mm = size.tine_distance_mm.min(built_to.spacing_mm);
+    // The rows of a rule are spaced for what a fin holds to each side, so along a row its tines
+    // stand no farther apart than that. A fin drawn by hand has no rows.
+    let apart_mm = match maker {
+        Maker::Rule { .. } => size.tine_distance_mm.min(built_to.spacing_mm),
+        Maker::Hand { .. } => size.tine_distance_mm,
+    };
     // The wall is thicker at its foot than the beam it is looked for with, the more the taller
     // it is, so the trunks count as that much thicker.
     let tall = line.iter().map(|at| at.z).fold(0.0, f32::max);

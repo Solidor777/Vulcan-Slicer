@@ -205,8 +205,7 @@ fn again(fin: &Fin, group: (u16, &Group), busy: &Busy, placed: &Placed<'_>) -> O
     Some(built)
 }
 
-/// Builds `fins` to `size`, each on its own line. A fin drawn by hand has no rows of a rule to
-/// keep its tines as near as, so its group is spaced at least as far as its tines. Answers the fins left as they were, each with
+/// Builds `fins` to `size`, each on its own line. Answers the fins left as they were, each with
 /// why.
 pub fn set_fin_type(
     set: &mut SupportSet,
@@ -221,13 +220,10 @@ pub fn set_fin_type(
         }
         let mut others = set.clone();
         let old = others.fins.remove(index);
-        let mut group = Group {
+        let group = Group {
             size: size.clone(),
             ..set.groups[usize::from(old.group)].clone()
         };
-        if matches!(old.maker, Maker::Hand { .. }) {
-            group.spacing_mm = group.spacing_mm.max(size.tine_distance_mm);
-        }
         let number = set.groups.iter().position(|each| *each == group);
         let number = number.unwrap_or(set.groups.len()) as u16;
         match again(&old, (number, &group), &busy(&others), placed) {

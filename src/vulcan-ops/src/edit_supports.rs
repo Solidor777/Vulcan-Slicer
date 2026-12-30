@@ -649,14 +649,11 @@ impl Hand<'_> {
                 ..Applied::of(2)
             }));
         };
-        // The tines of a fin stand no farther apart than its group is spaced, and a drawn fin has
-        // no rows of a rule to keep them as near as.
-        let spacing_mm = spacing_mm().max(size.tine_distance_mm);
         let group = Group {
             size,
             shape: Shape::Fin,
             lean_deg: rule_start("lean").to_degrees() as f32,
-            spacing_mm,
+            spacing_mm: spacing_mm(),
         };
         let maker = Maker::Hand {
             pass: self.pass,

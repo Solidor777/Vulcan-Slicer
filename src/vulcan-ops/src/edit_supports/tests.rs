@@ -681,6 +681,9 @@ fn a_drawn_fin_has_its_tines_as_far_apart_as_its_type_says() {
                 .bodies;
             let set = set_of(&made);
             assert_eq!(set.fins.len(), 1, "{:?}", set.edits);
+            // What a tine holds of the surface round it does not grow with the distance.
+            let group = &set.groups[usize::from(set.fins[0].group)];
+            assert_eq!(group.spacing_mm, 4.0);
             set.fins[0]
                 .pieces
                 .iter()

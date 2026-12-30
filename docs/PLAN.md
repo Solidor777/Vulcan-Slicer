@@ -1,27 +1,59 @@
 # Vulcan Slicer: roadmap
 
-**Status: approved on 2026-12-22. Design: `docs/superpowers/specs/2026-12-22-vulcan-slicer-design.md`.**
+**Status: approved on 2026-12-22. Order changed on your word on 2026-12-29. Design: `docs/superpowers/specs/2026-12-22-vulcan-slicer-design.md`.**
 
-Resin comes first, because that is the only printer available. Within that, the order follows your priority list, except where noted at the end.
+Resin comes first, because that is the only printer available. How the program is used and how it looks comes next. Filament (FDM) follows, since there is no filament printer yet. Within that, the order follows your priority list, except where noted at the end.
 
 Rules for every milestone:
 
 - It ends with a program you can run, passing tests on Windows, macOS and Linux.
-- No milestone waits for a test print. All prints are in milestone 11. Until then, resin output is checked by comparing it with other slicers, pixel by pixel.
+- No milestone waits for a test print. All prints are in milestone 12. Until then, resin output is checked by comparing it with other slicers, pixel by pixel.
 - Every new operation arrives complete: command, step, on-screen tool, MCP access, profiler scope, undo and tests.
 - We walk through its design together, then a task-by-task plan is written for that milestone only.
 - Copied code gets its `docs/PROVENANCE.md` line in the same commit.
 
 ## Milestone 5: Advanced resin
 
-- Support fins for resin. The source project's sizes are for FDM and its authors have not tested its resin mode, so starting sizes come from our normal supports and are marked untested until milestone 11.
+- Support fins for resin. The source project's sizes are for FDM and its authors have not tested its resin mode, so starting sizes come from our normal supports and are marked untested until milestone 12.
   - Tines can be switched off. The fins then touch the model and join to it. In the source project, fins without tines end short of the model and hold nothing.
   - With tines on, the gap between the fins and the model is a setting.
 - Other resin files: older Anycubic, `.goo`, plain `.ctb`, `.sl1`. Tested by reading them back and with UVtools, since those printers are not here.
 
 **Done when:** fins hold every overhang they claim to in the test models, and each file format reads back unchanged.
 
-## Milestone 6: FDM core (experimental)
+## Milestone 6: Use and looks
+
+You asked for this before the work on filament. It needs no printer. Where each point comes from stands in brackets.
+
+**Themes**
+
+- Theme editing in the settings window. The stock dark and light themes are the starting points: copy one, change its colours and see the change at once, then save it under a name. (Your words, 2026-12-25.)
+- One theme colours the whole program, the graph, the layer picture and the 3D view too, where some colours are still fixed in the code. (This roadmap; it was milestone 10 in the old order.)
+- Marks that can be told apart: paint and a drill hole on a selected model are both orange today. (`docs/TODO.md`, "Changing the shape".)
+
+**Use**
+
+- Go through the whole program as a newcomer would, in the real window: from choosing a printer to a saved print file, then every tool, panel and dialog. Hold it against section 9 of the design and the rules and complaints in `docs/research/history-and-ux.md`. List every place where a person has to guess, search, wait or click too often, or where things that belong together look different. Go through the list with you if you are there, then mend it. (Your words of 2026-12-29; "good UX" in your first message.)
+- Commands that cannot run are greyed and say why: "Ungroup", "Replace file", "Fold". (`docs/TODO.md`, "Bugs".)
+- Two controls are no longer both named "Cut". (`docs/TODO.md`, "Changing the shape".)
+- A message about a cutter that also cuts another part waits for the end of a drag. (`docs/TODO.md`, "Changing the shape".)
+- Choosing "both" again after one half of a cut was deleted brings the half back. (`docs/TODO.md`, "Changing the shape".)
+- After a check that failed, the islands of the earlier shape no longer stand in the list as if they were true. (`docs/TODO.md`, "Resin supports".)
+- A frozen step shows its triangle count and time after opening a project. (`docs/TODO.md`, "Bugs".)
+- An import that ends during a drag leaves the drag one entry in the history. (`docs/TODO.md`, "Bugs".)
+- The import dialog names its file kinds in words, not by a row of over thirty endings. (Review of milestone 5.)
+- Dropping files from the file manager onto the window, tried for real. (`docs/TODO.md`, "Not proven".)
+- The view stays smooth while slicing. Find where the time goes in the frames that are still missed. (The design, sections 11 and 15.)
+
+**Done when:**
+
+- You copy the stock dark theme, change a colour, and see every panel, the graph and the 3D view follow at once. After a restart the theme is still there.
+- In both stock themes all text and marks can be read: contrast of at least 4.5 for text and 3 for marks, measured.
+- A person or agent new to the program gets from a model file to a saved resin print file with nothing but the window, and never needs the graph.
+- Each fault above is gone when you try it in the window, and the list of the walk has no open entry.
+- While the largest job slices, no frame of the view takes longer than 33 ms, the limit set for the first trials.
+
+## Milestone 7: FDM core (experimental)
 
 - FDM machine and filament profiles, with OrcaSlicer profile import.
 - Walls, top and bottom layers, infill from the shared library, bridges, seams, brim and skirt.
@@ -30,30 +62,39 @@ Rules for every milestone:
 - The separate G-code checker, and comparison with PrusaSlicer and OrcaSlicer.
 - Skins on FDM walls, using the step from milestone 4.
 - Ironing. It is small and fits with top layers. Starting values: 10% flow, 0.1 mm spacing, 20 mm/s, off by default.
+- Ready for thick inner layers, which come in milestone 8, so that nothing here is built twice. The height belongs to each path, not to the layer. Outer wall, inner walls and infill are separate results. One place decides what is printed before what. The checker and the preview read each line's own height. The list is section 6 of `docs/research/thick-inner-layers.md`.
 
-**Done when:** a set of test models passes the checker and matches the other slicers within stated limits. A volunteer print is needed to remove "experimental".
+**Done when:** a set of test models passes the checker and matches the other slicers within stated limits. A layer that holds lines of two heights is written, checked and shown right. A volunteer print is needed to remove "experimental".
 
-## Milestone 7: FDM supports
+## Milestone 8: FDM supports and thick inner layers
 
 - Standard grid supports with easy-release top layers.
 - Tree and organic supports.
 - Support fins, starting from the source project's FDM sizes and test models. Its sizes are tuned for a 0.4 mm nozzle only, and its newest automatic layout is marked as not print tested.
 - Automatic rules and manual editing, reused from milestone 3.
 - Variable-width walls, and the skin modes that change flow.
+- Thick inner layers, after the fork of OrcaSlicer you named (`docs/research/thick-inner-layers.md`):
+  - You set the layer height for the inside, and how many fine layers the outer wall gets in each. The window shows the height of both. It starts switched off.
+  - Each fine layer follows the model at its own height. Inner walls, infill, and flat tops and bottoms stay thick.
+  - For a whole model or a painted area, or only where a thick layer would leave a visible step. A tool shows where it gains most and can paint those places.
+  - Thin parts and small text stay whole. Where fine meets thick on one wall, the two join in a slant.
+  - Own speed, fan and flow. Skins work with it.
+  - Fine layers are printed before the thick rest, lowest first. Supports beside them are printed after them or stand far enough away for the nozzle.
 
-**Done when:** the checker finds no unsupported beads across the test models.
+**Done when:** the checker finds no unsupported beads across the test models. With thick inner layers on, an upright wall, a slope, a dome, an overhang on supports, small text and a half-painted model also pass: the nozzle meets nothing that already stands, the plastic adds up to the volume of the same model without them within the limit of milestone 7, and the steps on the slope are as small as those of a print that is fine all through. The preview shows both heights, and the time stands beside that of the all-fine print. It stays untested in print here; the author of the fork reports prints with one material on one printer.
 
-## Milestone 8: Multi-material FDM
+## Milestone 9: Multi-material FDM
 
 - Filament per model, body, painted area, infill, supports and support contact layer.
 - Filament changers and multi-tool machines.
 - Filament order, purge amounts, purge tower, purging into infill or supports.
 - Interlocking edges between materials.
+- Thick inner layers on parts of several filaments: each filament prints the fine layers of its own walls.
 - Colours in 3MF, in and out.
 
 **Done when:** the checker confirms each area gets its filament and every change is purged, and the change count is compared with OrcaSlicer on the same models.
 
-## Milestone 9: Non-planar and fixtures
+## Milestone 10: Non-planar and fixtures
 
 - Printer-head shapes and a collision check that blocks export.
 - Non-planar, first method: bend the model, slice it flat, bend the paths back. Three axes only.
@@ -62,17 +103,15 @@ Rules for every milestone:
 
 **Done when:** all test jobs pass the collision and support checks. Both stay experimental until someone prints them.
 
-## Milestone 10: Add-ons and themes
+## Milestone 11: Scripts and add-ons
 
-- Theme editing in the settings window. The stock dark and light themes are the starting points: copy one, change its colours and see the change at once, then save it under a name.
-- One theme colours the whole program, the graph and the 3D view too, where some colours are still fixed in the code.
 - Scripts inside the program, with a script editor.
 - Guide and examples for writing a new operation, panel or file format.
 - A stable, versioned interface for add-ons.
 
-**Done when:** a person or agent new to the project adds an operation using only the guide, and a theme edited from the stock dark one recolours every panel and is there after a restart.
+**Done when:** a person or agent new to the project adds an operation using only the guide.
 
-## Milestone 11: Test prints and first release
+## Milestone 12: Test prints and first release
 
 - Resin prints on your P1 Max with your own profiles: size, supports, hollow and drained parts, clearance fits, skins and fins. Fix what they show.
 - Tune support sizes and the peel and suction limits from the results.
@@ -87,39 +126,42 @@ Rules for every milestone:
 | You asked for | Milestone |
 |---|---|
 | Step graph, history, re-ordering, previews | 1 |
-| Import and export at any step | 1, 2 (G-code in 6) |
+| Import and export at any step | 1, 2 (G-code in 7) |
 | Model placement | 1, 2 |
 | Supports for SLA | 3 |
-| Supports for FDM | 7 |
-| Support fins | 5 (resin), 7 (FDM) |
-| Tree / organic supports | 3 (resin), 7 (FDM) |
-| Automatic supports by rules | 3, 7 |
-| Manual support editing | 3, 7 |
+| Supports for FDM | 8 |
+| Support fins | 5 (resin), 8 (FDM) |
+| Tree / organic supports | 3 (resin), 8 (FDM) |
+| Automatic supports by rules | 3, 8 |
+| Manual support editing | 3, 8 |
 | Hollowing, drain holes | 4 |
-| Infill | 4 (resin), 6 (FDM) |
+| Infill | 4 (resin), 7 (FDM) |
 | Anti-aliasing | 2 |
 | Model attachment | 4 |
 | Model repair | 2 basic, 4 full |
 | Booleans with tolerance | 4 |
-| Ironing | 6 |
-| Machine profiles | 2 (resin), 6 (FDM) |
+| Ironing | 7 |
+| Machine profiles | 2 (resin), 7 (FDM) |
 | Resin profiles | 2 |
-| Filament profiles | 6 |
-| Skins | 4 (resin), 6 and 7 (FDM) |
+| Filament profiles | 7 |
+| Skins | 4 (resin), 7 and 8 (FDM) |
 | Cut tool | 4 |
-| Multi-material | 8 (its data fields in 1) |
-| Non-planar slicing | 9 |
-| Print fixtures | 9 |
-| Theme editing, stock dark and light themes | 10 (the two stock themes exist since 1) |
+| Multi-material | 9 (its data fields in 1) |
+| Thick inner layers | 8 (made ready in 7, several filaments in 9) |
+| Non-planar slicing | 10 |
+| Print fixtures | 10 |
+| Theme editing, stock dark and light themes | 6 (the two stock themes exist since 1) |
 | Good UX | every milestone |
+| Usability, looks and updates of the window before filament | 6 |
 | Worker threads, profiling | 1 |
-| Tool interface, MCP, scripts | 1, then 10 |
-| Test prints | 11 |
+| Tool interface, MCP, scripts | 1, then 11 |
+| Test prints | 12 |
 | Open source, cross-platform | 1 |
 
 Where this departs from your order, and why:
 
 - **Earlier:** anti-aliasing, machine and resin profiles, and basic repair. The first resin slice needs them.
 - **Later:** resin support fins. They reuse the contact tips built for standard supports.
-- **Later:** everything FDM. There is no FDM printer to test it.
-- **Your two additions** had no place in the order. Skins sit with the other surface work. Multi-material follows FDM supports, because it includes support filaments.
+- **Later:** everything FDM. There is no FDM printer to test it. On your word of 2026-12-29, usability, themes and updates of the window come before it.
+- **Late:** scripts and add-ons. Their interface is to stay the same from version to version, and filament still adds new kinds of data (paths, filaments, G-code). Fixed earlier, it would have to be broken. Until then, any program can already drive Vulcan from outside.
+- **Your additions** had no place in the order. Skins sit with the other surface work. Multi-material follows FDM supports, because it includes support filaments. Thick inner layers come with FDM supports: they need finished walls and the variable-width walls of that milestone, and supports must know about them.

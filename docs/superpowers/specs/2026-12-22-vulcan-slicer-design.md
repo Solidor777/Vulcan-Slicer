@@ -178,7 +178,7 @@ Example: heavy vertical at the lowest points, then medium trees on overhangs ove
 - **Patterns:** classic random fuzz, Perlin, billow, ridged, Voronoi cells and ripple.
 - **Where:** outer walls, holes, both, all walls, or painted areas only. First layer on or off.
 - **Settings:** depth, point distance, feature size, detail levels, and ripple count and offset. Starting values from OrcaSlicer: 0.2 mm depth, 0.3 mm point distance, 1 mm feature size.
-- **FDM only:** make the texture by moving the nozzle, by changing the flow, or both. OrcaSlicer's flow modes need variable-width walls, so those two arrive with them in milestone 7.
+- **FDM only:** make the texture by moving the nozzle, by changing the flow, or both. OrcaSlicer's flow modes need variable-width walls, so those two arrive with them in milestone 8.
 
 How it works here:
 
@@ -209,11 +209,13 @@ How it works here:
 - First format: `.pp1m`, for your Anycubic Photon P1 Max (11520 x 8640, 24.8 micron pixels). Your own files confirm the model and the layer coding.
 - Then the other Anycubic files, `.goo`, plain `.ctb` and `.sl1`.
 - **Encrypted `.ctb` is left out (my call).** It needs a vendor's hidden keys and carries a notice against reverse engineering.
-- The screen size is a machine profile value. Anycubic states both 24.8 micron pixels (285.696 x 214.272 mm) and 285.5 x 214 mm. Chitubox and Encrust use the second, UVtools the first. The two differ by 0.07% in width and 0.13% in depth. Files cannot settle which is right; a measured print does, in milestone 11.
+- The screen size is a machine profile value. Anycubic states both 24.8 micron pixels (285.696 x 214.272 mm) and 285.5 x 214 mm. Chitubox and Encrust use the second, UVtools the first. The two differ by 0.07% in width and 0.13% in depth. Files cannot settle which is right; a measured print does, in milestone 12.
 
 ## 7. FDM output
 
 Pipeline: outlines, surface types, walls, infill, supports, path order, G-code. Classic walls come first; variable-width walls after.
+
+**Thick inner layers (you asked).** The layer height you set is for the inside: inner walls, infill, and flat tops and bottoms. The outer wall of each layer can be split into several fine layers, each following the model at its own height, so slopes look like a fine print and the inside prints fast. It can be set for a model or a painted area, or only where a thick layer would show a step. The way is that of a fork of OrcaSlicer; see `docs/research/thick-inner-layers.md`. Heights therefore belong to each path and never to the layer alone, and the order of printing keeps the nozzle clear of what already stands higher.
 
 **No FDM printer is available, so FDM stays marked "experimental" until someone prints with it.** Until then:
 
@@ -321,6 +323,11 @@ Versions seen in December 2026: egui 0.38, which needs wgpu 30 rather than 31. F
 10. **Cut tool:** yes.
 
 Removed as a result: pegs and sockets, clearance test series, and the exposure test builder.
+
+On 2026-12-29:
+
+11. **Thick inner layers:** added, after a fork of OrcaSlicer that prints the inside in thicker layers than the outside.
+12. **Order:** usability, themes and updates of the window come before the work on FDM, because there is no FDM printer yet.
 
 ## 15. Biggest risks
 

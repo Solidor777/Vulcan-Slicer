@@ -10,7 +10,7 @@ You can change a model before you print it: hollow it, fill the hollow with a pa
 
 It serves these requests of the owner: "Hollowing models", "Adding drain holes to models", "creating infill", "Boolean operations with optional tolerance ranges", explained as "we can set an amount of clearance of extra space so that one object can fit inside the other", "Attaching models to each other at specific points", "Model repair", the cut tool (yes), and "skin options as well, for both FDM and SLA", meaning "Fuzzy skin, etc. Orca slicer supports these".
 
-**Comes later, as the roadmap says:** skins on FDM walls (milestone 6), skin modes that change the flow (7), filaments on painted areas (8), infill as FDM lines (6).
+**Comes later, as the roadmap says:** skins on FDM walls (milestone 7), skin modes that change the flow (8), filaments on painted areas (9), infill as FDM lines (7).
 
 ## 2. What the person experiences
 
@@ -98,7 +98,7 @@ Copied from Encrust's `core-volume` (*read*): the distance to the surface in 3D 
 
 Two changes. The openings in the pattern's walls start at the floor of each cell: Encrust's lie up to 3.2 mm higher and hold resin back (*computed*). The pattern is one closed shell where it is exported or used in a boolean.
 
-**Not included:** gyroid and the many FDM patterns. They come with the FDM infill in milestone 6, whose library then also serves cavities.
+**Not included:** gyroid and the many FDM patterns. They come with the FDM infill in milestone 7, whose library then also serves cavities.
 
 ### 4.2 Drain holes
 
@@ -156,7 +156,7 @@ Where we differ from OrcaSlicer, and why:
 
 An area is a list of strokes: places on the surface, a brush size, paint or erase; and fills: one place and an angle. It is worked out again on each run, so it survives changes of the mesh, and each stroke is held, moved or lost like any other place. A stroke covers what faces the brush, not the far side of a thin wall.
 
-It is a new kind of setting that any step can hold. In this milestone: Skin, and a new "where" of the support rules, **painted area**, as the approved design lists. Filaments use it in milestone 8.
+It is a new kind of setting that any step can hold. In this milestone: Skin, and a new "where" of the support rules, **painted area**, as the approved design lists. Filaments use it in milestone 9.
 
 ### 4.8 Repair
 
@@ -217,7 +217,7 @@ Repair stays as it is: it keeps hollow interiors and refuses what it cannot clos
 | Two solids that overlap can fill each other's cavity, since windings add up | Tests with overlapping models; slicing adds up each model by itself if needed |
 | Copied hollowing code is slow at 12 million triangles; no figure exists | Time it on the large job before the window work |
 | Shifted outlines cross themselves in narrow places | Positive filling drops inverted loops (*read*); island check runs on the skinned layers |
-| Gaps, plug sizes and skins do not fit in real resin | Said in the texts; milestone 11 |
+| Gaps, plug sizes and skins do not fit in real resin | Said in the texts; milestone 12 |
 
 ## 9. The owner's questions
 
@@ -234,4 +234,4 @@ Repair stays as it is: it keeps hollow interiors and refuses what it cannot clos
 - Attached models do not share supports; Join does that.
 - Skins use our own repeatable noise in OrcaSlicer's patterns and starting sizes.
 - Manifold's C++ version, not the Rust port, for the wrong volume above. It costs developers a C++ compiler and cmake.
-- Gyroid waits for the pattern library of milestone 6.
+- Gyroid waits for the pattern library of milestone 7.

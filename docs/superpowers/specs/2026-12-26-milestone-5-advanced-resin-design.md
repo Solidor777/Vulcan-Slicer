@@ -12,7 +12,7 @@ Labels: *measured*, *read* (in code or a document), *inferred*, *my call* (a cho
 
 It serves these requests of the owner: "Support fins for both SLA and FDM print", and on the source project: "turning off the tines and having the fines touch and connect to the model. Currently if you turn off the tines the supports are disconnected. Our own version should fix this. With tines off the fins should touch the model. With tines on, the spacing from the model should be a parameter." The file formats are the approved design's (section 6) and the roadmap's.
 
-**Comes later, as the roadmap says:** fins for filament printing, with the source's own sizes (milestone 7); test prints (11). Encrypted `.ctb` stays out.
+**Comes later, as the roadmap says:** fins for filament printing, with the source's own sizes (milestone 8); test prints (12). Encrypted `.ctb` stays out.
 
 ## 2. What the person experiences
 
@@ -72,7 +72,7 @@ New settings of a type:
 | Gap | 0.6 mm | 0.1 to 5 mm | The type's Distance from model. The source's 0.2 mm is one FDM layer |
 | Tine distance | 4 mm | 0.5 to 50 mm | The spacing of today's rules. Tines are never farther apart than the fins |
 
-**Every size is a starting value, untested in resin until milestone 11.** The source's sizes are not used: they are for filament, and its resin mode says "Untested on a resin printer" (*read*, `prop/pins.js`).
+**Every size is a starting value, untested in resin until milestone 12.** The source's sizes are not used: they are for filament, and its resin mode says "Untested on a resin printer" (*read*, `prop/pins.js`).
 
 ### 3.2 Contact
 
@@ -243,7 +243,7 @@ The name offered is the project's, with the machine's ending. The file dialog sh
 | Each format, by another program | The same file in UVtools' command line, which runs on the owner's computer (*measured*): its settings, and its layers against ours with the comparison example. By hand at the end of the milestone, not in CI |
 | Narrowing | One resin that uses every setting, in each format: the values written and the names listed |
 
-**"Holds every overhang it claims to" as a check.** A rule claims each place that it does not list as unreached. A program goes through the drawn layers and the overhang cells of the rule, and asks three things: is a contact within 0.75 of the spacing of each claimed cell; does each contact touch both the model and something that goes down to the plate, in the pictures and not only in the plan; does any piece of a layer start in the air, apart from places listed as unreached. The answers must be yes, yes and no. The check does not say whether resin is strong enough. Only a print does (milestone 11).
+**"Holds every overhang it claims to" as a check.** A rule claims each place that it does not list as unreached. A program goes through the drawn layers and the overhang cells of the rule, and asks three things: is a contact within 0.75 of the spacing of each claimed cell; does each contact touch both the model and something that goes down to the plate, in the pictures and not only in the plan; does any piece of a layer start in the air, apart from places listed as unreached. The answers must be yes, yes and no. The check does not say whether resin is strong enough. Only a print does (milestone 12).
 
 **Done when** (roadmap): fins hold every overhang they claim to in the test models, and each file format reads back unchanged. Shown in the real window and over MCP.
 
@@ -253,7 +253,7 @@ The name offered is the project's, with the machine's ending. The file dialog sh
 |---|---|
 | Rows, openings and 2 mm channels leave so much to normal supports that fins are pointless | First task: lay the lines only, on A, B and C, and count the share that fins hold. Below half on the parts with broad overhangs, the design comes back to the session |
 | A joined edge tears the model or cannot be removed | Unknown without a print. Said in the hint; tines are the start |
-| A gap of 0.6 mm fills with half-cured resin | Unknown. Milestone 11; it is a setting |
+| A gap of 0.6 mm fills with half-cured resin | Unknown. Milestone 12; it is a setting |
 | Uniting long thin shells is slow or leaves slivers | The mesh check for supports runs on the first fins of model C |
 | A printer refuses a file that UVtools reads: a name, a version or a date it checks | Cannot be found out here. Said in the program. The machine's name in the file is a setting |
 | UVtools, our source, is also our checker, so a shared mistake passes | `.sl1` is also compared with PrusaSlicer's writer. For the others no second source is at hand |
@@ -264,7 +264,7 @@ The name offered is the project's, with the machine's ending. The file dialog sh
 
 1. **Asked for?** Yes: section 1. The openings, channels and the fall back to normal supports are needs, not wishes: without them a fin traps resin or claims what it does not hold.
 2. **Principles?** Fins are part of two steps that exist, can be edited and never drop a thing silently. All is open to commands. Nothing invented is passed off as known: sizes, ranges and formats say what is untested.
-3. **Best practice, usable, long-term?** One set, one contact rule and one meaning of "held" for tips and fins; milestone 7 adds sizes for filament, not a second system. One description for all print files, so a new format is one writer and rows in a table.
+3. **Best practice, usable, long-term?** One set, one contact rule and one meaning of "held" for tips and fins; milestone 8 adds sizes for filament, not a second system. One description for all print files, so a new format is one writer and rows in a table.
 
 ## 10. Decisions made for the owner
 

@@ -290,7 +290,7 @@ Seamwright's 12 functions carry over (commands, tools, project, selection, contr
 - **Off by default.** Settings has one switch, "Let programs on this computer control Vulcan". The first time it is turned on it makes a random 32-byte key, shown with Copy and New key buttons. The status bar shows a connected program.
 - The server listens on this computer only (127.0.0.1), on the first free port from 47640 to 47649. Seamwright uses 47630 to 47639, so both can run. Requests without the key, or from a web page, are refused.
 - **No window:** `vulcan serve [project]` starts the same engine. Typing it is the consent for that run. It prints the address and which file holds the key, never the key itself.
-- Scripts in any language use this same door. A script language inside the program is milestone 10.
+- Scripts in any language use this same door. A script language inside the program is milestone 11.
 
 ## 8. Workers and profiler
 
@@ -448,7 +448,7 @@ One proof per behaviour. During the work, only the changed crate's tests run.
 
 **Copies, settled here:** copies share supports but have their own placement, and a copy tilted differently would need different supports. So a copy's own placement is limited to position on the plate and turning about the vertical. Tilt and scale stay in the shared steps, and "Make separate" splits off a copy that needs its own.
 
-**Filament per body** joins `Body` in milestone 8, with the code that uses it.
+**Filament per body** joins `Body` in milestone 9, with the code that uses it.
 
 ## 16. Suggested, not included
 

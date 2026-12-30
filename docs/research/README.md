@@ -10,6 +10,7 @@ Written for the design in `docs/superpowers/specs/2026-12-22-vulcan-slicer-desig
 | `fdm-pipeline.md` | FDM slicing in PrusaSlicer and OrcaSlicer |
 | `pancakeslicer-nonplanar.md` | Non-planar slicing |
 | `support-fins.md` | Support fins |
+| `thick-inner-layers.md` | Thick layers inside and fine layers outside, from a fork of OrcaSlicer. Written on 2026-12-29 |
 | `flip-fixtures.md` | Print fixtures, from the video transcript |
 | `seamwright-reuse.md` | What to reuse from Seamwright |
 | `blender-graph-and-ui.md` | Node evaluation, caching and editor layout in Blender |
@@ -27,6 +28,7 @@ Where reports disagree, the design document holds the decision.
 | gittrahan/support-fins | cdfa245dda444eba070980aa5263929c51744d97 |
 | prusa3d/PrusaSlicer | e45e1e9d08781ef3aac1bfaed6af4be1e14b23fb (3.0.0-beta1) |
 | OrcaSlicer/OrcaSlicer | 1a61ffd32ed215eb724ae706a20c9b139754b48e |
+| I-changed-a-thing/OrcaSlicer | 214482a113fa8d7846c513c8113024ae525436ff (fork, branch fine-layers-preview) |
 | blender | f0e5cc322b7db46af1ebbfea0ffecbaa04959c52 |
 | zimengxiong/pancakeslicer | 703a3680f53aa2ab9114c4e8872f96ba36942a13 |
 | sn4k3/UVtools | 56aa4622a3b6d5f413853ac95762675ca30e4290 (scratch clone, removed) |

@@ -10,7 +10,7 @@ You can make a model that hangs in the air printable: Vulcan puts supports under
 
 It serves these requests of the owner: standard supports for resin; tree supports; "automatic support generation in n stages"; "the ability to apply different supports according to different rules as configured by the user", more flexible than Chitubox's three fixed stages; manual support editing; the non-destructive graph; every operation open to scripts and MCP.
 
-**Comes later, as the roadmap says:** rules for painted areas (with the painting tool, milestone 4), fins (milestone 5), FDM supports (milestone 7), tuning sizes and limits by test prints (milestone 11).
+**Comes later, as the roadmap says:** rules for painted areas (with the painting tool, milestone 4), fins (milestone 5), FDM supports (milestone 8), tuning sizes and limits by test prints (milestone 12).
 
 ## 2. What the person experiences
 
@@ -104,7 +104,7 @@ A type is a named set of sizes. Light, Medium and Heavy are built in and cannot 
 | Foot across | 4 | 6 | 8 |
 | Foot height | 0.6 | 0.8 | 1.0 |
 
-The tip, depth and trunk values are the miniature guide's in `docs/research/resin-formats-and-practice.md`, section 5, which fits a 24.8 micron printer better than the wider UVtools values. Head length follows its 2 to 2.5 mm. The feet are Encrust's 8 mm for Heavy, made smaller for the thinner types (my call). **All are starting values, untested on the printer until milestone 11**, and the type says so.
+The tip, depth and trunk values are the miniature guide's in `docs/research/resin-formats-and-practice.md`, section 5, which fits a 24.8 micron printer better than the wider UVtools values. Head length follows its 2 to 2.5 mm. The feet are Encrust's 8 mm for Heavy, made smaller for the thinner types (my call). **All are starting values, untested on the printer until milestone 12**, and the type says so.
 
 Also in a type, under "More": widest trunk of a tree, most tips on one trunk, distance kept from the model, steepest lean, and small pillars where only the model lies below.
 
@@ -195,7 +195,7 @@ The approved design (4.8) says the project saves the last result of each automat
 
 ## 4. How supports are made
 
-Copied from Encrust, whose code already does heads, trunks, trees, feet, rafts and braces on our mesh sizes (*read*). PrusaSlicer's code was considered, as the owner asked. It is C++ over four libraries (NLopt, CGAL, Boost, libigl), drops points silently and is sequential (*read*, `docs/research/prusaslicer-sla.md`). Its rule for how far one tip holds, which grows with height, is the one idea not in Encrust; it is noted for milestone 11, when prints can show whether it helps.
+Copied from Encrust, whose code already does heads, trunks, trees, feet, rafts and braces on our mesh sizes (*read*). PrusaSlicer's code was considered, as the owner asked. It is C++ over four libraries (NLopt, CGAL, Boost, libigl), drops points silently and is sequential (*read*, `docs/research/prusaslicer-sla.md`). Its rule for how far one tip holds, which grows with height, is the one idea not in Encrust; it is noted for milestone 12, when prints can show whether it helps.
 
 | Part | Source | Change |
 |---|---|---|
@@ -265,7 +265,7 @@ Everything above is a command, so that a script or MCP client does what a person
 | Copied code is slower than hoped on large models | Time the finding and the growing on model C and the large job as soon as each stands alone |
 | Layers for the rules and layers for the checks disagree on tiny corner contacts (one joins corners, the other does not, *read*) | The done-when run on the four models; the last starting rule |
 | Forces mislead | Always marked as not calibrated |
-| Starting sizes do not hold | Said in the type; settled by milestone 11 |
+| Starting sizes do not hold | Said in the type; settled by milestone 12 |
 
 ## 10. The owner's questions
 

@@ -130,10 +130,10 @@ One command imports and one exports. The file's ending picks the format, for a m
 | AMF | shape, names, colour, placement, plain or zipped | shape, names, colour, placement | stated; written in mm | yes | curved triangles are read as flat; mixed materials |
 | FBX | shape, names, colour, placement, axes | shape, names, colour | stated; written in mm, Z up | yes | animation, bones, cameras, lights, textures |
 
-- **Colour** means the one colour a model already has. Filament per area comes in milestone 8.
+- **Colour** means the one colour a model already has. Filament per area comes in milestone 9.
 - **The same object placed several times** in a 3MF or AMF file becomes copies when the places differ only by position and turn about the vertical. Any other placement is worked into the corners, because a Place step has no shear or mirror.
 - **Import says what it left behind,** as a fact on the Import step: "textures were not read". Export says it under the file name before saving.
-- G-code is milestone 6.
+- G-code is milestone 7.
 
 ## 4. Placement
 
@@ -204,7 +204,7 @@ Repair is the first step that makes a second mesh, so these items of `docs/TODO.
 
 A profile file of a newer version, or with a value outside its limits, is refused with the field's name.
 
-**Screen size.** The machine starts at 285.5 x 214 mm, the size the current slicer uses and Anycubic states. The build plate takes it from there; the 285.696 x 214.272 mm of milestone 1 goes. The print in milestone 11 settles it.
+**Screen size.** The machine starts at 285.5 x 214 mm, the size the current slicer uses and Anycubic states. The build plate takes it from there; the 285.696 x 214.272 mm of milestone 1 goes. The print in milestone 12 settles it.
 
 ## 7. Slicing
 
@@ -224,7 +224,7 @@ A place is solid when the outlines round it add up to more than zero. So overlap
 
 ### 7.3 One interface for the outlines [E]
 
-The owner asked whether PrusaSlicer should be the model for slicing, and said its code could be copied where it fits. The choice is between a translation of its `TriangleMeshSlicer` (`slice_mesh` with `make_loops`) and Encrust's `core-slicer`. Result 6 of the measurement decides. **Rule: PrusaSlicer's, unless it gives more wrong pixels or cannot meet the 82 s.** Reasons: it closes small gaps in bad meshes and has done so for years, and filament slicing in milestone 6 needs the rest of the same file (top and bottom surfaces, colours). Encrust's is already Rust, runs today and matches the STL's size to 0.0007% (*measured*).
+The owner asked whether PrusaSlicer should be the model for slicing, and said its code could be copied where it fits. The choice is between a translation of its `TriangleMeshSlicer` (`slice_mesh` with `make_loops`) and Encrust's `core-slicer`. Result 6 of the measurement decides. **Rule: PrusaSlicer's, unless it gives more wrong pixels or cannot meet the 82 s.** Reasons: it closes small gaps in bad meshes and has done so for years, and filament slicing in milestone 7 needs the rest of the same file (top and bottom surfaces, colours). Encrust's is already Rust, runs today and matches the STL's size to 0.0007% (*measured*).
 
 Both fit behind this, in `vulcan-geom::outlines`:
 

@@ -2,9 +2,10 @@
 //! The hand edits of a model: those that lost their place first, then all in the order they are
 //! done.
 
+use vulcan_geom::Spot;
 use vulcan_graph::scene::{self, EDIT_SUPPORTS};
 use vulcan_graph::{Item, ObjectId, Value, built_in_name};
-use vulcan_support::EditState;
+use vulcan_support::{EditState, Maker};
 
 use super::cards::{self, grip};
 use super::rules::{Dragged, RulesText, drop_dragged, progress, run};
@@ -13,6 +14,7 @@ use crate::lists::is_kind;
 use crate::panel_context::scrolled_rows;
 use crate::strings::define_texts;
 use crate::theme;
+use crate::view3d::spot_value;
 use crate::{PanelContext, PanelView, Strings};
 
 #[cfg(test)]
@@ -31,7 +33,8 @@ define_texts! {
         /// Placeholders: `count`, `name`.
         Retyped => "support.edit_retyped" = "Changed {count} to {name}",
         Braced => "support.edit_braced" = "Braced 2",
-        DrawnFin => "support.edit_drawn_fin" = "Draw fin",
+        /// Placeholder: `number`.
+        DrawnFin => "support.edit_drawn_fin" = "Draw fin {number}",
         MovedFin => "support.edit_moved_fin" = "Move fin",
         /// Placeholder: `length`.
         NoRoom => "support.edit_no_room" = "{length} mm of it has no room",
@@ -91,6 +94,10 @@ struct Entry<'a> {
     lost_part: Option<u32>,
     /// How much of the line of a drawn or moved fin has no wall, millimetres.
     missing_mm: f32,
+    /// Its place among the drawn fins of its step, from 1.
+    drawn: usize,
+    /// The ends that the fin of a drawn fin's edit has now, also after it was moved.
+    standing: Option<[Spot; 2]>,
 }
 
 impl Entry<'_> {
@@ -124,7 +131,23 @@ pub(crate) fn edit_list(
         let Some(Value::Items(items)) = object.value(&built_in_name("edits")) else {
             continue;
         };
+        // A moved fin keeps the maker of the edit that drew it.
+        let held = cx.evaluator().supports(model, None).ok().flatten();
+        let pass = supports
+            .as_ref()
+            .and_then(|supports| supports.set.passes.checked_sub(1));
+        let mut drawn = 0;
         entries.extend(items.iter().enumerate().map(|(index, item)| {
+            drawn += usize::from(item.kind.as_str() == "add_fin");
+            let standing = pass.and_then(|pass| {
+                let maker = Maker::Hand {
+                    pass,
+                    edit: item.number,
+                };
+                let fins = &held.as_ref()?.set.fins;
+                let fin = fins.iter().find(|fin| fin.maker == maker)?;
+                (item.kind.as_str() == "add_fin").then_some(fin.ends)
+            });
             let result = supports.as_ref().and_then(|supports| {
                 let results = &supports.set.edits;
                 results.iter().find(|result| result.edit == item.number)
@@ -136,6 +159,8 @@ pub(crate) fn edit_list(
                 state: result.map(|result| result.state).filter(|_| item.on),
                 lost_part: result.and_then(|result| result.lost.first().copied()),
                 missing_mm: result.map_or(0.0, |result| result.missing_mm),
+                drawn,
+                standing,
             }
         }));
     }
@@ -189,6 +214,8 @@ fn row(
         state,
         lost_part,
         missing_mm,
+        drawn,
+        standing,
     } = entry;
     let strings = cx.strings();
     let number = number.to_string();
@@ -222,16 +249,24 @@ fn row(
                 settings.push(("on", Value::Bool(on)));
                 run(cx, "step.switch_item", settings, None);
             }
-            let edit = sentence(strings, cx, model, item);
+            let edit = sentence(strings, cx, model, item, drawn);
             // The words of a drawn or moved fin are clicked to select it.
-            let ends = fin_ends(item);
+            let ends = standing
+                .map(|ends| ends.map(spot_value).to_vec())
+                .or_else(|| fin_ends(item));
+            let chosen = cx.session().supports();
+            let selected = chosen.model == Some(model)
+                && ends.as_ref().is_some_and(|ends| {
+                    let spots = ends.iter().map(Value::as_spot);
+                    let mut fins = chosen.fins.iter();
+                    fins.any(|fin| fin.map(Some).into_iter().eq(spots.clone()))
+                });
             let words = |ui: &mut egui::Ui, cx: &mut PanelContext<'_>, text: egui::RichText| {
                 let Some(ends) = ends else {
                     ui.label(text);
                     return;
                 };
-                let label = egui::Label::new(text).sense(egui::Sense::click());
-                if ui.add(label).clicked() {
+                if ui.selectable_label(selected, text).clicked() {
                     let settings = vec![
                         ("model", Value::Ref(Some(model))),
                         ("fins", Value::List(ends)),
@@ -259,11 +294,13 @@ fn row(
                                 .is_some_and(|part| (part as usize) < listed(item, "spots")),
                             _ => true,
                         };
+                        let kind = item.kind.as_str();
                         let wanted = RePlace {
                             project: cx.session().project(),
                             step,
                             item: item.number,
                             on_support,
+                            fin_end: !on_support && !matches!(kind, "add" | "move_tip"),
                         };
                         ask_re_place(ui.ctx(), Some(wanted));
                         // The click that answers is no dab of the brush.
@@ -316,7 +353,13 @@ fn fin_ends(item: &Item) -> Option<Vec<Value>> {
 }
 
 /// What the edit `item` of `model` did, in a few words.
-fn sentence(strings: &Strings, cx: &PanelContext<'_>, model: ObjectId, item: &Item) -> String {
+fn sentence(
+    strings: &Strings,
+    cx: &PanelContext<'_>,
+    model: ObjectId,
+    item: &Item,
+    drawn: usize,
+) -> String {
     let value = |setting: &str| item.values.get(&built_in_name(setting));
     // A fin is named by two places.
     let count = || (listed(item, "spots") + listed(item, "fins") / 2).to_string();
@@ -334,7 +377,7 @@ fn sentence(strings: &Strings, cx: &PanelContext<'_>, model: ObjectId, item: &It
             strings.format(EditsText::MovedTip, &[("distance", &distance)])
         }
         "move_foot" => strings.text(EditsText::MovedFoot).to_owned(),
-        "add_fin" => strings.text(EditsText::DrawnFin).to_owned(),
+        "add_fin" => strings.format(EditsText::DrawnFin, &[("number", &drawn.to_string())]),
         "move_fin" => strings.text(EditsText::MovedFin).to_owned(),
         "remove" => strings.format(EditsText::Removed, &[("count", &count())]),
         "set_type" => {

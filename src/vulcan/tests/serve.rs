@@ -177,6 +177,82 @@ async fn every_new_step(served: &Served, folder: &Folder) -> Value {
     imported
 }
 
+/// Writes an 8 mm post with a ledge that reaches 30 mm out of its top, as an ASCII STL.
+fn write_ledge(path: &Path) {
+    // The outline in x and z, anticlockwise seen from the front, and the faces that close it.
+    let outline = [
+        [0.0, 0.0],
+        [8.0, 0.0],
+        [8.0, 16.0],
+        [38.0, 16.0],
+        [38.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let cap = [[0, 1, 2], [0, 2, 5], [2, 3, 4], [2, 4, 5]];
+    let at = |corner: usize, y: f64| [outline[corner][0], y, outline[corner][1]];
+    let mut faces = Vec::new();
+    for [a, b, c] in cap {
+        faces.push([at(a, 0.0), at(b, 0.0), at(c, 0.0)]);
+        faces.push([at(a, 20.0), at(c, 20.0), at(b, 20.0)]);
+    }
+    for from in 0..outline.len() {
+        let to = (from + 1) % outline.len();
+        faces.push([at(from, 0.0), at(from, 20.0), at(to, 20.0)]);
+        faces.push([at(from, 0.0), at(to, 20.0), at(to, 0.0)]);
+    }
+    let mut text = String::from("solid ledge\n");
+    for face in faces {
+        text.push_str("facet normal 0 0 0\nouter loop\n");
+        for [x, y, z] in face {
+            text.push_str(&format!("vertex {x} {y} {z}\n"));
+        }
+        text.push_str("endloop\nendfacet\n");
+    }
+    text.push_str("endsolid ledge\n");
+    std::fs::write(path, text).unwrap();
+}
+
+/// Imports the ledge of `write_ledge` and gives it the starting rules with fins on overhangs,
+/// without tines, and one of those fins drawn by hand in place of the rule's. Returns the model and
+/// what the project held right after the import.
+async fn ledge_on_fins(served: &Served, folder: &Folder) -> (u64, Value) {
+    let path = folder.file("ledge.stl");
+    write_ledge(&path);
+    let paths = json!({ "list": [{ "path": path }] });
+    served.run("file.import", json!({ "paths": paths })).await;
+    let model = *served.models().await.last().unwrap();
+    let imported = served.shapes().await;
+    let ids = json!({ "refs": [model] });
+    served.run("support.add", json!({ "models": ids })).await;
+
+    let step = served.step("step.supports").await;
+    let set = |setting: &str, item: u64, name: &str, value: Value| {
+        json!({
+            "step": { "ref": step }, "setting": { "text": setting }, "item": { "int": item },
+            "name": { "text": name }, "value": value,
+        })
+    };
+    let shape = set("rules", 3, "shape", json!({ "choice": "fin" }));
+    served.run("step.set_item", shape).await;
+    let tines = set("types", 2, "tines", json!({ "bool": false }));
+    served.run("step.set_item", tines).await;
+
+    let with_ends = json!({ "model": model, "with_tips": true });
+    let ruled = served.call("read_supports", with_ends).await;
+    let fin = ruled["fin_list"][0].clone();
+    let [first, second] = [0, 1].map(|end| fin["ends"][end].clone());
+    let out = json!({
+        "model": { "ref": model }, "fins": { "list": [first, second] },
+    });
+    served.run("support.remove", out).await;
+    let drawn = json!({
+        "model": { "ref": model }, "first": first, "second": second,
+        "type": { "text": "Medium" },
+    });
+    served.run("support.place_fin", drawn).await;
+    (model, imported)
+}
+
 /// A running `vulcan serve`.
 struct Program(Child);
 
@@ -646,5 +722,87 @@ async fn undo_walks_back_through_all_of_it() {
         again == print,
         "the walk back and forth slices to other layers"
     );
+    served.stop();
+}
+
+#[tokio::test]
+async fn fins_hold_a_ledge_and_the_file_is_saved_for_an_elegoo() {
+    let folder = Folder::new("serve-fins");
+    let served = Served::start(&folder, None).await;
+    for (command, params) in printer(&folder, 0.1) {
+        served.run(command, params).await;
+    }
+    let machine = json!({ "plate": { "ref": 2 }, "name": { "text": "Elegoo Saturn" } });
+    served.run("plate.set_machine", machine).await;
+    let (model, _) = ledge_on_fins(&served, &folder).await;
+
+    let with_ends = json!({ "model": model, "with_tips": true });
+    let held = served.call("read_supports", with_ends).await;
+    let states = held["edits"].as_array().unwrap().iter();
+    let states: Vec<&Value> = states.map(|edit| &edit["state"]).collect();
+    assert_eq!(states, ["held", "held"], "{held}");
+    let fins = held["fin_list"].as_array().unwrap();
+    assert!(fins.len() > 1, "{held}");
+    let drawn = |fin: &&Value| !fin["made_by"]["edit"].is_null();
+    assert_eq!(fins.iter().filter(drawn).count(), 1, "{held}");
+    assert!(fins.iter().all(|fin| fin["tines"] == 0), "{held}");
+    let checks = served.checks(model).await;
+    assert_eq!(checks["islands"], json!([]), "{checks}");
+    assert_eq!(checks["pockets"], json!([]), "{checks}");
+
+    served.run("slice.run", json!({})).await;
+    let slice = served.call("read_slice", json!({})).await;
+    assert_eq!(slice["ending"], "ctb", "{slice}");
+    assert_eq!(slice["tried"], false, "{slice}");
+    let print = folder.file("ledge.ctb");
+    served
+        .run("slice.save", json!({ "path": { "path": print } }))
+        .await;
+    // The resin of a print file is read out of it, so this reads the saved file.
+    let back = json!({ "path": { "path": print }, "name": { "text": "Read back" } });
+    served.run("profile.import", back).await;
+    let profiles = served.call("read_profiles", json!({})).await;
+    let mut resins = profiles["resins"].as_array().unwrap().iter();
+    let read = resins.find(|resin| resin["name"] == "Read back");
+    let read = &read.expect("the print file holds its resin")["values"];
+    assert_eq!(read["machine"], "Elegoo Saturn", "{read}");
+    assert_eq!(read["layer_height"], 0.1, "{read}");
+    assert_eq!(read["exposure"], 2.5, "{read}");
+    served.stop();
+}
+
+#[tokio::test]
+async fn a_project_with_fins_opens_as_it_was_saved() {
+    let folder = Folder::new("serve-fins-project");
+    let served = Served::start(&folder, None).await;
+    for (command, params) in printer(&folder, 0.1) {
+        served.run(command, params).await;
+    }
+    let (model, imported) = ledge_on_fins(&served, &folder).await;
+    let shapes = served.shapes().await;
+    let supports = served
+        .call("read_supports", json!({ "model": model }))
+        .await;
+    let print = served.print(&folder.file("before.pp1m")).await;
+
+    let path = json!({ "path": { "path": folder.file("ledge.vulcan") } });
+    served.run("file.save_as", path.clone()).await;
+    served.run("file.new", json!({})).await;
+    served.run("file.open", path).await;
+    assert_eq!(served.shapes().await, shapes);
+    let reopened = served
+        .call("read_supports", json!({ "model": model }))
+        .await;
+    assert_eq!(reopened, supports);
+    let again = served.print(&folder.file("after.pp1m")).await;
+    assert!(again == print, "the opened project slices to other layers");
+
+    let mut walked = 0;
+    while served.project().await["objects"] != imported["objects"] {
+        assert!(walked < 10, "undo does not arrive at the import");
+        served.run("edit.undo", json!({})).await;
+        walked += 1;
+    }
+    assert_eq!(served.shapes().await, imported);
     served.stop();
 }

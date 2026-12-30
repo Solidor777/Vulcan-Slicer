@@ -205,7 +205,8 @@ fn under<'a>(sight: &Sight, models: &'a [Model], ray: Ray, front: Option<&Hit>) 
     (!hidden).then_some(met)
 }
 
-fn spot_value(spot: Spot) -> Value {
+/// The value that holds `spot`.
+pub(crate) fn spot_value(spot: Spot) -> Value {
     Value::Spot {
         at: spot.at,
         facing: spot.facing,
@@ -609,6 +610,7 @@ impl SupportView {
         let strings = cx.strings();
         let mut next = tooling.clone();
         let label = strings.text(View3dText::SupportType);
+        let puts_fin_end = asked_re_place(ui.ctx()).is_some_and(|wanted| wanted.fin_end);
         if tooling.tool == SupportTool::Add {
             let names = type_names(cx, shown_model(cx.session()));
             if let Some(index) = drop_down(ui, label, &tooling.type_name, &names) {
@@ -621,7 +623,9 @@ impl SupportView {
             if let Some(index) = drop_down(ui, label, current, &shapes) {
                 next.shape = SHAPES[index].0;
             }
-            if tooling.draws_fins() {
+            if puts_fin_end {
+                ui.label(strings.text(View3dText::ClickFinMoved));
+            } else if tooling.draws_fins() {
                 let hint = if self.drawing_fin() {
                     View3dText::ClickFinEnd
                 } else {
@@ -630,6 +634,9 @@ impl SupportView {
                 ui.label(strings.text(hint));
             }
             return next;
+        }
+        if puts_fin_end {
+            ui.label(strings.text(View3dText::ClickFinMoved));
         }
         let chosen = cx.session().supports().model;
         let model = models.iter().find(|model| Some(model.id) == chosen);

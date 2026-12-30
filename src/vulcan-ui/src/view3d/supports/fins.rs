@@ -81,7 +81,8 @@ fn handles(fin: &Fin) -> Vec<(FinPart, Vec3)> {
         }
         left -= long;
     }
-    // The middle comes last, so that an end is taken where the handles of a short fin overlap.
+    // The middle comes last, so that it is drawn over the ends where the handles of a short fin
+    // overlap.
     vec![
         (FinPart::End(0), first),
         (FinPart::End(1), last),

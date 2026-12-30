@@ -926,3 +926,61 @@ fn the_four_tools_answer_the_pointer() {
     window.click_at(cut, MouseButton::Primary);
     window.until("a cut", |window| window.items("step.cut", "at").len() == 1);
 }
+
+#[test]
+fn a_fin_is_drawn_and_deleted_with_the_pointer() {
+    let folder = Folder::new("fin");
+    let part = folder.file("table.stl");
+    std::fs::write(&part, table_with_a_pin()).unwrap();
+    let mut window = Window::open(&folder.file("data"));
+    window.picks.queue(&[&part]);
+    window.click_last("Import");
+    window.press("Mod+2");
+    window.click("Add supports");
+    let held = window.held();
+    let of_kind = |kind: &str| held.objects.iter().find(|object| object.1 == kind);
+    let model = of_kind("scene.model").expect("the table").0;
+    // No rule makes a support of its own.
+    let step = of_kind("step.supports").expect("its supports");
+    let Some(vulcan_cmd::Value::Items(rules)) = step.2.get("rules") else {
+        panic!("the step has rules");
+    };
+    for (index, rule) in rules.iter().enumerate() {
+        if rule.on {
+            window.click(&format!("Rule {} on", index + 1));
+        }
+    }
+
+    // The table from below: its underside is at z = 10, raised by the 5 mm of the supports, and
+    // the plate puts the model at (122.75, 87).
+    window.press("Home");
+    window.run_tool(
+        "run_command",
+        json!({ "command": "view.side", "params": { "side": { "choice": "bottom" } } }),
+    );
+    window.settle();
+    window.click_leftmost("Add");
+    window.click("Shape");
+    window.click_last("Fin");
+    let fins = |window: &mut Window| {
+        let arguments = json!({ "model": model, "with_tips": true });
+        let ControlAnswer::Supports(supports) = window.run_tool("read_supports", arguments) else {
+            panic!("the supports are read");
+        };
+        supports.fin_list.expect("the fins were asked for").len()
+    };
+
+    let from = window.on_screen([126.75, 117.0, 15.0]);
+    let to = window.on_screen([158.75, 117.0, 15.0]);
+    window.click_at(from, MouseButton::Primary);
+    assert_eq!(fins(&mut window), 0);
+    window.click_at(to, MouseButton::Primary);
+    window.until("a fin is drawn", |window| fins(window) == 1);
+
+    // A click on the fin with the Select tool chooses it, and Delete takes it away.
+    window.press("V");
+    let on_it = window.on_screen([142.75, 117.0, 15.0]);
+    window.click_at(on_it, MouseButton::Primary);
+    window.press("Delete");
+    window.until("the fin is deleted", |window| fins(window) == 0);
+}

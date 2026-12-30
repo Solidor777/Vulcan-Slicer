@@ -10,6 +10,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
 };
 use glam::{DMat3, DVec2, DVec3};
+use vulcan_cmd::supports::ghost::GhostAsk;
 use vulcan_cmd::{ParamValues, Value};
 use vulcan_geom::Box3;
 use vulcan_geom::view::{CameraPose, Projection, ViewCamera};
@@ -35,7 +36,7 @@ use super::slider;
 use super::supports::{self, Sight, SupportDrag, SupportView, Tooling};
 use super::{Request, Shared, SupportTool, Tool, command_id, lock, menu, name, paints_supports};
 use crate::panel_context::right_clicked;
-use crate::support::shown_model;
+use crate::support::{asked_re_place, shown_model};
 use crate::theme;
 use crate::{NavAction, PanelContext, PanelView, Text, WheelAction};
 
@@ -1129,9 +1130,12 @@ impl View3dView {
             Some(Drag::Support(drag)) => Some(drag),
             _ => None,
         };
+        // A click that puts an end of a fin anew shows no faint support.
+        let puts_fin_end = asked_re_place(ui.ctx()).is_some_and(|wanted| wanted.fin_end);
         let ghost = self
             .support
-            .ghost(ui, cx, (sight, models, support), pointer, held);
+            .ghost(ui, cx, (sight, models, support), pointer, held)
+            .filter(|_| !puts_fin_end);
         let mut extras = if support.is_some() {
             let front = self.front();
             // While something is dragged, nothing else is pointed at.
@@ -1269,9 +1273,12 @@ impl View3dView {
             }
             (None | Some(Drag::Support(_)), Some(pos))
                 if rect.contains(pos)
-                    && ghost
-                        .as_ref()
-                        .is_some_and(|ghost| ghost.edit.is_some() && ghost.made.is_err()) =>
+                    && ghost.as_ref().is_some_and(|ghost| {
+                        // Before the first click of a fin there is no pair of places to name
+                        // a fault of.
+                        let begins = matches!(ghost.ask, GhostAsk::AddFin { first: None, .. });
+                        ghost.edit.is_some() && ghost.made.is_err() && !begins
+                    }) =>
             {
                 if let Some(Err(why)) = ghost.as_ref().map(|ghost| &ghost.made) {
                     let why = cx.strings().message(why);

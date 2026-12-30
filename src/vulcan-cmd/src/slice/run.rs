@@ -42,7 +42,7 @@ pub(super) fn look(prepared: Arc<Prepared>, layer: u32, task: &TaskContext) -> L
 }
 
 /// The width and depth of one pixel of the screen, millimetres.
-fn pixel_mm(prepared: &Prepared) -> [f64; 2] {
+pub(super) fn pixel_mm(prepared: &Prepared) -> [f64; 2] {
     let [width, depth] = prepared.screen.size_mm;
     let [across, along] = prepared.screen.pixels;
     [width / f64::from(across), depth / f64::from(along)]

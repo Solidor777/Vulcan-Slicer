@@ -92,6 +92,8 @@ pub(crate) struct RePlace {
     pub item: u32,
     /// Whether the click has to hit a support rather than the model.
     pub on_support: bool,
+    /// Whether the click puts an end of a fin.
+    pub fin_end: bool,
 }
 
 impl RePlace {

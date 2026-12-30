@@ -23,6 +23,7 @@ use super::view::{View3dView, plate_point};
 use super::{Tool, View3dUiMod, lock};
 use crate::ThemeChoice;
 use crate::fixtures::PanelBench;
+use crate::support::{RePlace, ask_re_place};
 use crate::theme::apply_theme;
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -1527,6 +1528,35 @@ fn escape_takes_the_first_click_back() {
         settle(&mut bench);
     }
     assert_eq!(ui_mod.support_tool(), "select");
+}
+
+#[test]
+fn the_click_that_answers_re_place_of_a_fin_end_moves_it_with_any_shape() {
+    let (mut bench, ui_mod, model) = view_of_supports();
+    fin_under(&mut bench, model, FIN);
+    add_from(&mut bench, "bottom");
+    let step = steps_of_kind(bench.engine(), model, scene::EDIT_SUPPORTS)[0];
+    let wanted = RePlace {
+        project: bench.engine().session().project(),
+        step,
+        item: 1,
+        on_support: false,
+        fin_end: true,
+    };
+    ask_re_place(&bench.harness.ctx, Some(wanted));
+    let goal = DVec3::new(2.0, 4.0, 0.0);
+    let at = shown_at(&mut bench, &ui_mod, model, goal);
+    bench.harness.hover_at(at);
+    settle(&mut bench);
+    assert!(painted(&bench, "Click the new place of the fin's end"));
+
+    click(&mut bench, at);
+    frames_until(&mut bench, "the click moved no end", |engine| {
+        let fins = fin_ends(engine, model);
+        fins.iter().any(|ends| ends[0].distance(goal) < 0.1)
+    });
+    bench.wait_for_steps();
+    assert!(tips(bench.engine(), model).is_empty());
 }
 
 #[test]

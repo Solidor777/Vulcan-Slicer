@@ -26,7 +26,7 @@ use vulcan_io::MeshStore;
 use vulcan_profile::file_endings;
 use vulcan_resin::estimate::{print_time_s, resin_ml};
 use vulcan_resin::print::{Format, Layers, layer_png, narrowed};
-use vulcan_resin::raster::LayerRuns;
+use vulcan_resin::raster::{LayerRuns, Run};
 use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
@@ -210,6 +210,22 @@ pub struct Peel {
     pub force_n: f64,
     /// The layers that pull harder than the machine's limit, counted from 0.
     pub over: Vec<Range<u32>>,
+}
+
+/// `runs`, whose pixels are `pixel_mm` wide and deep, as pixels that are as wide as deep, with
+/// `longest_side` of them along the longer side of the layer. A pixel takes the brightest one
+/// under it.
+fn squared(runs: &LayerRuns, pixel_mm: [f64; 2], longest_side: u32) -> LayerRuns {
+    let size_mm = [
+        f64::from(runs.width()) * pixel_mm[0],
+        f64::from(runs.height()) * pixel_mm[1],
+    ];
+    let dot_mm = size_mm[0].max(size_mm[1]) / f64::from(longest_side);
+    let size = size_mm.map(|side| (side / dot_mm).round().max(1.0) as u32);
+    let step = pixel_mm.map(|pixel| dot_mm / pixel);
+    let greys = runs.picture([0.0, 0.0], step, size);
+    let dots = greys.into_iter().map(|grey| Run { length: 1, grey });
+    LayerRuns::from_runs(size[0], size[1], dots)
 }
 
 /// The peel of layers that pull `pulls_n` newtons each, from the bottom, on a machine with the
@@ -750,8 +766,9 @@ impl Slices {
         let layer = layer.min(prepared.layers - 1);
         Ok(
             pool.submit(Queue::LivePreview, "slice.picture", move |task| {
-                let (_, seen) = run::look(prepared, layer, task).ok()?;
-                let png = layer_png(&seen.runs, longest_side);
+                let (prepared, seen) = run::look(prepared, layer, task).ok()?;
+                let square = squared(&seen.runs, run::pixel_mm(&prepared), longest_side);
+                let png = layer_png(&square, longest_side);
                 // The PNG format puts the width and the height at these places.
                 let side = |at: usize| {
                     u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]])

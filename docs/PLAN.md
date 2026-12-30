@@ -46,6 +46,7 @@ You asked for this before the work on filament. It needs no printer. Where each 
 - An import asks for the unit where the file does not say it: millimetres, centimetres or inches. It starts at millimetres. (Your words of 2026-12-29.)
 - Save the project under any name and in any place, as often as you like, and any step's result as any file kind we write. "Save as" and "Export" do this today; the walk checks that nobody has to search for them. (Your words of 2026-12-29.)
 - A layer slider with two ends, to look at a range of layers. (Your words of 2026-12-29.)
+- Slicing starts by itself when Preview opens, and again after each change while it is open. It runs in the background, and a new change stops the old run. A setting switches this off; it starts switched on. (Your yes of 2026-12-29.)
 - Fill the plate with copies of a model. (Your words of 2026-12-29.)
 - The price of the resin a print uses, shown where the resin has a price in its profile. Without one, nothing is shown. (Your words of 2026-12-29.)
 

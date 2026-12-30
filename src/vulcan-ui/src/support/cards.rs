@@ -26,6 +26,7 @@ define_texts! {
         Vertical => "support.vertical" = "vertical",
         Angled => "support.angled" = "angled",
         Tree => "support.tree" = "tree",
+        Fin => "support.fin" = "fin",
         Islands => "support.islands" = "islands",
         Lowest => "support.lowest" = "lowest points",
         Painted => "support.painted" = "painted areas",
@@ -137,6 +138,7 @@ pub(crate) fn sentence(strings: &Strings, item: &Item) -> String {
     let shape = strings.text(match text(item, "shape") {
         "vertical" => CardText::Vertical,
         "angled" => CardText::Angled,
+        "fin" => CardText::Fin,
         _ => CardText::Tree,
     });
     let angle = |setting| shown_number(item, setting);
@@ -257,12 +259,19 @@ pub(super) fn card<P: std::any::Any + Send + Sync>(
                 open = !open;
             }
         });
-        // The line is there also while the count is not known, so that nothing below it moves and
-        // every field keeps its id while the step runs.
-        ui.weak(
-            card.made
-                .map_or_else(String::new, |made| made_line(strings, made)),
-        );
+        // The line is there also while the count is not known, and as high as the last one known,
+        // so that nothing below it moves and every field keeps its id while the step runs.
+        let line_id = ui.make_persistent_id(("support.made", item.number));
+        let line = match card.made {
+            Some(made) => {
+                let line = made_line(strings, made);
+                ui.data_mut(|data| data.insert_temp(line_id, line.clone()));
+                line
+            }
+            None => ui.data(|data| data.get_temp(line_id)).unwrap_or_default(),
+        };
+        let line = egui::Label::new(egui::RichText::new(line).weak());
+        ui.add_visible(card.made.is_some(), line);
         ui.horizontal_wrapped(|ui| {
             let mut on = item.on;
             let response = ui.checkbox(&mut on, strings.text(CardText::On));

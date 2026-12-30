@@ -57,6 +57,7 @@ define_texts! {
         Fin => "view3d.fin" = "Fin",
         ClickFinStart => "view3d.click_fin_start" = "Click where the fin begins",
         ClickFinEnd => "view3d.click_fin_end" = "Click where it ends",
+        ClickFinMoved => "view3d.click_fin_moved" = "Click the new place of the fin's end",
         Layer => "view3d.layer" = "Layer",
         Copy => "view3d.copy" = "Copy",
         HowMany => "view3d.how_many" = "How many?",

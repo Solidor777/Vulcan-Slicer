@@ -108,7 +108,7 @@ fn a_drawn_fin_that_lost_an_end_can_be_put_back() {
         ],
     );
     bench.wait_for_steps();
-    bench.harness.get_by_label("Draw fin: 1 of 2 lost");
+    bench.harness.get_by_label("Draw fin 1: 1 of 2 lost");
 
     bench.harness.get_by_label("Re-place edit 1").click();
     bench.draw();
@@ -125,7 +125,7 @@ fn a_drawn_fin_that_lost_an_end_can_be_put_back() {
     );
     bench.wait_for_steps();
 
-    bench.harness.get_by_label("Draw fin").click();
+    bench.harness.get_by_label("Draw fin 1").click();
     bench.draw();
     assert_eq!(bench.engine().session().supports().fins.len(), 1);
 }

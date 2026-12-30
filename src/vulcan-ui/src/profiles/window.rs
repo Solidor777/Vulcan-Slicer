@@ -310,12 +310,16 @@ impl ProfilesWindow {
             ui.add_enabled_ui(resin, |ui| {
                 ui.menu_button(strings.text(ProfileText::CopyToMachine), |ui| {
                     let own = saved.values.get(&vulcan_graph::built_in_name("machine"));
-                    for machine in cx.library().all(Kind::Machine) {
-                        let other = own != Some(&Value::Text(machine.name.clone()));
-                        if other && ui.button(&machine.name).clicked() {
-                            *leave = Some(Leave::CopyTo(machine.name.clone()));
-                        }
-                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(LIST_HEIGHT)
+                        .show(ui, |ui| {
+                            for machine in cx.library().all(Kind::Machine) {
+                                let other = own != Some(&Value::Text(machine.name.clone()));
+                                if other && ui.button(&machine.name).clicked() {
+                                    *leave = Some(Leave::CopyTo(machine.name.clone()));
+                                }
+                            }
+                        });
                 });
             });
             let delete = Button::new(strings.text(ProfileText::Delete));

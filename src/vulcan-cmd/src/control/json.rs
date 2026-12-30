@@ -277,7 +277,7 @@ pub fn functions() -> Vec<FunctionDef> {
         },
         FunctionDef {
             name: "read_slice",
-            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, the ending of the machine's print files, the resin settings they cannot hold, and why it cannot be sliced or saved.",
+            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, the ending of the machine's print files, the resin settings they cannot hold, tried (whether the printer's files have been tried on a real one), and why it cannot be sliced or saved.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "plate": { "type": "integer", "minimum": 1 } },

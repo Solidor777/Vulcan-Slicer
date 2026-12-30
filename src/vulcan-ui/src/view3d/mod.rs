@@ -24,6 +24,7 @@ use eframe::egui::{Pos2, Rect};
 
 use self::bars::View3dText;
 pub(crate) use self::holes::{HoleRef, keep_picked_hole, pick_hole, picked_hole};
+pub(crate) use self::supports::spot_value;
 use crate::TextKey;
 use glam::{DVec2, DVec3};
 use vulcan_cmd::{

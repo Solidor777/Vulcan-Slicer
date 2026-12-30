@@ -294,6 +294,8 @@ struct Active {
     reply: Reply,
     /// How far the request has come.
     stage: Stage,
+    /// Whether a frame has passed since its last step in which no view was still at work on it.
+    quiet: bool,
 }
 
 /// A request that runs beside the changes.
@@ -661,6 +663,17 @@ fn refusal_text(strings: &Strings, refusal: &Refusal, name: &str) -> String {
     }
 }
 
+/// Where the mark of [`input_unanswered`] is kept.
+fn unanswered_mark() -> egui::Id {
+    egui::Id::unique("input unanswered")
+}
+
+/// Says in this frame that what a click or a stroke has met is still being worked out. The call
+/// that sent the input is answered after a frame in which nothing says so.
+pub(crate) fn input_unanswered(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(unanswered_mark(), true));
+}
+
 impl Driver {
     /// A driver that serves the calls of `queue`.
     pub(crate) fn new(queue: ControlQueue) -> Driver {
@@ -759,10 +772,12 @@ impl Driver {
         if self.current.is_none() {
             self.start_next(ctx);
         }
-        self.advance(ctx, strings);
+        let unanswered = ctx.data_mut(|data| data.remove_temp::<bool>(unanswered_mark()));
+        let unanswered = unanswered.is_some();
+        self.advance(ctx, strings, unanswered);
         if self.current.is_none() && !self.waiting.is_empty() {
             self.start_next(ctx);
-            self.advance(ctx, strings);
+            self.advance(ctx, strings, unanswered);
         }
         self.advance_others(ctx);
         self.keep_or_release_holds(ctx, now, service_busy);
@@ -916,6 +931,7 @@ impl Driver {
             request,
             reply,
             stage,
+            quiet: false,
         });
     }
 
@@ -937,8 +953,9 @@ impl Driver {
     }
 
     /// Moves the current change one frame on: asks for the tree, sends the next step, or answers
-    /// once the last step's frame has been drawn.
-    fn advance(&mut self, ctx: &egui::Context, strings: &Strings) {
+    /// once the last step's frame and the one after it have been drawn and no view is `unanswered`:
+    /// still works out what the input has met.
+    fn advance(&mut self, ctx: &egui::Context, strings: &Strings, unanswered: bool) {
         let Some(mut active) = self.current.take() else {
             return;
         };
@@ -997,9 +1014,17 @@ impl Driver {
                     self.current = Some(active);
                 } else if last.as_ref().is_none_or(|flag| flag.load(Ordering::SeqCst))
                     && !(is_wheel && ctx.input(|input| input.is_scrolling()))
+                    && !unanswered
                 {
-                    self.finish(active.reply, Ok(ControlAnswer::Done));
+                    // What the last step changed may give a view work in the frame after it.
+                    if active.quiet {
+                        self.finish(active.reply, Ok(ControlAnswer::Done));
+                    } else {
+                        active.quiet = true;
+                        self.current = Some(active);
+                    }
                 } else {
+                    active.quiet = false;
                     self.current = Some(active);
                 }
             }

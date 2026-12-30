@@ -27,6 +27,7 @@ use super::picture::Extra;
 use super::scene::Model;
 use super::supports::Sight;
 use super::{command_id, name};
+use crate::control::input_unanswered;
 use crate::editors::take_cancelled_gestures;
 use crate::graph::name_of;
 use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
@@ -281,6 +282,9 @@ impl PaintTool {
         }
         if self.caster.busy() || self.clicked.is_some() || self.stroke.is_some() {
             ui.ctx().request_repaint();
+        }
+        if self.clicked.is_some() || self.stroke.as_ref().is_some_and(|stroke| stroke.released) {
+            input_unanswered(ui.ctx());
         }
         if let Some(met) = self.caster.newest().filter(|_| pointer.is_some()) {
             ring(drawing, &met.placement, met.spot, self.size_mm, RING_COLOUR);

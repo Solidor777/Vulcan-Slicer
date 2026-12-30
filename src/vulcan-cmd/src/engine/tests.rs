@@ -586,7 +586,7 @@ fn the_view_comes_back_with_the_project() {
 /// Pumps until the steps are worked out.
 fn settle(engine: &mut Engine) {
     let deadline = Instant::now() + Duration::from_secs(300);
-    while !engine.evaluator().is_settled() {
+    while !engine.is_settled() {
         engine.pump();
         assert!(Instant::now() < deadline, "the steps did not end");
         std::thread::sleep(Duration::from_millis(5));

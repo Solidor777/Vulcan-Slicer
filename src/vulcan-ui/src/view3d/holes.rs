@@ -25,6 +25,7 @@ use super::picture::Extra;
 use super::scene::Model;
 use super::supports::Sight;
 use super::{command_id, name};
+use crate::control::input_unanswered;
 use crate::editors::take_cancelled_gestures;
 use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
 
@@ -600,6 +601,14 @@ impl HoleTool {
         }
         if self.caster.busy() || self.clicked.is_some() || released.is_some() {
             ui.ctx().request_repaint();
+        }
+        if self.clicked.is_some()
+            || self
+                .drag
+                .as_ref()
+                .is_some_and(|drag| drag.released.is_some())
+        {
+            input_unanswered(ui.ctx());
         }
         if std::mem::take(&mut self.unsaid) {
             match self.chosen {

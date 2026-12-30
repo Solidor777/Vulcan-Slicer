@@ -909,6 +909,11 @@ impl SupportView {
         });
     }
 
+    /// Whether an edit still waits for its ghost.
+    pub(super) fn waits(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Forgets an edit that waits for its ghost, the first end of a fin and why the last edit was
     /// not made.
     pub(super) fn cancel(&mut self) {

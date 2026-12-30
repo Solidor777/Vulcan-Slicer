@@ -528,7 +528,7 @@ impl Engine {
 
     /// Whether every step has its result or has failed, and the meshes of the models have been
     /// read.
-    pub(crate) fn is_settled(&self) -> bool {
+    pub fn is_settled(&self) -> bool {
         self.evaluator.is_settled()
             && self.facts.is_settled()
             && self.attachments.is_settled()

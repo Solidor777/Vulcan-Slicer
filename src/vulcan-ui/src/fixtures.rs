@@ -273,14 +273,13 @@ impl PanelBench {
                 .iter()
                 .any(|job| job.id == id && job.state == JobState::Running)
         });
+        self.wait_for_steps();
         self.engine().session().selection().primary().unwrap()
     }
 
     /// Waits until every step has its result, and draws it.
     pub(crate) fn wait_for_steps(&mut self) {
-        self.wait_until("the steps are worked out", |engine| {
-            engine.evaluator().is_settled()
-        });
+        self.wait_until("the steps are worked out", Engine::is_settled);
     }
 
     /// Draws until nothing moves, or a few frames when a step at work keeps its spinner turning.

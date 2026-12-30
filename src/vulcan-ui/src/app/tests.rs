@@ -1048,7 +1048,7 @@ impl Window {
     /// Draws until every step has its result.
     fn settle(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(300);
-        while !self.app().core.engine.evaluator().is_settled() {
+        while !self.app().core.engine.is_settled() {
             assert!(Instant::now() < deadline, "the steps did not end");
             std::thread::sleep(Duration::from_millis(5));
             self.harness.step();

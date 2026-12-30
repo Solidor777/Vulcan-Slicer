@@ -111,7 +111,7 @@ impl Bench {
         self.engine.run(&cmd(command), &settings, None).unwrap();
         self.pump_until(|engine| {
             let mut jobs = engine.jobs().iter();
-            !jobs.any(|job| job.state == JobState::Running) && engine.evaluator().is_settled()
+            !jobs.any(|job| job.state == JobState::Running) && engine.is_settled()
         });
     }
 
@@ -585,7 +585,7 @@ fn removing_a_lost_entry_leaves_what_the_edit_did() {
         panic!("{lost:?}");
     };
     bench.engine.run(&command, &params, None).unwrap();
-    bench.pump_until(|engine| engine.evaluator().is_settled());
+    bench.pump_until(Engine::is_settled);
 
     assert_eq!(bench.states(), [EditState::Held; 3]);
     assert_eq!(bench.description().tips.len(), 1);

@@ -612,7 +612,7 @@ fn support_under(bench: &mut PanelBench, model: ObjectId, at: DVec3) {
     };
     bench.run("support.place", &[("spot", spot)]);
     frames_until(bench, "the support is made", |engine| {
-        tips(engine, model).len() == 1 && engine.evaluator().is_settled()
+        tips(engine, model).len() == 1 && engine.is_settled()
     });
 }
 
@@ -804,7 +804,7 @@ fn what_the_cross_section_takes_away_is_neither_picked_nor_given_a_support() {
     };
     bench.run("support.place", &[("spot", spot)]);
     frames_until(&mut bench, "the second support is made", |engine| {
-        tips(engine, model).len() == 2 && engine.evaluator().is_settled()
+        tips(engine, model).len() == 2 && engine.is_settled()
     });
     look_from(&mut bench, "bottom");
     let at = lifted(&bench, model, DVec3::new(4.0, 2.0, 0.0)).x;
@@ -958,7 +958,7 @@ fn ctrl_click_takes_a_chosen_support_out_and_adds_another() {
     };
     bench.run("support.place", &[("spot", spot)]);
     frames_until(&mut bench, "the second support is made", |engine| {
-        tips(engine, model).len() == 2 && engine.evaluator().is_settled()
+        tips(engine, model).len() == 2 && engine.is_settled()
     });
     look_from(&mut bench, "bottom");
     let [first, second] = spots.map(|spot| on_screen(&ui_mod, lifted(&bench, model, spot)));
@@ -1441,7 +1441,7 @@ fn fin_under(bench: &mut PanelBench, model: ObjectId, ends: [DVec3; 2]) {
     let [first, second] = ends.map(under_it);
     bench.run("support.place_fin", &[("first", first), ("second", second)]);
     frames_until(bench, "the fin is made", |engine| {
-        fin_ends(engine, model).len() == 1 && engine.evaluator().is_settled()
+        fin_ends(engine, model).len() == 1 && engine.is_settled()
     });
 }
 
@@ -1483,7 +1483,7 @@ fn two_clicks_draw_the_fin_that_was_shown() {
     assert!(made[0][1].distance(shown[1]) < 1e-6, "{made:?} {shown:?}");
     bench.run("edit.undo", &[]);
     frames_until(&mut bench, "one undo takes the fin back", |engine| {
-        engine.evaluator().is_settled() && fin_ends(engine, model).is_empty()
+        engine.is_settled() && fin_ends(engine, model).is_empty()
     });
     assert!(steps_of_kind(bench.engine(), model, scene::SUPPORTS).is_empty());
 
@@ -1609,7 +1609,7 @@ fn a_box_takes_fins_and_supports() {
     let tip = under_it(DVec3::new(2.0, 6.0, 0.0));
     bench.run("support.place", &[("spot", tip)]);
     frames_until(&mut bench, "the support is made", |engine| {
-        tips(engine, model).len() == 1 && engine.evaluator().is_settled()
+        tips(engine, model).len() == 1 && engine.is_settled()
     });
     bench.run("support.select", &[]);
     // From above the model hides both.

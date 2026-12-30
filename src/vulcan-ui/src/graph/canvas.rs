@@ -11,6 +11,7 @@ use vulcan_task::{Queue, Task, TaskEnd};
 
 use super::level::{Level, Node, Shape, Status, Wire};
 use super::{GraphText, GraphView, draw, input, set_fold_open};
+use crate::control::input_unanswered;
 use crate::{PanelContext, Text};
 
 /// The closest and farthest the graph is zoomed.
@@ -91,9 +92,11 @@ impl Canvas {
                     self.task = None;
                 }
                 Some(_) => self.task = None,
-                None => ui
-                    .ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(10)),
+                None => {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(10));
+                    input_unanswered(ui.ctx());
+                }
             }
         }
     }

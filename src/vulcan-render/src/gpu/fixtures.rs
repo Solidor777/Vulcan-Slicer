@@ -48,11 +48,20 @@ pub(crate) fn timed_device() -> Gpu {
     DEVICES.timed.clone()
 }
 
-/// Opens a device on the first adapter wgpu offers, then on the fallback adapter. The device has
-/// the features `features` picks from those of its adapter.
+/// Opens a device on the first adapter of Vulkan, Metal or Direct3D, then of OpenGL, then on the
+/// fallback adapter, so that a test loads no second driver it does not need. The device has the
+/// features `features` picks from those of its adapter.
 fn open(features: fn(wgpu::Features) -> wgpu::Features) -> Gpu {
-    let instance = wgpu::Instance::default();
-    for force_fallback_adapter in [false, true] {
+    let tries = [
+        (wgpu::Backends::PRIMARY, false),
+        (wgpu::Backends::GL, false),
+        (wgpu::Backends::PRIMARY, true),
+    ];
+    for (backends, force_fallback_adapter) in tries {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
         let options = wgpu::RequestAdapterOptions {
             force_fallback_adapter,
             ..wgpu::RequestAdapterOptions::default()

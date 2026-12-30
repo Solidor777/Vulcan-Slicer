@@ -778,9 +778,10 @@ fn supports_by_rules_and_by_hand_to_a_print_file() {
     window.settle();
     let at = window.on_screen(island[0]);
     window.click_at(at, MouseButton::Primary);
-    window.until("a support is added", |window| {
-        window.supports(model).0 == supports + 1
-    });
+    assert!(
+        window.supports(model).0 == supports + 1,
+        "a support is added"
+    );
     assert!(window.islands(model).is_empty());
 
     // Drag a tip at the front edge of the table, which the view from below shows clear of
@@ -791,9 +792,10 @@ fn supports_by_rules_and_by_hand_to_a_print_file() {
     window.click_at(from, MouseButton::Primary);
     window.drag(vec![from, to]);
     let held_both = |window: &mut Window| {
-        window.until("both hand edits are held", |window| {
-            window.supports(model).2.matches("state: Held").count() == 2
-        });
+        assert!(
+            window.supports(model).2.matches("state: Held").count() == 2,
+            "both hand edits are held"
+        );
     };
     held_both(&mut window);
 
@@ -825,7 +827,7 @@ fn supports_by_rules_and_by_hand_to_a_print_file() {
 }
 
 impl Window {
-    /// Draws frames until `done`: a worker finds what a click is on.
+    /// Draws frames until `done`, which a worker brings about.
     fn until(&mut self, what: &str, mut done: impl FnMut(&mut Window) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(300);
         while !done(self) {
@@ -861,9 +863,7 @@ impl Window {
         self.click_first(other);
         let other = self.selected();
         self.click_middle();
-        self.until("the click selects its model", |window| {
-            window.selected() != other
-        });
+        assert!(self.selected() != other, "the click selects its model");
     }
 
     fn selected(&mut self) -> Vec<u64> {
@@ -899,15 +899,11 @@ fn the_four_tools_answer_the_pointer() {
     window.click_leftmost("Drain hole");
     window.frame("base");
     window.click_middle();
-    window.until("a hole", |window| {
-        window.items("step.holes", "holes") == [1]
-    });
+    assert!(window.items("step.holes", "holes") == [1], "a hole");
 
     window.click_leftmost("Paint");
     window.click_middle();
-    window.until("a stroke", |window| {
-        window.items("step.skin", "paint") == [1]
-    });
+    assert!(window.items("step.skin", "paint") == [1], "a stroke");
 
     // Esc forgets the first click of an attachment, so the next click is a first one again.
     window.click_leftmost("Attach");
@@ -919,9 +915,10 @@ fn the_four_tools_answer_the_pointer() {
     window.first_click("rider", "base");
     window.frame("base");
     window.click_middle();
-    window.until("the rider is attached", |window| {
-        window.items("scene.model", "attach") == [0, 1]
-    });
+    assert!(
+        window.items("scene.model", "attach") == [0, 1],
+        "the rider is attached"
+    );
 
     window.click_leftmost("Cut");
     window.click_first("base");
@@ -930,7 +927,7 @@ fn the_four_tools_answer_the_pointer() {
         .max_by(|a, b| a[0].total_cmp(&b[0]))
         .expect("the Cut button");
     window.click_at(cut, MouseButton::Primary);
-    window.until("a cut", |window| window.items("step.cut", "at").len() == 1);
+    assert!(window.items("step.cut", "at").len() == 1, "a cut");
 }
 
 #[test]
@@ -985,12 +982,12 @@ fn a_fin_is_drawn_and_deleted_with_the_pointer() {
     window.click_at(from, MouseButton::Primary);
     assert_eq!(fins(&mut window), 0);
     window.click_at(to, MouseButton::Primary);
-    window.until("a fin is drawn", |window| fins(window) == 1);
+    assert_eq!(fins(&mut window), 1);
 
     // A click on the fin with the Select tool chooses it, and Delete takes it away.
     window.press("V");
     let on_it = window.on_screen([142.75, 117.0, 15.0]);
     window.click_at(on_it, MouseButton::Primary);
     window.press("Delete");
-    window.until("the fin is deleted", |window| fins(window) == 0);
+    assert_eq!(fins(&mut window), 0);
 }

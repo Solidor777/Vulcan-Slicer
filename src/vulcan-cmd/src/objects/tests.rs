@@ -455,7 +455,7 @@ impl Scene {
                 .jobs()
                 .iter()
                 .any(|job| job.state == JobState::Running);
-            if !running && self.engine.evaluator().is_settled() {
+            if !running && self.engine.is_settled() {
                 return;
             }
             assert!(Instant::now() < deadline, "the work did not end");

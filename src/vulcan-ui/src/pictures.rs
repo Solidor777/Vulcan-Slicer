@@ -70,10 +70,20 @@ impl PlatePictures for ViewPictures {
     }
 }
 
-/// A device on the first adapter wgpu offers, then on the fallback adapter.
+/// A device on the first adapter of Vulkan, Metal or Direct3D, then of OpenGL, then on the
+/// fallback adapter. OpenGL is opened only where the others are missing: a driver that holds both
+/// can block a thread that ends its OpenGL while another opens Vulkan.
 fn open() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::default();
-    for force_fallback_adapter in [false, true] {
+    let tries = [
+        (wgpu::Backends::PRIMARY, false),
+        (wgpu::Backends::GL, false),
+        (wgpu::Backends::PRIMARY, true),
+    ];
+    for (backends, force_fallback_adapter) in tries {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
         let options = wgpu::RequestAdapterOptions {
             force_fallback_adapter,
             ..wgpu::RequestAdapterOptions::default()

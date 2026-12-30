@@ -124,7 +124,7 @@ fn write(path: &Path, models: &[(&str, bool)]) {
 /// The number of triangles that each model's Import step makes.
 fn triangles(engine: &mut Engine) -> Vec<usize> {
     let deadline = Instant::now() + Duration::from_secs(300);
-    while !engine.evaluator().is_settled() {
+    while !engine.is_settled() {
         engine.pump();
         assert!(Instant::now() < deadline, "the steps did not end");
         std::thread::sleep(Duration::from_millis(5));

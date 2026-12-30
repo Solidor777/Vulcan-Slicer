@@ -35,6 +35,7 @@ use super::section::{self, Cut, SectionDrag};
 use super::slider;
 use super::supports::{self, Sight, SupportDrag, SupportView, Tooling};
 use super::{Request, Shared, SupportTool, Tool, command_id, lock, menu, name, paints_supports};
+use crate::control::input_unanswered;
 use crate::panel_context::right_clicked;
 use crate::support::{asked_re_place, shown_model};
 use crate::theme;
@@ -1048,6 +1049,9 @@ impl View3dView {
         if self.pending.is_some() {
             ui.ctx().request_repaint();
         }
+        if self.wanted.is_some() || self.pending.is_some_and(|pick| pick != Pick::Hover) {
+            input_unanswered(ui.ctx());
+        }
     }
 
     /// The picture and everything drawn over it.
@@ -1209,6 +1213,9 @@ impl View3dView {
         }
         self.pick(ui, cx, rect, models, support);
         if support.is_some() {
+            if self.support.waits() {
+                input_unanswered(ui.ctx());
+            }
             supports::mark_islands(&painter, cx, sight);
             let handles =
                 tool != Tool::Paint && support.is_some_and(|held| held.tool == SupportTool::Select);

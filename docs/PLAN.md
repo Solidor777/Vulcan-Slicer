@@ -43,6 +43,20 @@ You asked for this before the work on filament. It needs no printer. Where each 
 - An import that ends during a drag leaves the drag one entry in the history. (`docs/TODO.md`, "Bugs".)
 - The import dialog names its file kinds in words, not by a row of over thirty endings. (Review of milestone 5.)
 - Dropping files from the file manager onto the window, tried for real. (`docs/TODO.md`, "Not proven".)
+- An import asks for the unit where the file does not say it: millimetres, centimetres or inches. It starts at millimetres. (Your words of 2026-12-29.)
+- Save the project under any name and in any place, as often as you like, and any step's result as any file kind we write. "Save as" and "Export" do this today; the walk checks that nobody has to search for them. (Your words of 2026-12-29.)
+- A layer slider with two ends, to look at a range of layers. (Your words of 2026-12-29.)
+- Fill the plate with copies of a model. (Your words of 2026-12-29.)
+- The price of the resin a print uses, shown where the resin has a price in its profile. Without one, nothing is shown. (Your words of 2026-12-29.)
+
+**The graph, after Houdini's**
+
+- Template a step: a switch on its node shows that step's result faintly in the 3D view, beside the step you are working on. (Your words of 2026-12-29; `docs/research/history-and-ux.md`.)
+- Copy, cut and paste steps in the graph, within a model and from one model to another, with their settings and the wires between them. (Your words of 2026-12-29.)
+- Neighbouring steps already fold into one named node. That node can be copied and pasted as one, and opened again after. (Your words of 2026-12-29.)
+
+**Speed**
+
 - The view stays smooth while slicing. Find where the time goes in the frames that are still missed. (The design, sections 11 and 15.)
 
 **Done when:**
@@ -50,6 +64,7 @@ You asked for this before the work on filament. It needs no printer. Where each 
 - You copy the stock dark theme, change a colour, and see every panel, the graph and the 3D view follow at once. After a restart the theme is still there.
 - In both stock themes all text and marks can be read: contrast of at least 4.5 for text and 3 for marks, measured.
 - A person or agent new to the program gets from a model file to a saved resin print file with nothing but the window, and never needs the graph.
+- You fold three steps of one model into a node, paste it onto another model, and it works there with the same settings. A step switched to template is seen faintly while you change a later one.
 - Each fault above is gone when you try it in the window, and the list of the walk has no open entry.
 - While the largest job slices, no frame of the view takes longer than 33 ms, the limit set for the first trials.
 

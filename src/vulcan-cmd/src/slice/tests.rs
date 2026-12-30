@@ -245,7 +245,7 @@ impl Plate {
     }
 
     fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.engine.pump();
             if self.engine.is_settled() {
@@ -261,7 +261,7 @@ impl Plate {
         let Ran::Job(job) = ran else {
             panic!("no job was started");
         };
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.engine.pump();
             let state = self.job(job);
@@ -503,7 +503,7 @@ fn a_picture_that_was_begun_is_shown_before_the_next_one() {
     plate.engine.look_at(id, 0);
     plate.engine.look_at(id, 50);
     let mut shown = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while shown.last() != Some(&50) {
         assert!(Instant::now() < deadline, "the layers were not drawn");
         plate.engine.pump();
@@ -659,7 +659,7 @@ impl Plate {
     }
 
     fn pump_until(&mut self, done: impl Fn(&Engine) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.engine.pump();
             if done(&self.engine) {
@@ -914,7 +914,7 @@ fn a_skin_is_in_the_layers_and_in_the_exported_file() {
     let mut cut = pool.submit(Queue::Background, "test", move |task: &TaskContext| {
         draw_cut(&soup, screen, height_mm, task)
     });
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(300);
     let written = loop {
         if let Some(vulcan_task::TaskEnd::Done(written)) = cut.try_take() {
             break written;

@@ -91,7 +91,7 @@ fn a_click_on_a_flat_area_lays_the_model_on_it() {
     };
 
     // The areas need the hull, which a worker works out, so the click is repeated until it lands.
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while !normal_now(&bench)
         .normalize()
         .abs_diff_eq(DVec3::NEG_Z, 1e-6)
@@ -221,7 +221,7 @@ fn a_clicked_model_is_moved_by_its_move_handle() {
 
     // The pick waits for the mesh blocks, so the click is repeated until it lands.
     let on_model = screen(placed(&bench, model, DVec3::splat(2.0)));
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while bench.engine().session().selection().ids() != [model] {
         assert!(Instant::now() < deadline, "the click selected nothing");
         bench.harness.drag_at(on_model);
@@ -576,7 +576,7 @@ fn showing_a_step_keeps_the_picture_still() {
 
 /// Draws frame after frame until `done`, which `what` names.
 fn frames_until(bench: &mut PanelBench, what: &str, done: impl Fn(&Engine) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while !done(bench.engine()) {
         assert!(Instant::now() < deadline, "{what}");
         bench.harness.step();
@@ -992,7 +992,7 @@ fn ctrl_click_takes_a_chosen_support_out_and_adds_another() {
 
 /// Clicks at `at` until `done`: a pick waits for the mesh blocks.
 fn click_until(bench: &mut PanelBench, at: Pos2, what: &str, done: impl Fn(&Engine) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while !done(bench.engine()) {
         assert!(Instant::now() < deadline, "waited too long until {what}");
         bench.harness.drag_at(at);

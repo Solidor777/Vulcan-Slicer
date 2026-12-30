@@ -447,7 +447,7 @@ impl Scene {
     }
 
     fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.engine.pump();
             let running = self

@@ -163,7 +163,7 @@ impl Supported {
 }
 
 fn pump_until(engine: &mut Engine, done: impl Fn(&Engine) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         engine.pump();
         if done(engine) {

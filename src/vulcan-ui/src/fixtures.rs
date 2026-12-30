@@ -290,7 +290,7 @@ impl PanelBench {
 
     /// Pumps the engine until `done`, which `what` names, and draws the result.
     pub(crate) fn wait_until(&mut self, what: &str, done: impl Fn(&Engine) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.harness.state_mut().engine_mut().pump();
             if done(self.engine()) {

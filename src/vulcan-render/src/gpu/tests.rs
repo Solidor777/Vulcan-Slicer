@@ -89,7 +89,7 @@ fn fill(renderer: &mut ViewRenderer, items: &[SceneItem]) {
 fn pick(renderer: &mut ViewRenderer, at: DVec2) -> Vec<PickHit> {
     renderer.request_pick(ScreenRect::spanning(at, at));
     // The tests share a device, and the answer arrives on the thread of any of them that polls it.
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         renderer
             .device

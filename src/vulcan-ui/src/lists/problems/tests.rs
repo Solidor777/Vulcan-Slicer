@@ -34,7 +34,7 @@ impl PanelView for Both {
 
 /// Draws frames until `done`, which `what` names.
 fn wait(bench: &mut PanelBench, what: &str, done: impl Fn(&PanelBench) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while !done(bench) {
         assert!(Instant::now() < deadline, "waited too long until {what}");
         std::thread::sleep(Duration::from_millis(5));

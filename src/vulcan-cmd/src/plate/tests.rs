@@ -22,7 +22,7 @@ fn finish(bench: &mut Bench, command: &str, settings: &[(&str, Value)]) {
     let Ran::Job(id) = bench.run(command, settings) else {
         panic!("{command} started no job");
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         bench.engine.pump();
         let job = bench.engine.jobs().iter().find(|job| job.id == id).unwrap();

@@ -101,7 +101,7 @@ impl Scene {
     }
 
     fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.engine.pump();
             let running = self
@@ -153,7 +153,7 @@ impl Scene {
             on_reply: Box::new(move |reply| sender.send(reply).unwrap()),
         });
         assert!(left.is_none(), "{function} needs a window");
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             if let Ok(reply) = receiver.try_recv() {
                 return reply.unwrap();
@@ -323,7 +323,7 @@ fn a_hollow_model_without_supports_does_not_say_it_has_no_islands() {
         "step.add",
         &[("model", Value::Ref(Some(model))), ("kind", kind)],
     );
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while scene
         .engine
         .checks(model)

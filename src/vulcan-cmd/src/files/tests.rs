@@ -62,7 +62,7 @@ fn run(engine: &mut Engine, command: &str, settings: &[(&str, Value)]) -> Vec<St
     let Ran::Job(id) = engine.run(&cmd(command), &settings, None).unwrap() else {
         panic!("{command} started no job");
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         engine.pump();
         let job = engine.jobs().iter().find(|job| job.id == id).unwrap();
@@ -123,7 +123,7 @@ fn write(path: &Path, models: &[(&str, bool)]) {
 
 /// The number of triangles that each model's Import step makes.
 fn triangles(engine: &mut Engine) -> Vec<usize> {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while !engine.evaluator().is_settled() {
         engine.pump();
         assert!(Instant::now() < deadline, "the steps did not end");

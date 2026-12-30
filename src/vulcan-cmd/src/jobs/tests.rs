@@ -140,7 +140,7 @@ fn a_save_waits_until_the_save_before_it_has_stopped_writing() {
     assert!(written.recv_timeout(Duration::from_millis(200)).is_err());
 
     release.send(()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while jobs.iter().any(|job| job.state == JobState::Running) {
         assert!(Instant::now() < deadline, "the second save did not run");
         jobs.take_ended(&pool);

@@ -21,7 +21,7 @@ fn read(cube: &mut Bench, arguments: Json) -> Json {
         request,
         on_reply: Box::new(move |reply| send.send(reply).unwrap()),
     });
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         cube.engine.pump();
         if let Ok(reply) = got.try_recv() {

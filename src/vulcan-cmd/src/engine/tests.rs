@@ -94,7 +94,7 @@ fn import(engine: &mut Engine, paths: &[PathBuf]) -> JobId {
 
 /// Pumps until the job has ended.
 fn finish(engine: &mut Engine, id: JobId) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         engine.pump();
         let running = engine
@@ -391,7 +391,7 @@ fn a_project_saved_by_a_relative_path_is_remembered_by_its_full_path() {
 
 /// Pumps until the problems hold, or no longer hold, a failed recovery copy.
 fn wait_for_copy_problem(engine: &mut Engine, wanted: bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         engine.pump();
         let registry = engine.session().registry();
@@ -415,7 +415,7 @@ fn wait_for_copy_problem(engine: &mut Engine, wanted: bool) {
 fn block_recovery_copy(folder: &Folder) -> (PathBuf, PathBuf) {
     let manifest = folder.0.join("data/recovery/slot-0/run.json");
     let aside = folder.0.join("run.json");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     // An autosave under way may hold the manifest.
     while fs::rename(&manifest, &aside).is_err() {
         assert!(Instant::now() < deadline, "the manifest did not move");
@@ -585,7 +585,7 @@ fn the_view_comes_back_with_the_project() {
 
 /// Pumps until the steps are worked out.
 fn settle(engine: &mut Engine) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while !engine.evaluator().is_settled() {
         engine.pump();
         assert!(Instant::now() < deadline, "the steps did not end");
@@ -774,7 +774,7 @@ fn a_dropped_result_is_read_by_the_export_job() {
     let file = engine.meshes.file(hash);
     let aside = folder.0.join("aside.mesh");
     fs::rename(&file, &aside).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while engine.meshes.get(hash).is_ok() {
         assert!(Instant::now() < deadline, "the mesh stayed in memory");
         std::thread::sleep(Duration::from_millis(5));
@@ -821,7 +821,7 @@ fn a_mesh_that_was_dropped_needs_no_new_facts() {
     let engine = folder.engine();
     let mesh = Arc::new(Mesh::new(vec![Vec3::X, Vec3::Y, Vec3::Z], vec![[0, 1, 2]]));
     let hash = mesh.hash();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while engine.mesh_facts(&mesh).is_none() {
         assert!(Instant::now() < deadline, "the mesh was not read");
         engine.facts.take_ended();

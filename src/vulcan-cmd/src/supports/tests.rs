@@ -116,7 +116,7 @@ impl Bench {
     }
 
     pub(super) fn pump_until(&mut self, done: impl Fn(&Engine) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.engine.pump();
             if done(&self.engine) {

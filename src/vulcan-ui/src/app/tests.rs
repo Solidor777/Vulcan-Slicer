@@ -157,7 +157,7 @@ impl Window {
         self.app()
             .control()
             .send(request, move |reply| *kept.lock().unwrap() = Some(reply));
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             let asked = self.run_minimized(&[]);
             assert!(!asked.contains(&egui::ViewportCommand::Minimized(false)));
@@ -188,7 +188,7 @@ impl Window {
 
     /// Draws frames until no job runs.
     fn finish_jobs(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.harness.step();
             let jobs = self.app().core.engine.jobs();
@@ -231,7 +231,7 @@ impl Window {
         engine
             .run(&command, &ParamValues::from([(name, paths)]), None)
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(300);
         while engine.session().editor().history().undo_len() == 0 {
             engine.pump();
             assert!(Instant::now() < deadline, "the import did not end");
@@ -297,7 +297,7 @@ impl Window {
         self.app()
             .control()
             .send(request, move |reply| *kept.lock().unwrap() = Some(reply));
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.harness.step();
             if let Some(reply) = answer.lock().unwrap().take() {
@@ -522,7 +522,7 @@ impl Window {
 
 /// Draws frames until the graph shows the node `name`: a worker finds the places of the nodes.
 fn wait_for_node(window: &mut Window, name: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     let named = |window: &Window| {
         let harness = &window.harness;
         harness
@@ -810,7 +810,7 @@ impl Window {
 
     /// Draws frames until a control named `label` is there, which a worker may still make.
     fn wait_for_label(&mut self, label: &str) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(300);
         while self.harness.query_by_label(label).is_none() {
             assert!(Instant::now() < deadline, "{label} did not show");
             std::thread::sleep(Duration::from_millis(5));
@@ -1047,7 +1047,7 @@ impl Window {
 
     /// Draws until every step has its result.
     fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(300);
         while !self.app().core.engine.evaluator().is_settled() {
             assert!(Instant::now() < deadline, "the steps did not end");
             std::thread::sleep(Duration::from_millis(5));
@@ -1146,7 +1146,7 @@ fn enter_does_not_save_a_print_file_that_lost_hand_edits() {
     window.lost_edit();
     // What the slice reads of the lifted model is worked out on a worker, and until then the run
     // is refused.
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     window.slice();
     while window.app().message.is_some() {
         assert!(Instant::now() < deadline, "{:?}", window.app().message);

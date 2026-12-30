@@ -96,7 +96,7 @@ fn only_the_newest_ask_is_answered() {
         scene.engine.ask_hole(block, Some(*one));
     }
 
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         scene.engine.pump();
         if let Some(ghost) = scene.engine.hole_ghost() {

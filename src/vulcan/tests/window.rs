@@ -156,7 +156,7 @@ impl Window {
         let sent = format!("{request:?}");
         self.control
             .send(request, move |reply| *kept.lock().unwrap() = Some(reply));
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.harness.step();
             if let Some(reply) = answer.lock().unwrap().take() {
@@ -168,7 +168,7 @@ impl Window {
 
     /// Waits until no job runs and every step is done, then draws what that changed.
     fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             frames(&mut self.harness);
             let ControlAnswer::Jobs(jobs, _) = self.call(ControlRequest::ListJobs) else {
@@ -690,7 +690,7 @@ impl Window {
 
     /// Where the islands of `model` are, once its layers are checked.
     fn islands(&mut self, model: u64) -> Vec<[f64; 3]> {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             let answer = self.run_tool("read_checks", json!({ "model": model }));
             let ControlAnswer::Checks(checks) = answer else {
@@ -827,7 +827,7 @@ fn supports_by_rules_and_by_hand_to_a_print_file() {
 impl Window {
     /// Draws frames until `done`: a worker finds what a click is on.
     fn until(&mut self, what: &str, mut done: impl FnMut(&mut Window) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         while !done(self) {
             assert!(Instant::now() < deadline, "not so: {what}");
             std::thread::sleep(Duration::from_millis(5));

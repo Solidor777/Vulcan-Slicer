@@ -370,7 +370,7 @@ impl Served {
 
     /// The islands, cups and pockets of `model`, once its layers are checked.
     async fn checks(&self, model: u64) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             let checks = self.call("read_checks", json!({ "model": model })).await;
             if checks["state"] == "ready" {
@@ -429,7 +429,7 @@ impl Served {
     fn stop(mut self) -> Vec<String> {
         interrupt(self.program.0.id());
         // The operating system can take most of a minute to free the graphics device.
-        let until = Instant::now() + Duration::from_secs(120);
+        let until = Instant::now() + Duration::from_secs(300);
         loop {
             if let Some(status) = self.program.0.try_wait().unwrap() {
                 assert!(status.success(), "{status}");

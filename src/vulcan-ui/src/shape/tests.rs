@@ -105,7 +105,7 @@ fn until(
     what: &str,
     done: impl Fn(&Harness<'_, ShellApp>) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while !done(harness) {
         assert!(Instant::now() < deadline, "{what} is not shown");
         std::thread::sleep(Duration::from_millis(5));

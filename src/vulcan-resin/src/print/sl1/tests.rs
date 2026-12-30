@@ -153,3 +153,35 @@ fn the_marked_corner_lies_where_prusa_puts_it() {
         .collect();
     assert_eq!(dots, expected);
 }
+
+#[test]
+fn a_prusa_printer_finds_its_own_model_code_in_the_file() {
+    for (rows, code) in [(1440, "SL1"), (1620, "SL1S")] {
+        let folder = Folder::new(&format!("sl1-model-{rows}"));
+        let mut settings = settings();
+        settings.machine = "Resin printer in the hall".to_owned();
+        settings.screen = Screen {
+            pixels: [2560, rows],
+            ..SCREEN
+        };
+        let dark = Run {
+            length: 2560 * rows,
+            grey: 0,
+        };
+        let target = written(
+            &folder.0,
+            &settings,
+            &[LayerRuns::from_runs(2560, rows, [dark])],
+        );
+
+        let mut zip = archive(&target);
+        for (entry, key) in [(CONFIG, "printerModel"), (SLICER, "printer_model")] {
+            assert_eq!(values(&mut zip, entry, "print.sl1").unwrap()[key], code);
+        }
+        // The count takes in the layer after the fade, so the last transition layer is still lit
+        // for longer than a normal one.
+        let fade = settings.bottom_layers + settings.transition_layers + 1;
+        let stated = values(&mut zip, CONFIG, "print.sl1").unwrap();
+        assert_eq!(stated["numFade"], fade.to_string());
+    }
+}

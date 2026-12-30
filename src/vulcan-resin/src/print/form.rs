@@ -43,9 +43,9 @@ pub(super) struct Holds {
     /// A second stage of lift and return.
     pub(super) second_stage: bool,
     pub(super) resting: Resting,
-    /// The printer lights three layers at the full bottom exposure and fades from there, so the
-    /// file states no other number of bottom layers.
-    pub(super) three_full_layers: bool,
+    /// The printer lights the first layer alone at the full bottom exposure and fades from there,
+    /// so the file states no number of bottom layers.
+    pub(super) fades_from_first: bool,
 }
 
 /// Everything that goes into one print file.

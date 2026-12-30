@@ -2,9 +2,9 @@
 //! Fitting the settings to what a form of print file holds. Where the form states one value for
 //! several, distances add up, speeds take the slower one, and rests add up or take the longer
 //! one. What a form has no place for at all is left out: the rests round the lift, or every rest,
-//! and the movement of a printer that moves by itself. A printer that lights three layers at the
-//! full bottom exposure and fades from there gets 3 bottom layers, so that any further ones are
-//! lit for less than the full bottom exposure.
+//! and the movement of a printer that moves by itself. A printer that fades from
+//! the first layer on gets 1 bottom layer, and its fade is as long as the bottom and transition
+//! layers together: further bottom layers are lit for less than the full bottom exposure.
 
 use std::collections::BTreeSet;
 
@@ -131,11 +131,11 @@ pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
         }
     }
     let mut left_out = Vec::new();
-    if holds.three_full_layers {
+    if holds.fades_from_first {
         out.transition_layers =
-            (settings.bottom_layers + settings.transition_layers).saturating_sub(3);
-        out.bottom_layers = 3;
-        if settings.bottom_layers != 3 {
+            (settings.bottom_layers + settings.transition_layers).saturating_sub(1);
+        out.bottom_layers = 1;
+        if settings.bottom_layers != 1 {
             left_out.push(LeftOut::BottomLayers);
         }
     }

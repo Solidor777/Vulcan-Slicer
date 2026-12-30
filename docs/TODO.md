@@ -30,7 +30,10 @@ Remove an entry when it is done.
 
 - **Files for printers other than the Photon P1 Max have not been tried on a printer.** Whether the machine names inside them match what other programs write is not checked either; an import that finds no machine of that name keeps the name as it is.
 - **The built-in machines added with the other formats have a layer height range of our own,** 0.01 to 0.2 mm, not the maker's.
-- **Whether a Prusa SL1 lights three layers at the full bottom exposure and fades from there** needs the printer. The `.sl1` file is written for that.
+- **A Prusa SL1 lights only the first layer at the full bottom exposure,** by its own program. A job with many bottom layers gets less light at the bottom there than it asks for. The Profiles window says so; whether prints hold on the plate needs the printer.
+- **An `.sl1` file asks for the fast tilt on every layer,** where PrusaSlicer asks for the slow one on faded and large layers.
+- **Which of the two way-down speeds comes first in the newest Anycubic files is not certain.** Vulcan follows a file at hand; UVtools reads them the other way round.
+- **Newest Anycubic files whose layers are stored as `.pwszImg` cannot be read.** The files at hand and those of UVtools hold `.pw0Img`.
 - **A `.goo` file without a second lift states the second lift speed of the resin, which can be 0.** Whether a printer that estimates time divides by it is not known.
 - **A `.goo` file in its light-off delay mode reads back with no rests,** so settings taken from such a file of another program lack the delay.
 - **A job just under 4 GB in an older Anycubic or `.ctb` file can fail late** saying that the file could not be used instead of "larger than its format allows": the check counts the layers only.
@@ -77,6 +80,7 @@ Remove an entry when it is done.
 
 ## Use and looks
 
+- **In a Rules panel narrower than about 170 points some fields reach past the edge:** "Lift", "Raft thickness", "Braces from" and "Layer read".
 - **The import dialog names its file kinds by a row of over thirty endings.**
 - **With shape Fin, the hint of "Fin to fin" speaks of tips.**
 - **The handles of a fin do not light up under the pointer,** and one hidden by the model gives no sign that it can be taken.

@@ -67,7 +67,7 @@ impl Form for Ctb {
             moving: Moving::BottomLift,
             second_stage: false,
             resting: Resting::OnePause,
-            three_full_layers: false,
+            fades_from_first: false,
         }
     }
 

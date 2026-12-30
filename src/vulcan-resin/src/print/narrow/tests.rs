@@ -76,7 +76,7 @@ fn what_a_form_cannot_hold_gives_way_to_the_safer_side() {
         moving: Moving::Full,
         second_stage: true,
         resting: Resting::Each,
-        three_full_layers: false,
+        fades_from_first: false,
     };
     let bottom = |setting| LeftOut::Move {
         bottom: true,
@@ -188,12 +188,12 @@ fn what_a_form_cannot_hold_gives_way_to_the_safer_side() {
         ),
         (
             Holds {
-                three_full_layers: true,
+                fades_from_first: true,
                 ..all
             },
             |written| {
-                written.bottom_layers = 3;
-                written.transition_layers = 7;
+                written.bottom_layers = 1;
+                written.transition_layers = 9;
             },
             vec![LeftOut::BottomLayers],
         ),

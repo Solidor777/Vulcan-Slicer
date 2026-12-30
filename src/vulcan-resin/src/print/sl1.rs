@@ -45,8 +45,14 @@ const PICTURE_SIZES: [[u32; 2]; 2] = [[400, 400], [800, 480]];
 /// When the file states it was made: a fixed time, so that the same print gives the same bytes.
 const CREATED: &str = "1980-01-01 at 00:00:00 UTC";
 
-/// The writer of the form. The printer moves and rests by itself, and it lights three layers at
-/// the full bottom exposure before the fade.
+/// How many of the layers the printer counts as faded are not transition layers: the first has the
+/// full bottom exposure and the last the normal one.
+///
+/// Source: `Project._fill_layers_times` of Prusa's printer program sla-fw.
+const FADE_ENDS: u32 = 2;
+
+/// The writer of the form. The printer moves and rests by itself, and it fades from the first
+/// layer on.
 pub(super) struct Sl1;
 
 impl Form for Sl1 {
@@ -55,7 +61,7 @@ impl Form for Sl1 {
             moving: Moving::Nothing,
             second_stage: false,
             resting: Resting::Nothing,
-            three_full_layers: true,
+            fades_from_first: true,
         }
     }
 
@@ -122,6 +128,16 @@ fn ini(values: &[(&str, String)]) -> String {
         .collect()
 }
 
+/// The model code of the Prusa printer with this screen. The printer refuses a file that states
+/// any other, so the name of the machine profile has no place here.
+fn model(screen: &Screen) -> &'static str {
+    if screen.pixels == [2560, 1620] {
+        "SL1S"
+    } else {
+        "SL1"
+    }
+}
+
 /// The values the printer prints with: the exposures, the layers that fade from the bottom
 /// exposure to the normal one and what the print takes.
 fn config(job: &Job<'_>, layers: u32) -> String {
@@ -137,11 +153,14 @@ fn config(job: &Job<'_>, layers: u32) -> String {
         ("jobDir", job.name.to_owned()),
         ("layerHeight", settings.layer_mm.to_string()),
         ("materialName", settings.resin.clone()),
-        ("numFade", settings.transition_layers.to_string()),
+        (
+            "numFade",
+            (settings.transition_layers + FADE_ENDS).to_string(),
+        ),
         ("numFast", layers.to_string()),
         ("numSlow", "0".to_owned()),
         ("printTime", job.time_s.to_string()),
-        ("printerModel", settings.machine.clone()),
+        ("printerModel", model(&settings.screen).to_owned()),
         ("printerVariant", "default".to_owned()),
         (
             "prusaSlicerVersion",
@@ -166,7 +185,10 @@ fn slicer(settings: &PrintSettings) -> String {
         ("display_pixels_y", height_px.to_string()),
         ("display_width", width_mm.to_string()),
         ("exposure_time", settings.exposure_s.to_string()),
-        ("faded_layers", settings.transition_layers.to_string()),
+        (
+            "faded_layers",
+            (settings.transition_layers + FADE_ENDS).to_string(),
+        ),
         ("gamma_correction", flag(settings.edges.smooth)),
         (
             "initial_exposure_time",
@@ -178,7 +200,7 @@ fn slicer(settings: &PrintSettings) -> String {
         ("material_type", settings.resin_type.clone()),
         ("material_vendor", settings.resin_maker.clone()),
         ("max_print_height", settings.build_height_mm.to_string()),
-        ("printer_model", settings.machine.clone()),
+        ("printer_model", model(screen).to_owned()),
         ("printer_settings_id", settings.machine.clone()),
         ("printer_technology", "SLA".to_owned()),
         ("printer_variant", "default".to_owned()),
@@ -443,9 +465,9 @@ pub(super) fn open(
         layer_mm: number(&config, "layerHeight"),
         exposure_s: number(&config, "expTime"),
         bottom_exposure_s: number(&config, "expTimeFirst"),
-        // The printer lights three layers at the full bottom exposure.
-        bottom_layers: 3,
-        transition_layers: number(&config, "numFade") as u32,
+        // The printer lights the first layer alone at the full bottom exposure.
+        bottom_layers: 1,
+        transition_layers: (number(&config, "numFade") as u32).saturating_sub(FADE_ENDS),
         bottom: moves,
         normal: moves,
         edges: Edges {

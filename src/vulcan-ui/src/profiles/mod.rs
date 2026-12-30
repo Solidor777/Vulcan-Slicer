@@ -96,7 +96,7 @@ define_texts! {
         /// Placeholder: `setting`.
         NormalOf => "profiles.normal_of" = "Normal {setting}",
         OwnMoves => "profiles.own_moves" =
-            "The printer moves by its own settings. It counts three full bottom layers, then fades.",
+            "The printer moves by its own settings. Only the first layer gets the full bottom exposure; the next ones fade.",
         NotInFile => "profiles.not_in_file" = "not in file",
         /// Placeholder: `ending`.
         NotInEnding => "profiles.not_in_ending" = "Not in .{ending} files",

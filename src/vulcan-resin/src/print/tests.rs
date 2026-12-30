@@ -271,7 +271,7 @@ impl Form for Limited {
             moving: Moving::Full,
             second_stage: true,
             resting: Resting::Each,
-            three_full_layers: false,
+            fades_from_first: false,
         }
     }
 

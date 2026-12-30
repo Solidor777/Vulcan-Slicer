@@ -44,7 +44,7 @@ impl Form for Anycubic {
             },
             second_stage: full,
             resting: Resting::OneBeforeExposure,
-            three_full_layers: false,
+            fades_from_first: false,
         }
     }
 

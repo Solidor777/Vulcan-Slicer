@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The GPU devices the tests share. A graphics driver can hang while it opens a device, so the
-//! tests open as few as they can.
+//! The GPU devices the tests share. A graphics driver can hang or crash while several devices are
+//! opened at once, so the tests open as few as they can, one after the other.
 
 use std::future::Future;
 use std::pin::pin;
@@ -22,18 +22,30 @@ fn block_on<F: Future>(f: F) -> F::Output {
 /// What a test draws with.
 type Gpu = (wgpu::Device, wgpu::Queue);
 
+/// The devices of a test run.
+struct Devices {
+    plain: Gpu,
+    #[cfg(feature = "profile")]
+    timed: Gpu,
+}
+
+/// Opened by the first test that needs one; the others wait until all are open.
+static DEVICES: LazyLock<Devices> = LazyLock::new(|| Devices {
+    plain: open(|_| wgpu::Features::empty()),
+    #[cfg(feature = "profile")]
+    timed: open(crate::gpu_timer::timer_features),
+});
+
 /// The shared device without extra features.
 pub(crate) fn device() -> Gpu {
-    static DEVICE: LazyLock<Gpu> = LazyLock::new(|| open(|_| wgpu::Features::empty()));
-    DEVICE.clone()
+    DEVICES.plain.clone()
 }
 
 /// The shared device with the features the GPU timer needs, where the adapter has them. Tests
 /// that wait for its work hold a profiler session, so one of them runs at a time.
 #[cfg(feature = "profile")]
 pub(crate) fn timed_device() -> Gpu {
-    static DEVICE: LazyLock<Gpu> = LazyLock::new(|| open(crate::gpu_timer::timer_features));
-    DEVICE.clone()
+    DEVICES.timed.clone()
 }
 
 /// Opens a device on the first adapter wgpu offers, then on the fallback adapter. The device has

@@ -20,6 +20,7 @@ fn job(bench: &mut PanelBench, command: &str, settings: &[(&str, Value)]) {
             .iter()
             .any(|job| job.id == id && job.state == JobState::Running)
     });
+    bench.wait_for_steps();
 }
 
 fn first(bench: &PanelBench, kind: &str) -> ObjectId {

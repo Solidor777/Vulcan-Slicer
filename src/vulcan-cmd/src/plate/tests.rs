@@ -348,7 +348,12 @@ fn the_first_printer_takes_the_models_to_the_middle_of_its_plate() {
     let document = bench.engine.session().editor().document();
     let model = document.objects_of_kind(&kind).next().unwrap().id();
     let middle = |bench: &mut Bench| {
-        bench.settle();
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while !bench.engine.is_settled() {
+            assert!(Instant::now() < deadline, "the models did not settle");
+            bench.engine.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let centre = bench.engine.world_box(model).unwrap().centre();
         [centre.x, centre.y]
     };

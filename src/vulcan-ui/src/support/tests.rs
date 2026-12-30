@@ -61,6 +61,35 @@ fn add_supports_fills_the_panel() {
 }
 
 #[test]
+fn the_fields_of_a_card_stay_inside_a_narrow_panel() {
+    const WIDTH: f32 = 200.0;
+    let (mut bench, _) = supported();
+    bench.harness.set_size(egui::vec2(WIDTH, 900.0));
+    bench.draw();
+    let third = "Rule 3: Medium tree on overhangs from 45°";
+    bench.harness.get_by_label(third).click();
+    bench.draw();
+    bench.harness.get_by_label("Edit type").click();
+    bench.draw();
+    bench.draw();
+
+    let roles = [
+        egui::accesskit::Role::SpinButton,
+        egui::accesskit::Role::ComboBox,
+    ];
+    let outside: Vec<(String, f32)> = roles
+        .into_iter()
+        .flat_map(|role| bench.harness.query_all_by_role(role))
+        .filter(|node| node.rect().right() > WIDTH)
+        .map(|node| {
+            let name = node.accesskit_node().label().unwrap_or_default();
+            (name, node.rect().right())
+        })
+        .collect();
+    assert_eq!(outside, []);
+}
+
+#[test]
 fn a_card_changes_its_rule() {
     let (mut bench, step) = supported();
     let third = "Rule 3: Medium tree on overhangs from 45°";

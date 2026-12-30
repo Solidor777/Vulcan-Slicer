@@ -369,7 +369,14 @@ pub(crate) fn field(
         strings,
         enabled: true,
     };
-    let (change, response) = show_field_with(ui, def, &current, &env, Suffix::Shown);
+    // The editor draws in a ui of its own, which a wrapping row moves to the next line only when
+    // told how wide it will be.
+    let size = ui.spacing().interact_size;
+    let size = egui::vec2(2.0 * size.x, size.y);
+    let shown = ui.allocate_ui(size, |ui| {
+        show_field_with(ui, def, &current, &env, Suffix::Shown)
+    });
+    let (change, response) = shown.inner;
     response.accessible_name(name).on_hover_text(&def.help);
     change.map(|change| (edited(&current, &change.edit), change.gesture))
 }
@@ -398,7 +405,7 @@ fn place(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>) {
         return;
     };
     let def = |setting: &str| kind.params.get(&built_in_name(setting));
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let name = strings.text(CardText::Where);
         ui.label(name);
         egui::ComboBox::from_id_salt("where")
@@ -416,7 +423,7 @@ fn place(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>) {
             .accessible_name(name);
     });
     if let Some(of) = def("of") {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(&of.label);
             rule_field(ui, cx, card, of, &of.label);
         });
@@ -494,7 +501,7 @@ fn support(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>) {
             "spacing" if fin => strings.text(CardText::FinToFin),
             _ => def.label.as_str(),
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(label);
             rule_field(ui, cx, card, &def, label);
         });
@@ -524,7 +531,7 @@ fn shape_row(
         .unwrap_or_default();
     let wanted = text(card.item, "shape");
     let shown = all.iter().find(|option| option.id == wanted);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(&def.label);
         egui::ComboBox::from_id_salt("shape")
             .selected_text(shown.map_or("", |option| option.label.as_str()))
@@ -624,7 +631,7 @@ fn type_row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>) {
 fn type_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>, held: KnownType<'_>) {
     let strings = cx.strings();
     let mut row = |ui: &mut egui::Ui, def: &ParamDef| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(&def.label);
             if let Some((value, gesture)) = field(ui, strings, def, held.item, &def.label) {
                 let setting = Value::Text(def.name.as_str().to_owned());

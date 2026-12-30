@@ -56,6 +56,16 @@ const SHAPES: [(Shape, View3dText); 4] = [
     (Shape::Fin, View3dText::Fin),
 ];
 
+/// What the next click does while a fin is drawn: it places the fin's first end, or with
+/// `drawing` its second.
+pub(super) fn fin_click(drawing: bool) -> View3dText {
+    if drawing {
+        View3dText::ClickFinEnd
+    } else {
+        View3dText::ClickFinStart
+    }
+}
+
 /// The camera and the place of the picture, which take points of the screen to the plate, and
 /// the cross-section the picture is drawn with.
 #[derive(Clone, Copy)]
@@ -626,12 +636,7 @@ impl SupportView {
             if puts_fin_end {
                 ui.label(strings.text(View3dText::ClickFinMoved));
             } else if tooling.draws_fins() {
-                let hint = if self.drawing_fin() {
-                    View3dText::ClickFinEnd
-                } else {
-                    View3dText::ClickFinStart
-                };
-                ui.label(strings.text(hint));
+                ui.label(strings.text(fin_click(self.drawing_fin())));
             }
             return next;
         }

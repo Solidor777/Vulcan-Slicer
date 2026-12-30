@@ -13,6 +13,79 @@ use crate::support::asked_re_place;
 use crate::view3d::View3dUiMod;
 
 #[test]
+fn a_moved_fin_is_chosen_where_it_stands_after_it_was_moved_again() {
+    let view3d = Box::new(View3dUiMod::default());
+    let mut bench = PanelBench::with_mods(Box::new(EditsView), vec![view3d]);
+    let model = bench.import();
+    bench.run("support.add", &[("models", Value::RefList(vec![model]))]);
+    bench.run(
+        "step.add",
+        &[
+            ("model", Value::Ref(Some(model))),
+            ("kind", Value::Text(EDIT_SUPPORTS.to_owned())),
+        ],
+    );
+    let document = bench.engine().session().editor().document();
+    let step = steps_of(document, model)
+        .into_iter()
+        .find(|&step| is_kind(document, step, EDIT_SUPPORTS))
+        .unwrap();
+    // The two ends of a fin along the bottom face at `y`.
+    let ends = |y: f64| {
+        [1.0, 5.0].map(|x| {
+            let spot = Value::Spot {
+                at: DVec3::new(x, y, 0.0),
+                facing: DVec3::NEG_Z,
+                origin: 0,
+            };
+            value_to_json(&spot)
+        })
+    };
+    let [first, second] = ends(2.0);
+    let [to_first, to_second] = ends(3.0);
+    let [again_first, again_second] = ends(2.5);
+    for (kind, values) in [
+        (
+            "add_fin",
+            serde_json::json!({ "first": first, "second": second }),
+        ),
+        (
+            "move_fin",
+            serde_json::json!({
+                "first": first, "second": second,
+                "to_first": to_first, "to_second": to_second,
+            }),
+        ),
+        (
+            "move_fin",
+            serde_json::json!({
+                "first": to_first, "second": to_second,
+                "to_first": again_first, "to_second": again_second,
+            }),
+        ),
+    ] {
+        bench.run(
+            "step.add_item",
+            &[
+                ("step", Value::Ref(Some(step))),
+                ("setting", Value::Text("edits".to_owned())),
+                ("kind", Value::Text(kind.to_owned())),
+                ("values", Value::Text(values.to_string())),
+            ],
+        );
+    }
+    bench.wait_for_steps();
+
+    let first_move = bench.harness.get_all_by_label("Move fin").next();
+    first_move.expect("the list has the moves").click();
+    bench.draw();
+
+    let chosen = bench.engine().session().supports().fins.clone();
+    let across: Vec<[f64; 2]> = chosen.iter().map(|fin| fin.map(|end| end.at.y)).collect();
+    assert_eq!(across, [[2.5, 2.5]]);
+}
+
+#[test]
 fn a_lost_edit_comes_first_and_can_be_removed() {
     let mut bench = PanelBench::new(Box::new(EditsView));
     let model = bench.import();

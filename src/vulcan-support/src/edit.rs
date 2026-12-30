@@ -69,7 +69,7 @@ pub fn find_tip(set: &SupportSet, spot: Spot, frame: &DAffine3) -> Option<(usize
 }
 
 /// Whether `spot` names the support whose tip is at `held`, as [`find_tip`] reads it.
-fn names(spot: Spot, held: Spot, frame: &DAffine3) -> bool {
+pub fn names(spot: Spot, held: Spot, frame: &DAffine3) -> bool {
     apart_mm(held, spot, frame).is_some_and(|off_mm| off_mm <= REACH_MM)
 }
 

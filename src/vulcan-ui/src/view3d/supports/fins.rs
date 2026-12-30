@@ -176,7 +176,7 @@ impl SupportView {
     }
 
     /// Whether a first place of a fin is taken or waited for.
-    pub(super) fn drawing_fin(&self) -> bool {
+    pub(in crate::view3d) fn drawing_fin(&self) -> bool {
         let waited = self.pending.as_ref().map(|pending| &pending.then);
         self.begun.is_some() || matches!(waited, Some(Then::Begin(_)))
     }

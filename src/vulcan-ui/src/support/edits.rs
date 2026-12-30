@@ -2,9 +2,11 @@
 //! The hand edits of a model: those that lost their place first, then all in the order they are
 //! done.
 
+use glam::DAffine3;
 use vulcan_geom::Spot;
 use vulcan_graph::scene::{self, EDIT_SUPPORTS};
 use vulcan_graph::{Item, ObjectId, Value, built_in_name};
+use vulcan_support::edit::{find_fin, names};
 use vulcan_support::{EditState, Maker};
 
 use super::cards::{self, grip};
@@ -96,7 +98,8 @@ struct Entry<'a> {
     missing_mm: f32,
     /// Its place among the drawn fins of its step, from 1.
     drawn: usize,
-    /// The ends that the fin of a drawn fin's edit has now, also after it was moved.
+    /// The ends that the fin of a drawn or moved fin's edit has now, also after it was moved
+    /// again.
     standing: Option<[Spot; 2]>,
 }
 
@@ -104,6 +107,40 @@ impl Entry<'_> {
     fn is_lost(&self) -> bool {
         matches!(self.state, Some(EditState::Lost { .. }))
     }
+
+    fn is_done(&self) -> bool {
+        matches!(self.state, Some(EditState::Held | EditState::Moved { .. }))
+    }
+}
+
+/// The two places the settings `settings` of the edit `item` hold.
+fn spot_pair(item: &Item, settings: [&str; 2]) -> Option<[Spot; 2]> {
+    let [first, second] = settings.map(|setting| {
+        let value = item.values.get(&built_in_name(setting));
+        value.and_then(Value::as_spot)
+    });
+    Some([first?, second?])
+}
+
+/// Where the fin with the ends `ends` is once the moves among `later` are done: each move that
+/// names it, by places within the reach of a fin's name, takes it on. `frame` takes imported
+/// coordinates to the plate.
+fn moved_on(mut ends: [Spot; 2], later: &[Entry<'_>], frame: &DAffine3) -> [Spot; 2] {
+    let near = |one: Spot, other: Spot| names(one, other, frame);
+    let moves = later
+        .iter()
+        .filter(|entry| entry.item.kind.as_str() == "move_fin" && entry.is_done());
+    for entry in moves {
+        let from = spot_pair(entry.item, ["first", "second"]);
+        let to = spot_pair(entry.item, ["to_first", "to_second"]);
+        if let (Some([first, second]), Some(to)) = (from, to)
+            && (near(first, ends[0]) && near(second, ends[1])
+                || near(first, ends[1]) && near(second, ends[0]))
+        {
+            ends = to;
+        }
+    }
+    ends
 }
 
 /// Draws the hand edits of the Edit supports steps `steps` of `model`, and queues a command for
@@ -117,6 +154,8 @@ pub(crate) fn edit_list(
     let strings = cx.strings();
     let document = cx.session().editor().document();
     let mut entries = Vec::new();
+    // The supports of the model as they end up.
+    let held = cx.evaluator().supports(model, None).ok().flatten();
     for &step in steps {
         ui.push_id(("support.edit_step", step), |ui| {
             ui.horizontal_wrapped(|ui| progress(ui, cx, model, step));
@@ -132,7 +171,6 @@ pub(crate) fn edit_list(
             continue;
         };
         // A moved fin keeps the maker of the edit that drew it.
-        let held = cx.evaluator().supports(model, None).ok().flatten();
         let pass = supports
             .as_ref()
             .and_then(|supports| supports.set.passes.checked_sub(1));
@@ -163,6 +201,21 @@ pub(crate) fn edit_list(
                 standing,
             }
         }));
+    }
+    let frame = cx.evaluator().frames().end(model);
+    for index in 0..entries.len() {
+        let entry = entries[index];
+        if entry.item.kind.as_str() != "move_fin" || !entry.is_done() {
+            continue;
+        }
+        let Some(to) = spot_pair(entry.item, ["to_first", "to_second"]) else {
+            continue;
+        };
+        let now = moved_on(to, &entries[index + 1..], &frame);
+        entries[index].standing = held.as_ref().and_then(|supports| {
+            let (fin, _) = find_fin(&supports.set, now, &frame)?;
+            Some(supports.set.fins[fin].ends)
+        });
     }
     if let Some(asked) = asked_re_place(ui.ctx()).filter(|asked| steps.contains(&asked.step)) {
         let text = if asked.on_support {

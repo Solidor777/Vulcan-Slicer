@@ -1132,6 +1132,11 @@ impl ShellApp {
             Workspace::Preview => Some(ShellText::PreviewHint),
             Workspace::Graph => None,
         };
+        // With the Add tool drawing fins, the status bar says what the bar of the tool says.
+        let hint = match self.view.fin_hint() {
+            Some(fin) if hint == Some(ShellText::AddSupportHint) => Some(env.strings.text(fin)),
+            _ => hint.map(|text| env.strings.text(text)),
+        };
         let supports = (self.dock.workspace() == Workspace::Support)
             .then(|| supports_line(env))
             .flatten();
@@ -1139,7 +1144,7 @@ impl ShellApp {
             supports: supports.as_deref(),
             message: self.message.as_deref(),
             offer_save_as: self.message.is_some() && self.message == self.failed_save,
-            hint: hint.map(|text| env.strings.text(text)),
+            hint,
         };
         let clicked = egui::Panel::bottom("status_bar")
             .show(ui, |ui| {

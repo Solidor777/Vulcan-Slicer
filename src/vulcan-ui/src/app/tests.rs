@@ -603,6 +603,29 @@ fn a_right_click_among_marked_nodes_acts_on_that_node_and_deletes_every_marked_o
 }
 
 #[test]
+fn the_status_bar_says_what_a_click_does_with_a_fin() {
+    let mut window = Window::new(None);
+    window.change_project();
+    let support = Value::Choice("support".to_owned());
+    window.run("workspace.show", &[("workspace", support)]);
+    let add = Value::Choice("add".to_owned());
+    window.run("view.support_tool", &[("tool", add)]);
+    window
+        .harness
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Shape")
+        .click();
+    window.frames();
+    window.harness.get_by_label("Fin").click();
+    window.frames();
+
+    // The bar of the tool and the status bar.
+    let said = window
+        .harness
+        .query_all_by_label("Click where the fin begins");
+    assert_eq!(said.count(), 2);
+}
+
+#[test]
 fn enter_in_the_set_colour_prompt_accepts_the_colour_shown() {
     let mut window = Window::new(None);
     window.change_project();

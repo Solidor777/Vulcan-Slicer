@@ -212,6 +212,8 @@ struct Shared {
     /// The type and the shape of the supports the Add tool puts.
     add_type: String,
     add_shape: Shape,
+    /// Whether the view waits for the second end of a fin that is being drawn.
+    drawing_fin: bool,
     requests: Vec<Request>,
     /// The camera, area and cut of the view drawn last.
     drawn: Option<(Camera, Rect, Option<CutPlane>)>,
@@ -244,6 +246,7 @@ impl Default for Shared {
             support_tool: SupportTool::default(),
             add_type: "Medium".to_owned(),
             add_shape: Shape::Tree,
+            drawing_fin: false,
             requests: Vec::new(),
             drawn: None,
             preview: false,
@@ -318,6 +321,14 @@ impl View3dUiMod {
     /// The choice id of the support tool that is on in the Support workspace.
     pub fn support_tool(&self) -> &'static str {
         lock(&self.shared).support_tool.id()
+    }
+
+    /// What the next click does while the Add tool draws fins; `None` with any other tool or
+    /// shape.
+    pub(crate) fn fin_hint(&self) -> Option<View3dText> {
+        let shared = lock(&self.shared);
+        let draws = shared.support_tool == SupportTool::Add && shared.add_shape == Shape::Fin;
+        draws.then(|| supports::fin_click(shared.drawing_fin))
     }
 
     /// Where the point `world`, in millimetres, is on the screen in the 3D view drawn last, in

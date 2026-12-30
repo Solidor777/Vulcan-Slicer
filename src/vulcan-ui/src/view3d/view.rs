@@ -1468,6 +1468,11 @@ impl PanelView for View3dView {
                         support: tooling.as_ref(),
                     };
                     self.view(ui, cx, &content, size);
+                    // The status bar says what the next click does, and is drawn before the view.
+                    let drawing = self.support.drawing_fin();
+                    if std::mem::replace(&mut lock(&self.shared).drawing_fin, drawing) != drawing {
+                        ui.ctx().request_repaint();
+                    }
                     if slides {
                         let typed = &mut self.layer_text;
                         slider::show(ui, cx, &slice, layer, typed, &mut self.layer_wheel);

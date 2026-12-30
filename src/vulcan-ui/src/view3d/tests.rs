@@ -8,11 +8,12 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use eframe::egui::mutex::RwLock;
-use eframe::egui::{Event, Modifiers, PointerButton, Pos2, Shape};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Shape};
 use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions, WgpuConfiguration};
 use egui_kittest::kittest::{NodeT, Queryable};
 use glam::{DQuat, DVec2, DVec3};
 use vulcan_cmd::engine::Engine;
+use vulcan_cmd::supports::ghost::GhostAsk;
 use vulcan_cmd::{Mod, Value};
 use vulcan_graph::{KindId, ObjectId, Unit, built_in_name, scene};
 use vulcan_render::Camera;
@@ -1399,4 +1400,186 @@ fn painting_the_far_side_needs_a_look_at_it() {
         let towards = frame.transform_point3(at) - camera.eye;
         assert!(normal.dot(towards) < 0.0, "{at} faces {facing}");
     }
+}
+
+/// The fins of `model`, each by the places of its two ends.
+fn fin_ends(engine: &Engine, model: ObjectId) -> Vec<[DVec3; 2]> {
+    let supports = engine.evaluator().supports(model, None).ok().flatten();
+    supports.map_or_else(Vec::new, |supports| {
+        let fins = supports.set.fins.iter();
+        fins.map(|fin| fin.ends.map(|end| end.at)).collect()
+    })
+}
+
+/// A place on the flat bottom of the tetrahedron, as a value of a setting.
+fn under_it(at: DVec3) -> Value {
+    Value::Spot {
+        at,
+        facing: DVec3::NEG_Z,
+        origin: 0,
+    }
+}
+
+/// The screen place of `at` under `model`, as it is shown once the steps are done.
+fn shown_at(bench: &mut PanelBench, ui_mod: &View3dUiMod, model: ObjectId, at: DVec3) -> Pos2 {
+    bench.wait_for_steps();
+    bench.draw();
+    on_screen(ui_mod, lifted(bench, model, at))
+}
+
+/// The view from below with the Add tool that puts fins.
+fn view_that_draws_fins() -> (PanelBench, View3dUiMod, ObjectId) {
+    let (mut bench, ui_mod, model) = view_of_supports();
+    lock(&ui_mod.shared).add_shape = vulcan_support::Shape::Fin;
+    add_from(&mut bench, "bottom");
+    (bench, ui_mod, model)
+}
+
+/// Draws a fin on the bottom of the tetrahedron between `ends`, by the command.
+fn fin_under(bench: &mut PanelBench, model: ObjectId, ends: [DVec3; 2]) {
+    let [first, second] = ends.map(under_it);
+    bench.run("support.place_fin", &[("first", first), ("second", second)]);
+    frames_until(bench, "the fin is made", |engine| {
+        fin_ends(engine, model).len() == 1 && engine.evaluator().is_settled()
+    });
+}
+
+/// Whether the ghost is of a fin with a first end, and can stand.
+fn second_is_shown(engine: &Engine) -> bool {
+    engine.ghost().is_some_and(|ghost| {
+        matches!(ghost.ask, GhostAsk::AddFin { first: Some(_), .. }) && ghost.made.is_ok()
+    })
+}
+
+const FIN: [DVec3; 2] = [DVec3::new(2.0, 2.0, 0.0), DVec3::new(6.0, 2.0, 0.0)];
+
+#[test]
+fn two_clicks_draw_the_fin_that_was_shown() {
+    let (mut bench, ui_mod, model) = view_that_draws_fins();
+    let [from, to] = FIN.map(|end| shown_at(&mut bench, &ui_mod, model, end));
+    click(&mut bench, from);
+    bench.harness.hover_at(to);
+    frames_until(&mut bench, "the fin is shown", second_is_shown);
+    let ghost = bench.engine().ghost().unwrap();
+    let edit = ghost.edit.as_ref().unwrap();
+    let shown = ["first", "second"].map(|end| {
+        let spot = edit
+            .values
+            .get(&built_in_name(end))
+            .and_then(Value::as_spot);
+        spot.expect("the ghost has both ends").at
+    });
+    assert!(fin_ends(bench.engine(), model).is_empty());
+
+    click(&mut bench, to);
+    frames_until(&mut bench, "the clicks drew no fin", |engine| {
+        !fin_ends(engine, model).is_empty()
+    });
+    bench.wait_for_steps();
+    let made = fin_ends(bench.engine(), model);
+    assert_eq!(made.len(), 1);
+    assert!(made[0][0].distance(shown[0]) < 1e-6, "{made:?} {shown:?}");
+    assert!(made[0][1].distance(shown[1]) < 1e-6, "{made:?} {shown:?}");
+    bench.run("edit.undo", &[]);
+    frames_until(&mut bench, "one undo takes the fin back", |engine| {
+        engine.evaluator().is_settled() && fin_ends(engine, model).is_empty()
+    });
+    assert!(steps_of_kind(bench.engine(), model, scene::SUPPORTS).is_empty());
+
+    // Press, drag and let go draw the same fin.
+    let [from, to] = FIN.map(|end| shown_at(&mut bench, &ui_mod, model, end));
+    bench.harness.hover_at(from);
+    settle(&mut bench);
+    drag(&mut bench, from, to);
+    frames_until(&mut bench, "the drag drew no fin", |engine| {
+        !fin_ends(engine, model).is_empty()
+    });
+    let dragged = fin_ends(bench.engine(), model);
+    assert_eq!(dragged.len(), 1);
+    for (dragged, clicked) in dragged[0].iter().zip(made[0]) {
+        assert!(dragged.distance(clicked) < 1e-3, "{dragged} {clicked}");
+    }
+}
+
+#[test]
+fn escape_takes_the_first_click_back() {
+    let (mut bench, ui_mod, model) = view_that_draws_fins();
+    let places = [FIN[0], DVec3::new(5.0, 2.0, 0.0)];
+    let [from, to] = places.map(|end| shown_at(&mut bench, &ui_mod, model, end));
+    assert!(painted(&bench, "Click where the fin begins"));
+    click(&mut bench, from);
+    settle(&mut bench);
+    assert!(painted(&bench, "Click where it ends"));
+
+    bench.harness.key_press(Key::Escape);
+    settle(&mut bench);
+    assert!(painted(&bench, "Click where the fin begins"));
+    assert_eq!(ui_mod.support_tool(), "add");
+
+    // The next click is the first again, so it draws nothing.
+    click(&mut bench, to);
+    settle(&mut bench);
+    assert!(fin_ends(bench.engine(), model).is_empty());
+    assert!(painted(&bench, "Click where it ends"));
+
+    for _ in 0..2 {
+        bench.harness.key_press(Key::Escape);
+        settle(&mut bench);
+    }
+    assert_eq!(ui_mod.support_tool(), "select");
+}
+
+#[test]
+fn an_end_is_dragged_and_the_other_stays() {
+    let (mut bench, ui_mod, model) = view_of_supports();
+    fin_under(&mut bench, model, FIN);
+    look_from(&mut bench, "bottom");
+    let ends = FIN.map(under_it).to_vec();
+    bench.run("support.select", &[("fins", Value::List(ends))]);
+    let goal = DVec3::new(5.0, 4.0, 0.0);
+    let from = shown_at(&mut bench, &ui_mod, model, FIN[1]);
+    let to = shown_at(&mut bench, &ui_mod, model, goal);
+    bench.harness.hover_at(from);
+    settle(&mut bench);
+
+    drag(&mut bench, from, to);
+    frames_until(&mut bench, "the drag moved nothing", |engine| {
+        let fins = fin_ends(engine, model);
+        fins.iter().any(|ends| ends[1].distance(FIN[1]) > 1.0)
+    });
+    bench.wait_for_steps();
+    let moved = fin_ends(bench.engine(), model);
+    assert_eq!(moved.len(), 1);
+    assert!(moved[0][0].distance(FIN[0]) < 1e-6, "{moved:?}");
+    assert!(moved[0][1].distance(goal) < 0.1, "{moved:?}");
+    bench.run("edit.undo", &[]);
+    frames_until(&mut bench, "one undo takes the drag back", |engine| {
+        let fins = fin_ends(engine, model);
+        fins.len() == 1 && fins[0][1].distance(FIN[1]) < 1e-6
+    });
+}
+
+#[test]
+fn a_box_takes_fins_and_supports() {
+    let (mut bench, ui_mod, model) = view_of_supports();
+    fin_under(&mut bench, model, FIN);
+    let tip = under_it(DVec3::new(2.0, 6.0, 0.0));
+    bench.run("support.place", &[("spot", tip)]);
+    frames_until(&mut bench, "the support is made", |engine| {
+        tips(engine, model).len() == 1 && engine.evaluator().is_settled()
+    });
+    bench.run("support.select", &[]);
+    // From above the model hides both.
+    look_from(&mut bench, "top");
+    let low = shown_at(&mut bench, &ui_mod, model, DVec3::new(-2.0, -2.0, 0.0));
+    let high = shown_at(&mut bench, &ui_mod, model, DVec3::new(11.0, 11.0, 0.0));
+
+    drag(&mut bench, low, high);
+    settle(&mut bench);
+    let chosen = bench.engine().session().supports();
+    assert_eq!(
+        (chosen.spots.len(), chosen.fins.len()),
+        (1, 1),
+        "{chosen:?}"
+    );
 }

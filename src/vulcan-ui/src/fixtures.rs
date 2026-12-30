@@ -117,7 +117,7 @@ pub(crate) struct BenchState {
 }
 
 impl BenchState {
-    fn engine_mut(&mut self) -> &mut Engine {
+    pub(crate) fn engine_mut(&mut self) -> &mut Engine {
         self.engine.as_mut().expect("the engine is open")
     }
 

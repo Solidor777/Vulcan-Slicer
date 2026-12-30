@@ -499,3 +499,215 @@ fn a_support_left_with_nothing_to_stand_on_is_told() {
         assert_eq!(third, EditState::Held);
     });
 }
+
+/// The edit that draws a fin from `first` to `second`.
+fn draw(number: u32, first: Spot, second: Spot) -> Item {
+    let ends = vec![("first", spot_value(first)), ("second", spot_value(second))];
+    edit_of("add_fin", number, ends)
+}
+
+/// The model of `mesh` where `placed` puts it, held up as for supports and with none yet.
+fn bare(mesh: Arc<Mesh>, placed: DAffine3, task: &TaskContext) -> Bodies {
+    let mut settings = one_rule("islands", 4.0);
+    settings.insert(name("rules"), Value::Items(Vec::new()));
+    supported(&model(mesh, placed), &settings, task)
+}
+
+#[test]
+fn a_drawn_fin_is_held_moved_or_lost() {
+    on_worker(|task| {
+        let edits = [draw(1, under(-6.0, 0.0), under(6.0, 0.0))];
+        // A slab whose underside is at `low` mm and which ends at `right` mm.
+        let drawn_on = |low: f32, right: f32, placed: DAffine3| {
+            let mut mesh = Mesh::default();
+            add_box(
+                &mut mesh,
+                Vec3::new(-10.0, -10.0, low),
+                Vec3::new(right, 10.0, 12.0),
+            );
+            after(&bare(Arc::new(mesh), placed, task), &edits, task)
+        };
+        let flat = DAffine3::IDENTITY;
+        assert_eq!(states(&drawn_on(10.0, 10.0, flat)), [EditState::Held]);
+        assert_eq!(states(&drawn_on(9.97, 10.0, flat)), [EditState::Held]);
+        let higher = states(&drawn_on(10.3, 10.0, flat));
+        assert!(
+            matches!(higher[..], [EditState::Moved { by_mm }] if (by_mm - 0.3).abs() < 1e-3),
+            "{higher:?}"
+        );
+        let cut = drawn_on(10.0, 2.0, flat);
+        let lost = EditState::Lost {
+            lost: 1,
+            of: 2,
+            why: LostWhy::NoSurface,
+        };
+        assert_eq!(states(&cut), [lost]);
+        assert_eq!(set_of(&cut).fins, []);
+
+        let tilt = DAffine3::from_rotation_x(5f64.to_radians());
+        let tilted = drawn_on(10.0, 10.0, tilt);
+        assert_eq!(states(&tilted), [EditState::Held]);
+        let set = set_of(&tilted);
+        let support = &tilted.bodies.last().expect("the supports").mesh;
+        let line_y = tilt.transform_point3(under(0.0, 0.0).at).y as f32;
+        let corners: Vec<Vec3> = support.faces[..set.fin_ends[0] as usize]
+            .iter()
+            .flatten()
+            .map(|&corner| support.vertices[corner as usize])
+            .collect();
+        // Half the width of a Medium wall on every side of its line, from the raft to the edge.
+        assert!(corners.iter().all(|at| (at.y - line_y).abs() < 0.55));
+        assert!(corners.iter().any(|at| at.z < 1.0));
+        assert!(corners.iter().any(|at| at.z > 14.0));
+    });
+}
+
+#[test]
+fn an_edit_of_a_rules_fin_follows_it() {
+    on_worker(|task| {
+        let ruled = |spacing_mm: f64| {
+            let given = vec![
+                ("spacing", Value::mm(spacing_mm)),
+                ("shape", Value::Choice("fin".to_owned())),
+            ];
+            let rule = item(&SupportsStep, "rules", "islands", 1, given);
+            let mut settings = one_rule("islands", spacing_mm);
+            settings.insert(name("rules"), Value::Items(vec![rule]));
+            supported(&model(slab(false), DAffine3::IDENTITY), &settings, task)
+        };
+        // The ends of each fin, as far across the slab as the model has them.
+        let across = |bodies: &Bodies| -> Vec<f64> {
+            let fins = &set_of(bodies).fins;
+            fins.iter().map(|fin| fin.ends[0].at.y).collect()
+        };
+        let first = ruled(4.0);
+        assert_eq!(across(&first), [-8.0, -4.0, 0.0, 4.0, 8.0]);
+        let ends = set_of(&first).fins[3].ends.map(spot_value);
+        let edits = [edit_of(
+            "remove",
+            1,
+            vec![("fins", Value::List(ends.to_vec()))],
+        )];
+        let edited = after(&first, &edits, task);
+        assert_eq!(states(&edited), [EditState::Held]);
+        assert_eq!(across(&edited), [-8.0, -4.0, 0.0, 8.0]);
+
+        let again = ruled(5.0);
+        assert_eq!(across(&again), [-7.5, -2.5, 2.5, 7.5]);
+        let edited = after(&again, &edits, task);
+        let states = states(&edited);
+        assert!(
+            matches!(states[..], [EditState::Moved { .. }]),
+            "{states:?}"
+        );
+        assert_eq!(across(&edited), [-7.5, -2.5, 7.5]);
+    });
+}
+
+#[test]
+fn a_trunk_added_beside_a_drawn_fin_keeps_clear() {
+    on_worker(|task| {
+        let flat = bare(slab(false), DAffine3::IDENTITY, task);
+        let (from, to) = (under(-6.0, 0.0), under(6.0, 0.0));
+        let drawn = [draw(1, from, to), add_at(2, under(0.0, 0.9))];
+        // Near enough that the fin's old wall is in the way of one built beside it.
+        let (far_from, far_to) = (under(-6.0, 1.0), under(6.0, 1.0));
+        let onto = vec![
+            ("first", spot_value(far_from)),
+            ("second", spot_value(far_to)),
+            ("to_first", spot_value(from)),
+            ("to_second", spot_value(to)),
+        ];
+        let moved = [
+            draw(1, far_from, far_to),
+            edit_of("move_fin", 2, onto),
+            add_at(3, under(0.0, 0.9)),
+        ];
+        for edits in [&drawn[..], &moved[..]] {
+            let edited = after(&flat, edits, task);
+            assert_eq!(states(&edited), vec![EditState::Held; edits.len()]);
+            let [tree] = &set_of(&edited).trees[..] else {
+                panic!("one support was added");
+            };
+            // Half a Medium wall, half its trunk and the room kept from the model, less what the
+            // walls are looked at with.
+            let root = tree.root().position;
+            assert!(root.y.abs() > 1.6 - 0.025, "a trunk at {root}");
+        }
+    });
+}
+
+#[test]
+fn what_is_tried_is_what_is_made() {
+    on_worker(|task| {
+        let flat = bare(slab(false), DAffine3::IDENTITY, task);
+        let edit = draw(1, under(-6.0, 0.0), under(6.0, 0.0));
+        let tried = try_edit(&flat, &edit, &[], &SurfaceCache::default(), task)
+            .expect("not stopped")
+            .expect("the fin stands");
+        let made = after(&flat, &[edit], task);
+        let support = &made.bodies.last().expect("the supports").mesh;
+        let faces = set_of(&made).fin_ends[0] as usize;
+        assert_eq!(tried.tree_mesh.faces, support.faces[..faces]);
+        let vertices = tried.tree_mesh.vertices.len();
+        assert_eq!(tried.tree_mesh.vertices, support.vertices[..vertices]);
+    });
+}
+
+#[test]
+fn a_drawn_fin_has_its_tines_as_far_apart_as_its_type_says() {
+    on_worker(|task| {
+        let mut mesh = Mesh::default();
+        add_box(
+            &mut mesh,
+            Vec3::new(-20.0, -10.0, 10.0),
+            Vec3::new(20.0, 10.0, 12.0),
+        );
+        let flat = bare(Arc::new(mesh), DAffine3::IDENTITY, task);
+        let size = |number, name: &str, apart_mm: f64| {
+            let given = vec![
+                ("name", Value::Text(name.to_owned())),
+                ("tine_distance", Value::mm(apart_mm)),
+            ];
+            item(&EditSupportsStep, "types", "type", number, given)
+        };
+        let types = vec![size(1, "Near", 4.0), size(2, "Far", 10.0)];
+        // The distances between the tines next to each other of the one fin that `edits` make.
+        let apart = |edits: Vec<Item>| {
+            let lists = vec![("edits", edits), ("types", types.clone())];
+            let settings = settings(&EditSupportsStep, lists);
+            let made = edited(&flat, &settings, &SurfaceCache::default(), task)
+                .expect("the step works")
+                .bodies;
+            let set = set_of(&made);
+            assert_eq!(set.fins.len(), 1, "{:?}", set.edits);
+            set.fins[0]
+                .pieces
+                .iter()
+                .flat_map(|piece| piece.tines.windows(2))
+                .map(|pair| pair[0].distance(pair[1]))
+                .collect::<Vec<_>>()
+        };
+        let ends = [under(-16.0, 0.0), under(16.0, 0.0)];
+        let drawn = |kind: &str| {
+            let [first, second] = ends.map(spot_value);
+            let given = vec![
+                ("first", first),
+                ("second", second),
+                ("type", Value::Text(kind.to_owned())),
+            ];
+            edit_of("add_fin", 1, given)
+        };
+        let far = |gaps: &[f32]| gaps.iter().all(|&gap| gap > 5.0 && gap <= 10.0);
+
+        let near = apart(vec![drawn("Near")]);
+        assert!(near.iter().all(|&gap| gap <= 4.0), "{near:?}");
+        let made_far = apart(vec![drawn("Far")]);
+        assert!(!made_far.is_empty() && far(&made_far), "{made_far:?}");
+
+        let named = Value::List(ends.map(spot_value).to_vec());
+        let given = vec![("fins", named), ("type", Value::Text("Far".to_owned()))];
+        let set_type = apart(vec![drawn("Near"), edit_of("set_type", 2, given)]);
+        assert!(!set_type.is_empty() && far(&set_type), "{set_type:?}");
+    });
+}

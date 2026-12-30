@@ -717,17 +717,16 @@ impl View3dView {
                         Some(drag) => Drag::Section(drag),
                         None => match support {
                             None => Drag::Box(press),
-                            Some(tooling) if tooling.tool == SupportTool::Select => {
-                                let sight = self.sight(rect);
+                            Some(tooling) => {
+                                let seen = (self.sight(rect), models, tooling);
                                 let front = self.front();
-                                let front = front.as_ref();
-                                match self.support.press(cx, sight, models, press, front) {
+                                match self.support.press(ui, cx, seen, press, front.as_ref()) {
                                     Some(drag) => Drag::Support(drag),
-                                    None => Drag::Box(press),
+                                    None if tooling.tool == SupportTool::Select => Drag::Box(press),
+                                    // Adding and bracing are done by clicks.
+                                    None => Drag::Cancelled,
                                 }
                             }
-                            // Adding and bracing are done by clicks.
-                            Some(_) => Drag::Cancelled,
                         },
                     },
                 });
@@ -1207,6 +1206,10 @@ impl View3dView {
         self.pick(ui, cx, rect, models, support);
         if support.is_some() {
             supports::mark_islands(&painter, cx, sight);
+            let handles =
+                tool != Tool::Paint && support.is_some_and(|held| held.tool == SupportTool::Select);
+            self.support
+                .paint_fins(&painter, cx, sight, models, handles);
         }
         let pointer = ui.input(|input| input.pointer.hover_pos());
         let hovered = pointer.and_then(|at| lay::under(&over.faces, at));

@@ -4,7 +4,11 @@
 
 use std::io::{self, Seek, Write};
 
+use super::anycubic::Anycubic;
+use super::ctb::Ctb;
+use super::goo::Goo;
 use super::pwsz::Pwsz;
+use super::sl1::Sl1;
 use super::{FileKind, Format, Layers, Picture, PrintSettings};
 use crate::raster::LayerRuns;
 
@@ -46,6 +50,8 @@ pub(super) struct Holds {
 
 /// Everything that goes into one print file.
 pub(super) struct Job<'a> {
+    /// The file's name without its ending.
+    pub(super) name: &'a str,
     /// The settings after they are narrowed to what the form holds.
     pub(super) settings: &'a PrintSettings,
     pub(super) layers: &'a Layers,
@@ -84,5 +90,14 @@ pub(super) trait Form {
 pub(super) fn form_of(file: &FileKind) -> Box<dyn Form> {
     match file.format {
         Format::Pwsz => Box::new(Pwsz),
+        Format::Anycubic { version } => Box::new(Anycubic {
+            version,
+            on_off: file.ending == "pws",
+        }),
+        Format::Ctb => Box::new(Ctb),
+        Format::Goo => Box::new(Goo {
+            differences: file.ending != "prz",
+        }),
+        Format::Sl1 => Box::new(Sl1),
     }
 }

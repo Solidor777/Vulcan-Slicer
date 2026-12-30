@@ -1,25 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The supports in the 3D view: picking, adding, dragging and bracing them, the meshes that
-//! highlight them, the marks on the islands and the bar of the Support workspace.
+//! The supports and fins in the 3D view: picking, adding, dragging and bracing them, the meshes
+//! that highlight them, the marks on the islands and the bar of the Support workspace.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, Key, Modifiers, Painter, Pos2, Rect, Stroke, Ui};
 use glam::{DAffine3, DVec2, DVec3, Vec3};
 use vulcan_cmd::supports::ghost::{CutAway, Ghost, GhostAsk};
-use vulcan_cmd::{ParamValues, Value};
+use vulcan_cmd::{ParamValues, SupportSelection, Value};
 use vulcan_geom::{Mesh, Spot};
 use vulcan_graph::{Message, ObjectId, Supports, built_in_name, scene};
 use vulcan_profile::Kind;
 use vulcan_profile::support::rule_items;
 use vulcan_render::screen::ScreenRect;
 use vulcan_render::{Camera, CutPlane, ItemKind};
-use vulcan_support::pick::{self, Grab, Part};
+use vulcan_support::pick::{self, FinPart, Grabbed, Part};
 use vulcan_support::{Maker, Shape};
 
-use self::kept::{Chosen, Kept};
+use self::fins::{Begun, handle_under};
+use self::kept::{Chosen, Kept, Marked};
 use super::bars::View3dText;
 use super::picture::{Extra, Hit};
 use super::scene::Model;
@@ -28,6 +29,7 @@ use super::{SupportTool, command_id, name};
 use crate::PanelContext;
 use crate::support::{RePlace, ask_re_place, asked_re_place, pointed_rule, shown_model};
 
+mod fins;
 mod kept;
 
 /// How far the pointer may pass a support and still take it, in points.
@@ -47,10 +49,11 @@ const ISLAND_PT: f32 = 5.0;
 const CURRENT_ISLAND_PT: f32 = 9.0;
 
 /// The shapes a support can be added with.
-const SHAPES: [(Shape, View3dText); 3] = [
+const SHAPES: [(Shape, View3dText); 4] = [
     (Shape::Tree, View3dText::Tree),
     (Shape::Vertical, View3dText::Vertical),
     (Shape::Angled, View3dText::Angled),
+    (Shape::Fin, View3dText::Fin),
 ];
 
 /// The camera and the place of the picture, which take points of the screen to the plate, and
@@ -122,24 +125,56 @@ fn held(model: &Model) -> Option<Held<'_>> {
     })
 }
 
-/// A support the pointer ray meets.
+/// A support or a fin the pointer meets.
 struct Met<'a> {
     model: ObjectId,
     held: Held<'a>,
-    grab: Grab,
+    grabbed: Grabbed,
+    /// Where it is taken, world millimetres.
+    at: DVec3,
 }
 
 impl Met<'_> {
-    /// The spots of the tips the grab stands for.
+    /// The spots of the tips the grab stands for; none of a fin.
     fn spots(&self) -> Vec<Spot> {
         let set = &self.held.supports.set;
-        let tips = pick::tips_of(set, self.grab).into_iter();
-        tips.map(|tip| set.tips[tip].spot).collect()
+        let tips = match self.grabbed {
+            Grabbed::Support(grab) => pick::tips_of(set, grab),
+            Grabbed::Fin { .. } => Vec::new(),
+        };
+        tips.into_iter().map(|tip| set.tips[tip].spot).collect()
+    }
+
+    /// The ends of the fin that is met; none of a support.
+    fn fins(&self) -> Vec<[Spot; 2]> {
+        match self.grabbed {
+            Grabbed::Fin { fin, .. } => vec![self.held.supports.set.fins[fin].ends],
+            Grabbed::Support(_) => Vec::new(),
+        }
+    }
+
+    /// Whether what is met is among `chosen`.
+    fn is_among(&self, chosen: &Chosen) -> bool {
+        match self.grabbed {
+            Grabbed::Support(grab) => {
+                let tips = pick::tips_of(&self.held.supports.set, grab);
+                tips.iter().any(|tip| chosen.tips.contains(tip))
+            }
+            Grabbed::Fin { fin, .. } => chosen.fins.contains(&fin),
+        }
     }
 }
 
-/// The support under the pointer. `front` is what the picture shows there: a model that lies
-/// nearer than the support hides it.
+/// How far along the ray what is grabbed was met, millimetres.
+fn along_mm(grabbed: Grabbed) -> f32 {
+    match grabbed {
+        Grabbed::Support(grab) => grab.along_mm,
+        Grabbed::Fin { along_mm, .. } => along_mm,
+    }
+}
+
+/// The support or fin under the pointer. `front` is what the picture shows there: a model that
+/// lies nearer hides it.
 fn under<'a>(sight: &Sight, models: &'a [Model], ray: Ray, front: Option<&Hit>) -> Option<Met<'a>> {
     let met = models.iter().filter_map(|model| {
         let held = held(model)?;
@@ -154,17 +189,18 @@ fn under<'a>(sight: &Sight, models: &'a [Model], ray: Ray, front: Option<&Hit>) 
             let at = held.supports.placement.transform_point3(at.as_dvec3());
             sight.beyond(at) as f32
         };
-        let grab = pick::grab(&held.supports.set, from, direction, slack, beyond)?;
+        let grabbed = pick::grabbed(&held.supports.set, from, direction, slack, beyond)?;
         Some(Met {
             model: model.id,
             held,
-            grab,
+            grabbed,
+            at: ray.from + ray.direction * f64::from(along_mm(grabbed)),
         })
     });
-    let met = met.min_by(|a, b| a.grab.along_mm.total_cmp(&b.grab.along_mm))?;
+    let met = met.min_by(|a, b| along_mm(a.grabbed).total_cmp(&along_mm(b.grabbed)))?;
     let hidden = front.filter(|hit| !hit.support).is_some_and(|hit| {
         let depth = (hit.point - ray.from).dot(ray.direction);
-        f64::from(met.grab.along_mm) > depth + sight.slack_mm(hit.point)
+        f64::from(along_mm(met.grabbed)) > depth + sight.slack_mm(hit.point)
     });
     (!hidden).then_some(met)
 }
@@ -188,24 +224,28 @@ fn run_on(cx: &mut PanelContext<'_>, command: &str, model: ObjectId, own: ParamV
     run(cx, command, settings);
 }
 
-fn choose(cx: &mut PanelContext<'_>, model: ObjectId, spots: &[Spot]) {
-    let spots = spots.iter().map(|&spot| spot_value(spot)).collect();
-    let own = ParamValues::from([(name("spots"), Value::List(spots))]);
+/// Chooses the supports of the tips at `spots` and the fins with the ends `fins`.
+fn choose(cx: &mut PanelContext<'_>, model: ObjectId, spots: &[Spot], fins: &[[Spot; 2]]) {
+    let list = |spots: &[Spot]| Value::List(spots.iter().map(|&spot| spot_value(spot)).collect());
+    let own = ParamValues::from([
+        (name("spots"), list(spots)),
+        (name("fins"), list(fins.as_flattened())),
+    ]);
     run_on(cx, "support.select", model, own);
 }
 
-/// The chosen spots without `spots` when all of those are among them, else with them.
-fn toggled(chosen: &[Spot], spots: Vec<Spot>) -> Vec<Spot> {
-    if !spots.iter().all(|spot| chosen.contains(spot)) {
-        return added(chosen, spots);
+/// The chosen ones without `items` when all of those are among them, else with them.
+fn toggled<T: Copy + PartialEq>(chosen: &[T], items: Vec<T>) -> Vec<T> {
+    if !items.iter().all(|item| chosen.contains(item)) {
+        return added(chosen, items);
     }
-    let left = chosen.iter().filter(|spot| !spots.contains(spot));
+    let left = chosen.iter().filter(|item| !items.contains(item));
     left.copied().collect()
 }
 
-/// `spots` added to the chosen ones.
-fn added(chosen: &[Spot], spots: Vec<Spot>) -> Vec<Spot> {
-    let new = spots.into_iter().filter(|spot| !chosen.contains(spot));
+/// `items` added to the chosen ones.
+fn added<T: Copy + PartialEq>(chosen: &[T], items: Vec<T>) -> Vec<T> {
+    let new = items.into_iter().filter(|item| !chosen.contains(item));
     chosen.iter().copied().chain(new).collect()
 }
 
@@ -226,8 +266,11 @@ fn select_model(cx: &mut PanelContext<'_>, model: ObjectId) {
 }
 
 /// What waits for the answer to an ask before its command runs.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Then {
+    /// Takes the first end of a fin, then asks for the fin to the second place, when there
+    /// already is one, clicked at that point of the screen.
+    Begin(Option<Box<(GhostAsk, Pos2)>>),
     Place,
     Move,
     RePlace(RePlace),
@@ -241,30 +284,58 @@ struct Pending {
     pos: Pos2,
 }
 
-/// A held drag of a tip or a foot.
+/// A held drag of the primary button that changes supports or fins.
 pub(super) struct SupportDrag {
     model: ObjectId,
-    /// A tip of the support.
-    spot: Spot,
-    /// Whether the foot is dragged rather than the tip.
-    foot: bool,
+    dragged: Dragged,
+}
+
+/// What a drag holds.
+enum Dragged {
+    /// The tip of the support with a tip at this spot.
+    Tip(Spot),
+    /// The foot of that support.
+    Foot(Spot),
+    /// A chosen fin, by an end or by its middle.
+    Fin {
+        ends: [Spot; 2],
+        part: FinPart,
+        grabbed_at: DVec3,
+    },
+    /// A new fin, from the place of the press on.
+    NewFin(Tooling),
 }
 
 impl SupportDrag {
-    fn ask(&self, sight: &Sight, pos: Pos2) -> GhostAsk {
-        let spot = self.spot;
-        if self.foot {
-            let to = plate_point(&sight.camera, sight.point(pos), sight.viewport());
-            GhostAsk::MoveFoot { spot, to }
-        } else {
-            let Ray { from, direction } = sight.ray(pos);
-            GhostAsk::MoveTip {
+    /// What a release at `pos` asks of the ghost; none for a new fin, which is shown as the one
+    /// of the pointer is.
+    fn ask(&self, sight: &Sight, pos: Pos2) -> Option<GhostAsk> {
+        let Ray { from, direction } = sight.ray(pos);
+        Some(match self.dragged {
+            Dragged::Tip(spot) => GhostAsk::MoveTip {
                 spot,
                 from,
                 direction,
                 cut: sight.cut_away(),
-            }
-        }
+            },
+            Dragged::Foot(spot) => GhostAsk::MoveFoot {
+                spot,
+                to: plate_point(&sight.camera, sight.point(pos), sight.viewport()),
+            },
+            Dragged::Fin {
+                ends,
+                part,
+                grabbed_at,
+            } => GhostAsk::MoveFin {
+                ends,
+                part,
+                grabbed_at,
+                from,
+                direction,
+                cut: sight.cut_away().filter(|_| part != FinPart::Middle),
+            },
+            Dragged::NewFin(_) => return None,
+        })
     }
 }
 
@@ -292,41 +363,47 @@ impl Tooling {
             from: ray.from,
             direction: ray.direction,
             type_name: self.type_name.clone(),
-            shape: self.shape,
+            // A fin has two places and an ask of its own; a single place is that of a tree.
+            shape: match self.shape {
+                Shape::Fin => Shape::Tree,
+                shape => shape,
+            },
             lean,
             cut: sight.cut_away(),
         }
     }
 }
 
-/// Some trees of a support mesh as a mesh of their own, made again when the trees change.
+/// Some supports and fins of a support mesh as a mesh of their own, made again when they change.
 #[derive(Default)]
 struct Highlight {
     source: Option<Arc<Mesh>>,
-    trees: Arc<BTreeSet<usize>>,
+    marked: Arc<Marked>,
     made: Option<Arc<Mesh>>,
 }
 
 impl Highlight {
-    fn follow(
-        &mut self,
-        held: Held<'_>,
-        trees: Arc<BTreeSet<usize>>,
-        colour: [f32; 3],
-    ) -> Option<Extra> {
+    fn follow(&mut self, held: Held<'_>, marked: Arc<Marked>, colour: [f32; 3]) -> Option<Extra> {
         let same = self
             .source
             .as_ref()
             .is_some_and(|source| Arc::ptr_eq(source, held.mesh));
-        if !same || self.trees != trees {
-            let ends = &held.supports.set.tree_ends;
-            let faces = trees.iter().flat_map(|&tree| {
-                let start = tree.checked_sub(1).map_or(0, |before| ends[before]);
-                &held.mesh.faces[start as usize..ends[tree] as usize]
-            });
+        if !same || self.marked != marked {
+            let set = &held.supports.set;
+            // The faces of the trees come first in the mesh, then those of the fins.
+            let part = |ends: &[u32], first: u32, index: usize| {
+                let start = index.checked_sub(1).map_or(first, |before| ends[before]);
+                &held.mesh.faces[start as usize..ends[index] as usize]
+            };
+            let after_trees = set.tree_ends.last().copied().unwrap_or(0);
+            let trees = marked.trees.iter();
+            let fins = marked.fins.iter();
+            let faces = trees
+                .flat_map(|&tree| part(&set.tree_ends, 0, tree))
+                .chain(fins.flat_map(|&fin| part(&set.fin_ends, after_trees, fin)));
             self.made = copied(held.mesh, faces);
             self.source = Some(Arc::clone(held.mesh));
-            self.trees = trees;
+            self.marked = marked;
         }
         Some(Extra {
             mesh: Arc::clone(self.made.as_ref()?),
@@ -458,6 +535,8 @@ pub(super) struct SupportView {
     /// was sent for.
     asked: Option<(ObjectId, GhostAsk, bool, usize)>,
     pending: Option<Pending>,
+    /// The first end of a fin being drawn.
+    begun: Option<Begun>,
     /// Why the last edit was not made, and where on the screen it was asked for.
     refused: Option<(Message, Pos2)>,
     kept: Kept,
@@ -469,13 +548,46 @@ impl SupportView {
     /// What is chosen of the supports `held`, those of `model`.
     fn chosen(&mut self, cx: &PanelContext<'_>, model: ObjectId, held: Held<'_>) -> &Chosen {
         let chosen = cx.session().supports();
-        let spots: &[Spot] = if chosen.model == Some(model) {
-            &chosen.spots
+        let (spots, ends): (&[Spot], &[[Spot; 2]]) = if chosen.model == Some(model) {
+            (&chosen.spots, &chosen.fins)
         } else {
-            &[]
+            (&[], &[])
         };
         let frame = cx.evaluator().frames().end(model);
-        self.kept.chosen(&held.supports.set, frame, spots)
+        self.kept.chosen(&held.supports.set, frame, spots, ends)
+    }
+
+    /// The handle of a chosen fin at `pos`, else the support or fin the pointer meets there. The
+    /// handles lie over the picture, so no model hides them.
+    fn met<'a>(
+        &mut self,
+        cx: &PanelContext<'_>,
+        sight: &Sight,
+        models: &'a [Model],
+        (pos, front): (Pos2, Option<&Hit>),
+        handles: bool,
+    ) -> Option<Met<'a>> {
+        let of = cx.session().supports().model;
+        let model = models.iter().find(|model| Some(model.id) == of);
+        if handles
+            && let Some(model) = model
+            && let Some(held) = held(model)
+            && let Some(on) = handle_under(sight, held, &self.chosen(cx, model.id, held).fins, pos)
+        {
+            let ray = sight.ray(pos);
+            let grabbed = Grabbed::Fin {
+                fin: on.fin,
+                part: on.part,
+                along_mm: (on.at - ray.from).dot(ray.direction) as f32,
+            };
+            return Some(Met {
+                model: model.id,
+                held,
+                grabbed,
+                at: on.at,
+            });
+        }
+        under(sight, models, sight.ray(pos), front)
     }
 
     /// Why the edit asked for at the pointer was not made, until the pointer moves away.
@@ -485,8 +597,8 @@ impl SupportView {
         self.refused.as_ref().map(|(why, _)| why)
     }
 
-    /// The bar of the Support workspace: the type and shape of the supports the Add tool puts, or the
-    /// type of the chosen ones. Returns what the Add tool puts from now on.
+    /// The bar of the Support workspace: the type and shape of what the Add tool puts, with what a
+    /// click does when that is a fin, or the type of the chosen supports and fins. Returns what the Add tool puts from now on.
     pub(super) fn bar(
         &mut self,
         ui: &mut Ui,
@@ -508,6 +620,14 @@ impl SupportView {
             let label = strings.text(View3dText::SupportShape);
             if let Some(index) = drop_down(ui, label, current, &shapes) {
                 next.shape = SHAPES[index].0;
+            }
+            if tooling.draws_fins() {
+                let hint = if self.drawing_fin() {
+                    View3dText::ClickFinEnd
+                } else {
+                    View3dText::ClickFinStart
+                };
+                ui.label(strings.text(hint));
             }
             return next;
         }
@@ -536,7 +656,8 @@ impl SupportView {
         front: Option<&Hit>,
         toggle: bool,
     ) {
-        let met = under(&sight, models, sight.ray(pos), front);
+        let handles = tooling.tool == SupportTool::Select;
+        let met = self.met(cx, &sight, models, (pos, front), handles);
         self.refused = None;
         let shown = shown_model(cx.session());
         // The model the click is on, when it is not the one the tools work on.
@@ -559,6 +680,9 @@ impl SupportView {
         if tooling.tool == SupportTool::Add {
             match (other, shown) {
                 (Some(model), _) => select_model(cx, model),
+                (None, Some(model)) if tooling.draws_fins() => {
+                    self.draw_fin(model, &sight, tooling, pos);
+                }
                 (None, Some(model)) => {
                     let ask = tooling.add_ask(&sight, pos);
                     self.wait(model, ask, Then::Place, pos);
@@ -568,21 +692,23 @@ impl SupportView {
             return;
         }
         let chosen = cx.session().supports().clone();
+        let none_chosen = chosen.spots.is_empty() && chosen.fins.is_empty();
         let Some(met) = met else {
             if let Some(model) = chosen.model
-                && !chosen.spots.is_empty()
+                && !none_chosen
                 && !toggle
             {
-                choose(cx, model, &[]);
+                choose(cx, model, &[], &[]);
             }
             match front {
                 Some(hit) => select_model(cx, hit.model),
-                None if chosen.spots.is_empty() && !toggle => select(cx, None),
+                None if none_chosen && !toggle => select(cx, None),
                 None => {}
             }
             return;
         };
         let mut spots = met.spots();
+        let mut fins = met.fins();
         let kept = chosen.model == Some(met.model);
         if tooling.tool == SupportTool::Brace
             && kept
@@ -593,18 +719,25 @@ impl SupportView {
             let pair = [first, second].map(spot_value).to_vec();
             let own = ParamValues::from([(name("spots"), Value::List(pair))]);
             run_on(cx, "support.brace", met.model, own);
-            choose(cx, met.model, &[]);
+            choose(cx, met.model, &[], &[]);
             return;
         }
         if toggle && kept {
+            // The chosen fins are taken by the ends the set holds, as the fin that is met is.
+            let held_fins = &self.chosen(cx, met.model, met.held).fins;
+            let chosen_fins: Vec<[Spot; 2]> = held_fins
+                .iter()
+                .map(|&fin| met.held.supports.set.fins[fin].ends)
+                .collect();
             spots = toggled(&chosen.spots, spots);
+            fins = toggled(&chosen_fins, fins);
         }
         select_model(cx, met.model);
-        choose(cx, met.model, &spots);
+        choose(cx, met.model, &spots, &fins);
     }
 
-    /// Takes a box over `area`, which chooses every support in it that the cross-section leaves,
-    /// hidden or not.
+    /// Takes a box over `area`, which chooses every support and fin in it that the cross-section
+    /// leaves, hidden or not.
     pub(super) fn boxed(
         &self,
         cx: &mut PanelContext<'_>,
@@ -615,14 +748,19 @@ impl SupportView {
     ) {
         let inside = |held: Held<'_>| {
             let placement = held.supports.placement;
-            pick::in_view(&held.supports.set, |at| {
+            let in_area = |at: Vec3| {
                 let at = placement.transform_point3(at.as_dvec3());
                 let shown = sight.beyond(at) <= 0.0;
                 let on_screen = sight.camera.project(at, sight.viewport());
                 shown
                     && on_screen
                         .is_some_and(|at| at.cmpge(area.min).all() && at.cmple(area.max).all())
-            })
+            };
+            let set = &held.supports.set;
+            (
+                pick::in_view(set, in_area),
+                pick::fins_in_view(set, in_area),
+            )
         };
         // With a model to work on, the box is over its supports; else over the first it meets.
         let shown = shown_model(cx.session());
@@ -631,56 +769,105 @@ impl SupportView {
             .filter(|model| shown.is_none_or(|shown| model.id == shown))
             .find_map(|model| {
                 let held = held(model)?;
-                let tips = inside(held);
-                (!tips.is_empty() || shown.is_some()).then_some((model.id, held, tips))
+                let (tips, fins) = inside(held);
+                let met = !tips.is_empty() || !fins.is_empty() || shown.is_some();
+                met.then_some((model.id, held, tips, fins))
             });
-        let Some((model, held, tips)) = found else {
+        let Some((model, held, tips, fins)) = found else {
             return;
         };
         let set = &held.supports.set;
         let mut spots: Vec<Spot> = tips.into_iter().map(|tip| set.tips[tip].spot).collect();
+        let mut fins: Vec<[Spot; 2]> = fins.into_iter().map(|fin| set.fins[fin].ends).collect();
         let chosen = cx.session().supports();
         if add && chosen.model == Some(model) {
-            spots = added(&chosen.spots, spots);
+            let SupportSelection {
+                spots: known_spots,
+                fins: known_fins,
+                ..
+            } = chosen;
+            spots = added(known_spots, spots);
+            fins = added(known_fins, fins);
         }
         select_model(cx, model);
-        choose(cx, model, &spots);
+        choose(cx, model, &spots, &fins);
     }
 
-    /// The drag a press at `pos` starts: of a tip or the foot of a chosen support.
+    /// The drag a press at `pos` starts: of a tip or the foot of a chosen support, of an end or
+    /// the middle of a chosen fin, or of a new fin from that place on.
     pub(super) fn press(
         &mut self,
+        ui: &Ui,
         cx: &PanelContext<'_>,
-        sight: Sight,
-        models: &[Model],
+        (sight, models, tooling): (Sight, &[Model], &Tooling),
         pos: Pos2,
         front: Option<&Hit>,
     ) -> Option<SupportDrag> {
-        let met = under(&sight, models, sight.ray(pos), front)?;
+        if tooling.draws_fins() {
+            let model = shown_model(cx.session())?;
+            // A press on another model selects it, as a click does.
+            if front.is_some_and(|hit| hit.model != model) || asked_re_place(ui.ctx()).is_some() {
+                return None;
+            }
+            if !self.drawing_fin() {
+                self.draw_fin(model, &sight, tooling, pos);
+            }
+            return Some(SupportDrag {
+                model,
+                dragged: Dragged::NewFin(tooling.clone()),
+            });
+        }
+        if tooling.tool != SupportTool::Select {
+            return None;
+        }
+        let met = self.met(cx, &sight, models, (pos, front), true)?;
         let set = &met.held.supports.set;
-        let foot = match met.grab.part {
-            Part::Tip(_) => false,
-            Part::Foot => true,
-            Part::Branch(_) | Part::Trunk => return None,
+        let dragged = match met.grabbed {
+            Grabbed::Support(grab) => {
+                let foot = match grab.part {
+                    Part::Tip(_) => false,
+                    Part::Foot => true,
+                    Part::Branch(_) | Part::Trunk => return None,
+                };
+                let chosen = &self.chosen(cx, met.model, met.held).tips;
+                let tip = pick::tips_of(set, grab)
+                    .into_iter()
+                    .find(|tip| chosen.contains(tip))?;
+                let spot = set.tips[tip].spot;
+                if foot {
+                    Dragged::Foot(spot)
+                } else {
+                    Dragged::Tip(spot)
+                }
+            }
+            Grabbed::Fin { fin, part, .. } => {
+                if !met.is_among(self.chosen(cx, met.model, met.held)) {
+                    return None;
+                }
+                Dragged::Fin {
+                    ends: set.fins[fin].ends,
+                    part,
+                    grabbed_at: met.at,
+                }
+            }
         };
-        let chosen = &self.chosen(cx, met.model, met.held).tips;
-        let tip = pick::tips_of(set, met.grab)
-            .into_iter()
-            .find(|tip| chosen.contains(tip))?;
         Some(SupportDrag {
             model: met.model,
-            spot: set.tips[tip].spot,
-            foot,
+            dragged,
         })
     }
 
     /// Makes the edit of a drag that ends at `pos`, once its ghost is there.
     pub(super) fn release(&mut self, sight: Sight, drag: &SupportDrag, pos: Pos2) {
-        self.wait(drag.model, drag.ask(&sight, pos), Then::Move, pos);
+        if let Dragged::NewFin(tooling) = &drag.dragged {
+            self.draw_fin(drag.model, &sight, tooling, pos);
+        } else if let Some(ask) = drag.ask(&sight, pos) {
+            self.wait(drag.model, ask, Then::Move, pos);
+        }
     }
 
-    /// Chooses the support at `pos` for the menu of a right click, and says whether there is
-    /// one.
+    /// Chooses the support or fin at `pos` for the menu of a right click, and says whether there
+    /// is one.
     pub(super) fn menu_at(
         &mut self,
         cx: &mut PanelContext<'_>,
@@ -689,14 +876,12 @@ impl SupportView {
         pos: Pos2,
         front: Option<&Hit>,
     ) -> bool {
-        let Some(met) = under(&sight, models, sight.ray(pos), front) else {
+        let Some(met) = self.met(cx, &sight, models, (pos, front), true) else {
             return false;
         };
-        let tips = pick::tips_of(&met.held.supports.set, met.grab);
-        let chosen = &self.chosen(cx, met.model, met.held).tips;
-        if !tips.iter().any(|tip| chosen.contains(tip)) {
+        if !met.is_among(self.chosen(cx, met.model, met.held)) {
             select_model(cx, met.model);
-            choose(cx, met.model, &met.spots());
+            choose(cx, met.model, &met.spots(), &met.fins());
         }
         true
     }
@@ -711,9 +896,11 @@ impl SupportView {
         });
     }
 
-    /// Forgets an edit that waits for its ghost and why the last one was not made.
+    /// Forgets an edit that waits for its ghost, the first end of a fin and why the last edit was
+    /// not made.
     pub(super) fn cancel(&mut self) {
         self.pending = None;
+        self.begun = None;
         self.refused = None;
     }
 
@@ -727,17 +914,39 @@ impl SupportView {
         pointer: Option<Pos2>,
         drag: Option<&SupportDrag>,
     ) -> Option<Arc<Ghost>> {
+        // Another shape, model or tool forgets the first end of a fin.
+        let draws_on = tooling
+            .filter(|tooling| tooling.draws_fins())
+            .and_then(|_| shown_model(cx.session()));
+        if self
+            .begun
+            .is_some_and(|begun| Some(begun.model) != draws_on)
+        {
+            self.begun = None;
+        }
+        self.pending.take_if(|pending| {
+            matches!(pending.ask, GhostAsk::AddFin { .. }) && Some(pending.model) != draws_on
+        });
         let wanted = tooling.and_then(|tooling| {
             if let Some(pending) = &self.pending {
                 return Some((pending.model, pending.ask.clone()));
             }
             let pos = pointer?;
-            if let Some(drag) = drag {
-                return Some((drag.model, drag.ask(&sight, pos)));
+            if let Some(drag) = drag
+                && let Some(ask) = drag.ask(&sight, pos)
+            {
+                return Some((drag.model, ask));
             }
             let adds = tooling.tool == SupportTool::Add && sight.rect.contains(pos);
             let model = shown_model(cx.session()).filter(|_| adds)?;
-            Some((model, tooling.add_ask(&sight, pos)))
+            let fin = tooling.draws_fins() && asked_re_place(ui.ctx()).is_none();
+            let ask = if fin {
+                let begun = self.begun.map(|begun| begun.spot);
+                tooling.fin_ask(&sight, pos, begun)
+            } else {
+                tooling.add_ask(&sight, pos)
+            };
+            Some((model, ask))
         });
         let Some((model, ask)) = wanted else {
             if let Some((model, ..)) = self.asked.take() {
@@ -784,12 +993,25 @@ impl SupportView {
             };
             let fits = made.made.is_ok();
             match pending.then {
+                // The place is taken whether or not the fin shown from it can stand.
+                Then::Begin(second) => {
+                    self.begin_fin(model, edit, second);
+                    ui.ctx().request_repaint();
+                }
                 Then::Place if fits => {
-                    run_on(cx, "support.place", model, edit.values.clone());
+                    let command = match ask {
+                        GhostAsk::AddFin { .. } => {
+                            self.begun = None;
+                            "support.place_fin"
+                        }
+                        _ => "support.place",
+                    };
+                    run_on(cx, command, model, edit.values.clone());
                 }
                 Then::Move if fits => {
                     let command = match ask {
                         GhostAsk::MoveFoot { .. } => "support.move_foot",
+                        GhostAsk::MoveFin { .. } => "support.move_fin",
                         _ => "support.move_tip",
                     };
                     run_on(cx, command, model, edit.values.clone());
@@ -806,7 +1028,8 @@ impl SupportView {
         ghost
     }
 
-    /// Takes Esc: it ends the wait for a new place, then the Add or Brace tool.
+    /// Takes Esc: it ends the wait for a new place, else takes back the first end of a fin, else
+    /// leaves the Add or Brace tool.
     pub(super) fn leave(&mut self, ui: &Ui, cx: &mut PanelContext<'_>, tool: SupportTool) {
         let waiting = asked_re_place(ui.ctx()).is_some();
         if (waiting || tool != SupportTool::Select)
@@ -814,10 +1037,11 @@ impl SupportView {
             && !ui.ctx().text_edit_focused()
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
+            let drawing = self.drawing_fin();
             self.cancel();
             if waiting {
                 ask_re_place(ui.ctx(), None);
-            } else {
+            } else if !drawing {
                 let select = Value::Choice(SupportTool::Select.id().to_owned());
                 let settings = ParamValues::from([(name("tool"), select)]);
                 run(cx, "view.support_tool", settings);
@@ -842,21 +1066,28 @@ impl SupportView {
         if let Some(model) = model
             && let Some(held) = held(model)
         {
-            let trees = Arc::clone(&self.chosen(cx, model.id, held).trees);
-            if !trees.is_empty() {
-                extras.extend(self.chosen.follow(held, trees, CHOSEN_COLOUR));
+            let marked = Arc::clone(&self.chosen(cx, model.id, held).marked);
+            if !marked.is_empty() {
+                extras.extend(self.chosen.follow(held, marked, CHOSEN_COLOUR));
             }
         }
         let pointed = pointer
             .filter(|pos| sight.rect.contains(*pos))
             .and_then(|pos| under(&sight, models, sight.ray(pos), front))
-            .map(|met| (met.held, Arc::new(BTreeSet::from([met.grab.tree]))))
+            .map(|met| {
+                let mut marked = Marked::default();
+                match met.grabbed {
+                    Grabbed::Support(grab) => marked.trees.insert(grab.tree),
+                    Grabbed::Fin { fin, .. } => marked.fins.insert(fin),
+                };
+                (met.held, Arc::new(marked))
+            })
             .or_else(|| {
                 let (held, maker) = pointed_maker(ui, cx, models)?;
                 Some((held, self.kept.made_by(&held.supports.set, maker)))
             });
-        if let Some((held, trees)) = pointed {
-            extras.extend(self.pointed.follow(held, trees, POINTED_COLOUR));
+        if let Some((held, marked)) = pointed {
+            extras.extend(self.pointed.follow(held, marked, POINTED_COLOUR));
         }
         let ball = |at| Extra {
             mesh: Arc::clone(&BALL),

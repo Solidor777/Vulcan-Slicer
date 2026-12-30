@@ -40,9 +40,9 @@ These go into every brief.
 **Working in the shared tree**
 - Several agents work in this tree at once. Write only the files your task names. Commit nothing. Do not touch any `Cargo.toml` or `Cargo.lock`; if something is missing there, report it.
 - Run cargo only like this, from the repository root, with your lane's letter in the folder and after `--cfg`, the same way every time so that the lane's own modules are seen:
-  `CARGO_TARGET_DIR=target/lanes/a RUSTFLAGS="--cfg lane_a --check-cfg cfg(lane_a,lane_b,lane_c,lane_d)" node scripts/limited-cargo.mjs cargo test -p vulcan-support -j 3`
-- Below, "test `crate`" means that command for that crate. Expected: exit code 0 and every test passing. "clippy `crate`" means the same form with `cargo clippy -p <crate> --all-targets -j 3 -- -D warnings -D missing-docs`; expected: exit code 0. A reading program is built and run with the same folder and flags.
-- After every build, free the disk; the owner asked for this. Put the tests and clippy of one check run into one command and end it with `cargo clean --target-dir target/lanes/<your letter>`, which runs also when a check fails and clears only your lane's folder. The next run starts from nothing, so finish a group of edits before you check it.
+  `CARGO_TARGET_DIR=target/lanes/a RUSTFLAGS="--cfg lane_a --check-cfg cfg(lane_a,lane_b,lane_c,lane_d)" node scripts/limited-cargo.mjs cargo test -p vulcan-support -j 2`
+- Below, "test `crate`" means that command for that crate. Expected: exit code 0 and every test passing. "clippy `crate`" means the same form with `cargo clippy -p <crate> --all-targets -j 2 -- -D warnings -D missing-docs`; expected: exit code 0. A reading program is built and run with the same folder and flags.
+- Keep the disk free; the owner asked for this. When your task is done, or you stop for another reason, run `cargo clean --target-dir target/lanes/<your letter>`. Look at the size of that folder after each build; past 30 GB clean it at once. Between builds it stays.
 - Change an existing file in steps that each compile, since other lanes build on it at the same time. If a file of another lane does not compile, wait two minutes and try again; do not touch it.
 - A line `#[cfg(lane_a)] mod x;` hides a module from the other lanes while it is written. The session adds and strips these lines. Leave them alone.
 - Format with `rustfmt --edition 2024 <your files>`; `cargo fmt` would rewrite other lanes' files.
@@ -130,7 +130,7 @@ These tables go into the briefs of Tasks 4 to 19.
 | Where | Setting |
 |---|---|
 | support type, group Fin | `tines`: yes/no, yes; `gap`: mm, 0.6, from 0.1 to 5; `tine_distance`: mm, 4, from 0.5 to 50 |
-| rule kinds `overhangs` and `painted` | `shape` gains `fin` |
+| rule kinds `islands`, `overhangs` and `painted` | `shape` gains `fin` |
 | Edit supports, new item kinds | `add_fin`: `first`, `second` (spots), `type`; `move_fin`: `first`, `second` (they name the fin), `to_first`, `to_second` |
 | Edit supports, `remove` and `set_type` | gain `fins`: a list of spots, two for each fin |
 | machine, group Print file | `file_type`: `pwsz`, `anycubic`, `goo`, `ctb`, `sl1`, starts at `pwsz`; `file_ending`: text, `pp1m`, without the point; `file_version`: `1`, `516`, `517`, `518`, starts at `517`, read only for `anycubic` |
@@ -248,7 +248,7 @@ pub fn file_endings() -> Vec<&'static str>;            // each ending the built-
 ```
 
 - [ ] The settings of a type and of a machine, and the choice `fin` "Fin", as in the names above. Labels: "Tines", "Gap", "Tine distance"; "Type", "Ending", "Version". The labels of `file_type`: "Anycubic, newer", "Anycubic, older", ".goo", ".ctb", ".sl1". Help of Tines: "Small teeth hold the model. Without them the whole edge joins it: about 15 times the area, a stronger hold and a line to sand." Gap: "The distance between the wall and the model." Tine distance: "How far apart the tines stand; never farther than the fins."
-- [ ] `shape` gets `fin` only for `overhangs` and `painted`, last in the list. The starting rules stay as they are.
+- [ ] `shape` gets `fin` only for `islands`, `overhangs` and `painted`, last in the list. The starting rules stay as they are.
 - [ ] `machines.rs` is a table: maker, name, name in print files, ending, version, pixels, screen in mm, height in mm. The names are "<maker> <model>", as "Elegoo Saturn"; the Photon P1 Max keeps its name and place and stays first and the starting machine. The others follow by maker, then name. All are mirrored, layers from 0.01 to 0.2 mm, limits of peel and cup as the P1 Max has. The help of Thinnest and Thickest layer gains: "Except for the Photon P1 Max, this range is ours, not the maker's."
 - [ ] The rows are those of UVtools' list with these forms, and only those:
   - *Newer Anycubic*, 5: Photon Mono 4 Ultra `pm4u`, Mono M7 `pm7`, Mono M7 Pro `pwsz`, Mono M7 Max `pm7m`, P1 `pp1`.
@@ -258,7 +258,7 @@ pub fn file_endings() -> Vec<&'static str>;            // each ending the built-
   - *`sl1`*: Prusa SL1 `sl1`, SL1S SPEED `sl1s`.
 - [ ] Where the two lists differ, the printer file wins if its pixels come out square, otherwise `Machine.cs`: the Mars 4 DLP has 2560 x 1440 pixels, the SL1S a screen of 81 x 128 mm. The Mono X2 is 260 mm high in one and 200 mm in the other; take 200, which no model can pass by mistake.
 - [ ] A comment at the table cites both lists and says that no value of it has been tried on a printer.
-- [ ] Tests: `every_machine_is_a_valid_profile_with_square_pixels` (65 machines, no name twice; width and depth of a pixel differ by less than 2 %; each ending belongs to its type in the table of names); `the_starting_machine_stays_first` (Photon P1 Max, `pwsz`, `pp1m`, no maker missing for any); `only_rules_for_areas_offer_fins`; `a_type_starts_with_tines_and_a_gap` (yes, 0.6, 4 for Light, Medium and Heavy).
+- [ ] Tests: `every_machine_is_a_valid_profile_and_only_the_listed_have_long_pixels` (65 machines, no name twice; width and depth of a pixel differ by less than 2 %, except for nine machines that both lists give longer pixels; each ending belongs to its type in the table of names); `the_starting_machine_stays_first` (Photon P1 Max, `pwsz`, `pp1m`, no maker missing for any); `only_rules_for_areas_offer_fins`; `a_type_starts_with_tines_and_a_gap` (yes, 0.6, 4 for Light, Medium and Heavy).
 
 **Done when:** test and clippy `vulcan-profile` pass; `cargo check --workspace --all-targets` in the lane form gives exit code 0. In the report: tests of other crates that name the list of machines, for the session.
 
@@ -386,7 +386,7 @@ pub fn walls(set: &SupportSet, task: &TaskContext) -> Result<Option<Obstacle>, C
 // rules::run and mesher::mesh keep their signatures. mesh() expects a Placed that stands beside walls(set)
 ```
 
-- [ ] A rule whose group has `Shape::Fin` asks for `sheets` besides its spots and gets two groups: its own for the fins, and the same with `Shape::Tree` for what they leave over.
+- [ ] A rule whose group has `Shape::Fin`, Islands among them, asks for `sheets` besides its spots and gets two groups: its own for the fins, and the same with `Shape::Tree` for what they leave over.
 - [ ] Order inside the rule: `lay` on its sheets; for each line `build` with `busy`, which grows by each new fin; a line whose every point a standing contact holds is passed over; `settle_feet`; new `walls` and with them a new `Clearances` and `Placed`; the contacts of the fins join `Standing` with the rule's spacing. Then the spots go through the rounds of today, which leave out what is held. What stands in none of them is listed as unreached, as today. Fins that came in with `start` are in `Standing` and in `walls` from the first rule on.
 - [ ] A set without fins takes the path of today, with the same `Placed` throughout.
 - [ ] The end of a fin gets its `Spot` by `tip_spot`, as tips do. `fin_layer_mm2`: for heights 1 mm apart the sum of length times thickness of the rule's pieces there; the largest.
@@ -541,7 +541,7 @@ pub struct SliceNumbers { /* as now */ pub at_least: bool }                     
 - [ ] `slice.save`: the endings of its `path` are `file_endings()`. A path whose ending is not the machine's is refused before anything is written, with "This printer reads .{ending} files." `TooLarge` shows its own sentence.
 - [ ] `profile.import` takes `json` and the endings of `file_endings()` without `sl1` and `sl1s`; everything but `json` goes to `resin_from_print`. The resin is called as asked, else as the file calls it, else as the file's stem. `edges` and the rest are set as today; what the file does not hold is 0 or empty and stays unfilled. Machine: a built-in or own one with that name in print files, as today.
 - [ ] Control: the slice gives `ending`, `at_least` and `left_out` (names).
-- [ ] Tests: `a_plate_is_saved_as_its_machine_reads_it` (one machine of each type, a cube of 2 mm at 0.05 mm: sliced, saved, opened by `PrintFile`, 40 layers, exposure as entered; for the Elegoo Saturn a path ending in `.goo` gives the sentence and no file); `what_a_file_cannot_hold_is_counted` (a resin with two-stage moves and one rest of each kind on the Elegoo Saturn: exactly the names of `narrowed`; on the P1 Max none); `another_machine_makes_the_slice_old` (Photon M3 Plus to a copy of it with version 516); `a_resin_is_read_from_each_kind_of_file` (`goo`, `ctb`, an older Anycubic file, each written by the test: exposure, lifts and the machine are there; density is there; film and maker are empty; without a name in the file the resin is called as the file).
+- [ ] Tests: `a_plate_is_saved_as_its_machine_reads_it` (one machine of each type, for `goo` the Elegoo Saturn 3, whose pixels are longer than wide: the lit pixels of a layer are 2 mm by 2 mm in its own pixels; a cube of 2 mm at 0.05 mm: sliced, saved, opened by `PrintFile`, 40 layers, exposure as entered; for the Elegoo Saturn a path ending in `.goo` gives the sentence and no file); `what_a_file_cannot_hold_is_counted` (a resin with two-stage moves and one rest of each kind on the Elegoo Saturn: exactly the names of `narrowed`; on the P1 Max none); `another_machine_makes_the_slice_old` (Photon M3 Plus to a copy of it with version 516); `a_resin_is_read_from_each_kind_of_file` (`goo`, `ctb`, an older Anycubic file, each written by the test: exposure, lifts and the machine are there; density is there; film and maker are empty; without a name in the file the resin is called as the file).
 
 **Done when:** test and clippy `vulcan-cmd` pass.
 
@@ -600,7 +600,7 @@ pub struct FinInfo { pub ends: [Spot; 2], pub at: [DVec3; 2], pub type_name: Str
 
 **Files:** `vulcan-ui/src/support/{cards,rules,edits,mod,tests}.rs`. **Read:** sections 2.1 (1, 2), 2.2, 2.3, 3.5. **Skills:** `vulcan-codebase-window`, `desktop-ui:egui-rust`, `desktop-ui:creative-editor-ux-design`.
 
-- [ ] **Card:** Shape lists Fin for every rule; in Islands, Lowest points and Edges it is grey with the hint "Fins need an area. Use Overhangs or a painted area." With Fin chosen: Spacing reads "Fin to fin"; "Join earlier supports" gets the hint "Whether the supports that fill in may run into earlier ones."; Lean stays hidden; under Shape the weak line "Sizes not yet tried in resin".
+- [ ] **Card:** Shape lists Fin for every rule; in Lowest points and Edges it is grey with the hint "Fins need an area. Use Islands, Overhangs or a painted area." With Fin chosen: Spacing reads "Fin to fin"; "Join earlier supports" gets the hint "Whether the supports that fill in may run into earlier ones."; Lean stays hidden; under Shape the weak line "Sizes not yet tried in resin".
 - [ ] **The sentence of a card** with Fin: "9 fins, 4 supports. Fins add up to 41 mm2 to a layer." with the raised 2 as elsewhere in the window, numbers from `RuleResult`, singular forms for 1, whole square millimetres; without tips "9 fins." and the rest. The unreached places follow as today.
 - [ ] The sizes of a type shown with the rules have the group Fin with the same greying as in the Profiles window; use the function of `profiles/rows.rs`.
 - [ ] **Hand edits list:** "Draw fin", "Move fin", with the state in words; a fin with `missing_mm` above 0.5 adds "{length} mm of it has no room"; [Re-place], [Confirm], [Remove] as for supports. A click on an entry selects its fin.
@@ -669,6 +669,7 @@ pub struct FinInfo { pub ends: [Spot; 2], pub at: [DVec3; 2], pub type_name: Str
 | 3.3: the area as one height map for each surface | Cells of 1 mm | The source works on such cells; a wall is about 1 mm thick |
 | 3.3: cut at 30 mm | Also for drawn fins, with openings of 2 mm | Section 3.5 says so; the width is that of section 4 |
 | 3.4: neighbouring foot strips may run together | Allowed; only walls keep 2 mm | As the design says; section 4 asks for free room between fins, so the check starts above the foot |
+| 5.3, as first planned: every machine has square pixels | Nine have longer ones | Both of the source's lists give them so. Slicing for one of them is tested with saving |
 | 2.1: "Before each click the fin is shown faintly" | Before the first click a fin of 2 mm | One place gives no line; the shortest fin shows where it would stand |
 | 3.5: move by dragging the middle | Both ends move by the same way and land on the surface above or below | Two ends cannot follow one pointer in any other way that keeps the line |
 | 7: "holds what it claims" on five models and on A, B and C | The five in the crate's tests; A, B and C by a reading program with the same code | Models A, B and C are not in the repository |

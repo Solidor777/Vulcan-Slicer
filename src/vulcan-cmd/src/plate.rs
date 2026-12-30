@@ -10,7 +10,9 @@ use vulcan_graph::{
     Document, Message, Object, ObjectId, ParamName, ParamValues, QualifiedName, Transaction, Value,
 };
 use vulcan_profile::{Kind, MachineValues, Profile};
-use vulcan_resin::print::{FileKind, Format, Moves, PrintSettings, Travel};
+use vulcan_resin::print::{
+    FileKind, Format, LeftOut, MoveSetting, Moves, PrintSettings, Travel, narrowed,
+};
 use vulcan_resin::raster::{Edges, Screen};
 
 use crate::objects::arrange_command;
@@ -86,10 +88,82 @@ pub(crate) fn layer_mm(document: &Document, model: ObjectId) -> f64 {
 /// What a print file of `plate` states: its machine, the name of the picked resin and the values
 /// in use. None until the plate has a machine and a resin.
 pub fn print_settings(document: &Document, plate: ObjectId) -> Option<PrintSettings> {
-    let machine = MachineValues::of(&machine(document, plate)?);
+    let machine = machine(document, plate)?;
     let resin = picked_resin(document, plate)?;
     let step = slice_step(document, plate)?;
-    let value = |setting: &str| step.value(&name(setting));
+    settings_of(&machine, resin.name, |setting| step.value(&name(setting)))
+}
+
+/// The resin settings in use on `plate` that the files of its machine cannot hold as they are, in
+/// the order of the settings. None until the plate has a machine and a resin.
+pub fn left_out(document: &Document, plate: ObjectId) -> Vec<ParamName> {
+    print_settings(document, plate).map_or_else(Vec::new, |settings| names_left_out(&settings))
+}
+
+/// The settings of `resin`, as it is saved, that the files of `machine` cannot hold as they are, in
+/// the order of the settings.
+pub fn left_out_of(machine: &Profile, resin: &Profile) -> Vec<ParamName> {
+    let value = |setting: &str| resin.values.get(&name(setting));
+    settings_of(machine, resin.name.clone(), value)
+        .map_or_else(Vec::new, |settings| names_left_out(&settings))
+}
+
+/// The names of the resin settings that give way when `settings` are written to their file.
+pub(crate) fn names_left_out(settings: &PrintSettings) -> Vec<ParamName> {
+    let left_out = narrowed(settings).left_out.into_iter();
+    left_out
+        .map(|gone| match gone {
+            LeftOut::BottomLayers => name("bottom_layers"),
+            LeftOut::Move { bottom, setting } => {
+                let prefix = if bottom { "bottom" } else { "normal" };
+                let setting = match setting {
+                    MoveSetting::Lift1 => "lift_1",
+                    MoveSetting::Lift1Speed => "lift_1_speed",
+                    MoveSetting::Lift2 => "lift_2",
+                    MoveSetting::Lift2Speed => "lift_2_speed",
+                    MoveSetting::Return1Speed => "return_1_speed",
+                    MoveSetting::Return2Speed => "return_2_speed",
+                    MoveSetting::RestBeforeExposure => "rest_before_exposure",
+                    MoveSetting::RestBeforeLift => "rest_before_lift",
+                    MoveSetting::RestAfterLift => "rest_after_lift",
+                };
+                name(&format!("{prefix}_{setting}"))
+            }
+        })
+        .collect()
+}
+
+/// The ending of the print files of the machine of `plate`, without the point; none while it is
+/// not filled in.
+pub fn file_ending(document: &Document, plate: ObjectId) -> Option<String> {
+    let machine = machine(document, plate)?;
+    Some(MachineValues::of(&machine).file_ending).filter(|ending| !ending.is_empty())
+}
+
+/// Whether print files for `machine` have been compared with those of its maker's program: those
+/// of the newer Anycubic format with the ending `pp1m`.
+pub fn tried(machine: &Profile) -> bool {
+    let values = MachineValues::of(machine);
+    values.file_type == "pwsz" && values.file_ending == "pp1m"
+}
+
+/// What a print file for `machine` states of the resin called `resin`, whose settings `value`
+/// looks up. None when a setting is not there.
+fn settings_of<'a>(
+    machine: &Profile,
+    resin: String,
+    value: impl Fn(&str) -> Option<&'a Value>,
+) -> Option<PrintSettings> {
+    let machine = MachineValues::of(machine);
+    let format = match machine.file_type.as_str() {
+        "anycubic" => Format::Anycubic {
+            version: machine.file_version,
+        },
+        "goo" => Format::Goo,
+        "ctb" => Format::Ctb,
+        "sl1" => Format::Sl1,
+        _ => Format::Pwsz,
+    };
     let number = |setting: &str| match value(setting)? {
         Value::Number { value, .. } => Some(*value),
         _ => None,
@@ -142,15 +216,15 @@ pub fn print_settings(document: &Document, plate: ObjectId) -> Option<PrintSetti
             blur_mm: number("blur")?,
         },
         smooth_between_layers: matches!(value("smooth_between_layers")?, Value::Bool(true)),
-        resin: resin.name,
+        resin,
         resin_maker: words("maker")?,
         resin_type: words("resin_type")?,
         film: words("film")?,
         density_g_ml: number("density")?,
         vat_celsius: number("vat_temperature")?,
         file: FileKind {
-            format: Format::Pwsz,
-            ending: "pp1m".to_owned(),
+            format,
+            ending: machine.file_ending,
         },
     })
 }

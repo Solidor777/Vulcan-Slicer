@@ -8,14 +8,14 @@ use super::runs::LayerRuns;
 impl LayerRuns {
     /// A picture of part of the layer, `size` dots row by row, one grey each. Its first dot
     /// starts at `from_px`, in pixels from the first pixel of the layer, and a dot spans
-    /// `px_per_dot` pixels each way.
+    /// `px_per_dot` pixels across and down.
     ///
     /// A dot takes the brightest pixel under it, not the average, so a one-pixel wall stays
     /// visible. With more than one dot per pixel the dots repeat pixels. Dots off the layer are
     /// dark.
-    pub fn picture(&self, from_px: [f64; 2], px_per_dot: f64, size: [u32; 2]) -> Vec<u8> {
-        let across = under(from_px[0], px_per_dot, size[0], self.width());
-        let down = under(from_px[1], px_per_dot, size[1], self.height());
+    pub fn picture(&self, from_px: [f64; 2], px_per_dot: [f64; 2], size: [u32; 2]) -> Vec<u8> {
+        let across = under(from_px[0], px_per_dot[0], size[0], self.width());
+        let down = under(from_px[1], px_per_dot[1], size[1], self.height());
         let dots_a_row = size[0] as usize;
         let mut dots = vec![0; dots_a_row * size[1] as usize];
 

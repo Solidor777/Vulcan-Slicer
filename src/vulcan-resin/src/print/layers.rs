@@ -145,7 +145,9 @@ pub(super) fn write_as(
         return Err(PrintError::TooLarge);
     }
     let count = layers.facts.len() as u32;
+    let name = to.file_stem().unwrap_or_default().to_string_lossy();
     let job = Job {
+        name: &name,
         settings: &narrowed.settings,
         layers,
         pictures,

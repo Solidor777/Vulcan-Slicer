@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value as Json, json};
 use vulcan_graph::{Item, ItemKind, ParamName, ParamType, ParamValues, SchemaError, Value};
 
+use crate::values::file_ending;
 use crate::{Field, Kind, ProfileError, fields};
 
 #[cfg(test)]
@@ -135,6 +136,11 @@ impl Profile {
             .iter()
             .filter(|field| {
                 let name = field.def.name.as_str();
+                // An ending of points and spaces alone names none, as an empty one does.
+                if name == "file_ending" {
+                    let typed = self.value(name);
+                    return matches!(typed, Some(Value::Text(typed)) if file_ending(typed).is_empty());
+                }
                 if field.needed {
                     return self.value(name).is_none_or(|value| field.is_empty(value));
                 }

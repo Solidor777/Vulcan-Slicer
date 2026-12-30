@@ -87,7 +87,7 @@ pub fn layer_png(runs: &LayerRuns, longest_side: u32) -> Vec<u8> {
     let px_per_dot = f64::from(runs.width().max(runs.height())) / f64::from(longest_side);
     let size = [runs.width(), runs.height()]
         .map(|pixels| (f64::from(pixels) / px_per_dot).round().max(1.0) as u32);
-    let dots = runs.picture([0.0, 0.0], px_per_dot, size);
+    let dots = runs.picture([0.0, 0.0], [px_per_dot; 2], size);
     png_of(size, png::ColorType::Grayscale, &dots)
 }
 

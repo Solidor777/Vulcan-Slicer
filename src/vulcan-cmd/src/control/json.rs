@@ -29,9 +29,9 @@ use super::{
 };
 use crate::checks::{CheckState, ModelChecks};
 use crate::slice::{Refusal, SliceInfo, SliceState};
-use crate::supports::read::{SupportsInfo, TipInfo};
+use crate::supports::read::{FinInfo, SupportsInfo, TipInfo};
 use crate::{CommandId, Fix, FixAct, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem};
-use vulcan_support::{EditState, LostWhy, Maker, NoStand, Shape};
+use vulcan_support::{EditResult, EditState, LostWhy, Maker, NoStand, Shape};
 
 /// The wait limit used when a call gives none, in seconds.
 const DEFAULT_LIMIT_S: f64 = 30.0;
@@ -277,7 +277,7 @@ pub fn functions() -> Vec<FunctionDef> {
         },
         FunctionDef {
             name: "read_slice",
-            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds, resin in ml, weight in g, and why it cannot be sliced or saved.",
+            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, the ending of the machine's print files, the resin settings they cannot hold, and why it cannot be sliced or saved.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "plate": { "type": "integer", "minimum": 1 } },
@@ -320,7 +320,7 @@ pub fn functions() -> Vec<FunctionDef> {
         },
         FunctionDef {
             name: "read_supports",
-            description: "Reads the supports of a model after a step, or after its last step: their number, trees, volume in ml and types, what each rule of a Supports step did, how each hand edit of an Edit supports step fared and, with with_tips, every tip.",
+            description: "Reads the supports of a model after a step, or after its last step: their number, trees, volume in ml and types, the number of fins, what each rule of a Supports step did, how each hand edit of an Edit supports step fared and, with with_tips, every tip and every fin.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1167,9 +1167,13 @@ fn slice_json(slice: &SliceInfo, texts: &Texts) -> Json {
         "cannot_save": slice.cannot_save.as_ref().map(refusal),
         "numbers": slice.numbers.as_ref().map(|numbers| json!({
             "time_s": numbers.time_s,
+            "at_least": numbers.at_least,
             "resin_ml": numbers.resin_ml,
             "weight_g": numbers.weight_g,
         })),
+        "ending": slice.ending,
+        "tried": slice.tried,
+        "left_out": slice.left_out.iter().map(|name| name.as_str()).collect::<Vec<_>>(),
         "gaps": slice
             .gaps
             .iter()
@@ -1306,10 +1310,12 @@ fn supports_json(info: &SupportsInfo) -> Json {
         json!({
             "rule": rule.rule,
             "tips": rule.tips,
+            "fins": rule.fins,
+            "fin_layer_mm2": rule.fin_layer_mm2,
             "unreached": unreached.collect::<Vec<_>>(),
         })
     });
-    let edits = info.edits.iter().map(|result| match result.state {
+    let fared = |result: &EditResult| match result.state {
         EditState::Held => json!({ "edit": result.edit, "state": "held" }),
         EditState::Moved { by_mm } => {
             json!({ "edit": result.edit, "state": "moved", "by_mm": by_mm })
@@ -1322,19 +1328,48 @@ fn supports_json(info: &SupportsInfo) -> Json {
             };
             json!({ "edit": result.edit, "state": "lost", "lost": lost, "of": of, "why": why })
         }
+    };
+    let edits = info.edits.iter().map(|result| {
+        let mut edit = fared(result);
+        edit["missing_mm"] = result.missing_mm.into();
+        edit
     });
     let mut out = json!({
         "supports": info.supports,
         "trees": info.trees,
         "millilitres": info.millilitres,
         "types": info.types,
+        "fins": info.fins,
         "rules": rules.collect::<Vec<_>>(),
         "edits": edits.collect::<Vec<_>>(),
     });
     if let Some(tips) = &info.tips {
         out["tips"] = tips.iter().map(tip_json).collect();
     }
+    if let Some(fins) = &info.fin_list {
+        out["fin_list"] = fins.iter().map(fin_json).collect();
+    }
     out
+}
+
+/// What made a tip or a fin, as JSON.
+fn maker_json(maker: Maker) -> Json {
+    match maker {
+        Maker::Rule { pass, rule } => json!({ "rule": rule, "pass": pass }),
+        Maker::Hand { pass, edit } => json!({ "edit": edit, "pass": pass }),
+    }
+}
+
+/// One fin as JSON.
+fn fin_json(fin: &FinInfo) -> Json {
+    json!({
+        "ends": fin.ends.map(spot_json),
+        "at_mm": fin.at.map(|at| at.to_array()),
+        "type": fin.type_name,
+        "made_by": maker_json(fin.maker),
+        "tines": fin.tines,
+        "missing_mm": fin.missing_mm,
+    })
 }
 
 /// One tip as JSON.
@@ -1343,17 +1378,14 @@ fn tip_json(tip: &TipInfo) -> Json {
         Shape::Vertical => "vertical",
         Shape::Angled => "angled",
         Shape::Tree => "tree",
-    };
-    let made_by = match tip.maker {
-        Maker::Rule { pass, rule } => json!({ "rule": rule, "pass": pass }),
-        Maker::Hand { pass, edit } => json!({ "edit": edit, "pass": pass }),
+        Shape::Fin => "fin",
     };
     json!({
         "spot": spot_json(tip.spot),
         "at_mm": tip.at.to_array(),
         "type": tip.type_name,
         "shape": shape,
-        "made_by": made_by,
+        "made_by": maker_json(tip.maker),
         "foot_mm": tip.foot.to_array(),
         "on_model": tip.on_model,
     })

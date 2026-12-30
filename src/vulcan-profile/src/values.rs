@@ -6,6 +6,13 @@ use vulcan_graph::Value;
 
 use crate::Profile;
 
+/// The ending of a file's name as `typed` names it: without spaces round it and points in front,
+/// in lower case. Empty when it names none.
+pub(crate) fn file_ending(typed: &str) -> String {
+    let bare = typed.trim().trim_start_matches('.');
+    bare.trim().to_lowercase()
+}
+
 /// The values of a machine profile.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MachineValues {
@@ -21,6 +28,12 @@ pub struct MachineValues {
     pub mirrored: bool,
     /// The smallest and largest layer height, in millimetres.
     pub layer_mm: [f64; 2],
+    /// The format of the print files: `pwsz`, `anycubic`, `goo`, `ctb` or `sl1`.
+    pub file_type: String,
+    /// The ending of the print files, lower case, without the point; empty when not filled in.
+    pub file_ending: String,
+    /// The version of the file, which only the file type `anycubic` has.
+    pub file_version: u32,
 }
 
 impl MachineValues {
@@ -57,6 +70,11 @@ impl MachineValues {
             pixels: [whole("pixels_x"), whole("pixels_y")],
             mirrored: matches!(value("mirrored"), Value::Bool(true)),
             layer_mm: [number("layer_min"), number("layer_max")],
+            file_type: text("file_type"),
+            file_ending: file_ending(&text("file_ending")),
+            file_version: text("file_version")
+                .parse()
+                .expect("every choice of a version is a number"),
         }
     }
 

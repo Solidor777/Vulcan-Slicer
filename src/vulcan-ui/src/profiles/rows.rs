@@ -5,8 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::Ui;
-use vulcan_graph::{ParamName, ParamType, Value};
-use vulcan_profile::{Field, Group, Profile, fields};
+use vulcan_cmd::plate::tried;
+use vulcan_graph::{ParamName, ParamType, ParamValues, Value, built_in_name};
+use vulcan_profile::{Field, Group, Kind, Profile, fields};
 
 use super::ProfileText;
 use crate::editors::{Suffix, show_field_with, show_number_blank_at_zero};
@@ -59,6 +60,13 @@ pub(super) struct Filter<'a> {
     pub(super) changed_only: bool,
 }
 
+/// The resin settings that the files of the plate's machine cannot hold as they are.
+pub(super) struct Marks {
+    /// The ending of those files, without the point.
+    pub(super) ending: String,
+    pub(super) settings: Vec<ParamName>,
+}
+
 /// Draws the rows of `saved` under `edits` and takes the person's changes into `edits`.
 pub(super) fn rows(
     ui: &mut Ui,
@@ -66,6 +74,7 @@ pub(super) fn rows(
     saved: &Profile,
     edits: &mut Edits,
     filter: &Filter<'_>,
+    marks: Option<&Marks>,
 ) {
     let wanted = filter.find.to_lowercase();
     let draft = edits.draft(saved);
@@ -82,6 +91,9 @@ pub(super) fn rows(
         })
         .fold(0.0_f32, f32::max)
         .ceil();
+    // Only the older Anycubic files come in versions.
+    let versioned = draft.values.get(&built_in_name("file_type"))
+        == Some(&Value::Choice("anycubic".to_owned()));
     let mut group = None;
     for field in fields(saved.kind) {
         let name = &field.def.name;
@@ -89,18 +101,53 @@ pub(super) fn rows(
         if name.as_str() == "machine"
             || !field.def.label.to_lowercase().contains(&wanted)
             || (filter.changed_only && !edits.values.contains_key(name))
+            || (name.as_str() == "file_version" && !versioned)
         {
             continue;
         }
         if field.group != group {
+            footer(ui, strings, group, &draft);
             group = field.group;
             if let Some(group) = group {
                 ui.weak(strings.text(group_text(group)));
             }
         }
-        let needed = missing.iter().any(|missing| missing.def.name == *name);
-        row(ui, strings, field, column, (saved, &draft), needed, edits);
+        let state = State {
+            needed: missing.iter().any(|missing| missing.def.name == *name),
+            off: off_without_tines(&draft.values, name),
+            left_out: marks.filter(|marks| marks.settings.contains(name)),
+        };
+        row(ui, strings, field, column, (saved, &draft), &state, edits);
     }
+    footer(ui, strings, group, &draft);
+}
+
+/// The line under the settings of `group` that says what has not been tried yet.
+fn footer(ui: &mut Ui, strings: &Strings, group: Option<Group>, draft: &Profile) {
+    let text = match group {
+        Some(Group::PrintFile) if draft.kind == Kind::Machine && !tried(draft) => {
+            ProfileText::Untried
+        }
+        Some(Group::Fin) => ProfileText::FinUntried,
+        _ => return,
+    };
+    ui.weak(strings.text(text));
+}
+
+/// Whether the setting `name` does nothing, as the tines are off in `values`.
+pub(crate) fn off_without_tines(values: &ParamValues, name: &ParamName) -> bool {
+    values.get(&built_in_name("tines")) == Some(&Value::Bool(false))
+        && matches!(name.as_str(), "gap" | "tine_distance")
+}
+
+/// What a row says of its setting besides the value.
+struct State<'a> {
+    /// The setting has to be filled in and is not.
+    needed: bool,
+    /// The setting does nothing while the tines are off.
+    off: bool,
+    /// The files of the plate's machine cannot hold the value as it is.
+    left_out: Option<&'a Marks>,
 }
 
 fn group_text(group: Group) -> ProfileText {
@@ -112,6 +159,8 @@ fn group_text(group: Group) -> ProfileText {
         Group::Size => ProfileText::Size,
         Group::More => ProfileText::More,
         Group::Limits => ProfileText::Limits,
+        Group::Fin => ProfileText::Fin,
+        Group::PrintFile => ProfileText::PrintFile,
     }
 }
 
@@ -121,7 +170,7 @@ fn row(
     field: &Field,
     column: f32,
     (saved, draft): (&Profile, &Profile),
-    needed: bool,
+    state: &State<'_>,
     edits: &mut Edits,
 ) {
     let def = &field.def;
@@ -147,7 +196,7 @@ fn row(
             .inner;
         let env = EditorEnv {
             strings,
-            enabled: true,
+            enabled: !state.off,
         };
         let current = FieldValue::Single(value.clone());
         let (change, response) = if field.zero_is_empty {
@@ -156,6 +205,9 @@ fn row(
             show_field_with(ui, def, &current, &env, Suffix::Shown)
         };
         attach_label(&response, &label, label_text, def);
+        if state.off {
+            response.on_disabled_hover_text(strings.text(ProfileText::TinesOff));
+        }
         // An empty box states no unit of its own.
         if let ParamType::Number { unit, .. } = def.ty
             && field.zero_is_empty
@@ -167,7 +219,12 @@ fn row(
             let value = edited(&current, &change.edit);
             edits.values.insert(def.name.clone(), value);
         }
-        if needed {
+        if let Some(marks) = state.left_out {
+            let hint = strings.format(ProfileText::NotInEnding, &[("ending", &marks.ending)]);
+            ui.weak(strings.text(ProfileText::NotInFile))
+                .on_hover_text(hint);
+        }
+        if state.needed {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 strings.text(ProfileText::Needed),

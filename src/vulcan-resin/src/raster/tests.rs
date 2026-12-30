@@ -43,7 +43,7 @@ fn drawn(cuts: &[&[[f32; 4]]], edges: Edges) -> LayerRuns {
 
 /// Every pixel of a layer, row by row.
 fn pixels(runs: &LayerRuns) -> Vec<u8> {
-    runs.picture([0.0, 0.0], 1.0, [runs.width(), runs.height()])
+    runs.picture([0.0, 0.0], [1.0; 2], [runs.width(), runs.height()])
 }
 
 /// The row from 1 to 2 mm, the third from the far edge.
@@ -141,5 +141,5 @@ fn overlapping_rings_are_solid_and_a_cavity_is_empty() {
 #[test]
 fn a_zoomed_out_picture_keeps_a_one_pixel_wall() {
     let layer = drawn(&[&[[5.0, 0.0, 6.0, 4.0]]], SMOOTH);
-    assert_eq!(layer.picture([0.0, 0.0], 4.0, [2, 1]), [0, 255]);
+    assert_eq!(layer.picture([0.0, 0.0], [4.0; 2], [2, 1]), [0, 255]);
 }

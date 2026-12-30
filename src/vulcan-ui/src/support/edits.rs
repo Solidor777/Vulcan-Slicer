@@ -31,6 +31,10 @@ define_texts! {
         /// Placeholders: `count`, `name`.
         Retyped => "support.edit_retyped" = "Changed {count} to {name}",
         Braced => "support.edit_braced" = "Braced 2",
+        DrawnFin => "support.edit_drawn_fin" = "Draw fin",
+        MovedFin => "support.edit_moved_fin" = "Move fin",
+        /// Placeholder: `length`.
+        NoRoom => "support.edit_no_room" = "{length} mm of it has no room",
         /// Placeholders: `edit`, `lost`, `of`.
         Lost => "support.edit_lost" = "{edit}: {lost} of {of} lost",
         /// Placeholder: `distance`.
@@ -85,6 +89,8 @@ struct Entry<'a> {
     state: Option<EditState>,
     /// The first of its own parts that was not done, which can then be given a new place.
     lost_part: Option<u32>,
+    /// How much of the line of a drawn or moved fin has no wall, millimetres.
+    missing_mm: f32,
 }
 
 impl Entry<'_> {
@@ -129,6 +135,7 @@ pub(crate) fn edit_list(
                 number: index + 1,
                 state: result.map(|result| result.state).filter(|_| item.on),
                 lost_part: result.and_then(|result| result.lost.first().copied()),
+                missing_mm: result.map_or(0.0, |result| result.missing_mm),
             }
         }));
     }
@@ -181,6 +188,7 @@ fn row(
         number,
         state,
         lost_part,
+        missing_mm,
     } = entry;
     let strings = cx.strings();
     let number = number.to_string();
@@ -215,19 +223,40 @@ fn row(
                 run(cx, "step.switch_item", settings, None);
             }
             let edit = sentence(strings, cx, model, item);
+            // The words of a drawn or moved fin are clicked to select it.
+            let ends = fin_ends(item);
+            let words = |ui: &mut egui::Ui, cx: &mut PanelContext<'_>, text: egui::RichText| {
+                let Some(ends) = ends else {
+                    ui.label(text);
+                    return;
+                };
+                let label = egui::Label::new(text).sense(egui::Sense::click());
+                if ui.add(label).clicked() {
+                    let settings = vec![
+                        ("model", Value::Ref(Some(model))),
+                        ("fins", Value::List(ends)),
+                    ];
+                    run(cx, "support.select", settings, None);
+                }
+            };
             match state {
                 Some(EditState::Lost { lost, of, .. }) => {
                     let (lost, of) = (lost.to_string(), of.to_string());
                     let args = [("edit", edit.as_str()), ("lost", &lost), ("of", &of)];
                     let colour = ui.visuals().error_fg_color;
-                    ui.colored_label(colour, strings.format(EditsText::Lost, &args));
+                    let lost = strings.format(EditsText::Lost, &args);
+                    words(ui, cx, egui::RichText::new(lost).color(colour));
                     if lost_part.is_some() && button(ui, EditsText::RePlace, EditsText::RePlaceEdit)
                     {
-                        // An added support and the target of a moved tip are put on the model;
-                        // every other edit is put anew on a support it names.
+                        // An added support, the target of a moved tip and the end of a fin are
+                        // put on the model; every other part names a support and is put anew on
+                        // one. The parts of a removal or a change of type are its supports, then
+                        // its fins.
                         let on_support = match item.kind.as_str() {
-                            "add" => false,
+                            "add" | "add_fin" | "move_fin" => false,
                             "move_tip" => lost_part != Some(1),
+                            "remove" | "set_type" => lost_part
+                                .is_some_and(|part| (part as usize) < listed(item, "spots")),
                             _ => true,
                         };
                         let wanted = RePlace {
@@ -246,16 +275,18 @@ fn row(
                     }
                 }
                 Some(EditState::Moved { by_mm }) => {
-                    ui.label(edit);
+                    words(ui, cx, edit.into());
                     let distance = format!("{by_mm:.1}");
                     ui.weak(strings.format(EditsText::Moved, &[("distance", &distance)]));
                     if button(ui, EditsText::Confirm, EditsText::ConfirmEdit) {
                         run(cx, "support.confirm", target(), None);
                     }
                 }
-                Some(EditState::Held) | None => {
-                    ui.label(edit);
-                }
+                Some(EditState::Held) | None => words(ui, cx, edit.into()),
+            }
+            if missing_mm > 0.5 {
+                let length = format!("{missing_mm:.1}");
+                ui.weak(strings.format(EditsText::NoRoom, &[("length", &length)]));
             }
         })
         .response
@@ -264,13 +295,31 @@ fn row(
     .inner
 }
 
+/// How many places the list `setting` of the edit `item` holds.
+fn listed(item: &Item, setting: &str) -> usize {
+    match item.values.get(&built_in_name(setting)) {
+        Some(Value::List(spots)) => spots.len(),
+        _ => 0,
+    }
+}
+
+/// The two places that name the fin a drawn or moved fin's edit leaves standing.
+fn fin_ends(item: &Item) -> Option<Vec<Value>> {
+    let ends = match item.kind.as_str() {
+        "add_fin" => ["first", "second"],
+        "move_fin" => ["to_first", "to_second"],
+        _ => return None,
+    };
+    ends.iter()
+        .map(|end| item.values.get(&built_in_name(end)).cloned())
+        .collect()
+}
+
 /// What the edit `item` of `model` did, in a few words.
 fn sentence(strings: &Strings, cx: &PanelContext<'_>, model: ObjectId, item: &Item) -> String {
     let value = |setting: &str| item.values.get(&built_in_name(setting));
-    let count = || match value("spots") {
-        Some(Value::List(spots)) => spots.len().to_string(),
-        _ => "0".to_owned(),
-    };
+    // A fin is named by two places.
+    let count = || (listed(item, "spots") + listed(item, "fins") / 2).to_string();
     match item.kind.as_str() {
         "add" => strings.format(EditsText::Added, &[("name", cards::text(item, "type"))]),
         "move_tip" => {
@@ -285,6 +334,8 @@ fn sentence(strings: &Strings, cx: &PanelContext<'_>, model: ObjectId, item: &It
             strings.format(EditsText::MovedTip, &[("distance", &distance)])
         }
         "move_foot" => strings.text(EditsText::MovedFoot).to_owned(),
+        "add_fin" => strings.text(EditsText::DrawnFin).to_owned(),
+        "move_fin" => strings.text(EditsText::MovedFin).to_owned(),
         "remove" => strings.format(EditsText::Removed, &[("count", &count())]),
         "set_type" => {
             let count = count();

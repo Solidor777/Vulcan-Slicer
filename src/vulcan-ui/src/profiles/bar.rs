@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The bar above the 3D view: the plate's machine and resin, and slicing and saving.
 
-use egui::{Button, ComboBox, Ui};
+use egui::{Button, ComboBox, Id, PopupCloseBehavior, Ui};
 use vulcan_cmd::plate::{PlateProfile, changes, machine, picked_resin};
 use vulcan_cmd::slice::Refusal;
-use vulcan_graph::{ObjectId, Value, built_in_name};
-use vulcan_profile::Kind;
+use vulcan_graph::{ObjectId, ParamName, Value, built_in_name};
+use vulcan_profile::{Kind, MachineValues, fields};
 
+use super::machines::{LIST_HEIGHT, machine_list};
 use super::{OpenProfiles, ProfileText, invoke, run};
-use crate::PanelContext;
 use crate::properties::slice_step;
+use crate::{PanelContext, Strings};
+
+/// The width of the drop-down of machines, points.
+const MACHINES_WIDTH: f32 = 300.0;
 
 /// What the bar leaves to the window.
 pub(crate) enum BarAsk {
@@ -25,7 +29,12 @@ pub(crate) enum BarAsk {
 pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk> {
     let document = cx.session().editor().document();
     let (plate, _) = slice_step(document)?;
-    let machine = machine(document, plate).map(|profile| profile.name);
+    let machine = machine(document, plate);
+    // A printer of this format takes no moves from the file.
+    let own_moves = machine
+        .as_ref()
+        .is_some_and(|profile| MachineValues::of(profile).file_type == "sl1");
+    let machine = machine.map(|profile| profile.name);
     let resin = picked_resin(document, plate).map(|profile| profile.name);
     let changed = changes(document, plate).len();
     let info = cx.slice();
@@ -64,6 +73,23 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk
             ui.label(strings.format(ProfileText::Changes, &args))
                 .on_hover_text(strings.format(ProfileText::ChangesHint, &args));
         }
+        if let Some(ending) = &info.ending
+            && !info.left_out.is_empty()
+        {
+            let count = info.left_out.len().to_string();
+            let args = [("count", count.as_str()), ("ending", ending.as_str())];
+            let text = if info.left_out.len() == 1 {
+                ProfileText::LeftOutOne
+            } else {
+                ProfileText::LeftOut
+            };
+            let mut hint = setting_names(strings, &info.left_out);
+            if own_moves {
+                hint.push('\n');
+                hint.push_str(strings.text(ProfileText::OwnMoves));
+            }
+            ui.label(strings.format(text, &args)).on_hover_text(hint);
+        }
         ui.add_space(ui.spacing().item_spacing.x * 2.0);
         for (text, command, refusal) in [
             (ProfileText::Slice, "slice.run", &info.cannot_slice),
@@ -75,6 +101,24 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk
         }
     });
     open
+}
+
+/// The labels of the resin settings `names`, the normal layers' ones saying so as the bottom
+/// layers' ones do.
+fn setting_names(strings: &Strings, names: &[ParamName]) -> String {
+    let labels = names.iter().filter_map(|name| {
+        let fields = fields(Kind::Resin).iter();
+        let mut label = fields
+            .filter(|field| field.def.name == *name)
+            .map(|field| field.def.label.clone())
+            .next()?;
+        if name.as_str().starts_with("normal_") {
+            label[..1].make_ascii_lowercase();
+            label = strings.format(ProfileText::NormalOf, &[("setting", &label)]);
+        }
+        Some(label)
+    });
+    labels.collect::<Vec<_>>().join(", ")
 }
 
 /// A button that is off, with the reason as its hint, while there is a refusal. True when it
@@ -132,12 +176,21 @@ fn picker(
     let name = strings.text(label);
     let label = ui.label(name);
     let mut chosen = None;
+    let mut listed = None;
     let mut entry = None;
-    ComboBox::from_id_salt(command)
-        .selected_text(picked.unwrap_or_else(|| match held {
+    let mut drop_down =
+        ComboBox::from_id_salt(command).selected_text(picked.unwrap_or_else(|| match held {
             PlateProfile::Machine => "",
             PlateProfile::Resin => strings.text(ProfileText::ChooseResin),
-        }))
+        }));
+    if held == PlateProfile::Machine {
+        // A click in the search field keeps the list open; choosing closes it. The list scrolls
+        // by itself, so the drop-down is high enough never to.
+        drop_down = drop_down
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .height(LIST_HEIGHT * 2.0);
+    }
+    drop_down
         .show_ui(ui, |ui| {
             let mut choice = |ui: &mut Ui, profile: &String| {
                 let selected = picked == Some(profile.as_str());
@@ -148,8 +201,20 @@ fn picker(
                     chosen = Some(profile.clone());
                 }
             };
-            for profile in &names {
-                choice(ui, profile);
+            match held {
+                PlateProfile::Machine => {
+                    ui.set_width(MACHINES_WIDTH);
+                    let id = Id::unique("plate_machines");
+                    if let Some(name) = machine_list(ui, cx, id, picked, true, LIST_HEIGHT) {
+                        listed = Some(name).filter(|name| picked != Some(name.as_str()));
+                        ui.close();
+                    }
+                }
+                PlateProfile::Resin => {
+                    for profile in &names {
+                        choice(ui, profile);
+                    }
+                }
             }
             if !others.is_empty() {
                 ui.separator();
@@ -170,13 +235,14 @@ fn picker(
             for &(wanted, text) in entries {
                 if ui.button(strings.text(text)).clicked() {
                     entry = Some(wanted);
+                    ui.close();
                 }
             }
         })
         .response
         .labelled_by(label.id)
         .accessible_name(name);
-    if let Some(profile) = chosen {
+    if let Some(profile) = chosen.or(listed) {
         let settings = vec![
             ("plate", Value::Ref(Some(plate))),
             ("name", Value::Text(profile)),

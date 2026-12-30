@@ -13,11 +13,15 @@ pub(super) const ENTRY: &str = "manifest.json";
 /// The name that marks a project file.
 const FORMAT: &str = "vulcan";
 
-/// The version of the layout this program writes, and the only one it reads.
-const VERSION: u64 = 4;
+/// The version of the layout this program writes.
+const VERSION: u64 = 5;
+
+/// The oldest version of the layout this program reads. A file of it lacks settings, which take
+/// their defaults as it is read.
+const OLDEST_VERSION: u64 = 4;
 
 /// The oldest version of a program that can read what this one writes.
-const OLDEST_READER: u64 = 4;
+const OLDEST_READER: u64 = 5;
 
 /// The bytes of the manifest of a file this program writes.
 pub(super) fn to_json() -> Vec<u8> {
@@ -29,8 +33,8 @@ pub(super) fn to_json() -> Vec<u8> {
     }))
 }
 
-/// Refuses a file that is not a project, one only a newer program can read, or one of an older
-/// layout.
+/// Refuses a file that is not a project, one only a newer program can read, or one of a layout
+/// older than the oldest this program reads.
 pub(super) fn check(bytes: &[u8], path: &Path) -> Result<(), ProjectError> {
     let manifest = values::parse(bytes);
     let (version, oldest_reader) = manifest
@@ -48,7 +52,7 @@ pub(super) fn check(bytes: &[u8], path: &Path) -> Result<(), ProjectError> {
     if oldest_reader > VERSION {
         return Err(ProjectError::Newer);
     }
-    if version < VERSION {
+    if version < OLDEST_VERSION {
         return Err(ProjectError::Older);
     }
     Ok(())

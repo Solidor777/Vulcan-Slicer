@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use vulcan_graph::scene::{SUPPORTS, steps_of};
 use vulcan_graph::{Item, ObjectId, Value, built_in_name};
+use vulcan_support::RuleResult;
 
+use super::cards::made_line;
 use super::rules::RulesView;
+use crate::Strings;
 use crate::fixtures::PanelBench;
 use crate::lists::is_kind;
 
@@ -102,4 +105,53 @@ fn a_dragged_card_changes_the_order() {
     bench.draw();
     bench.wait_for_steps();
     assert_eq!(numbers(&bench), [3, 1, 2, 4, 5]);
+}
+
+#[test]
+fn fin_is_offered_only_for_areas() {
+    let (mut bench, _) = supported();
+    let greyed = [
+        (
+            "Rule 2: ",
+            "Rule 2: Medium tree on islands over 1 mm²",
+            false,
+        ),
+        ("Rule 1: ", "Rule 1: Heavy vertical on lowest points", true),
+    ];
+    for (number, name, grey) in greyed {
+        bench.harness.get_by_label(name).click();
+        bench.draw();
+        bench
+            .harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Shape")
+            .click();
+        bench.draw();
+        let fin = bench
+            .harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Fin");
+        assert_eq!(fin.accesskit_node().is_disabled(), grey);
+        bench.harness.key_press(egui::Key::Escape);
+        bench.draw();
+        // The open card closes, so that the next one has the only drop-down of shapes.
+        bench.harness.get_by_label_contains(number).click();
+        bench.draw();
+    }
+}
+
+#[test]
+fn the_card_counts_fins_and_supports() {
+    let bench = PanelBench::new(Box::new(RulesView));
+    let registry = bench.engine().session().registry();
+    let strings = Strings::new(std::sync::Arc::clone(registry));
+    let made = RuleResult {
+        rule: 1,
+        tips: 1,
+        unreached: Vec::new(),
+        fins: 9,
+        fin_layer_mm2: 40.6,
+    };
+    assert_eq!(
+        made_line(&strings, &made),
+        "9 fins, 1 support. Fins add up to 41 mm² to a layer."
+    );
 }

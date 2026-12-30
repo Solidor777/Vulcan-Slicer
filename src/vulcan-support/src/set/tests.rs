@@ -20,6 +20,9 @@ fn group(name: &str) -> Group {
             distance_mm: 0.6,
             steepest_lean_deg: 45.0,
             small_pillars: true,
+            tines: true,
+            gap_mm: 0.6,
+            tine_distance_mm: 4.0,
         },
         shape: Shape::Tree,
         lean_deg: 45.0,
@@ -73,9 +76,11 @@ fn set(trees: usize) -> SupportSet {
         tips: (0..2 * trees).map(|at| tip(at as f64)).collect(),
         trees: (0..trees).map(|at| tree(2 * at)).collect(),
         braces: Vec::new(),
+        fins: Vec::new(),
         rules: Vec::new(),
         edits: Vec::new(),
         tree_ends: Vec::new(),
+        fin_ends: Vec::new(),
     }
 }
 
@@ -95,6 +100,8 @@ fn a_set_reads_back_from_its_json() {
             spot: tip(9.0).spot,
             why: NoStand::NoRoom,
         }],
+        fins: 0,
+        fin_layer_mm2: 0.0,
     });
     let json = serde_json::to_string(&written).expect("a set writes");
     let read: SupportSet = serde_json::from_str(&json).expect("the set reads");

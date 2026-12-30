@@ -19,6 +19,8 @@ use vulcan_io::MeshStore;
 use vulcan_ops::edit_supports::{EditSupportsStep, try_edit};
 use vulcan_ops::supports::{SupportsStep, support_type};
 use vulcan_profile::Kind;
+use vulcan_support::fins::SHORTEST_DRAWN_MM;
+use vulcan_support::pick::FinPart;
 use vulcan_support::{Shape, SupportType};
 use vulcan_task::{Cancelled, Queue, TaskContext, TaskEnd};
 
@@ -28,6 +30,17 @@ use crate::ghosts::Latest;
 use crate::problems::message;
 use crate::profiles::lock;
 use crate::slice::mesh_of;
+
+/// How far past [`SHORTEST_DRAWN_MM`] the fin shown before the first click reaches, millimetres,
+/// so that rounding does not leave it too short to stand.
+const SHOWN_PAST_MM: f64 = 0.001;
+
+/// The part of a ray's direction that points up or down below which the ray runs too flat for the
+/// level plane to tell where the pointer goes: that of a ray about 15 degrees from level.
+const FLAT_RAY: f64 = 0.25;
+
+/// How far past a face a ray starts to meet the next one, millimetres.
+const PAST_MM: f64 = 1e-3;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -76,6 +89,39 @@ pub enum GhostAsk {
         spot: Spot,
         /// A point on the plate, world millimetres.
         to: DVec3,
+    },
+    /// A new fin from `first` to where the ray meets the model. Without `first`, the shortest fin
+    /// that can be drawn, from where the ray meets the model along the plate's X axis, or along
+    /// another level axis where the surface ends first. Where the surface holds none, both ends are
+    /// that place.
+    AddFin {
+        /// The place of the first click, once there is one.
+        first: Option<Spot>,
+        /// Where the ray starts.
+        from: DVec3,
+        /// Which way it goes.
+        direction: DVec3,
+        /// The name of the support type.
+        type_name: String,
+        /// The cross-section the pointer looks through, if there is one.
+        cut: Option<CutAway>,
+    },
+    /// A fin with the end `part` where the ray meets the model; or, taken by its middle, with both
+    /// ends shifted level by the way the pointer went and put on the nearest surface above or
+    /// below.
+    MoveFin {
+        /// The two ends of the fin.
+        ends: [Spot; 2],
+        /// Where it is taken.
+        part: FinPart,
+        /// Where it was taken, world millimetres.
+        grabbed_at: DVec3,
+        /// Where the ray starts.
+        from: DVec3,
+        /// Which way it goes.
+        direction: DVec3,
+        /// The cross-section the pointer looks through when it drags an end, if there is one.
+        cut: Option<CutAway>,
     },
 }
 
@@ -196,14 +242,52 @@ impl Shown {
         });
         Ok(nearest.map(|(distance, normal, origin)| {
             let at = from + direction * distance;
-            let frame = self.to_shown();
-            let spot = Spot {
-                at: frame.inverse().transform_point3(at),
-                facing: (frame.matrix3.transpose() * normal).normalize_or_zero(),
-                origin,
-            };
-            (at, spot)
+            (at, self.spot_at(at, normal, origin))
         }))
+    }
+
+    /// The spot of the place `at` of the parts as shown, whose face has the outward `normal` and
+    /// the number `origin`.
+    fn spot_at(&self, at: DVec3, normal: DVec3, origin: u32) -> Spot {
+        let frame = self.to_shown();
+        Spot {
+            at: frame.inverse().transform_point3(at),
+            facing: (frame.matrix3.transpose() * normal).normalize_or_zero(),
+            origin,
+        }
+    }
+
+    /// The spot of the surface of `bodies` above the plate that lies straight above or below
+    /// `near`, a point in world millimetres, and is nearest to its height.
+    fn upright(
+        &self,
+        bodies: &Bodies,
+        near: DVec3,
+        task: &TaskContext,
+    ) -> Result<Option<Spot>, Cancelled> {
+        let mut nearest: Option<(f64, DVec3, DVec3, u32)> = None;
+        for body in &bodies.bodies {
+            let tree = self.surfaces.of(&body.mesh, task)?;
+            let inverse = body.placement.inverse();
+            let along = inverse.transform_vector3(DVec3::Z);
+            let mut from = near.with_z(0.0);
+            while let Some(found) = tree.first_hit(
+                &body.mesh,
+                inverse.transform_point3(from),
+                along,
+                f64::INFINITY,
+            ) {
+                // A millimetre of the ray is this long in the mesh's coordinates.
+                let at = from + DVec3::Z * (found.distance_mm / along.length());
+                let off = (at.z - near.z).abs();
+                if nearest.is_none_or(|(best, ..)| off < best) {
+                    let normal = (inverse.matrix3.transpose() * found.normal).normalize_or_zero();
+                    nearest = Some((off, at, normal, found.origin));
+                }
+                from.z = at.z + PAST_MM;
+            }
+        }
+        Ok(nearest.map(|(_, at, normal, origin)| self.spot_at(at, normal, origin)))
     }
 
     /// From imported coordinates to the world, as the model is shown: supports hold it raised by
@@ -283,8 +367,10 @@ impl Engine {
             }
         };
         let size = match &ask {
-            GhostAsk::Add { type_name, .. } => self.saved_type(type_name),
-            GhostAsk::MoveTip { .. } | GhostAsk::MoveFoot { .. } => None,
+            GhostAsk::Add { type_name, .. } | GhostAsk::AddFin { type_name, .. } => {
+                self.saved_type(type_name)
+            }
+            GhostAsk::MoveTip { .. } | GhostAsk::MoveFoot { .. } | GhostAsk::MoveFin { .. } => None,
         };
         let to_plate = self.support_coordinates(model);
         let task = self
@@ -400,7 +486,8 @@ fn work(
             let shape = match shape {
                 Shape::Vertical => "vertical",
                 Shape::Angled => "angled",
-                Shape::Tree => "tree",
+                // A fin has two places and an ask of its own; one place gets a tree.
+                Shape::Tree | Shape::Fin => "tree",
             };
             item(
                 "add",
@@ -431,6 +518,96 @@ fn work(
             item(
                 "move_foot",
                 &[("spot", spot_value(*spot)), ("to", Value::Point3(to))],
+            )
+        }
+        GhostAsk::AddFin {
+            first,
+            from,
+            direction,
+            type_name,
+            cut,
+        } => {
+            let Some((at, spot)) = shown.hit(&bodies, *from, *direction, *cut, task)? else {
+                return failed(ask, None, point_at_model());
+            };
+            let [first, second] = match first {
+                Some(first) => [*first, spot],
+                None => {
+                    let long = f64::from(SHORTEST_DRAWN_MM) + SHOWN_PAST_MM;
+                    let mut second = None;
+                    for way in [DVec3::X, DVec3::NEG_X, DVec3::Y, DVec3::NEG_Y] {
+                        second = shown.upright(&bodies, at + way * long, task)?;
+                        if second.is_some() {
+                            break;
+                        }
+                    }
+                    // The click is taken wherever it lands, also where no fin stands yet.
+                    [spot, second.unwrap_or(spot)]
+                }
+            };
+            item(
+                "add_fin",
+                &[
+                    ("first", spot_value(first)),
+                    ("second", spot_value(second)),
+                    ("type", Value::Text(type_name.clone())),
+                ],
+            )
+        }
+        GhostAsk::MoveFin {
+            ends,
+            part,
+            grabbed_at,
+            from,
+            direction,
+            cut,
+        } => {
+            let to = match *part {
+                FinPart::End(end) => {
+                    shown
+                        .hit(&bodies, *from, *direction, *cut, task)?
+                        .map(|(_, spot)| {
+                            let mut to = *ends;
+                            to[end] = spot;
+                            to
+                        })
+                }
+                FinPart::Middle => {
+                    // The pointer goes over the level plane through the place it took the fin at,
+                    // or, seen nearly level, over the upright plane through it that faces the ray.
+                    let steep = direction.z.abs() > FLAT_RAY * direction.length();
+                    let facing = if steep {
+                        DVec3::Z
+                    } else {
+                        direction.with_z(0.0)
+                    };
+                    let along = (*grabbed_at - *from).dot(facing) / direction.dot(facing);
+                    if along.is_finite() && along >= 0.0 {
+                        let way = (*from + *direction * along - *grabbed_at).with_z(0.0);
+                        let shift = |end: Spot| {
+                            let at = shown.to_shown().transform_point3(end.at);
+                            shown.upright(&bodies, at + way, task)
+                        };
+                        let [first, second] = *ends;
+                        let first = shift(first)?;
+                        let second = shift(second)?;
+                        first.zip(second).map(|(first, second)| [first, second])
+                    } else {
+                        None
+                    }
+                }
+            };
+            let Some([to_first, to_second]) = to else {
+                return failed(ask, None, point_at_model());
+            };
+            item(
+                "move_fin",
+                &[
+                    ("first", spot_value(ends[0])),
+                    ("second", spot_value(ends[1])),
+                    ("to_first", spot_value(to_first)),
+                    ("to_second", spot_value(to_second)),
+                ],
             )
         }
     };

@@ -3,11 +3,12 @@
 
 use egui::{Button, Modifiers, TextEdit, Ui};
 use serde_json::{Map, Value as Json};
-use vulcan_cmd::plate::machine;
+use vulcan_cmd::plate::{left_out_of, machine};
 use vulcan_graph::{ParamType, ParamValues, Value, built_in_name};
-use vulcan_profile::{Kind, Profile, ProfileError, fields};
+use vulcan_profile::{Kind, MachineValues, Profile, ProfileError, fields};
 
-use super::rows::{Edits, Filter, rows};
+use super::machines::{LIST_HEIGHT, machine_list};
+use super::rows::{Edits, Filter, Marks, rows};
 use super::{OpenProfiles, ProfileText, invoke, kind_value, run};
 use crate::PanelContext;
 use crate::properties::slice_step;
@@ -16,7 +17,7 @@ use crate::shell_mod::command_id;
 use crate::support::cards::sentence;
 
 /// The width of the list of profiles, in logical pixels.
-const LIST_WIDTH: f32 = 190.0;
+const LIST_WIDTH: f32 = 260.0;
 
 /// The width and height the window starts with, in logical pixels.
 const SIZE: [f32; 2] = [760.0, 520.0];
@@ -213,16 +214,29 @@ impl ProfilesWindow {
         leave: &mut Option<Leave>,
     ) {
         let buttons = ui.spacing().interact_size.y * 4.0;
+        let height = (ui.available_height() - buttons).max(buttons);
+        // The machines leave half of the column to what is listed under them.
+        let machines = LIST_HEIGHT.min(height / 2.0);
+        // A name being asked for keeps the keyboard.
+        let search = saved.kind == Kind::Machine && self.naming.is_none();
         egui::ScrollArea::vertical()
             .id_salt("profile_list")
-            .max_height((ui.available_height() - buttons).max(buttons))
-            .show(ui, |ui| Self::names(ui, cx, saved, leave));
+            .max_height(height)
+            .show(ui, |ui| {
+                Self::names(ui, cx, saved, (search, machines), leave);
+            });
         ui.separator();
         self.list_buttons(ui, cx, saved, leave);
     }
 
     /// The names of the profiles of every kind.
-    fn names(ui: &mut Ui, cx: &PanelContext<'_>, saved: &Profile, leave: &mut Option<Leave>) {
+    fn names(
+        ui: &mut Ui,
+        cx: &PanelContext<'_>,
+        saved: &Profile,
+        (search, machines_height): (bool, f32),
+        leave: &mut Option<Leave>,
+    ) {
         let strings = cx.strings();
         for (kind, heading) in [
             (Kind::Machine, ProfileText::Machines),
@@ -231,6 +245,15 @@ impl ProfilesWindow {
             (Kind::SupportRules, ProfileText::RuleLists),
         ] {
             ui.weak(strings.text(heading));
+            if kind == Kind::Machine {
+                let current = (saved.kind == kind).then_some(saved.name.as_str());
+                let id = egui::Id::unique("profile_machines");
+                let chosen = machine_list(ui, cx, id, current, search, machines_height);
+                if let Some(name) = chosen.filter(|name| current != Some(name.as_str())) {
+                    *leave = Some(Leave::Open(OpenProfiles::Show(kind, name)));
+                }
+                continue;
+            }
             for profile in cx.library().all(kind) {
                 let selected = profile.kind == saved.kind && profile.name == saved.name;
                 let text = if profile.to_check.is_empty() {
@@ -281,6 +304,9 @@ impl ProfilesWindow {
                 *leave = Some(Leave::Name(NameFor::Rename));
             }
             let resin = saved.kind == Kind::Resin;
+            // The menu takes a row of its own: in what is left of this one its name would break
+            // apart.
+            ui.end_row();
             ui.add_enabled_ui(resin, |ui| {
                 ui.menu_button(strings.text(ProfileText::CopyToMachine), |ui| {
                     let own = saved.values.get(&vulcan_graph::built_in_name("machine"));
@@ -349,6 +375,15 @@ impl ProfilesWindow {
             ui.checkbox(&mut self.changed_only, text);
         });
         ui.separator();
+        // A resin's rows say what the files of the plate's machine leave out.
+        let document = cx.session().editor().document();
+        let marks = slice_step(document)
+            .filter(|_| saved.kind == Kind::Resin)
+            .and_then(|(plate, _)| machine(document, plate))
+            .map(|machine| Marks {
+                ending: MachineValues::of(&machine).file_ending,
+                settings: left_out_of(&machine, &draft),
+            });
         let height = ui.available_height() - ui.spacing().interact_size.y * 2.0;
         egui::ScrollArea::vertical()
             .max_height(height)
@@ -359,7 +394,7 @@ impl ProfilesWindow {
                         find: &self.find,
                         changed_only: self.changed_only,
                     };
-                    rows(ui, strings, saved, &mut self.edits, &filter);
+                    rows(ui, strings, saved, &mut self.edits, &filter, marks.as_ref());
                 });
             });
         ui.separator();

@@ -3,10 +3,12 @@
 //! Profiles window that changes them.
 
 mod bar;
+mod machines;
 mod rows;
 mod window;
 
 pub(crate) use bar::{BarAsk, plate_bar};
+pub(crate) use rows::off_without_tines;
 pub(crate) use window::ProfilesWindow;
 
 use vulcan_graph::{ParamValues, Value};
@@ -78,9 +80,29 @@ define_texts! {
         Size => "profiles.size" = "Size",
         More => "profiles.more" = "More",
         Limits => "profiles.limits" = "Limits",
+        Fin => "profiles.fin" = "Fin",
+        PrintFile => "profiles.print_file" = "Print file",
         ChooseResin => "profiles.choose_resin" = "Choose a resin",
         /// Placeholder: `name`.
         Missing => "profiles.missing" = "The resin {name} is not among the saved resins.",
+        Yours => "profiles.yours" = "Yours",
+        FindMachine => "profiles.find_machine" = "Find a machine",
+        NoMachine => "profiles.no_machine" =
+            "Not here? Printers with encrypted files are not supported.",
+        /// Placeholders: `count`, `ending`.
+        LeftOut => "profiles.left_out" = "{count} resin settings are not in .{ending} files",
+        /// Placeholder: `ending`.
+        LeftOutOne => "profiles.left_out_one" = "1 resin setting is not in .{ending} files",
+        /// Placeholder: `setting`.
+        NormalOf => "profiles.normal_of" = "Normal {setting}",
+        OwnMoves => "profiles.own_moves" =
+            "The printer moves by its own settings. It counts three full bottom layers, then fades.",
+        NotInFile => "profiles.not_in_file" = "not in file",
+        /// Placeholder: `ending`.
+        NotInEnding => "profiles.not_in_ending" = "Not in .{ending} files",
+        Untried => "profiles.untried" = "Files for this printer have not been tried on a real one.",
+        FinUntried => "profiles.fin_untried" = "Sizes not yet tried in resin",
+        TinesOff => "profiles.tines_off" = "Switch Tines on to use this.",
         /// Placeholder: `value`.
         Was => "profiles.was" = "was {value}",
         /// Placeholder: `name`.

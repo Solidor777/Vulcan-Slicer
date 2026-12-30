@@ -19,12 +19,13 @@ use vulcan_geom::Mesh;
 use vulcan_graph::eval::Evaluator;
 use vulcan_graph::scene::{self, EDIT_SUPPORTS, PLATE};
 use vulcan_graph::{
-    Document, KindId, Message, ObjectId, ParamDef, ParamType, ParamValues, Value,
+    Document, KindId, Message, ObjectId, ParamDef, ParamName, ParamType, ParamValues, Value,
     built_in_name as name,
 };
 use vulcan_io::MeshStore;
+use vulcan_profile::file_endings;
 use vulcan_resin::estimate::{print_time_s, resin_ml};
-use vulcan_resin::print::{Layers, layer_png, narrowed};
+use vulcan_resin::print::{Format, Layers, layer_png, narrowed};
 use vulcan_resin::raster::LayerRuns;
 use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
@@ -34,6 +35,7 @@ use self::input::{Input, Prepared, Unplanned};
 use self::run::Looked;
 use crate::control::Picture;
 use crate::engine::Engine;
+use crate::plate::names_left_out;
 use crate::problems::{gaps_closed, lost_support, message, named, peels_hard, run_on, strayed};
 use crate::profiles::{command_id, schema};
 use crate::steps::register_messages;
@@ -57,6 +59,8 @@ const UNREADABLE: &str = "slice.unreadable";
 const LAYER_RANGE: &str = "slice.layer_range";
 const MISSING: &str = "slice.missing";
 const NO_SLICE: &str = "slice.no_slice";
+const WRONG_ENDING: &str = "slice.wrong_ending";
+const NO_ENDING: &str = "slice.no_ending";
 const LOST_EDIT: &str = "slice.lost_edit";
 const LOST_EDITS: &str = "slice.lost_edits";
 const OUT_OF_DATE: &str = "slice.out_of_date";
@@ -77,7 +81,7 @@ const AGAIN: &str = "slice.again";
 const START: &str = "slice.start";
 const SHOW: &str = "slice.show";
 
-const TEXTS: [(&str, &str); 29] = [
+const TEXTS: [(&str, &str); 31] = [
     (TOOL, "{name} now shapes another model"),
     (NOTHING, "Nothing to slice. Add a model in Prepare."),
     (NO_RESIN, "Choose a resin first."),
@@ -92,6 +96,8 @@ const TEXTS: [(&str, &str); 29] = [
     ),
     (MISSING, "{resin} has no {setting}."),
     (NO_SLICE, "There is no slice yet."),
+    (WRONG_ENDING, "This printer reads .{ending} files."),
+    (NO_ENDING, "The machine has no ending for its print files."),
     (LOST_EDIT, "1 hand edit lost its place. Save anyway?"),
     (
         LOST_EDITS,
@@ -166,6 +172,14 @@ pub struct SliceInfo {
     pub cannot_save: Option<Refusal>,
     /// What printing the slice takes.
     pub numbers: Option<SliceNumbers>,
+    /// The ending of the print files of the plate's machine, without the point.
+    pub ending: Option<String>,
+    /// Whether print files for the plate's machine have been compared with those of its maker's
+    /// program.
+    pub tried: bool,
+    /// The resin settings in use that the machine's files cannot hold as they are, in the order of
+    /// the settings.
+    pub left_out: Vec<ParamName>,
     /// The gaps of broken meshes that slicing closed.
     pub gaps: Vec<LayerGaps>,
 }
@@ -175,6 +189,9 @@ pub struct SliceInfo {
 pub struct SliceNumbers {
     /// About how long the print takes, seconds; none while a needed value is missing.
     pub time_s: Option<f64>,
+    /// Whether `time_s` leaves the printer's own moves out: the file holds none, so the print takes
+    /// at least that long.
+    pub at_least: bool,
     /// The resin the layers cure, millilitres.
     pub resin_ml: f64,
     /// The weight of that resin, grams; none without a density.
@@ -505,6 +522,9 @@ impl PlateSlice {
         if let Some(name) = input::awaited(&made.prepared.key, &self.now, &self.names) {
             return refusal(named(BUSY, name), None);
         }
+        if self.now.ending.as_deref() == Some("") {
+            return refusal(message(NO_ENDING), None);
+        }
         self.now.incomplete.clone()
     }
 
@@ -519,6 +539,7 @@ impl PlateSlice {
                 .incomplete
                 .is_none()
                 .then(|| print_time_s(&narrowed(settings).settings, count)),
+            at_least: settings.file.format == Format::Sl1,
             resin_ml: ml,
             weight_g: (settings.density_g_ml > 0.0).then_some(ml * settings.density_g_ml),
             peel: peel(&made.pulls_n, self.now.peel_limit_n),
@@ -788,6 +809,9 @@ impl Slices {
                 cannot_slice: None,
                 cannot_save: None,
                 numbers: None,
+                ending: None,
+                tried: false,
+                left_out: Vec::new(),
                 gaps: Vec::new(),
             };
         };
@@ -816,6 +840,13 @@ impl Slices {
                 .map(|refusal| (**refusal).clone()),
             cannot_save: held.cannot_save(plate),
             numbers: held.numbers(),
+            ending: held.now.ending.clone(),
+            tried: held.now.tried,
+            left_out: held
+                .now
+                .print
+                .as_ref()
+                .map_or_else(Vec::new, names_left_out),
             gaps: held
                 .current()
                 .map_or_else(Vec::new, |made| made.gaps.clone()),
@@ -900,7 +931,7 @@ impl Mod for SliceMod {
             label: "File".to_owned(),
             ty: ParamType::FilePath {
                 save: true,
-                extensions: vec!["pp1m".to_owned()],
+                extensions: file_endings().into_iter().map(str::to_owned).collect(),
             },
             default: None,
             help: "The file. An existing file is overwritten.".to_owned(),

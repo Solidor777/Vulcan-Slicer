@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use glam::{DAffine3, DVec3, Vec3};
+use vulcan_geom::anchor::REACH_MM;
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_geom::{Spot, placed_bounds};
 use vulcan_graph::built_in_name as name;
@@ -16,11 +17,11 @@ use vulcan_graph::{
     Bodies, ChoiceOption, Document, Item, KindId, Message, ObjectId, ParamDef, ParamType,
     ParamValues, QualifiedName, Unit, Value,
 };
-use vulcan_ops::edit_supports::{described, of_rule, try_adds, try_edit};
+use vulcan_ops::edit_supports::{added_shape, described, of_rule, try_adds, try_edit};
 use vulcan_ops::supports::{model_parts, support_type};
 use vulcan_profile::Kind;
-use vulcan_support::edit::find_tip;
-use vulcan_support::placed::{Clearances, Placed};
+use vulcan_support::edit::{find_fin, find_tip, follow_fin, is_ring};
+use vulcan_support::placed::{Clearances, ModelParts, Placed};
 use vulcan_support::{EditResult, Maker, Shape, SupportSet, SupportType};
 use vulcan_task::{Queue, TaskContext};
 
@@ -33,7 +34,7 @@ use crate::profiles::{SharedLibrary, found, lock, refusal};
 use crate::steps::register_messages;
 use crate::{
     CommandContext, CommandDef, CommandError, CommandId, JobFinish, JobKind, JobStart, JobWork,
-    KeyChord, Registrar, RegistryError, Session, SupportSelection,
+    KeyChord, Registrar, RegistryError, Session, Shapes, SupportSelection,
 };
 
 /// The workspace in which the keys of these commands work.
@@ -50,8 +51,9 @@ const NO_ROOM_ACROSS: &str = "support.no_room_across";
 const NO_SUPPORTS_CHECKED: &str = "support.no_supports_checked";
 const NOT_CHECKED: &str = "support.not_checked";
 const CHECK_FAILED: &str = "support.check_failed";
+const RING_MIRROR: &str = "support.ring_mirror";
 
-const TEXTS: [(&str, &str); 8] = [
+const TEXTS: [(&str, &str); 9] = [
     (SELECT_FIRST, "Select a support first."),
     (TWO, "Select two supports to brace them."),
     (
@@ -69,6 +71,10 @@ const TEXTS: [(&str, &str); 8] = [
     ),
     (NOT_CHECKED, "The layers are not checked yet."),
     (CHECK_FAILED, "The layers could not be checked."),
+    (
+        RING_MIRROR,
+        "A fin that runs in a ring cannot be mirrored. Delete it and draw new ones.",
+    ),
 ];
 
 /// What the edit commands share.
@@ -95,11 +101,11 @@ pub(super) fn register(
     let select = CommandDef::new(command_id("support.select"), "Select supports", select);
     registrar.command(
         select
-            .with_params(schema(vec![model(), spots()]))
+            .with_params(schema(vec![model(), spots(), fins()]))
             .internal(),
     )?;
 
-    let edits: [(&str, &str, &str, Vec<ParamDef>); 6] = [
+    let edits: [(&str, &str, &str, Vec<ParamDef>); 8] = [
         (
             "support.place",
             "Add support",
@@ -108,15 +114,38 @@ pub(super) fn register(
                 model(),
                 spot("spot", "Place", "Where the tip touches the model."),
                 of_rule("type"),
-                of_rule("shape"),
+                added_shape(),
                 of_rule("lean"),
+            ],
+        ),
+        (
+            "support.place_fin",
+            "Draw fin",
+            "add_fin",
+            vec![
+                model(),
+                spot("first", "First end", "Where the fin begins on the model."),
+                spot("second", "Second end", "Where the fin ends on the model."),
+                of_rule("type"),
+            ],
+        ),
+        (
+            "support.move_fin",
+            "Move fin",
+            "move_fin",
+            vec![
+                model(),
+                spot("first", "First end", "One end of the fin."),
+                spot("second", "Second end", "The other end of the fin."),
+                spot("to_first", "First end to", "Where the first end goes."),
+                spot("to_second", "Second end to", "Where the second end goes."),
             ],
         ),
         (
             "support.remove",
             "Remove supports",
             "remove",
-            vec![model(), spots()],
+            vec![model(), spots(), fins()],
         ),
         (
             "support.move_tip",
@@ -144,7 +173,7 @@ pub(super) fn register(
             "support.set_type",
             "Set support type",
             "set_type",
-            vec![model(), spots(), of_rule("type")],
+            vec![model(), spots(), fins(), of_rule("type")],
         ),
         (
             "support.brace",
@@ -189,7 +218,7 @@ pub(super) fn register(
         move |start, params| mirror(start, params, &library, &surfaces),
     );
     registrar.command(
-        needs_selection(mirror.with_params(schema(vec![model(), spots(), across])))
+        needs_selection(mirror.with_params(schema(vec![model(), spots(), fins(), across])))
             .with_shortcut(key("M"))
             .with_shortcut_workspace(WORKSPACE),
     )?;
@@ -215,7 +244,12 @@ pub(super) fn register(
             .with_params(schema(vec![step(), item(), place]))
             .internal(),
     )?;
-    let confirm = CommandDef::new(command_id("support.confirm"), "Confirm support", confirm);
+    let surfaces = Arc::clone(&shared.surfaces);
+    let confirm = CommandDef::job(
+        command_id("support.confirm"),
+        "Confirm support",
+        move |start, params| confirm(start, params, &surfaces),
+    );
     registrar.command(confirm.with_params(schema(vec![step(), item()])).internal())?;
 
     let remove_lost = CommandDef::new(
@@ -252,13 +286,16 @@ pub(super) fn register(
     Ok(())
 }
 
-/// `command`, off while no support is chosen or given.
+/// `command`, off while no support or fin is chosen or given.
 fn needs_selection(command: CommandDef) -> CommandDef {
     let reason = QualifiedName::parse(SELECT_FIRST).expect("a built-in message key is valid");
     command.with_enabled_because(
         |session, given| {
-            matches!(given.get(&name("spots")), Some(Value::List(spots)) if !spots.is_empty())
-                || !session.supports().spots.is_empty()
+            let chosen = session.supports();
+            !given_spots(given).is_empty()
+                || !given_fins(given).is_empty()
+                || !chosen.spots.is_empty()
+                || !chosen.fins.is_empty()
         },
         reason,
     )
@@ -286,6 +323,18 @@ fn spots() -> ParamDef {
     setting("spots", "Supports", ty, none, help)
 }
 
+/// The `fins` setting.
+fn fins() -> ParamDef {
+    let ty = ParamType::List {
+        item: Box::new(ParamType::Spot),
+        min_len: 0,
+        max_len: usize::MAX,
+    };
+    let help = "The two ends of each fin; empty for the selected fins.";
+    let none = Some(Value::List(Vec::new()));
+    setting("fins", "Fins", ty, none, help)
+}
+
 /// A required spot setting.
 fn spot(id: &str, label: &str, help: &str) -> ParamDef {
     setting(id, label, ParamType::Spot, None, help)
@@ -300,12 +349,38 @@ fn message(key: &str) -> Message {
     Message::parse(key).expect("a built-in message key is valid")
 }
 
-/// The spots the run gives.
-fn given_spots(params: &ParamValues) -> Vec<Spot> {
-    let Some(Value::List(spots)) = params.get(&name("spots")) else {
+/// The spots the list setting `setting` of the run holds.
+fn spot_list(params: &ParamValues, setting: &str) -> Vec<Spot> {
+    let Some(Value::List(spots)) = params.get(&name(setting)) else {
         return Vec::new();
     };
     spots.iter().filter_map(Value::as_spot).collect()
+}
+
+/// The tips the run gives.
+fn given_spots(params: &ParamValues) -> Vec<Spot> {
+    spot_list(params, "spots")
+}
+
+/// The ends of the fins the run gives, two spots to a fin.
+fn given_fins(params: &ParamValues) -> Vec<[Spot; 2]> {
+    spot_list(params, "fins").as_chunks().0.to_vec()
+}
+
+/// The spot setting `setting` of an edit or of a run.
+fn spot_of(values: &ParamValues, setting: &str) -> Option<Spot> {
+    values.get(&name(setting)).and_then(Value::as_spot)
+}
+
+/// The two spot settings `settings`, the ends of a fin.
+fn ends_of(values: &ParamValues, settings: [&str; 2]) -> Option<[Spot; 2]> {
+    let [first, second] = settings.map(|setting| spot_of(values, setting));
+    Some([first?, second?])
+}
+
+/// Whether `one` and `other` are the ends of one fin, in either order.
+fn same_fin(one: [Spot; 2], other: [Spot; 2]) -> bool {
+    one == other || one == [other[1], other[0]]
 }
 
 /// `spot` as a value of a setting.
@@ -317,18 +392,20 @@ fn spot_value(spot: Spot) -> Value {
     }
 }
 
-/// The model a run is about: the one given, else the one of the chosen supports when the run takes
-/// those, else the selected one, else the one of the chosen supports.
+/// The model a run is about: the one given, else the one of the chosen supports and fins when the
+/// run takes those, else the selected one, else the one of the chosen supports.
 fn model_of(session: &Session, params: &ParamValues) -> Option<ObjectId> {
     if let Some(&Value::Ref(Some(model))) = params.get(&name("model")) {
         return Some(model);
     }
     let chosen = session.supports();
-    let takes_chosen = params.contains_key(&name("spots")) && given_spots(params).is_empty();
+    let takes_chosen = params.contains_key(&name("spots"))
+        && given_spots(params).is_empty()
+        && given_fins(params).is_empty();
     let document = session.editor().document();
     chosen
         .model
-        .filter(|_| takes_chosen && !chosen.spots.is_empty())
+        .filter(|_| takes_chosen && !(chosen.spots.is_empty() && chosen.fins.is_empty()))
         .or_else(|| {
             let ids = session.selection().ids().iter().copied();
             ids.into_iter().find(|&id| is_kind(document, id, MODEL))
@@ -341,12 +418,16 @@ fn needed_model(session: &Session, params: &ParamValues) -> Result<ObjectId, Com
     model_of(session, params).ok_or_else(|| CommandError::Failed(message("step.no_model")))
 }
 
-/// The spots a run is about: those given, else the chosen ones of `model`.
-fn spots_of(session: &Session, params: &ParamValues, model: ObjectId) -> Vec<Spot> {
-    let given = given_spots(params);
+/// The tips and the fins a run is about: those given, else the chosen ones of `model`.
+fn chosen_of(session: &Session, params: &ParamValues, model: ObjectId) -> SupportSelection {
+    let given = SupportSelection {
+        model: Some(model),
+        spots: given_spots(params),
+        fins: given_fins(params),
+    };
     let chosen = session.supports();
-    if given.is_empty() && chosen.model == Some(model) {
-        chosen.spots.clone()
+    if given.spots.is_empty() && given.fins.is_empty() && chosen.model == Some(model) {
+        chosen.clone()
     } else {
         given
     }
@@ -358,6 +439,7 @@ fn select(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
     session.choose_supports(SupportSelection {
         model: Some(model),
         spots: given_spots(params),
+        fins: given_fins(params),
     });
     Ok(())
 }
@@ -485,16 +567,23 @@ fn record(
     let edits_ty = edit_setting(session, "edits");
 
     let mut given = params.clone();
+    // The fins a removal takes away.
+    let mut removed = Vec::new();
     if params.contains_key(&name("spots")) {
-        let spots = spots_of(session, params, model);
+        let chosen = chosen_of(session, params, model);
         if kind == "brace" {
-            let [first, second] = brace_ends(start, model, spots)?;
+            let [first, second] = brace_ends(start, model, chosen.spots)?;
             given.insert(name("first"), spot_value(first));
             given.insert(name("second"), spot_value(second));
             given.remove(&name("spots"));
         } else {
-            let spots = spots.into_iter().map(spot_value).collect();
+            let spots = chosen.spots.into_iter().map(spot_value).collect();
             given.insert(name("spots"), Value::List(spots));
+            if kind == "remove" {
+                removed.clone_from(&chosen.fins);
+            }
+            let ends = chosen.fins.into_iter().flatten().map(spot_value).collect();
+            given.insert(name("fins"), Value::List(ends));
         }
     }
     given.remove(&name("model"));
@@ -523,11 +612,96 @@ fn record(
                 .map_err(|_| refusal("Stopped.".to_owned()))?
                 .map_err(CommandError::Failed)?;
             let finish: JobFinish = Box::new(move |context| {
+                choose_after(context, model, kind, &item.values, &removed);
+                if kind == "move_fin" && moved_again(context, model, &item.values)? {
+                    return Ok(());
+                }
                 push_edits(context, model, vec![(kind, item.values)], copied)
             });
             Ok(finish)
         }),
     })
+}
+
+/// Sets what is chosen once the edit of kind `kind` with `values` is recorded: a drawn fin is
+/// chosen, a chosen fin that moved is chosen where it went, and the fins `removed` no longer are.
+fn choose_after(
+    context: &CommandContext<'_>,
+    model: ObjectId,
+    kind: &str,
+    values: &ParamValues,
+    removed: &[[Spot; 2]],
+) {
+    let session = context.session();
+    let mut chosen = session.supports().clone();
+    let of_model = chosen.model == Some(model);
+    match kind {
+        "add_fin" => {
+            chosen = SupportSelection {
+                model: Some(model),
+                spots: Vec::new(),
+                fins: Vec::from_iter(ends_of(values, ["first", "second"])),
+            };
+        }
+        "move_fin" if of_model => {
+            let from = ends_of(values, ["first", "second"]);
+            let to = ends_of(values, ["to_first", "to_second"]);
+            if let (Some(from), Some(to)) = (from, to) {
+                for ends in &mut chosen.fins {
+                    if same_fin(*ends, from) {
+                        *ends = to;
+                    }
+                }
+            }
+        }
+        "remove" if of_model => chosen
+            .fins
+            .retain(|&ends| !removed.iter().any(|&gone| same_fin(ends, gone))),
+        _ => return,
+    }
+    session.choose_supports(chosen);
+}
+
+/// Whether the edit `item` names the fin with the ends `ends`.
+fn names_fin(item: &Item, ends: [Spot; 2]) -> bool {
+    let pairs = [["first", "second"], ["to_first", "to_second"]];
+    let mut single = pairs
+        .iter()
+        .filter_map(|&settings| ends_of(&item.values, settings));
+    single.any(|held| same_fin(held, ends))
+        || given_fins(&item.values)
+            .iter()
+            .any(|&held| same_fin(held, ends))
+}
+
+/// Gives the move that brought a fin to where the move of `values` takes it from the new places,
+/// when that move is the last edit that names the fin. False where there is no such edit.
+fn moved_again(
+    context: &mut CommandContext<'_>,
+    model: ObjectId,
+    values: &ParamValues,
+) -> Result<bool, CommandError> {
+    let from = ends_of(values, ["first", "second"]);
+    let to = ends_of(values, ["to_first", "to_second"]);
+    let document = context.session().editor().document();
+    let (Some(from), Some(to), Some(step)) = (from, to, open_step(document, model)) else {
+        return Ok(false);
+    };
+    let mut edits = items(document, step, "edits").to_vec();
+    let Some(item) = edits.iter_mut().rfind(|item| names_fin(item, from)) else {
+        return Ok(false);
+    };
+    let held = ends_of(&item.values, ["to_first", "to_second"]);
+    let Some(held) = held.filter(|&held| item.on && same_fin(held, from)) else {
+        return Ok(false);
+    };
+    // The move may name the ends the other way round.
+    let to = if held == from { to } else { [to[1], to[0]] };
+    for (setting, end) in ["to_first", "to_second"].into_iter().zip(to) {
+        item.values.insert(name(setting), spot_value(end));
+    }
+    context.edit(|edit| Ok(edit.set(step, &name("edits"), Value::Items(edits))?))?;
+    Ok(true)
 }
 
 /// The two tips a brace ties: `spots` when they are two, else one tip of each of the two trunks
@@ -586,6 +760,47 @@ fn twin_of(set: &SupportSet, spot: Spot, frame: &DAffine3) -> Option<Twin> {
     })
 }
 
+/// The parts under the supports of `bodies` in the coordinates of their description, which is
+/// where edits are done; none where `bodies` carry no supports.
+fn under_supports(
+    bodies: &Bodies,
+    surfaces: &SurfaceCache,
+    task: &TaskContext,
+) -> Result<Option<ModelParts>, vulcan_task::Cancelled> {
+    let Some(supports) = &bodies.supports else {
+        return Ok(None);
+    };
+    let there = described(bodies, &supports.placement);
+    model_parts(&there, supports.set.base.lift_mm, surfaces, task).map(Some)
+}
+
+/// The spot of `model`'s surface nearest to `at`, at most `reach_mm` away, among the faces that
+/// face about as `facing` does and, with `origin`, have that number. `at` and `facing` are in the
+/// coordinates of the description.
+fn surface_spot(
+    model: &ModelParts,
+    (at, facing): (DVec3, Vec3),
+    reach_mm: f32,
+    origin: Option<u32>,
+) -> Option<Spot> {
+    let clearances = Clearances::default();
+    let placed = Placed::new(model, &clearances);
+    let hit = placed.surface_at(at.as_vec3(), Some(facing), reach_mm, origin)?;
+    Some(Spot {
+        at: model.frame.inverse().transform_point3(hit.at),
+        facing: (model.frame.matrix3.transpose() * hit.normal).normalize_or_zero(),
+        origin: hit.origin,
+    })
+}
+
+/// Where `spot` is and which way it faces, in the coordinates of the description of `model`.
+fn in_description(model: &ModelParts, spot: Spot) -> (DVec3, Vec3) {
+    let at = model.frame.transform_point3(spot.at);
+    // A normal goes by the inverse transpose, which keeps it square to its face.
+    let facing = model.frame.matrix3.inverse().transpose() * spot.facing;
+    (at, facing.normalize_or_zero().as_vec3())
+}
+
 /// The spots mirrored across the upright plane through the middle of the parts' box, on the
 /// surface; none for a spot with no surface there. `bodies` carry supports.
 ///
@@ -598,11 +813,9 @@ fn mirrored(
     surfaces: &SurfaceCache,
     task: &TaskContext,
 ) -> Result<Vec<Option<Spot>>, vulcan_task::Cancelled> {
-    let Some(supports) = &bodies.supports else {
+    let Some(model) = under_supports(bodies, surfaces, task)? else {
         return Ok(vec![None; spots.len()]);
     };
-    let there = described(bodies, &supports.placement);
-    let model = model_parts(&there, supports.set.base.lift_mm, surfaces, task)?;
     let Some(bounds) = model
         .parts
         .iter()
@@ -617,25 +830,15 @@ fn mirrored(
     } else {
         DVec3::new(1.0, -1.0, 1.0)
     };
-    let clearances = Clearances::default();
-    let placed = Placed::new(&model, &clearances);
-    let twin = |spot: &Spot| {
-        let at = model.frame.transform_point3(spot.at);
-        let at = middle + (at - middle) * flip;
-        // A normal goes by the inverse transpose, which keeps it square to its face.
-        let facing = model.frame.matrix3.inverse().transpose() * spot.facing;
-        let facing: Vec3 = (facing.normalize_or_zero() * flip).as_vec3();
-        let hit = placed.surface_at(at.as_vec3(), Some(facing), MIRROR_REACH_MM, None)?;
-        Some(Spot {
-            at: model.frame.inverse().transform_point3(hit.at),
-            facing: (model.frame.matrix3.transpose() * hit.normal).normalize_or_zero(),
-            origin: hit.origin,
-        })
+    let twin = |&spot: &Spot| {
+        let (at, facing) = in_description(&model, spot);
+        let there = (middle + (at - middle) * flip, facing * flip.as_vec3());
+        surface_spot(&model, there, MIRROR_REACH_MM, None)
     };
     Ok(spots.iter().map(twin).collect())
 }
 
-/// The job that adds, for each support, one at the mirrored place.
+/// The job that adds, for each support and fin, one at the mirrored place.
 fn mirror(
     start: &JobStart<'_>,
     params: &ParamValues,
@@ -652,15 +855,32 @@ fn mirror(
     let Some(supports) = &bodies.supports else {
         return Err(CommandError::Failed(message("ops.no_supports_to_edit")));
     };
-    let given = spots_of(session, params, model);
-    let of = given.len();
-    let twins: Vec<Twin> = given
+    let chosen = chosen_of(session, params, model);
+    let of = chosen.spots.len() + chosen.fins.len();
+    let set = &supports.set;
+    // The ends of each fin, and the name of its type.
+    let fins: Vec<([Spot; 2], String)> = chosen
+        .fins
         .into_iter()
-        .filter_map(|spot| twin_of(&supports.set, spot, &bodies.frame))
+        .filter_map(|ends| {
+            let (fin, _) = find_fin(set, ends, &bodies.frame)?;
+            let fin = &set.fins[fin];
+            let size = &set.groups[usize::from(fin.group)].size;
+            Some((fin.ends, size.name.clone()))
+        })
         .collect();
-    let mut types = Vec::with_capacity(twins.len());
-    for twin in &twins {
-        types.push(type_for(document, model, &twin.size, library)?);
+    if fins.iter().any(|&(ends, _)| is_ring(ends)) {
+        return Err(CommandError::Failed(message(RING_MIRROR)));
+    }
+    let twins: Vec<Twin> = chosen
+        .spots
+        .into_iter()
+        .filter_map(|spot| twin_of(set, spot, &bodies.frame))
+        .collect();
+    let wanted = fins.iter().map(|(_, size)| size);
+    let mut types = Vec::with_capacity(fins.len() + twins.len());
+    for size in wanted.chain(twins.iter().map(|twin| &twin.size)) {
+        types.push(type_for(document, model, size, library)?);
     }
     let across_x = !matches!(
         params.get(&name("across")),
@@ -675,38 +895,35 @@ fn mirror(
         parts: Vec::new(),
         work: Box::new(move |_, task| {
             vulcan_prof::scope!(crate::CMD, "support.mirror");
-            let spots: Vec<Spot> = twins.iter().map(|twin| twin.spot).collect();
+            let spots: Vec<Spot> = fins
+                .iter()
+                .flat_map(|&(ends, _)| ends)
+                .chain(twins.iter().map(|twin| twin.spot))
+                .collect();
             let places = mirrored(&bodies, &spots, across_x, &surfaces, task)
                 // A cancelled job's error is dropped with it.
                 .map_err(|_| refusal("Stopped.".to_owned()))?;
+            let (fin_places, tip_places) = places.split_at(2 * fins.len());
+            let fin_edits = fins.into_iter().zip(fin_places.as_chunks::<2>().0).map(
+                |((_, size), &[first, second])| Some(("add_fin", fin_add(first?, second?, size))),
+            );
+            let tip_edits = twins
+                .into_iter()
+                .zip(tip_places)
+                .map(|(twin, &place)| Some(("add", tip_add(place?, twin))));
             let mut adds = Vec::new();
             let mut copied = Vec::new();
             let mut items: Vec<Item> = Vec::new();
-            for ((twin, place), values) in twins.into_iter().zip(places).zip(types) {
-                let Some(place) = place else {
+            for (add, values) in fin_edits.chain(tip_edits).zip(types) {
+                let Some((kind, add)) = add else {
                     continue;
                 };
                 copied.push(values);
-                let shape = match twin.shape {
-                    Shape::Vertical => "vertical",
-                    Shape::Angled => "angled",
-                    Shape::Tree => "tree",
-                };
-                let lean = Value::Number {
-                    value: f64::from(twin.lean_deg).to_radians(),
-                    unit: Unit::Radian,
-                };
-                let values = ParamValues::from([
-                    (name("spot"), spot_value(place)),
-                    (name("type"), Value::Text(twin.size)),
-                    (name("shape"), Value::Choice(shape.to_owned())),
-                    (name("lean"), lean),
-                ]);
                 let item = edits_ty
-                    .new_item(&name("add"), &values, &items)
+                    .new_item(&name(kind), &add, &items)
                     .map_err(CommandError::Params)?;
                 items.push(item);
-                adds.push(("add", values));
+                adds.push((kind, add));
             }
             let stand = try_adds(&bodies, &items, &tried, &surfaces, task)
                 // A cancelled job's error is dropped with it.
@@ -737,9 +954,40 @@ fn mirror(
     })
 }
 
+/// The settings of the edit that draws a fin of the type `size` from `first` to `second`.
+fn fin_add(first: Spot, second: Spot, size: String) -> ParamValues {
+    ParamValues::from([
+        (name("first"), spot_value(first)),
+        (name("second"), spot_value(second)),
+        (name("type"), Value::Text(size)),
+    ])
+}
+
+/// The settings of the edit that adds `twin` at `place`.
+fn tip_add(place: Spot, twin: Twin) -> ParamValues {
+    let shape = match twin.shape {
+        Shape::Vertical => "vertical",
+        Shape::Angled => "angled",
+        Shape::Tree => "tree",
+        Shape::Fin => "fin",
+    };
+    let lean = Value::Number {
+        value: f64::from(twin.lean_deg).to_radians(),
+        unit: Unit::Radian,
+    };
+    ParamValues::from([
+        (name("spot"), spot_value(place)),
+        (name("type"), Value::Text(twin.size)),
+        (name("shape"), Value::Choice(shape.to_owned())),
+        (name("lean"), lean),
+    ])
+}
+
 /// A hand edit that a command changes.
 struct Target {
     step: ObjectId,
+    /// The model the step belongs to.
+    model: ObjectId,
     /// The edits of the step.
     edits: Vec<Item>,
     /// Which of them.
@@ -754,8 +1002,12 @@ struct Target {
 
 impl Target {
     /// The edit the settings `step` and `item` name.
-    fn of(context: &CommandContext<'_>, params: &ParamValues) -> Result<Target, CommandError> {
-        let document = context.session().editor().document();
+    fn of(
+        session: &Session,
+        shapes: &dyn Shapes,
+        params: &ParamValues,
+    ) -> Result<Target, CommandError> {
+        let document = session.editor().document();
         let step = match params.get(&name("step")) {
             Some(&Value::Ref(Some(step))) => Some(step),
             _ => None,
@@ -778,7 +1030,7 @@ impl Target {
             .find(|(_, chain)| chain.contains(&step))
             .ok_or_else(|| CommandError::Failed(message("step.no_model")))?;
         let supports = |step| {
-            let supports = context.shapes().supports(model, Some(step));
+            let supports = shapes.supports(model, Some(step));
             let supports = supports.map_err(CommandError::Failed)?;
             Ok::<_, CommandError>(supports.map(|supports| (*supports.set).clone()))
         };
@@ -789,11 +1041,12 @@ impl Target {
         };
         Ok(Target {
             step,
+            model,
             edits,
             at,
             pass: before.map_or(0, |set| set.passes),
             after: supports(step)?,
-            frame: context.shapes().frame_before(model, step),
+            frame: shapes.frame_before(model, step),
         })
     }
 
@@ -813,6 +1066,14 @@ impl Target {
             .map(|&(_, spot)| spot)
     }
 
+    /// The spots of the two ends of the fin that the step did the part `part` of the edit to.
+    fn taken_ends(&self, part: u32) -> Option<[Spot; 2]> {
+        let taken = &self.result()?.taken;
+        let mut of_part = taken.iter().filter(|&&(of, _)| of == part);
+        let (first, second) = (of_part.next()?, of_part.next()?);
+        Some([first.1, second.1])
+    }
+
     /// Records `values` in place of those of the edit.
     fn store(
         mut self,
@@ -829,24 +1090,44 @@ fn tip_spot(set: &SupportSet, spot: Spot, frame: &DAffine3) -> Option<Spot> {
     Some(set.tips[tip].spot)
 }
 
-/// Writes the places that an edit found into it.
-fn confirm(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
-    let target = Target::of(context, params)?;
+/// The job that writes the places that an edit found into it.
+fn confirm(
+    start: &JobStart<'_>,
+    params: &ParamValues,
+    surfaces: &Arc<SurfaceCache>,
+) -> Result<JobWork, CommandError> {
+    let target = Target::of(start.session, start.shapes, params)?;
     let item = &target.edits[target.at];
     let number = item.number;
     let mut values = item.values.clone();
     let kind = item.kind.as_str().to_owned();
+    // The ends of a fin that an edit drew or moved are kept as they were named, so where they are
+    // now is looked for on the model.
+    let fin_settings: &[&str] = match kind.as_str() {
+        "add_fin" => &["first", "second"],
+        "move_fin" => &["to_first", "to_second"],
+        _ => &[],
+    };
+    // The tips come first among the parts of an edit of several, then the fins.
+    let tips = spot_list(&values, "spots").len() as u32;
     for (setting, value) in &mut values {
         let setting = setting.as_str();
         match value {
-            Value::List(spots) => {
+            Value::List(spots) if setting == "spots" => {
                 for (part, value) in (0..).zip(spots) {
                     if let Some(spot) = target.taken(part) {
                         *value = spot_value(spot);
                     }
                 }
             }
-            &mut Value::Spot { at, facing, origin } => {
+            Value::List(ends) => {
+                for (part, pair) in (tips..).zip(ends.as_chunks_mut::<2>().0) {
+                    if let Some(found) = target.taken_ends(part) {
+                        *pair = found.map(spot_value);
+                    }
+                }
+            }
+            &mut Value::Spot { at, facing, origin } if !fin_settings.contains(&setting) => {
                 let spot = Spot { at, facing, origin };
                 let found = match (kind.as_str(), setting) {
                     // The tip this edit added says where it was put.
@@ -862,6 +1143,8 @@ fn confirm(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
                         .after
                         .as_ref()
                         .and_then(|set| tip_spot(set, spot, &target.frame)),
+                    ("move_fin", "first") => target.taken_ends(0).map(|ends| ends[0]),
+                    ("move_fin", "second") => target.taken_ends(0).map(|ends| ends[1]),
                     (_, "second") => target.taken(1),
                     _ => target.taken(0),
                 };
@@ -870,13 +1153,54 @@ fn confirm(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
             _ => {}
         }
     }
-    target.store(context, values)
+    let bodies = if fin_settings.is_empty() {
+        None
+    } else {
+        let bodies = start.shapes.bodies(target.model, Some(target.step));
+        Some(bodies.map_err(CommandError::Failed)?)
+    };
+    let surfaces = Arc::clone(surfaces);
+    let step = target.step;
+    Ok(JobWork {
+        kind: JobKind::Edit,
+        queue: Queue::LivePreview,
+        parts: Vec::new(),
+        work: Box::new(move |_, task| {
+            vulcan_prof::scope!(crate::CMD, "support.confirm");
+            let model = match &bodies {
+                Some(bodies) => under_supports(bodies, &surfaces, task)
+                    // A cancelled job's error is dropped with it.
+                    .map_err(|_| refusal("Stopped.".to_owned()))?,
+                None => None,
+            };
+            if let Some(model) = model {
+                for setting in fin_settings {
+                    let found = spot_of(&values, setting).and_then(|spot| {
+                        let there = in_description(&model, spot);
+                        surface_spot(&model, there, REACH_MM as f32, Some(spot.origin))
+                    });
+                    if let Some(found) = found {
+                        values.insert(name(setting), spot_value(found));
+                    }
+                }
+            }
+            let finish: JobFinish = Box::new(move |context| {
+                let document = context.session().editor().document();
+                let mut edits = items(document, step, "edits").to_vec();
+                if let Some(item) = edits.iter_mut().find(|item| item.number == number) {
+                    item.values = values;
+                }
+                context.edit(|edit| Ok(edit.set(step, &name("edits"), Value::Items(edits))?))
+            });
+            Ok(finish)
+        }),
+    })
 }
 
 /// Gives an edit that lost its place a new one.
 fn re_place(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
-    let target = Target::of(context, params)?;
-    let Some(new) = params.get(&name("spot")).and_then(Value::as_spot) else {
+    let target = Target::of(context.session(), context.shapes(), params)?;
+    let Some(new) = spot_of(params, "spot") else {
         return Ok(());
     };
     // The first part of the edit that was not done.
@@ -885,51 +1209,79 @@ fn re_place(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<()
         .and_then(|result| result.lost.first().copied());
     let item = &target.edits[target.at];
     let mut values = item.values.clone();
+    let tips = spot_list(&values, "spots").len() as u32;
+    let apart = |held: Option<Spot>| held.map_or(f64::INFINITY, |held| held.at.distance(new.at));
+    // Of the two ends of a fin that was not found, the one nearer to the new place gets it.
+    let nearer = |ends: [Option<Spot>; 2]| usize::from(apart(ends[1]) < apart(ends[0]));
     let setting = match item.kind.as_str() {
-        "add" | "move_foot" => "spot",
-        "move_tip" if part == Some(1) => "to",
-        "move_tip" => "spot",
-        "brace" if part == Some(1) => "second",
-        "brace" => "first",
-        _ => "spots",
+        "add" | "move_foot" => Some("spot"),
+        "move_tip" if part == Some(1) => Some("to"),
+        "move_tip" => Some("spot"),
+        "brace" | "add_fin" if part == Some(1) => Some("second"),
+        "brace" | "add_fin" => Some("first"),
+        "move_fin" => match part {
+            Some(1) => Some("to_first"),
+            Some(2) => Some("to_second"),
+            _ => {
+                let ends = ["first", "second"];
+                Some(ends[nearer(ends.map(|end| spot_of(&values, end)))])
+            }
+        },
+        _ => None,
     };
-    if setting == "spots" {
-        if let Some(Value::List(spots)) = values.get_mut(&name("spots"))
-            && let Some(value) = part.and_then(|part| spots.get_mut(part as usize))
-        {
-            *value = spot_value(new);
-        }
-    } else {
+    if let Some(setting) = setting {
         values.insert(name(setting), spot_value(new));
+    } else if let Some(part) = part {
+        let fin = part.checked_sub(tips);
+        let list = if fin.is_some() { "fins" } else { "spots" };
+        if let Some(Value::List(spots)) = values.get_mut(&name(list)) {
+            let value = match fin {
+                Some(fin) => spots
+                    .as_chunks_mut::<2>()
+                    .0
+                    .get_mut(fin as usize)
+                    .map(|pair| {
+                        let end = nearer([pair[0].as_spot(), pair[1].as_spot()]);
+                        &mut pair[end]
+                    }),
+                None => spots.get_mut(part as usize),
+            };
+            if let Some(value) = value {
+                *value = spot_value(new);
+            }
+        }
     }
     target.store(context, values)
 }
 
 /// Takes out of an edit the parts that were not done, and the edit where none of it is left.
 fn remove_lost(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
-    let mut target = Target::of(context, params)?;
+    let mut target = Target::of(context.session(), context.shapes(), params)?;
     let Some(result) = target.result().cloned() else {
         return Ok(());
     };
     let item = &mut target.edits[target.at];
     let removal = item.kind.as_str() == "remove";
-    let left = match item.values.get_mut(&name("spots")) {
-        Some(Value::List(spots)) => {
-            let mut parts = 0..;
-            spots.retain(|_| {
-                parts
-                    .next()
-                    .is_some_and(|part| !result.lost.contains(&part))
-            });
-            // What the removal took along is then removed by name.
-            if removal {
-                spots.extend(result.dropped.iter().copied().map(spot_value));
-            }
-            !spots.is_empty()
+    let done = |part: u32| !result.lost.contains(&part);
+    let tips = spot_list(&item.values, "spots").len() as u32;
+    let mut left = false;
+    if let Some(Value::List(spots)) = item.values.get_mut(&name("spots")) {
+        let mut parts = 0..;
+        spots.retain(|_| parts.next().is_some_and(done));
+        // What the removal took along is then removed by name.
+        if removal {
+            spots.extend(result.dropped.iter().copied().map(spot_value));
         }
-        // An edit of one support, or of a brace's two ends, is done whole or not at all.
-        _ => false,
-    };
+        left = !spots.is_empty();
+    }
+    // An edit of one support, of one fin, or of a brace's two ends, is done whole or not at all,
+    // and names no list.
+    if let Some(Value::List(ends)) = item.values.get_mut(&name("fins")) {
+        let pairs = (tips..).zip(ends.as_chunks::<2>().0);
+        let kept = pairs.filter(|&(part, _)| done(part));
+        *ends = kept.flat_map(|(_, pair)| pair.clone()).collect();
+        left |= !ends.is_empty();
+    }
     if !left {
         target.edits.remove(target.at);
     }
@@ -989,10 +1341,11 @@ impl Engine {
     }
 
     /// Takes out of the chosen supports those whose tip the latest supports of their model do not
-    /// have.
+    /// have, and gives each chosen fin the ends of the fin it is now.
     pub(crate) fn follow_supports(&mut self) {
         let chosen = self.session.supports();
-        let Some(model) = chosen.model.filter(|_| !chosen.spots.is_empty()) else {
+        let any = !(chosen.spots.is_empty() && chosen.fins.is_empty());
+        let Some(model) = chosen.model.filter(|_| any) else {
             return;
         };
         // While the model is worked out, what was chosen stays.
@@ -1008,6 +1361,12 @@ impl Engine {
                     let found = find_tip(&supports.set, spot, &bodies.frame);
                     found.is_some_and(|(tip, _)| supports.set.tips[tip].spot == spot)
                 })
+        });
+        self.session.follow_fins(|ends| {
+            let set = &bodies.supports.as_ref()?.set;
+            // The rules lay their fins anew, so a chosen one is followed to where it now is.
+            let (fin, _) = follow_fin(set, ends, &[], &bodies.frame)?;
+            Some(set.fins[fin].ends)
         });
     }
 }

@@ -32,7 +32,8 @@ const fn held_by(slots: usize) -> usize {
 
 /// Whether a beam clears a part of the model and how much room a pad has beside it, as already
 /// answered, so that a question asked again is not worked out again. Kept under the part's index,
-/// so one value serves one model.
+/// the walls beside the model under the one after the last part, so one value serves one
+/// [`Placed`](crate::placed::Placed): walls need new ones.
 #[derive(Debug, Default)]
 pub struct Clearances {
     shards: [Mutex<Shard>; SHARDS],

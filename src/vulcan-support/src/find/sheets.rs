@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The overhanging surfaces of a model as height maps, one for each face the overhanging pieces
-//! of the layers make.
+//! The surfaces of a model that hang, as height maps: one for each face the overhanging pieces
+//! of the layers make, and one for the layer each island begins with.
 //!
-//! Source: the height maps of support-fins (`web/fins/traced.js`), filled here from the layers in
+//! Source: the height maps of `tracedWalls` of support-fins, filled here from the layers in
 //! place of the triangles. Chosen because the layers already tell what hangs, also of a broken
 //! mesh, and because the sheets and the spots then come from one reading.
 
@@ -16,7 +16,7 @@ use super::field::{Field, Grid};
 /// The side of a cell of a [`Sheet`], millimetres.
 pub const SHEET_CELL_MM: f32 = 1.0;
 
-/// One overhanging surface seen from below: a height for each plate cell of [`SHEET_CELL_MM`] it
+/// One hanging surface seen from below: a height for each plate cell of [`SHEET_CELL_MM`] it
 /// covers, row by row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sheet {
@@ -71,12 +71,31 @@ pub(super) fn counts(piece: &Field, grid: Grid) -> Vec<([i32; 2], u32)> {
     counts.into_iter().collect()
 }
 
+/// Whether `count` cells of `grid` are at least half of a sheet cell.
+fn half(count: u32, grid: Grid) -> bool {
+    let fine = grid.cells_of(SHEET_CELL_MM) as u32;
+    2 * count >= fine * fine
+}
+
+/// The sheet of the level surface `piece`, on `grid`, at height `z`; none when it covers no sheet
+/// cell by half.
+pub(super) fn level(piece: &Field, grid: Grid, z: f32) -> Option<Sheet> {
+    let cells: Vec<([i32; 2], f32)> = counts(piece, grid)
+        .into_iter()
+        .filter(|&(_, count)| half(count, grid))
+        .map(|(cell, _)| (cell, z))
+        .collect();
+    (!cells.is_empty()).then(|| sheet(&cells))
+}
+
 /// What the layers taken so far have put in the cells of the sheets of one ask.
 #[derive(Default)]
 pub(super) struct Tally {
     /// A piece, a sheet cell as row and column, the grid cells of the piece in it and the height
     /// of its layer.
     seen: Vec<(u32, [i32; 2], u32, f32)>,
+    /// The [`level`] sheets, which are whole from the start.
+    pub level: Vec<Sheet>,
 }
 
 impl Tally {
@@ -86,9 +105,9 @@ impl Tally {
             .extend(counts.iter().map(|&(cell, count)| (id, cell, count, z)));
     }
 
-    /// The sheet of each face, from the lowest up. A cell belongs to it when at least half of its
-    /// cells of `grid` overhang, and `lets` passes the cells of the face and the cell's lowest
-    /// height.
+    /// The level sheets and the sheet of each face, from the lowest up. A cell belongs to a face's
+    /// when at least half of its cells of `grid` overhang, and `lets` passes the cells of the face
+    /// and the cell's lowest height.
     pub fn sheets(
         mut self,
         faces: &mut Faces,
@@ -99,8 +118,7 @@ impl Tally {
             entry.0 = faces.root(entry.0);
         }
         self.seen.sort_by_key(|&(face, cell, ..)| (face, cell));
-        let fine = grid.cells_of(SHEET_CELL_MM) as u32;
-        let mut sheets = Vec::new();
+        let mut sheets = std::mem::take(&mut self.level);
         for face in self.seen.chunk_by(|a, b| a.0 == b.0) {
             let face_cells = faces.cells(face[0].0);
             let cells: Vec<([i32; 2], f32)> = face
@@ -108,8 +126,7 @@ impl Tally {
                 .filter_map(|cell| {
                     let count: u32 = cell.iter().map(|&(_, _, count, _)| count).sum();
                     let height = cell.iter().fold(f32::INFINITY, |low, &(.., z)| low.min(z));
-                    (2 * count >= fine * fine && lets(face_cells, height))
-                        .then_some((cell[0].1, height))
+                    (half(count, grid) && lets(face_cells, height)).then_some((cell[0].1, height))
                 })
                 .collect();
             if !cells.is_empty() {

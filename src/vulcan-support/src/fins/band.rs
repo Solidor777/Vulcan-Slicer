@@ -4,7 +4,7 @@
 //! The line along the middle of a strip: its cells are numbered by how far along the strip they
 //! lie, and the line goes through the middle of each two millimetres of them.
 //!
-//! Source: `web/fins/traced.js`, distances over the cells by breadth first search from one end.
+//! Source: `layout` of support-fins, distances over the cells by breadth first search from one end.
 //! Chosen because it follows a strip that bends, as a ring or a lip does, where a straight row
 //! cannot.
 
@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use glam::{DVec2, Vec3};
 
-use super::lay::{Key, Patch, Shape, centre, run};
+use super::lay::{Key, Patch, Shape, centre, longer_side, run, straight_strip};
 
 /// The cells of a strip fall, by their distance, into slices this long, millimetres.
 const SLICE_MM: f64 = 2.0;
@@ -103,33 +103,33 @@ fn middles(distances: &Distances) -> Vec<DVec2> {
 }
 
 /// `points`, or one straight line in their place where the strip `patch` runs straight: the middles
-/// of cells alone zigzag. The slices within `half_width` mm of an end are not asked: traced from a
-/// corner, they lie to one side.
+/// of cells alone zigzag. Where the cells make a straight strip, the line goes along its whole
+/// middle. Another strip counts as straight when the middles stay near one line, those within
+/// `half_width` mm of an end not asked: traced from a corner, they lie to one side.
 fn straightened(points: Vec<DVec2>, patch: &Patch, half_width: u32) -> Vec<DVec2> {
-    let cells = || patch.cells.keys().copied();
-    let middle = cells().map(centre).sum::<DVec2>() / patch.cells.len() as f64;
-    let (mut xx, mut xy, mut yy) = (0.0, 0.0, 0.0);
-    for key in cells() {
-        let off = centre(key) - middle;
-        xx += off.x * off.x;
-        xy += off.x * off.y;
-        yy += off.y * off.y;
-    }
-    let way = DVec2::from_angle(0.5 * f64::atan2(2.0 * xy, xx - yy));
-    let onto = |at: DVec2| middle + way * (at - middle).dot(way);
     let [first, .., last] = points[..] else {
         return points;
     };
-    let (from, to) = (onto(first), onto(last));
-    let aside = (f64::from(half_width) / SLICE_MM).ceil().max(1.0) as usize;
-    let straight = points.len() > 2 * aside
-        && points[aside..points.len() - aside]
-            .iter()
-            .all(|&at| way.perp_dot(at - middle).abs() <= STRAIGHT_MM);
-    if from.distance(to) > 6.0 && straight {
-        vec![from, to]
+    let ends = if let Some(([from, to], _)) = straight_strip(patch) {
+        // The line keeps the way the middles go.
+        if (last - first).dot(to - from) < 0.0 {
+            Some([to, from])
+        } else {
+            Some([from, to])
+        }
     } else {
-        points
+        let (middle, way) = longer_side(patch.cells.keys().copied());
+        let onto = |at: DVec2| middle + way * (at - middle).dot(way);
+        let aside = (f64::from(half_width) / SLICE_MM).ceil().max(1.0) as usize;
+        let near = points.len() > 2 * aside
+            && points[aside..points.len() - aside]
+                .iter()
+                .all(|&at| way.perp_dot(at - middle).abs() <= STRAIGHT_MM);
+        near.then(|| [onto(first), onto(last)])
+    };
+    match ends {
+        Some([from, to]) if from.distance(to) > 6.0 => vec![from, to],
+        _ => points,
     }
 }
 

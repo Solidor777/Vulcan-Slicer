@@ -368,7 +368,7 @@ fn read_parts(
         .map(|object| LoadWarning::UnknownStep(object.id()))
         .collect();
     let history = history
-        .and_then(|bytes| history_json::from_json(&values::parse(&bytes)?, catalog))
+        .and_then(|bytes| history_json::from_json(&values::parse(&bytes)?, &document, catalog))
         // A damaged history may not lead to the document. Walking it back to the start shows that.
         .filter(|history| history.clone().jump(None, &mut document.clone()).is_ok())
         .unwrap_or_else(|| {

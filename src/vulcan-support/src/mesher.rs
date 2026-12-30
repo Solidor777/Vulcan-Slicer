@@ -11,6 +11,7 @@ use vulcan_task::{Cancelled, TaskContext};
 
 use crate::SUPPORT;
 use crate::base::braces;
+use crate::fins::{self, Fin, Wall};
 use crate::placed::Placed;
 use crate::profile::{Profiles, SIDES, SMALL_DIAMETER_MM, SMALL_LENGTH_MM, SupportProfile};
 use crate::raft::raft;
@@ -106,8 +107,10 @@ pub(crate) fn run_mm(tree: &SupportTree) -> f32 {
     struts + tree.root().position.distance(tree.landing().base)
 }
 
-/// The supports of `set` as one mesh in the set's coordinates: every tree, then the braces, then
-/// the raft. Sets [`SupportSet::tree_ends`].
+/// The supports of `set` as one mesh in the set's coordinates: every tree, then every fin, then
+/// the braces, then the raft. Sets [`SupportSet::tree_ends`] and [`SupportSet::fin_ends`].
+/// `placed` stands beside the [walls](crate::fins::walls) of `set`, so that braces keep clear of
+/// its fins.
 pub fn mesh(
     set: &mut SupportSet,
     placed: &Placed<'_>,
@@ -138,8 +141,9 @@ fn build(
         .map(|group| SupportProfile::of(group, &set.base))
         .collect();
     let mut mesh = Mesh::default();
+    let profiles = Profiles::new(&sizes);
     let mut ends = Vec::with_capacity(set.trees.len());
-    if let Some(profiles) = Profiles::new(&sizes) {
+    if let Some(profiles) = profiles {
         let chunks = task.map_chunks(&set.trees, TREES_AT_ONCE, |_, trees| {
             trees
                 .iter()
@@ -150,15 +154,41 @@ fn build(
             append(&mut mesh, tree);
             ends.push(mesh.faces.len() as u32);
         }
+    }
+    set.tree_ends = ends;
+    let shells = task.map_chunks(&set.fins, 1, |_, fins| {
+        let shells = |fin: &Fin| fins::shells(fin, &set.groups[usize::from(fin.group)], &set.base);
+        fins.iter().map(shells).collect::<Vec<_>>()
+    })?;
+    let mut ends = Vec::with_capacity(set.fins.len());
+    for fin in shells.iter().flatten() {
+        append(&mut mesh, fin);
+        ends.push(mesh.faces.len() as u32);
+    }
+    set.fin_ends = ends;
+    if let Some(profiles) = profiles {
         for (from, to, radius_mm) in braces(set, placed, profiles, task)? {
             sweep(&mut mesh, &brace(from, to, radius_mm));
         }
-        if with_raft && let Some(slab) = raft(&set.trees, placed, profiles, task)? {
-            append(&mut mesh, &slab);
-        }
     }
-    set.tree_ends = ends;
+    if with_raft
+        && let Some(slab) = raft(&set.trees, &strips(set), placed, profiles, &set.base, task)?
+    {
+        append(&mut mesh, &slab);
+    }
     Ok(mesh)
+}
+
+/// The strips the fins of `set` stand on: under each wall one as wide as a foot.
+fn strips(set: &SupportSet) -> Vec<Wall> {
+    set.fins
+        .iter()
+        .flat_map(|fin| {
+            let half_mm = set.groups[usize::from(fin.group)].size.foot_mm / 2.0;
+            let walls = fins::footprint(fin).into_iter();
+            walls.map(move |wall| Wall { half_mm, ..wall })
+        })
+        .collect()
 }
 
 /// One tree with its flare and foot.
@@ -200,7 +230,7 @@ pub(crate) fn drawn<'a>(tree: &'a SupportTree, profile: &SupportProfile) -> Cow<
 }
 
 /// Adds `other` to `mesh` as a solid of its own, renumbering its faces.
-fn append(mesh: &mut Mesh, other: &Mesh) {
+pub(crate) fn append(mesh: &mut Mesh, other: &Mesh) {
     let offset = mesh.vertices.len() as u32;
     mesh.vertices.extend_from_slice(&other.vertices);
     mesh.faces.extend(

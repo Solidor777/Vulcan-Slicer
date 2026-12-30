@@ -141,3 +141,93 @@ fn closing_with_changes_offers_three_named_ways() {
         assert!(bench.harness.query_by_label(button).is_some(), "{button}");
     }
 }
+
+#[test]
+fn a_machine_is_found_by_part_of_its_name() {
+    let mut bench = PanelBench::new(Box::new(Bar));
+    bench
+        .harness
+        .get_by_role_and_label(Role::ComboBox, "Machine")
+        .click();
+    bench.harness.run();
+    bench.harness.event(egui::Event::Text("satu 3".to_owned()));
+    bench.harness.run();
+    bench.harness.get_by_label("Elegoo");
+    bench.harness.get_by_label("Elegoo Saturn 3");
+    bench.harness.get_by_label("Elegoo Saturn 3 Ultra");
+    let first = bench.engine().library().all(Kind::Machine)[0].name.clone();
+    for gone in ["Elegoo Saturn 4", "Anycubic", first.as_str()] {
+        assert!(bench.harness.query_by_label(gone).is_none(), "{gone}");
+    }
+
+    bench
+        .harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    bench
+        .harness
+        .event(egui::Event::Text("mars 5 ultra".to_owned()));
+    bench.harness.run();
+    let none = "Not here? Printers with encrypted files are not supported.";
+    bench.harness.get_by_label(none);
+    assert!(bench.harness.query_by_label("Elegoo").is_none());
+}
+
+#[test]
+fn the_bar_counts_what_a_file_leaves_out() {
+    let mut bench = PanelBench::new(Box::new(Bar));
+    let document = bench.engine().session().editor().document();
+    let plate = slice_step(document).unwrap().0;
+    let on_plate = |name: &str| {
+        let name = Value::Text(name.to_owned());
+        [("plate", Value::Ref(Some(plate))), ("name", name)]
+    };
+    bench.run("plate.set_machine", &on_plate("Anycubic Photon Mono X 6Ks"));
+    let resin = || Value::Choice("resin".to_owned());
+    let name = || Value::Text("Grey".to_owned());
+    bench.run("profile.new", &[("kind", resin()), ("name", name())]);
+    let values = r#"{"bottom_rest_before_lift": 1.0, "normal_rest_after_lift": 2.0}"#;
+    let values = Value::Text(values.to_owned());
+    bench.run(
+        "profile.set",
+        &[("kind", resin()), ("name", name()), ("values", values)],
+    );
+    bench.run("plate.set_resin", &on_plate("Grey"));
+    bench.harness.run();
+
+    let count = "2 resin settings are not in .px6s files";
+    bench.harness.get_by_label(count).hover();
+    bench.harness.run();
+    let hint = "Bottom rest before lift, Normal rest after lift";
+    bench.harness.get_by_label(hint);
+}
+
+#[test]
+fn gap_is_grey_without_tines() {
+    let mut window = ProfilesWindow::default();
+    window.open(OpenProfiles::Show(Kind::SupportType, "Mine".to_owned()));
+    let mut bench = PanelBench::new(Box::new(window));
+    let kind = || Value::Choice("support_type".to_owned());
+    let name = || Value::Text("Mine".to_owned());
+    bench.run("profile.new", &[("kind", kind()), ("name", name())]);
+    let set_tines = |bench: &mut PanelBench, tines: bool| {
+        let values = Value::Text(format!(r#"{{"tines": {tines}}}"#));
+        bench.run(
+            "profile.set",
+            &[("kind", kind()), ("name", name()), ("values", values)],
+        );
+        bench.harness.run();
+    };
+    set_tines(&mut bench, false);
+    // The window was drawn before the support type was there.
+    bench.harness.get_by_label("Mine").click();
+    bench.harness.run();
+    let grey = |bench: &PanelBench| {
+        let harness = &bench.harness;
+        let gap = harness.get_by_role_and_label(Role::SpinButton, "Gap");
+        gap.accesskit_node().is_disabled()
+    };
+    assert!(grey(&bench));
+
+    set_tines(&mut bench, true);
+    assert!(!grey(&bench));
+}

@@ -5,9 +5,12 @@
 use std::path::Path;
 use std::time::Duration;
 
+use vulcan_cmd::plate::{machine, tried};
 use vulcan_cmd::{JobId, JobState, Jobs, Session};
+use vulcan_graph::Document;
 
 use crate::control::mark_status;
+use crate::properties::slice_step;
 use crate::strings::define_texts;
 use crate::{Strings, Text};
 
@@ -15,6 +18,8 @@ define_texts! {
     enum StatusText {
         Stop => "status.stop" = "Stop",
         SaveAs => "status.save_as" = "Save as…",
+        SavedUntried => "status.saved_untried" =
+            "Saved. Files for this printer have not been tried on a real one.",
     }
 }
 
@@ -38,6 +43,14 @@ pub(crate) fn document_text(strings: &Strings, session: &Session) -> String {
         return strings.format(Text::DocumentModified, &[("title", &title)]);
     }
     title
+}
+
+/// What the status bar says once the print file of the plate in `document` is saved; none when
+/// files for its machine have been tried on a real one.
+pub(crate) fn saved_print(strings: &Strings, document: &Document) -> Option<String> {
+    let (plate, _) = slice_step(document)?;
+    let machine = machine(document, plate)?;
+    (!tried(&machine)).then(|| strings.text(StatusText::SavedUntried).to_owned())
 }
 
 /// What the status bar shows at its left.

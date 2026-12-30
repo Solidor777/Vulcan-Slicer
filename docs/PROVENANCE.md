@@ -313,9 +313,25 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-support/src/column/refit.rs` | Encrust, `crates/core-supports/src/column/refit.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/column/room.rs` | Encrust, `crates/core-supports/src/column/room.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/pad.rs` | Encrust, `crates/core-supports/src/pad.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-profile/src/machines.rs` | sn4k3/UVtools, PrusaSlicer/printer/*.ini, UVtools.Core/Printer/Machine.cs and MachineName in UVtools.Core/FileFormats/AnycubicFile.cs, 56aa4622a3b6d5f413853ac95762675ca30e4290, changed | AGPL-3.0 |
 | `src/vulcan-support/src/fins/lay.rs` | support-fins, web/fins/traced.js, cdfa245, translated | MIT |
+| `src/vulcan-support/src/fins/straight.rs` | support-fins, `web/draw.js` (`drawnLine`), cdfa245, translated | MIT |
+| `src/vulcan-support/tests/holds/shapes.rs` | support-fins, `prototype/stress/gen.py`, cdfa245, translated (sizes of five shapes) | MIT |
+| `src/vulcan-support/src/fins/contact.rs` | support-fins, `web/prop/contact.js`, cdfa245, translated | MIT |
+| `src/vulcan-support/src/fins/tines.rs` | support-fins, `web/prop/pins.js`, cdfa245, translated | MIT |
+| `src/vulcan-support/src/fins/wall.rs` | support-fins, `web/prop/sweep.js` and `web/solids.js`, cdfa245, translated | MIT |
 | `src/vulcan-support/src/fins/band.rs` | support-fins, web/fins/traced.js, cdfa245, translated | MIT |
 | `src/vulcan-resin/src/print/pwsz.rs` | Encrust, `crates/format-anycubic/src/pwsz.rs`, commit `47b062e`, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/print/pwsz.rs` | UVtools, `UVtools.Core/FileFormats/AnycubicZipFile.cs`, `56aa4622a3b6d5f413853ac95762675ca30e4290`, translated (the sizes of the pictures) | AGPL-3.0-only |
+| `src/vulcan-resin/src/print/bytes.rs` | Encrust, `crates/format-anycubic/src/pwsz/scene.rs`, commit `47b062e`, changed (the writer of a text field and of numbers); UVtools, `UVtools.Core/FileFormats/AnycubicFile.cs`, `ChituboxFile.cs` and `GooFile.cs`, `56aa4622a3b6d5f413853ac95762675ca30e4290`, translated (the reading of words, numbers and text) | AGPL-3.0-only |
+| `src/vulcan-resin/src/print/anycubic.rs` | UVtools, `UVtools.Core/FileFormats/AnycubicFile.cs`, `56aa4622a3b6d5f413853ac95762675ca30e4290`, translated | AGPL-3.0-only |
+| `src/vulcan-resin/src/print/anycubic/tables.rs` | UVtools, `UVtools.Core/FileFormats/AnycubicFile.cs` and `FileFormat.cs` (16-bit colours), `56aa4622a3b6d5f413853ac95762675ca30e4290`, translated | AGPL-3.0-only |
+| `src/vulcan-resin/src/print/anycubic/planes.rs` | UVtools, `UVtools.Core/FileFormats/BitPlaneRle.cs` and `AnycubicFile.cs`, `56aa4622a3b6d5f413853ac95762675ca30e4290`, translated | AGPL-3.0-only |
+| `src/vulcan-resin/src/print/goo.rs` | UVtools, `UVtools.Core/FileFormats/GooFile.cs`, 56aa4622a3b6d5f413853ac95762675ca30e4290, translated | AGPL-3.0 |
+| `src/vulcan-resin/src/print/goo/code.rs` | UVtools, `UVtools.Core/FileFormats/GooFile.cs`, 56aa4622a3b6d5f413853ac95762675ca30e4290, translated | AGPL-3.0 |
+| `src/vulcan-resin/src/print/ctb.rs` | UVtools, `UVtools.Core/FileFormats/ChituboxFile.cs` and `UVtools.Core/Operations/OperationCalculator.cs` (`LightOffDelayC`), `56aa4622a3b6d5f413853ac95762675ca30e4290`, translated | AGPL-3.0-only |
+| `src/vulcan-resin/src/print/ctb/code.rs` | UVtools, `UVtools.Core/FileFormats/CtbRleCodec.cs`, `ChituboxFile.cs` (`LayerRleCryptBuffer`) and `FileFormat.cs` (`XorKeystream`, `EncodeChituImageRGB15Rle`), `56aa4622a3b6d5f413853ac95762675ca30e4290`, translated | AGPL-3.0-only |
+| `src/vulcan-resin/src/print/sl1.rs` | UVtools, `UVtools.Core/FileFormats/SL1File.cs`, `56aa4622a3b6d5f413853ac95762675ca30e4290`; PrusaSlicer, `src/slic3r-shared/src/Slic3r/Biz/ResultExport/SLA/SL1.cpp` and `Format/SL1.cpp`, `SLA/RasterBase.hpp`, `SLA/AGGRaster.hpp` under `src/libslic3r/src/libslic3r/`, `e45e1e9d`, translated | AGPL-3.0-only |
 | `src/vulcan-support/src/mesher.rs` | Encrust, `crates/core-supports/src/mesher.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/mesher/tube.rs` | Encrust, `crates/core-supports/src/mesher/tube.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/mesher/foot.rs` | Encrust, `crates/core-supports/src/mesher/foot.rs`, 47b062e8, changed | AGPL-3.0-only |

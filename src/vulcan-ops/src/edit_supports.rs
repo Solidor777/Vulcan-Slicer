@@ -20,8 +20,9 @@ use vulcan_graph::{
 use vulcan_profile::support::rule_items;
 use vulcan_profile::{Kind, fields};
 use vulcan_support::edit::{self, Refused};
+use vulcan_support::fins;
 use vulcan_support::mesher;
-use vulcan_support::placed::{Clearances, ModelParts, Placed};
+use vulcan_support::placed::{Clearances, ModelParts, Obstacle, Placed};
 use vulcan_support::{
     EditResult, EditState, Group, LostWhy, Maker, NoStand, Raft, Shape, SupportSet, SupportType,
 };
@@ -36,7 +37,7 @@ use crate::supports::{
 mod tests;
 
 /// The English text of each message of this module, by key.
-pub(crate) const TEXTS: [(&str, &str); 8] = [
+pub(crate) const TEXTS: [(&str, &str); 12] = [
     (
         NO_SUPPORTS,
         "The model has no supports, so the hand edits are not done.",
@@ -48,6 +49,13 @@ pub(crate) const TEXTS: [(&str, &str); 8] = [
     (FOOT_IN_MODEL, "The foot would stand in the model."),
     (LEANS_TOO_FAR, "This support would lean too far."),
     (STOOD_ON, "Another support stands on this one."),
+    (NO_FIN_HERE, "No fin stands here."),
+    (FIN_TOO_SHORT, "The two ends are too close together."),
+    (NO_WALL_HERE, "No wall can stand between these two places."),
+    (
+        RING_FIN,
+        "A fin that runs in a ring cannot be moved. Delete it and draw new ones.",
+    ),
 ];
 
 /// The key of the message for edits of a model that has no supports.
@@ -74,6 +82,18 @@ pub(crate) const LEANS_TOO_FAR: &str = "ops.leans_too_far";
 /// The key of the message for a change to a support that another stands on.
 pub(crate) const STOOD_ON: &str = "ops.stood_on";
 
+/// The key of the message for two ends that name no fin.
+pub(crate) const NO_FIN_HERE: &str = "ops.no_fin_here";
+
+/// The key of the message for a fin whose ends are too near each other.
+pub(crate) const FIN_TOO_SHORT: &str = "ops.fin_too_short";
+
+/// The key of the message for a fin that no part of can stand.
+pub(crate) const NO_WALL_HERE: &str = "ops.no_wall_here";
+
+/// The key of the message for a move of a fin that runs in a ring.
+pub(crate) const RING_FIN: &str = "ops.ring_fin";
+
 /// The most edits a step holds, and the most spots one edit names.
 const MOST_EDITS: usize = 100_000;
 
@@ -92,9 +112,10 @@ static INPUTS: LazyLock<[InputDef; 1]> = LazyLock::new(|| {
 /// The Edit supports step.
 ///
 /// The edits are done from the first to the last on the supports that come in. Each finds the
-/// supports it changes by the spots of their tips, so that it follows them when an earlier step
-/// changes, also to where a rule now puts them; one that finds nothing changes nothing and is
-/// listed as lost.
+/// supports it changes by the spots of their tips, and a fin by the spots of its two ends, so that
+/// it follows them when an earlier step changes, also to where a rule now puts them; one that finds
+/// nothing changes nothing and is listed as lost. Trunks that an edit adds, moves or grows again
+/// keep clear of the fins.
 pub struct EditSupportsStep;
 
 impl StepType for EditSupportsStep {
@@ -103,7 +124,7 @@ impl StepType for EditSupportsStep {
     }
 
     fn version(&self) -> u32 {
-        2
+        3
     }
 
     fn inputs(&self) -> &[InputDef] {
@@ -158,8 +179,8 @@ fn edited(
         }
         None => {
             let mut base = starting_base();
-            // Only an added support asks for the model to be held off the plate.
-            if !edits.iter().any(|item| item.kind.as_str() == "add") {
+            // Only an added support or fin asks for the model to be held off the plate.
+            if !edits.iter().any(|item| adds(item)) {
                 base.lift_mm = 0.0;
                 base.raft = Raft::None;
             }
@@ -172,17 +193,16 @@ fn edited(
         .map(|item| support_type(&item.values))
         .collect();
     let pass = begin(&mut set, &own);
-    let clearances = Clearances::default();
-    let placed = Placed::new(&model, &clearances);
-    // The spots the edits so far chose for a tip, also those of an edit that is off or lost.
-    let mut chosen = Vec::new();
+    let mut walls = Walls::of(&set, task)?;
+    // What the edits so far chose, also those of an edit that is off or lost.
+    let mut chosen = Chosen::default();
     for item in items(settings, "edits") {
         if item.on {
             task.check()?;
             let applied = Hand {
                 set: &mut set,
                 model: &model,
-                placed: &placed,
+                walls: &mut walls,
                 chosen: Some(&chosen),
                 pass,
                 task,
@@ -191,13 +211,55 @@ fn edited(
             .map_err(StepError::Failed)?;
             set.edits.push(applied.result(item.number));
         }
+        let values = &item.values;
         match item.kind.as_str() {
-            "add" => chosen.push(spot(&item.values, "spot")),
-            "move_tip" => chosen.push(spot(&item.values, "to")),
+            "add" => chosen.tips.push(spot(values, "spot")),
+            "move_tip" => chosen.tips.push(spot(values, "to")),
+            "add_fin" => chosen.fins.push(ends(values, ["first", "second"])),
+            "move_fin" => chosen.fins.push(ends(values, ["to_first", "to_second"])),
             _ => {}
         }
     }
     finished(input, &model, set, task)
+}
+
+/// Whether `edit` puts in a support or a fin of its own.
+fn adds(edit: &Item) -> bool {
+    matches!(edit.kind.as_str(), "add" | "add_fin")
+}
+
+/// The walls of the fins of a set, which the trees keep clear of, and the answers about free room
+/// given beside them.
+struct Walls {
+    obstacle: Option<Obstacle>,
+    clearances: Clearances,
+}
+
+impl Walls {
+    fn of(set: &SupportSet, task: &TaskContext) -> Result<Walls, Cancelled> {
+        Ok(Walls {
+            obstacle: fins::walls(set, task)?,
+            clearances: Clearances::default(),
+        })
+    }
+
+    /// `model` with the walls beside it.
+    fn placed<'a>(&'a self, model: &'a ModelParts) -> Placed<'a> {
+        let placed = Placed::new(model, &self.clearances);
+        match &self.obstacle {
+            Some(walls) => placed.beside(walls),
+            None => placed,
+        }
+    }
+}
+
+/// The places that the edits of a list chose.
+#[derive(Default)]
+struct Chosen {
+    /// The spots of the tips they added or moved.
+    tips: Vec<Spot>,
+    /// The ends of the fins they drew or moved.
+    fins: Vec<[Spot; 2]>,
 }
 
 /// Makes `set`, as it came in, ready for edits by a step whose own types are `own`, and answers
@@ -212,11 +274,11 @@ fn begin(set: &mut SupportSet, own: &[SupportType]) -> u16 {
     pass
 }
 
-/// The one support that an edit changes, meshed, to be shown before the edit is made.
+/// What one edit changes, meshed, to be shown before the edit is made.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tried {
-    /// The supports the edit changes, in the coordinates of their description: after the edit,
-    /// and for a removal as they are before it.
+    /// The supports and fins the edit changes, in the coordinates of their description: after the
+    /// edit, and for a removal as they are before it.
     pub tree_mesh: Mesh,
     /// Takes the mesh's coordinates to the plate, in millimetres.
     pub placement: DAffine3,
@@ -233,8 +295,8 @@ pub fn try_edit(
 ) -> Result<Result<Tried, Message>, Cancelled> {
     let supports = match &bodies.supports {
         Some(supports) => supports.clone(),
-        // A support can be added to a model that has none.
-        None if edit.kind.as_str() == "add" => Supports {
+        // A support or a fin can be added to a model that has none.
+        None if adds(edit) => Supports {
             set: Arc::new(empty_set(starting_base())),
             placement: DAffine3::IDENTITY,
         },
@@ -245,13 +307,12 @@ pub fn try_edit(
     let mut set = (*supports.set).clone();
     let pass = begin(&mut set, types);
     let before = set.clone();
-    let clearances = Clearances::default();
-    let placed = Placed::new(&model, &clearances);
+    let mut walls = Walls::of(&set, task)?;
     let applied = Hand {
         set: &mut set,
         model: &model,
-        placed: &placed,
-        // A new edit names a support where it stands.
+        walls: &mut walls,
+        // A new edit names a support or a fin where it stands.
         chosen: None,
         pass,
         task,
@@ -262,11 +323,12 @@ pub fn try_edit(
         Err(why) => return Ok(Err(why)),
     };
     if applied.changed.is_empty()
+        && applied.fins.is_empty()
         && let Some(&(_, why)) = applied.failed.first()
     {
         return Ok(Err(message(why.key(edit.kind.as_str()))));
     }
-    // A removed support is no longer there after the edit.
+    // What is removed is no longer there after the edit.
     let mut shown = if edit.kind.as_str() == "remove" {
         before
     } else {
@@ -275,8 +337,12 @@ pub fn try_edit(
     shown
         .trees
         .retain(|tree| tree.points().any(|tip| applied.changed.contains(&tip)));
+    let mut fins = 0..;
+    shown
+        .fins
+        .retain(|_| fins.next().is_some_and(|fin| applied.fins.contains(&fin)));
     shown.drop_unused();
-    let tree_mesh = mesher::mesh_without_raft(&mut shown, &placed, task)?;
+    let tree_mesh = mesher::mesh_without_raft(&mut shown, &walls.placed(&model), task)?;
     Ok(Ok(Tried {
         tree_mesh,
         placement: supports.placement,
@@ -303,7 +369,7 @@ pub fn described(bodies: &Bodies, placement: &DAffine3) -> Bodies {
 }
 
 /// Which of the edits `adds`, taken one after another on the supports of `bodies` with the types of
-/// the step that would hold them in `types`, find room for their support.
+/// the step that would hold them in `types`, find room for their support or fin.
 pub fn try_adds(
     bodies: &Bodies,
     adds: &[Item],
@@ -318,15 +384,14 @@ pub fn try_adds(
     let model = model_parts(&there, supports.set.base.lift_mm, surfaces, task)?;
     let mut set = (*supports.set).clone();
     let pass = begin(&mut set, types);
-    let clearances = Clearances::default();
-    let placed = Placed::new(&model, &clearances);
+    let mut walls = Walls::of(&set, task)?;
     let mut stand = Vec::with_capacity(adds.len());
     for add in adds {
         task.check()?;
         let applied = Hand {
             set: &mut set,
             model: &model,
-            placed: &placed,
+            walls: &mut walls,
             chosen: None,
             pass,
             task,
@@ -345,18 +410,36 @@ pub fn try_adds(
 enum Fault {
     /// No support has a tip at the spot.
     NoSupport,
+    /// No fin has its ends at the two spots.
+    NoFin,
+    /// No part of a fin can stand.
+    NoWall,
     /// The change is refused.
     Refused(Refused),
 }
 
 impl Fault {
+    /// Why a change to a fin that is refused for `why` is not made.
+    fn of_fin(why: Refused) -> Fault {
+        match why {
+            Refused::NoRoom => Fault::NoWall,
+            why => Fault::Refused(why),
+        }
+    }
+
     /// What the set keeps of the reason.
     fn lost(self) -> LostWhy {
         match self {
-            Fault::NoSupport => LostWhy::NoSupport,
+            Fault::NoSupport | Fault::NoFin => LostWhy::NoSupport,
+            Fault::NoWall => LostWhy::NoRoom,
             Fault::Refused(Refused::NoSurface) => LostWhy::NoSurface,
             Fault::Refused(
-                Refused::NoRoom | Refused::Carries | Refused::TooSteep | Refused::BelowTheTip,
+                Refused::NoRoom
+                | Refused::Carries
+                | Refused::TooSteep
+                | Refused::BelowTheTip
+                | Refused::TooShort
+                | Refused::Ring,
             ) => LostWhy::NoRoom,
         }
     }
@@ -365,6 +448,10 @@ impl Fault {
     fn key(self, kind: &str) -> &'static str {
         match self {
             Fault::NoSupport => NO_SUPPORT_HERE,
+            Fault::NoFin => NO_FIN_HERE,
+            Fault::NoWall => NO_WALL_HERE,
+            Fault::Refused(Refused::TooShort) => FIN_TOO_SHORT,
+            Fault::Refused(Refused::Ring) => RING_FIN,
             Fault::Refused(Refused::NoSurface) => POINT_AT_MODEL,
             Fault::Refused(Refused::NoRoom) if kind == "move_foot" => FOOT_IN_MODEL,
             Fault::Refused(Refused::NoRoom | Refused::BelowTheTip) if kind == "brace" => {
@@ -381,6 +468,8 @@ impl Fault {
 struct Applied {
     /// The tips whose supports were changed; for a removal, as they were numbered before it.
     changed: Vec<usize>,
+    /// The fins that were changed; for a removal, as they were numbered before it.
+    fins: Vec<usize>,
     /// How far from where it was put the edit was done, mm.
     off_mm: f64,
     /// How many parts the edit has.
@@ -389,23 +478,40 @@ struct Applied {
     failed: Vec<(u32, Fault)>,
     /// The tips each part names, by the place of the part.
     named: Vec<(u32, usize)>,
-    /// The spots of the tips found, as they were then, by the place of the part.
+    /// The fins each part names, by the place of the part.
+    named_fins: Vec<(u32, usize)>,
+    /// The spots of the tips and of the ends of the fins found, as they were then, by the place of
+    /// the part; the ends of a fin in the order in which the edit names them.
     taken: Vec<(u32, Spot)>,
     /// The tips of the supports left with nothing to stand on, and why each found nothing.
     dropped: Vec<(Spot, LostWhy)>,
+    /// How much of the line of a fin drawn by the edit has no wall, mm.
+    missing_mm: f32,
 }
 
 impl Applied {
+    /// An edit of `of` parts that has changed nothing.
+    fn of(of: u32) -> Applied {
+        Applied {
+            changed: Vec::new(),
+            fins: Vec::new(),
+            off_mm: 0.0,
+            of,
+            failed: Vec::new(),
+            named: Vec::new(),
+            named_fins: Vec::new(),
+            taken: Vec::new(),
+            dropped: Vec::new(),
+            missing_mm: 0.0,
+        }
+    }
+
     /// An edit of one part, done to the support of `tip` `off_mm` from where it was put.
     fn done(tip: usize, off_mm: f64) -> Applied {
         Applied {
             changed: vec![tip],
             off_mm,
-            of: 1,
-            failed: Vec::new(),
-            named: Vec::new(),
-            taken: Vec::new(),
-            dropped: Vec::new(),
+            ..Applied::of(1)
         }
     }
 
@@ -417,13 +523,8 @@ impl Applied {
     /// An edit not done because its part `part` was not.
     fn not_part(part: u32, why: Fault) -> Applied {
         Applied {
-            changed: Vec::new(),
-            off_mm: 0.0,
-            of: 1,
             failed: vec![(part, why)],
-            named: Vec::new(),
-            taken: Vec::new(),
-            dropped: Vec::new(),
+            ..Applied::of(1)
         }
     }
 
@@ -452,34 +553,41 @@ impl Applied {
             lost: self.failed.iter().map(|&(part, _)| part).collect(),
             dropped: self.dropped.iter().map(|&(spot, _)| spot).collect(),
             taken: self.taken.clone(),
+            missing_mm: self.missing_mm,
         }
     }
 }
 
 /// The supports an edit is done on, and the model under them.
-struct Hand<'a, 'b> {
+struct Hand<'a> {
     set: &'a mut SupportSet,
     model: &'a ModelParts,
-    placed: &'a Placed<'b>,
-    /// For an edit kept in the list, which may follow a support that a rule put elsewhere, the
-    /// spots that the edits before it chose for a tip.
-    chosen: Option<&'a [Spot]>,
+    /// The walls of the fins of the set as it is.
+    walls: &'a mut Walls,
+    /// For an edit kept in the list, which may follow a support or a fin that a rule put
+    /// elsewhere, what the edits before it chose.
+    chosen: Option<&'a Chosen>,
     /// The support steps before this one.
     pass: u16,
     task: &'a TaskContext,
 }
 
-impl Hand<'_, '_> {
+impl Hand<'_> {
     /// Does the edit of `item`. The message is why the edit cannot be read at all.
     fn apply(&mut self, item: &Item) -> Result<Result<Applied, Message>, Cancelled> {
         let values = &item.values;
         let applied = match item.kind.as_str() {
             "add" => return self.add(item),
-            "remove" => self.remove(&spots(values))?,
+            "add_fin" => return self.add_fin(item),
+            "move_fin" => self.move_fin(
+                ends(values, ["first", "second"]),
+                ends(values, ["to_first", "to_second"]),
+            )?,
+            "remove" => self.remove(&spots(values), &fin_ends(values))?,
             "move_tip" => self.move_tip(spot(values, "spot"), spot(values, "to")),
             "move_foot" => self.move_foot(spot(values, "spot"), point(values, "to")),
             "set_type" => match self.size(values) {
-                Ok(size) => self.set_type(&spots(values), &size),
+                Ok(size) => self.set_type(&spots(values), &fin_ends(values), &size)?,
                 Err(why) => return Ok(Err(why)),
             },
             "brace" => self.brace([spot(values, "first"), spot(values, "second")]),
@@ -513,26 +621,121 @@ impl Hand<'_, '_> {
             pass: self.pass,
             edit: item.number,
         };
-        let added = edit::add(
-            self.set,
-            spot,
-            group,
-            maker,
-            self.model,
-            self.placed,
-            self.task,
-        )?;
+        let placed = self.walls.placed(self.model);
+        let added = edit::add(self.set, spot, group, maker, self.model, &placed, self.task)?;
         Ok(Ok(match added {
             Ok(tip) => Applied::done(tip, off_mm),
             Err(why) => Applied::not(Fault::Refused(why)),
         }))
     }
 
-    fn remove(&mut self, spots: &[Spot]) -> Result<Applied, Cancelled> {
-        let mut applied = self.found(spots);
+    // A fin is drawn against the model alone, not beside the walls: those hold the fin's own old
+    // wall, which would stand in its way, and the other fins are kept from as walls that stand.
+
+    /// Draws a fin. Its parts are its two ends.
+    fn add_fin(&mut self, item: &Item) -> Result<Result<Applied, Message>, Cancelled> {
+        let values = &item.values;
+        let size = match self.size(values) {
+            Ok(size) => size,
+            Err(why) => return Ok(Err(why)),
+        };
+        let ends = ends(values, ["first", "second"]);
+        let off = ends.map(|end| self.off_surface(end));
+        let [Some(first_mm), Some(second_mm)] = off else {
+            let gone = Fault::Refused(Refused::NoSurface);
+            let failed = (0..).zip(off).filter(|(_, off_mm)| off_mm.is_none());
+            return Ok(Ok(Applied {
+                failed: failed.map(|(part, _)| (part, gone)).collect(),
+                ..Applied::of(2)
+            }));
+        };
+        // The tines of a fin stand no farther apart than its group is spaced, and a drawn fin has
+        // no rows of a rule to keep them as near as.
+        let spacing_mm = spacing_mm().max(size.tine_distance_mm);
+        let group = Group {
+            size,
+            shape: Shape::Fin,
+            lean_deg: rule_start("lean").to_degrees() as f32,
+            spacing_mm,
+        };
+        let maker = Maker::Hand {
+            pass: self.pass,
+            edit: item.number,
+        };
+        let clearances = Clearances::default();
+        let alone = Placed::new(self.model, &clearances);
+        let added = edit::add_fin(self.set, ends, group, maker, self.model, &alone);
+        Ok(Ok(match added {
+            Ok(fin) => {
+                *self.walls = Walls::of(self.set, self.task)?;
+                Applied {
+                    fins: vec![fin],
+                    off_mm: first_mm.max(second_mm),
+                    missing_mm: self.set.fins[fin].missing_mm,
+                    ..Applied::of(2)
+                }
+            }
+            Err(why) => {
+                let why = Fault::of_fin(why);
+                Applied {
+                    failed: vec![(0, why), (1, why)],
+                    ..Applied::of(2)
+                }
+            }
+        }))
+    }
+
+    /// Draws the fin that `named` names anew between `to`. Its parts are the fin and the two
+    /// places it goes to.
+    fn move_fin(&mut self, named: [Spot; 2], to: [Spot; 2]) -> Result<Applied, Cancelled> {
+        let found = self.fin(named);
+        let off = to.map(|end| self.off_surface(end));
+        let mut failed = Vec::new();
+        if let Err(why) = found {
+            failed.push((0, why));
+        }
+        for (part, off_mm) in (1..).zip(off) {
+            if off_mm.is_none() {
+                failed.push((part, Fault::Refused(Refused::NoSurface)));
+            }
+        }
+        let (Ok((fin, off_mm)), [Some(first_mm), Some(second_mm)]) = (found, off) else {
+            return Ok(Applied {
+                failed,
+                ..Applied::of(3)
+            });
+        };
+        let held = in_order(self.set.fins[fin].ends, named, &self.model.frame);
+        let clearances = Clearances::default();
+        let alone = Placed::new(self.model, &clearances);
+        if let Err(why) = edit::move_fin(self.set, fin, to, self.model, &alone) {
+            let why = Fault::of_fin(why);
+            return Ok(Applied {
+                failed: vec![(1, why), (2, why)],
+                ..Applied::of(3)
+            });
+        }
+        *self.walls = Walls::of(self.set, self.task)?;
+        Ok(Applied {
+            fins: vec![fin],
+            off_mm: off_mm.max(first_mm).max(second_mm),
+            taken: held.map(|end| (0, end)).to_vec(),
+            missing_mm: self.set.fins[fin].missing_mm,
+            ..Applied::of(3)
+        })
+    }
+
+    fn remove(&mut self, spots: &[Spot], fins: &[[Spot; 2]]) -> Result<Applied, Cancelled> {
+        let mut applied = self.found(spots, fins);
+        // The fins go first, so that no support is grown again round one of them.
+        if !applied.fins.is_empty() {
+            edit::remove_fins(self.set, &applied.fins);
+            *self.walls = Walls::of(self.set, self.task)?;
+        }
         let tips = self.set.tips.clone();
+        let placed = self.walls.placed(self.model);
         // A support that stood on a removed one and finds no stand of its own goes with it.
-        for gone in edit::remove(self.set, &applied.changed, self.placed, self.task)? {
+        for gone in edit::remove(self.set, &applied.changed, &placed, self.task)? {
             let why = match gone.why {
                 NoStand::NoSurface => LostWhy::NoSurface,
                 NoStand::NoRoom | NoStand::NothingBelow => LostWhy::NoRoom,
@@ -560,16 +763,37 @@ impl Hand<'_, '_> {
         Ok(applied)
     }
 
-    fn set_type(&mut self, spots: &[Spot], size: &SupportType) -> Applied {
-        let mut applied = self.found(spots);
-        let refused = edit::set_type(self.set, &applied.changed, size, self.placed);
+    fn set_type(
+        &mut self,
+        spots: &[Spot],
+        fins: &[[Spot; 2]],
+        size: &SupportType,
+    ) -> Result<Applied, Cancelled> {
+        let mut applied = self.found(spots, fins);
+        let placed = self.walls.placed(self.model);
+        let refused = edit::set_type(self.set, &applied.changed, size, &placed);
         for (tip, why) in refused {
             applied.changed.retain(|&named| named != tip);
             let parts = applied.named.iter().filter(|&&(_, named)| named == tip);
             let why = Fault::Refused(why);
             applied.failed.extend(parts.map(|&(part, _)| (part, why)));
         }
-        applied
+        let clearances = Clearances::default();
+        let alone = Placed::new(self.model, &clearances);
+        let refused = edit::set_fin_type(self.set, &applied.fins, size, &alone);
+        for (fin, why) in refused {
+            applied.fins.retain(|&named| named != fin);
+            let parts = applied
+                .named_fins
+                .iter()
+                .filter(|&&(_, named)| named == fin);
+            let why = Fault::of_fin(why);
+            applied.failed.extend(parts.map(|&(part, _)| (part, why)));
+        }
+        if !applied.fins.is_empty() {
+            *self.walls = Walls::of(self.set, self.task)?;
+        }
+        Ok(applied)
     }
 
     fn move_tip(&mut self, spot: Spot, to: Spot) -> Applied {
@@ -581,7 +805,8 @@ impl Hand<'_, '_> {
             return Applied::not_part(1, Fault::Refused(Refused::NoSurface));
         };
         let taken = self.set.tips[tip].spot;
-        match edit::move_tip(self.set, tip, to, self.model, self.placed) {
+        let placed = self.walls.placed(self.model);
+        match edit::move_tip(self.set, tip, to, self.model, &placed) {
             Ok(()) => Applied {
                 taken: vec![(0, taken)],
                 ..Applied::done(tip, off_mm.max(to_off_mm))
@@ -596,7 +821,8 @@ impl Hand<'_, '_> {
             Err(why) => return Applied::not(why),
         };
         let to = self.model.frame.transform_point3(to).as_vec3().truncate();
-        match edit::move_foot(self.set, tip, to, self.placed) {
+        let placed = self.walls.placed(self.model);
+        match edit::move_foot(self.set, tip, to, &placed) {
             Ok(()) => Applied {
                 taken: vec![(0, self.set.tips[tip].spot)],
                 ..Applied::done(tip, off_mm)
@@ -606,7 +832,7 @@ impl Hand<'_, '_> {
     }
 
     fn brace(&mut self, spots: [Spot; 2]) -> Applied {
-        let mut applied = self.found(&spots);
+        let mut applied = self.found(&spots, &[]);
         // A brace needs both its ends.
         applied.of = 2;
         if !applied.failed.is_empty() {
@@ -616,7 +842,8 @@ impl Hand<'_, '_> {
         // Both spots can name the one tip that is there.
         let first = applied.changed[0];
         let second = *applied.changed.last().unwrap_or(&first);
-        if let Err(why) = edit::brace(self.set, first, second, self.placed) {
+        let placed = self.walls.placed(self.model);
+        if let Err(why) = edit::brace(self.set, first, second, &placed) {
             applied.changed.clear();
             let why = Fault::Refused(why);
             applied.failed = vec![(0, why), (1, why)];
@@ -624,18 +851,10 @@ impl Hand<'_, '_> {
         applied
     }
 
-    /// The tips `spots` name, each once, with the farthest of them and why each of the others
-    /// names none.
-    fn found(&self, spots: &[Spot]) -> Applied {
-        let mut applied = Applied {
-            changed: Vec::new(),
-            off_mm: 0.0,
-            of: spots.len() as u32,
-            failed: Vec::new(),
-            named: Vec::new(),
-            taken: Vec::new(),
-            dropped: Vec::new(),
-        };
+    /// The tips `spots` name and the fins `fins` name, each once, with the farthest of them and
+    /// why each of the others names none. The parts are the spots, then the fins.
+    fn found(&self, spots: &[Spot], fins: &[[Spot; 2]]) -> Applied {
+        let mut applied = Applied::of((spots.len() + fins.len()) as u32);
         for (part, &spot) in (0..).zip(spots) {
             match self.tip(spot) {
                 Ok((tip, off_mm)) => {
@@ -649,14 +868,44 @@ impl Hand<'_, '_> {
                 Err(why) => applied.failed.push((part, why)),
             }
         }
+        for (part, &named) in (spots.len() as u32..).zip(fins) {
+            match self.fin(named) {
+                Ok((fin, off_mm)) => {
+                    applied.named_fins.push((part, fin));
+                    let held = in_order(self.set.fins[fin].ends, named, &self.model.frame);
+                    applied.taken.extend(held.map(|end| (part, end)));
+                    applied.off_mm = applied.off_mm.max(off_mm);
+                    if !applied.fins.contains(&fin) {
+                        applied.fins.push(fin);
+                    }
+                }
+                Err(why) => applied.failed.push((part, why)),
+            }
+        }
         applied
+    }
+
+    /// The fin whose ends `ends` name and how far off the farther one is, mm.
+    fn fin(&self, ends: [Spot; 2]) -> Result<(usize, f64), Fault> {
+        let frame = &self.model.frame;
+        let found = match self.chosen {
+            Some(chosen) => edit::follow_fin(self.set, ends, &chosen.fins, frame),
+            None => edit::find_fin(self.set, ends, frame),
+        };
+        found.ok_or_else(|| {
+            if ends.iter().all(|&end| self.off_surface(end).is_some()) {
+                Fault::NoFin
+            } else {
+                Fault::Refused(Refused::NoSurface)
+            }
+        })
     }
 
     /// The tip `spot` names and how far off it is, mm.
     fn tip(&self, spot: Spot) -> Result<(usize, f64), Fault> {
         let frame = &self.model.frame;
         let found = match self.chosen {
-            Some(chosen) => edit::follow_tip(self.set, spot, chosen, frame),
+            Some(chosen) => edit::follow_tip(self.set, spot, &chosen.tips, frame),
             None => edit::find_tip(self.set, spot, frame),
         };
         found.ok_or_else(|| match self.off_surface(spot) {
@@ -672,9 +921,8 @@ impl Hand<'_, '_> {
         // A normal goes by the inverse transpose, which keeps it square to its face.
         let facing = self.model.frame.matrix3.inverse().transpose() * spot.facing;
         let facing = facing.normalize_or_zero().as_vec3();
-        let hit = self
-            .placed
-            .surface_at(near, Some(facing), REACH_MM as f32, Some(spot.origin))?;
+        let placed = self.walls.placed(self.model);
+        let hit = placed.surface_at(near, Some(facing), REACH_MM as f32, Some(spot.origin))?;
         Some(hit.distance_mm)
     }
 
@@ -700,10 +948,37 @@ fn spot(values: &ParamValues, setting: &str) -> Spot {
     }
 }
 
-/// The spots of an edit of several.
+/// The two spots the settings `settings` hold.
+fn ends(values: &ParamValues, settings: [&str; 2]) -> [Spot; 2] {
+    settings.map(|setting| spot(values, setting))
+}
+
+/// `held`, the ends of a fin, in the order in which `named` names them. `frame` takes imported
+/// coordinates to millimetres on the plate.
+fn in_order(held: [Spot; 2], named: [Spot; 2], frame: &DAffine3) -> [Spot; 2] {
+    let apart = |one: Spot, two: Spot| frame.transform_vector3(one.at - two.at).length();
+    let straight = apart(held[0], named[0]) + apart(held[1], named[1]);
+    if apart(held[1], named[0]) + apart(held[0], named[1]) < straight {
+        [held[1], held[0]]
+    } else {
+        held
+    }
+}
+
+/// The spots of the supports an edit of several names.
 fn spots(values: &ParamValues) -> Vec<Spot> {
-    let Some(Value::List(spots)) = values.get(&name("spots")) else {
-        unreachable!("`spots` is a list that is always held");
+    spot_list(values, "spots")
+}
+
+/// The ends of the fins an edit of several names, two spots to a fin.
+fn fin_ends(values: &ParamValues) -> Vec<[Spot; 2]> {
+    spot_list(values, "fins").as_chunks().0.to_vec()
+}
+
+/// The spots the list setting `setting` holds.
+fn spot_list(values: &ParamValues, setting: &str) -> Vec<Spot> {
+    let Some(Value::List(spots)) = values.get(&name(setting)) else {
+        unreachable!("`{setting}` is a list that is always held");
     };
     spots
         .iter()
@@ -731,11 +1006,26 @@ pub fn of_rule(setting: &str) -> ParamDef {
         .clone()
 }
 
+/// The shape setting of an added support: that of a rule without the fin, which is not put at
+/// one place but drawn between two.
+pub fn added_shape() -> ParamDef {
+    let mut def = of_rule("shape");
+    if let ParamType::Choice { options } = &mut def.ty {
+        options.retain(|option| option.id != "fin");
+    }
+    def
+}
+
 /// The spacing of the group of an added support, mm: the one a new rule starts with.
 fn spacing_mm() -> f32 {
-    match of_rule("spacing").default {
-        Some(Value::Number { value, .. }) => value as f32,
-        _ => unreachable!("a rule's spacing starts at a number"),
+    rule_start("spacing") as f32
+}
+
+/// What the number setting `setting` of a rule starts at.
+fn rule_start(setting: &str) -> f64 {
+    match of_rule(setting).default {
+        Some(Value::Number { value, .. }) => value,
+        _ => unreachable!("`{setting}` of a rule starts at a number"),
     }
 }
 
@@ -749,14 +1039,21 @@ fn schema() -> KindSchema {
         help: help.to_owned(),
     };
     let at = |id: &str, label: &str, help: &str| def(id, label, ParamType::Spot, None, help);
-    let several = || {
+    let list = |id: &str, label: &str, help: &str| {
         let ty = ParamType::List {
             item: Box::new(ParamType::Spot),
             min_len: 0,
             max_len: MOST_EDITS,
         };
+        def(id, label, ty, Some(Value::List(Vec::new())), help)
+    };
+    let several = || {
         let help = "A tip of each support the edit changes.";
-        def("spots", "Supports", ty, None, help)
+        list("spots", "Supports", help)
+    };
+    let of_fins = || {
+        let help = "The two ends of each fin the edit changes.";
+        list("fins", "Fins", help)
     };
     let tip = || at("spot", "Support", "A tip of the support the edit changes.");
     let kind = |id: &str, label: &str, params: Vec<ParamDef>| ItemKind {
@@ -771,11 +1068,20 @@ fn schema() -> KindSchema {
             vec![
                 at("spot", "Place", "Where the tip touches the model."),
                 of_rule("type"),
-                of_rule("shape"),
+                added_shape(),
                 of_rule("lean"),
             ],
         ),
-        kind("remove", "Remove", vec![several()]),
+        kind(
+            "add_fin",
+            "Draw fin",
+            vec![
+                at("first", "First end", "Where the fin begins on the model."),
+                at("second", "Second end", "Where the fin ends on the model."),
+                of_rule("type"),
+            ],
+        ),
+        kind("remove", "Remove", vec![several(), of_fins()]),
         kind(
             "move_tip",
             "Move tip",
@@ -795,7 +1101,21 @@ fn schema() -> KindSchema {
                 ),
             ],
         ),
-        kind("set_type", "Set type", vec![several(), of_rule("type")]),
+        kind(
+            "move_fin",
+            "Move fin",
+            vec![
+                at("first", "First end", "One end of the fin the edit changes."),
+                at("second", "Second end", "The other end of the fin."),
+                at("to_first", "First end to", "Where the first end goes."),
+                at("to_second", "Second end to", "Where the second end goes."),
+            ],
+        ),
+        kind(
+            "set_type",
+            "Set type",
+            vec![several(), of_fins(), of_rule("type")],
+        ),
         kind(
             "brace",
             "Brace",

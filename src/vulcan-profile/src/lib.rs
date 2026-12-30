@@ -4,6 +4,7 @@
 mod built_in;
 mod fields;
 mod library;
+mod machines;
 mod profile;
 pub mod support;
 mod values;
@@ -11,6 +12,7 @@ mod values;
 pub use built_in::photon_p1_max;
 pub use fields::{Field, Group, Kind, fields};
 pub use library::Library;
+pub use machines::{file_endings, maker};
 pub use profile::Profile;
 pub use values::MachineValues;
 

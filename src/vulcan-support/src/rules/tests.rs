@@ -9,6 +9,7 @@ use vulcan_geom::{Mesh, MeshHash};
 use vulcan_task::{Pool, PoolConfig, Queue, TaskEnd};
 
 use super::*;
+use crate::find::{Ask, Sheet, Solid, find};
 use crate::groups::{Shape, SupportType};
 use crate::mesher;
 use crate::set::{Base, Braces, Raft};
@@ -38,6 +39,9 @@ fn size(name: &str, tip_mm: f32, trunk_mm: f32, foot_mm: f32) -> SupportType {
         distance_mm: 0.6,
         steepest_lean_deg: 45.0,
         small_pillars: true,
+        tines: true,
+        gap_mm: 0.6,
+        tine_distance_mm: 4.0,
     }
 }
 
@@ -76,6 +80,11 @@ const OVERHANGS: Where = Where::Overhangs {
 
 /// What `rules` give under `mesh` raised 5 mm, and the hash of its mesh, on `workers` workers.
 fn supports(mesh: Mesh, rules: Vec<Rule>, workers: usize) -> (SupportSet, MeshHash) {
+    supports_on(Raft::Plate { thickness_mm: 1.0 }, mesh, rules, workers)
+}
+
+/// [`supports`] with `raft` under them.
+fn supports_on(raft: Raft, mesh: Mesh, rules: Vec<Rule>, workers: usize) -> (SupportSet, MeshHash) {
     let pool = Pool::new(PoolConfig {
         workers,
         screen_workers: 0,
@@ -91,7 +100,7 @@ fn supports(mesh: Mesh, rules: Vec<Rule>, workers: usize) -> (SupportSet, MeshHa
         let start = SupportSet {
             base: Base {
                 lift_mm: 5.0,
-                raft: Raft::Plate { thickness_mm: 1.0 },
+                raft,
                 braces: Braces::Zigzag { from_mm: 15.0 },
                 on_model: true,
             },
@@ -101,14 +110,18 @@ fn supports(mesh: Mesh, rules: Vec<Rule>, workers: usize) -> (SupportSet, MeshHa
             tips: Vec::new(),
             trees: Vec::new(),
             braces: Vec::new(),
+            fins: Vec::new(),
             rules: Vec::new(),
             edits: Vec::new(),
             tree_ends: Vec::new(),
+            fin_ends: Vec::new(),
         };
         let surfaced = [Surfaced::default()];
         let mut set = run(&model, &surfaced, &rules, start, 0.05, context)?;
+        let walls = fins::walls(&set, context)?;
         let clearances = Clearances::default();
-        let meshed = mesher::mesh(&mut set, &Placed::new(&model, &clearances), context)?;
+        let placed = beside(&model, &clearances, walls.as_ref());
+        let meshed = mesher::mesh(&mut set, &placed, context)?;
         Ok::<_, Cancelled>((set, meshed.hash()))
     });
     let TaskEnd::Done(Ok(made)) = task.wait() else {
@@ -266,4 +279,246 @@ fn a_spot_without_room_leaves_its_neighbours_to_be_tried() {
         "{:?}",
         set.rules
     );
+}
+
+/// A ledge of 40 x 20 mm, its underside 15 mm up, on a post that stands 2 mm in from one end and
+/// cuts a corner of 2 x 5 mm off it.
+fn ledge() -> Mesh {
+    let mut mesh = Mesh::default();
+    add_box(&mut mesh, [0.0, 0.0, 15.0], [40.0, 20.0, 17.0], false);
+    add_box(&mut mesh, [36.0, 0.0, 0.0], [38.0, 5.0, 15.5], false);
+    mesh
+}
+
+/// The places a support or a fin of `set` holds, millimetres in plate coordinates.
+fn held(set: &SupportSet) -> Vec<Vec3> {
+    let tips = set.trees.iter().flat_map(|tree| {
+        let nodes = tree.nodes().iter();
+        nodes.filter_map(|node| node.point.map(|_| node.position))
+    });
+    tips.chain(set.fins.iter().flat_map(fins::contacts))
+        .collect()
+}
+
+/// The cells of the overhangs of `mesh` raised 5 mm.
+fn overhang_cells(mesh: Mesh) -> Vec<Vec3> {
+    let pool = Pool::new(PoolConfig {
+        workers: 2,
+        screen_workers: 0,
+    });
+    let task = pool.submit(Queue::Background, "find", move |context| {
+        let mesh = Arc::new(mesh);
+        let solid = Solid {
+            mesh: &mesh,
+            to_plate: DAffine3::from_translation(DVec3::new(0.0, 0.0, 5.0)),
+            skin: None,
+            paint: None,
+            size: DVec3::ONE,
+        };
+        let ask = Ask {
+            place: OVERHANGS,
+            spacing_mm: 4.0,
+            inset_mm: 0.175,
+            height_mm: [0.0, f32::INFINITY],
+            area_mm2: [0.0, f32::INFINITY],
+            sheets: true,
+        };
+        find(&[solid], 0.05, &[ask], context)
+    });
+    let TaskEnd::Done(Ok(finds)) = task.wait() else {
+        panic!("the layers are read");
+    };
+    finds.sheets[0].iter().flat_map(Sheet::cells).collect()
+}
+
+/// Fails unless every wall of `set` keeps the distance of Medium from every trunk and branch.
+fn assert_apart(set: &SupportSet) {
+    let busy = fins::busy(set);
+    assert!(!busy.walls.is_empty() && !busy.sticks.is_empty());
+    for fin in &set.fins {
+        for piece in &fin.pieces {
+            for pair in piece.stations.windows(2) {
+                let [from, to] = [pair[0].top, pair[1].top];
+                let way = (to - from).truncate();
+                for stick in &busy.sticks {
+                    for step in 0..=100 {
+                        let at = stick.from.lerp(stick.to, step as f32 / 100.0);
+                        let share = (at.truncate() - from.truncate()).dot(way)
+                            / way.length_squared().max(f32::MIN_POSITIVE);
+                        let on = from.lerp(to, share.clamp(0.0, 1.0));
+                        let beside = at.truncate().distance(on.truncate()) - piece.foot_mm / 2.0;
+                        let apart = beside.max(0.0).hypot((at.z - on.z).max(0.0)) - stick.radius_mm;
+                        // Trunks are looked for at points 0.5 mm apart along a wall, which
+                        // lets one be 0.025 mm nearer between two of them.
+                        assert!(apart >= 0.6 - 0.025, "a trunk {apart} from a wall at {on}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fins_hold_a_ledge_and_supports_the_rest() {
+    let fin = rule(1, OVERHANGS, medium(), Shape::Fin, 4.0);
+    let (set, _) = supports(ledge(), vec![fin], 2);
+    assert!(!set.fins.is_empty());
+    assert_eq!(set.rules[0].fins, set.fins.len() as u32);
+    assert!(set.rules[0].fin_layer_mm2 > 0.0);
+    // Tips are in imported coordinates, as the ledge is.
+    let corner = set
+        .tips
+        .iter()
+        .any(|tip| tip.spot.at.x > 38.0 && tip.spot.at.y < 5.0);
+    assert!(corner, "{:?}", set.tips);
+    assert!(set.rules[0].unreached.is_empty(), "{:?}", set.rules[0]);
+    // The spots of a rule leave a few cells at the rim farther than 3 mm from all of them, so a
+    // cell may be bare only where tips alone leave it bare too.
+    let tips_alone = rule(1, OVERHANGS, medium(), Shape::Tree, 4.0);
+    let (tips_alone, _) = supports(ledge(), vec![tips_alone], 2);
+    let near = |set: &SupportSet, cell: Vec3| held(set).iter().any(|at| at.distance(cell) <= 3.0);
+    for cell in overhang_cells(ledge()) {
+        assert!(
+            near(&set, cell) || !near(&tips_alone, cell),
+            "nothing holds {cell}"
+        );
+    }
+}
+
+#[test]
+fn a_later_rule_leaves_a_fin_alone() {
+    let over = |number, shape| rule(number, OVERHANGS, medium(), shape, 4.0);
+    let (set, _) = supports(ledge(), vec![over(1, Shape::Fin), over(2, Shape::Tree)], 2);
+    let (tips_alone, _) = supports(ledge(), vec![over(1, Shape::Tree)], 2);
+    assert!(!set.fins.is_empty());
+    assert!(set.rules[0].tips < tips_alone.rules[0].tips / 4);
+    assert_eq!(set.rules[1].tips, 0);
+}
+
+#[test]
+fn trunks_and_fins_keep_apart() {
+    let rim = Where::Edges {
+        overhangs: true,
+        islands: false,
+        from_deg: 45.0,
+        to_deg: 90.0,
+    };
+    let tips = rule(1, rim, medium(), Shape::Tree, 12.0);
+    let fin = |number| rule(number, OVERHANGS, medium(), Shape::Fin, 4.0);
+    let (set, _) = supports(ledge(), vec![tips, fin(2)], 2);
+    assert!(set.rules[0].tips > 0 && set.rules[1].fins > 0);
+    assert_apart(&set);
+
+    // A pin hangs from the middle of the ledge, between where fins run.
+    let mut pinned = ledge();
+    add_pin(&mut pinned, Vec3::new(20.0, 10.0, 11.0), 0.4, 4.5);
+    let islands = rule(2, Where::Islands, medium(), Shape::Tree, 4.0);
+    let (set, _) = supports(pinned, vec![fin(1), islands], 2);
+    assert!(set.rules[0].fins > 0 && set.rules[1].tips > 0);
+    assert_apart(&set);
+}
+
+#[test]
+fn one_and_eight_workers_give_the_same_fins() {
+    let rules = || {
+        vec![
+            rule(1, OVERHANGS, medium(), Shape::Fin, 4.0),
+            rule(2, Where::Islands, light(), Shape::Tree, 4.0),
+        ]
+    };
+    let one = supports(ledge(), rules(), 1);
+    let eight = supports(ledge(), rules(), 8);
+    assert!(!one.0.fins.is_empty());
+    assert_eq!(one, eight);
+}
+
+#[test]
+fn a_fin_leaves_room_for_the_tree_of_a_place_beside_it() {
+    // A shelf 30 mm up, held by a wall at its end, and under it a low block whose face towards
+    // -y leans a little over, so near a row of fins that a trunk under its foot has no room.
+    let mut mesh = Mesh::default();
+    add_box(&mut mesh, [0.0, 0.0, 30.0], [30.0, 12.0, 32.0], false);
+    add_box(&mut mesh, [28.0, 0.0, 0.0], [34.0, 12.0, 30.5], false);
+    let first = mesh.vertices.len();
+    add_box(&mut mesh, [10.0, 7.8, 4.0], [18.0, 10.8, 10.0], false);
+    for corner in &mut mesh.vertices[first..] {
+        if corner.y == 7.8 {
+            corner.y -= (corner.z - 4.0) * 0.1;
+        }
+    }
+    let (set, _) = supports(mesh, vec![rule(1, OVERHANGS, medium(), Shape::Fin, 4.0)], 2);
+    assert!(!set.fins.is_empty());
+    assert!(set.rules[0].unreached.is_empty(), "{:?}", set.rules[0]);
+    assert_eq!(set.tips.len(), set.rules[0].tips as usize);
+}
+
+#[test]
+fn a_joined_fin_holds_the_island_it_joins() {
+    let mut mesh = Mesh::default();
+    add_box(&mut mesh, [0.0, 0.0, 10.0], [20.0, 5.0, 12.0], false);
+    let joined = SupportType {
+        tines: false,
+        ..medium()
+    };
+    let islands = |number, shape| rule(number, Where::Islands, joined.clone(), shape, 4.0);
+    let (set, _) = supports(
+        mesh,
+        vec![islands(1, Shape::Fin), islands(2, Shape::Tree)],
+        2,
+    );
+    assert!(!set.fins.is_empty());
+    assert!(set.tips.is_empty(), "{:?}", set.tips);
+}
+
+#[test]
+fn rows_of_fins_hold_a_strip_too_wide_for_one_line() {
+    let mut mesh = Mesh::default();
+    add_box(&mut mesh, [0.0, 0.0, 10.0], [20.0, 8.0, 12.0], false);
+    let islands = |number, shape| rule(number, Where::Islands, medium(), shape, 4.0);
+    let (set, _) = supports(
+        mesh,
+        vec![islands(1, Shape::Fin), islands(2, Shape::Tree)],
+        2,
+    );
+    assert!(!set.fins.is_empty());
+    assert!(set.tips.is_empty(), "{:?}", set.tips);
+}
+
+#[test]
+fn a_support_stands_between_fins_without_a_raft() {
+    // A wide ledge with a pin that hangs from its middle, between two rows of fins 4 mm apart,
+    // whose strips on the plate are higher than the foot of the pin's support.
+    let mut pinned = Mesh::default();
+    add_box(&mut pinned, [0.0, 0.0, 15.0], [28.0, 40.0, 17.0], false);
+    add_box(&mut pinned, [28.0, 0.0, 0.0], [30.0, 40.0, 17.0], false);
+    add_pin(&mut pinned, Vec3::new(14.0, 20.0, 11.0), 0.4, 4.5);
+    let low_footed = SupportType {
+        foot_height_mm: 0.6,
+        ..light()
+    };
+    let rules = vec![
+        rule(1, OVERHANGS, medium(), Shape::Fin, 4.0),
+        rule(2, Where::Islands, low_footed, Shape::Tree, 4.0),
+    ];
+    // Where the trunks under the ledge stand, seen from above.
+    let under = |raft| {
+        let (set, _) = supports_on(raft, pinned.clone(), rules.clone(), 2);
+        assert!(set.rules[0].fins > 0 && set.rules[1].tips > 0);
+        let feet = set.trees.iter().map(|tree| tree.landing().base.truncate());
+        feet.filter(|foot| foot.x < 27.0).collect::<Vec<_>>()
+    };
+    assert_eq!(under(Raft::None), under(Raft::Plate { thickness_mm: 1.0 }));
+}
+
+#[test]
+fn a_bare_cell_without_a_stand_is_listed() {
+    // A ledge held by a wall at one end, over a small block that leaves no room under it. Fins
+    // and spots leave a few cells over the block that nothing holds.
+    let mut mesh = Mesh::default();
+    add_box(&mut mesh, [0.0, 0.0, 10.0], [24.0, 12.0, 12.0], false);
+    add_box(&mut mesh, [22.0, 0.0, 0.0], [28.0, 12.0, 10.5], false);
+    add_box(&mut mesh, [10.0, 4.5, 0.0], [14.0, 8.5, 9.9], false);
+    let (set, _) = supports(mesh, vec![rule(1, OVERHANGS, medium(), Shape::Fin, 4.0)], 2);
+    assert!(!set.fins.is_empty());
+    assert!(!set.rules[0].unreached.is_empty(), "{:?}", set.rules[0]);
 }

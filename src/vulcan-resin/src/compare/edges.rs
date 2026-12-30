@@ -38,7 +38,7 @@ impl Gray {
             height,
             greys: runs.picture(
                 origin.as_dvec2().to_array(),
-                1.0,
+                [1.0; 2],
                 [width as u32, height as u32],
             ),
         }

@@ -33,7 +33,7 @@ pub use islands::Island;
 use islands::{Trace, standing_on_nothing, take_dust};
 use sample::{end_reach, sample_ends, sample_piece, sample_rim};
 pub use sheets::{SHEET_CELL_MM, Sheet};
-use sheets::{Tally, counts};
+use sheets::{Tally, counts, level};
 
 /// The cells rules work on: a few across a tip and coarse enough that a layer 50 mm deep is a few
 /// hundred rows.
@@ -102,8 +102,8 @@ pub struct Ask {
     /// and its rim count the whole face, seen from below; an island the layer it begins with; a
     /// lowest point has no area.
     pub area_mm2: [f32; 2],
-    /// Whether the surfaces are wanted besides the spots; only [`Where::Overhangs`] and
-    /// [`Where::Painted`] have any.
+    /// Whether the surfaces are wanted besides the spots; only [`Where::Islands`],
+    /// [`Where::Overhangs`] and [`Where::Painted`] have any.
     pub sheets: bool,
 }
 
@@ -127,8 +127,10 @@ pub struct Finds {
     pub by_ask: Vec<Vec<Candidate>>,
     /// Every part that begins in the air, from the lowest up.
     pub islands: Vec<Island>,
-    /// For each ask its surfaces, from the lowest up; empty when not asked for. The limits of
-    /// height and area hold for them as for the spots.
+    /// For each ask its surfaces, from the lowest up; empty when not asked for. An ask for islands
+    /// has the layer each begins with, one for overhangs the faces that lean, and one for painted
+    /// surfaces the painted part of both. The limits of height and area hold for them as for the
+    /// spots.
     pub sheets: Vec<Vec<Sheet>>,
 }
 
@@ -365,6 +367,7 @@ pub fn find(
         for (number, of_layer) in block.iter().zip(found) {
             task.check()?;
             for (ask, new) in of_layer.into_iter().enumerate() {
+                tallies[ask].level.extend(new.level);
                 let first = faces[ask].add(*number, window, new.pieces);
                 for (piece, under) in (first..).zip(&new.under) {
                     tallies[ask].add(piece, *number as f32 * layer, under);
@@ -421,6 +424,8 @@ struct OfLayer {
     pieces: Vec<Field>,
     /// For each of `pieces` its cells in the sheet cells, for an ask that wants the surfaces.
     under: Vec<Vec<([i32; 2], u32)>>,
+    /// The surfaces of the islands that begin on the layer, for an ask that wants the surfaces.
+    level: Vec<Sheet>,
 }
 
 /// What every layer of one climb shares.
@@ -527,6 +532,7 @@ impl Climb<'_> {
                 let mut found: Vec<([i32; 2], Candidate, Option<u32>)> = Vec::new();
                 let mut faces = Vec::new();
                 let mut under = Vec::new();
+                let mut flat = Vec::new();
                 let mut add = |cell: [i32; 2],
                                at: Vec3,
                                area_mm2: f32,
@@ -556,6 +562,9 @@ impl Climb<'_> {
                             Brushed::of(&self.brushed, piece, from_mm, reach_mm)
                         });
                         let wanted = painted.as_ref().unwrap_or(piece);
+                        if ask.sheets && !rim && self.lets(ask, z, island.area_mm2) {
+                            flat.extend(level(wanted, GRID, z));
+                        }
                         let cells = if wanted.is_empty() {
                             Vec::new()
                         } else {
@@ -624,6 +633,7 @@ impl Climb<'_> {
                     spots: found.into_iter().map(|(_, spot, on)| (spot, on)).collect(),
                     pieces: faces,
                     under,
+                    level: flat,
                 }
             })
             .collect()

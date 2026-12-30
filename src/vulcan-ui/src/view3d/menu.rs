@@ -69,7 +69,7 @@ fn delete_entry(ui: &mut Ui, cx: &mut PanelContext<'_>) {
     }
 }
 
-/// What is done with the chosen supports.
+/// What is done with the chosen supports and fins.
 fn support_entries(ui: &mut Ui, cx: &mut PanelContext<'_>) {
     cx.command_menu_item(ui, &command_id("support.remove"));
     let types = cx.strings().text(View3dText::SupportType);
@@ -81,9 +81,11 @@ fn support_entries(ui: &mut Ui, cx: &mut PanelContext<'_>) {
             }
         }
     });
-    for command in ["support.brace", "support.mirror"] {
-        cx.command_menu_item(ui, &command_id(command));
+    // Braces join two supports, so a choice of fins alone has no entry for them.
+    if !cx.session().supports().spots.is_empty() {
+        cx.command_menu_item(ui, &command_id("support.brace"));
     }
+    cx.command_menu_item(ui, &command_id("support.mirror"));
 }
 
 fn empty_entries(ui: &mut Ui, cx: &mut PanelContext<'_>) {

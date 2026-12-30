@@ -9,7 +9,7 @@ use vulcan_geom::surface::SurfaceTree;
 use vulcan_task::{Pool, PoolConfig, Queue, TaskContext, TaskEnd};
 
 use super::*;
-use crate::fixtures::block;
+use crate::fixtures::{block, sphere};
 use crate::groups::{Group, SupportType};
 use crate::placed::{Clearances, ModelParts};
 use crate::set::{Base, Braces, Raft};
@@ -34,38 +34,6 @@ fn plate() -> Mesh {
     block([-20.0, -20.0, 30.0], [20.0, 20.0, 32.0])
 }
 
-/// How many bands and slices the sphere is cut into.
-const BANDS: u32 = 48;
-const SLICES: u32 = 96;
-
-/// The sphere of `radius` about `centre`, its faces outward.
-fn sphere(centre: Vec3, radius: f32) -> Mesh {
-    let mut corners = Vec::new();
-    for band in 0..=BANDS {
-        let (sin, cos) = (std::f32::consts::PI * band as f32 / BANDS as f32).sin_cos();
-        for slice in 0..SLICES {
-            let (y, x) = (std::f32::consts::TAU * slice as f32 / SLICES as f32).sin_cos();
-            corners.push(centre + Vec3::new(sin * x, sin * y, -cos) * radius);
-        }
-    }
-    let mut faces = Vec::new();
-    for band in 0..BANDS {
-        for slice in 0..SLICES {
-            let at = |band: u32, slice: u32| band * SLICES + slice % SLICES;
-            let [a, b] = [at(band, slice), at(band, slice + 1)];
-            let [c, d] = [at(band + 1, slice + 1), at(band + 1, slice)];
-            // The bands at the poles are triangles.
-            if band > 0 {
-                faces.push([a, c, b]);
-            }
-            if band + 1 < BANDS {
-                faces.push([a, d, c]);
-            }
-        }
-    }
-    Mesh::new(corners, faces)
-}
-
 fn group(name: &str, tip_mm: f32, trunk_mm: f32) -> Group {
     Group {
         size: SupportType {
@@ -81,6 +49,9 @@ fn group(name: &str, tip_mm: f32, trunk_mm: f32) -> Group {
             distance_mm: 0.6,
             steepest_lean_deg: 45.0,
             small_pillars: true,
+            tines: true,
+            gap_mm: 0.6,
+            tine_distance_mm: 4.0,
         },
         shape: Shape::Tree,
         lean_deg: 45.0,

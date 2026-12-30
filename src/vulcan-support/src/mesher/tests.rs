@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Tests for standing supports and shaping them into a mesh.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::DVec3;
@@ -12,7 +11,7 @@ use vulcan_task::{Pool, PoolConfig, Queue, TaskContext, TaskEnd};
 
 use super::*;
 use crate::column::{Column, SupportPoint, columns};
-use crate::fixtures::block;
+use crate::fixtures::{assert_closed_shells, block};
 use crate::groups::{Group, Shape, SupportType};
 use crate::placed::{Clearances, ModelParts};
 use crate::set::{Base, Braces, HandBrace, Maker, Tip};
@@ -44,6 +43,9 @@ fn medium() -> SupportType {
         distance_mm: 0.6,
         steepest_lean_deg: 45.0,
         small_pillars: true,
+        tines: true,
+        gap_mm: 0.6,
+        tine_distance_mm: 4.0,
     }
 }
 
@@ -67,9 +69,11 @@ fn empty_set(shape: Shape, raft: Raft, braces: Braces) -> SupportSet {
         tips: Vec::new(),
         trees: Vec::new(),
         braces: Vec::new(),
+        fins: Vec::new(),
         rules: Vec::new(),
         edits: Vec::new(),
         tree_ends: Vec::new(),
+        fin_ends: Vec::new(),
     }
 }
 
@@ -228,50 +232,6 @@ fn trunks_keep_their_distance_from_an_overhang_over_a_ledge() {
         let plate = from_block(at, Vec3::new(-5.0, -5.0, 20.0), Vec3::new(5.0, 5.0, 21.0));
         assert!(ledge.min(plate) >= 0.55, "{at} is {ledge} and {plate} away");
     }
-}
-
-/// Fails unless each shell of `mesh` is closed, every edge used once each way, and faces
-/// outward. Returns how many shells there are.
-fn assert_closed_shells(mesh: &Mesh) -> usize {
-    let mut edges: HashMap<(u32, u32), i32> = HashMap::new();
-    let mut shell_of: Vec<usize> = (0..mesh.vertices.len()).collect();
-    fn top(shell_of: &mut [usize], mut at: usize) -> usize {
-        while shell_of[at] != at {
-            shell_of[at] = shell_of[shell_of[at]];
-            at = shell_of[at];
-        }
-        at
-    }
-    for face in &mesh.faces {
-        for side in 0..3 {
-            let (a, b) = (face[side], face[(side + 1) % 3]);
-            *edges.entry((a, b)).or_default() += 1;
-            let (a, b) = (
-                top(&mut shell_of, a as usize),
-                top(&mut shell_of, b as usize),
-            );
-            shell_of[a] = b;
-        }
-    }
-    for (&(a, b), &uses) in &edges {
-        assert_eq!(uses, 1, "edge {a} {b}");
-        assert_eq!(
-            edges.get(&(b, a)),
-            Some(&1),
-            "edge {a} {b} has no other side"
-        );
-    }
-    let mut volumes: HashMap<usize, f64> = HashMap::new();
-    for face in &mesh.faces {
-        let [a, b, c] = face.map(|corner| mesh.vertices[corner as usize].as_dvec3());
-        let shell = top(&mut shell_of, face[0] as usize);
-        *volumes.entry(shell).or_default() += a.dot(b.cross(c)) / 6.0;
-    }
-    assert!(!volumes.is_empty());
-    for volume in volumes.values() {
-        assert!(*volume > 0.0, "a shell of volume {volume}");
-    }
-    volumes.len()
 }
 
 #[test]

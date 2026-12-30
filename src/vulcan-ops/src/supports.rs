@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, LazyLock};
 
-use glam::{DAffine3, DVec3};
+use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Mesh;
 use vulcan_geom::anchor::Surface;
 use vulcan_geom::paint::Painted;
@@ -20,6 +20,7 @@ use vulcan_graph::{
 };
 use vulcan_profile::{Kind, fields};
 use vulcan_support::find::Where;
+use vulcan_support::fins;
 use vulcan_support::mesher;
 use vulcan_support::placed::{Clearances, ModelParts, Placed};
 use vulcan_support::rules::{Rule, Surfaced, run};
@@ -287,11 +288,14 @@ pub fn support_type(values: &ParamValues) -> SupportType {
         distance_mm: size("distance"),
         steepest_lean_deg: number(values, "steepest_lean").to_degrees() as f32,
         small_pillars: values.get(&name("small_pillars")) == Some(&Value::Bool(true)),
+        tines: values.get(&name("tines")) == Some(&Value::Bool(true)),
+        gap_mm: size("gap"),
+        tine_distance_mm: size("tine_distance"),
     }
 }
 
 /// The result of the step: the bodies of `input` where `model` has them, each skin fading out round
-/// the tips, the supports of `set` meshed as one body, which is there also when there are none, and what a person should know about
+/// the tips and the contacts of the fins, the supports of `set` meshed as one body, which is there also when there are none, and what a person should know about
 /// them. `model` is that of [`model_parts`] of `input`, which also gives the frame.
 pub fn finished(
     input: &Bodies,
@@ -301,8 +305,14 @@ pub fn finished(
 ) -> Result<StepOutput, StepError> {
     task.set_progress(MESHING);
     let clearances = Clearances::default();
-    let mesh = mesher::mesh(&mut set, &Placed::new(model, &clearances), task)?;
-    let facts = facts(set.tips.len(), &mesh);
+    let walls = fins::walls(&set, task)?;
+    let placed = Placed::new(model, &clearances);
+    let placed = match &walls {
+        Some(walls) => placed.beside(walls),
+        None => placed,
+    };
+    let mesh = mesher::mesh(&mut set, &placed, task)?;
+    let facts = facts(set.fins.len(), set.tips.len(), &mesh);
     let warnings = warnings(&set);
     let mut bodies: Vec<Body> = input
         .bodies
@@ -339,24 +349,32 @@ pub fn finished(
     })
 }
 
-/// `skin` fading out round each tip of `set`, whose description is in the coordinates of `model`.
+/// `skin` fading out round each tip of `set` and each place a fin of it holds, the set's
+/// description being in the coordinates of `model`.
 fn calmed(skin: &Skin, set: &SupportSet, model: &ModelParts) -> Arc<Skin> {
     let back = model.frame.inverse();
-    let calm = set
-        .trees
-        .iter()
-        .flat_map(|tree| {
-            tree.nodes().iter().enumerate().filter_map(|(node, at)| {
+    let calm_at = |at: Vec3, group: u16| {
+        let tip = back.transform_point3(at.as_dvec3()) * skin.size;
+        let size = &set.groups[usize::from(group)].size;
+        Calm {
+            at: tip.as_vec3(),
+            radius_mm: size.tip_mm / 2.0 + CALM_MARGIN_MM,
+        }
+    };
+    let tips = set.trees.iter().flat_map(|tree| {
+        tree.nodes()
+            .iter()
+            .enumerate()
+            .filter_map(move |(node, at)| {
                 at.point?;
-                let tip = back.transform_point3(at.position.as_dvec3()) * skin.size;
-                let size = &set.groups[usize::from(tree.head_group(node))].size;
-                Some(Calm {
-                    at: tip.as_vec3(),
-                    radius_mm: size.tip_mm / 2.0 + CALM_MARGIN_MM,
-                })
+                Some(calm_at(at.position, tree.head_group(node)))
             })
-        })
-        .collect();
+    });
+    let held = set
+        .fins
+        .iter()
+        .flat_map(|fin| fins::contacts(fin).map(move |at| calm_at(at, fin.group)));
+    let calm = tips.chain(held).collect();
     Arc::new(Skin {
         calm,
         ..skin.clone()
@@ -376,11 +394,18 @@ pub fn volume_mm3(mesh: &Mesh, placement: &DAffine3) -> f64 {
     signed * placement.matrix3.determinant()
 }
 
-/// How many supports there are, one to a tip, and the volume of their mesh.
-fn facts(tips: usize, mesh: &Mesh) -> String {
+/// How many fins there are, when there are any, how many supports, one to a tip, and the volume
+/// of their mesh.
+fn facts(fins: usize, tips: usize, mesh: &Mesh) -> String {
     let mm3 = volume_mm3(mesh, &DAffine3::IDENTITY);
+    let fins = match fins {
+        0 => String::new(),
+        1 => "1 fin, ".to_owned(),
+        _ => format!("{} fins, ", grouped(fins as u64)),
+    };
     let what = if tips == 1 { "support" } else { "supports" };
-    format!("{} {what}, {:.1} ml", grouped(tips as u64), mm3 / 1000.0)
+    let tips = grouped(tips as u64);
+    format!("{fins}{tips} {what}, {:.1} ml", mm3 / 1000.0)
 }
 
 /// One warning for each reason a spot got no support, and one for a raft that does not fit.
@@ -420,9 +445,11 @@ pub(crate) fn empty_set(base: Base) -> SupportSet {
         tips: Vec::new(),
         trees: Vec::new(),
         braces: Vec::new(),
+        fins: Vec::new(),
         rules: Vec::new(),
         edits: Vec::new(),
         tree_ends: Vec::new(),
+        fin_ends: Vec::new(),
     }
 }
 
@@ -508,6 +535,7 @@ fn rule(item: &Item, types: &[SupportType]) -> Result<Rule, StepError> {
             shape: match choice(values, "shape") {
                 "vertical" => Shape::Vertical,
                 "angled" => Shape::Angled,
+                "fin" => Shape::Fin,
                 _ => Shape::Tree,
             },
             lean_deg: degrees("lean"),

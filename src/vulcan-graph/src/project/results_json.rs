@@ -2,14 +2,15 @@
 //! The results entry: the saved supports to and from JSON.
 //!
 //! The entry holds one result a line, `{"key": HEX, "versions": HEX, "set": SET, "facts": "...",
-//! "warnings": [MESSAGE]}`, where `SET` is the `serde` form of a `SupportSet`.
+//! "warnings": [MESSAGE]}`, where `SET` is the `serde` form of a `SupportSet`. A field about fins
+//! that a line lacks takes its default, that of a set with no fins.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 use vulcan_support::SupportSet;
 
 use super::values;
@@ -33,6 +34,52 @@ struct Line<'a> {
 struct Name {
     key: String,
     versions: String,
+}
+
+/// Gives `object` each of `defaults` it lacks.
+fn fill(object: &mut Json, defaults: &[(&str, Json)]) {
+    if let Some(object) = object.as_object_mut() {
+        for (name, value) in defaults {
+            object
+                .entry((*name).to_owned())
+                .or_insert_with(|| value.clone());
+        }
+    }
+}
+
+/// Gives the description in `set` the fields about fins it lacks: no fins, and in each support
+/// type the values a new support type starts with.
+fn fill_fins(set: &mut Json) {
+    let size = [
+        ("tines", json!(true)),
+        ("gap_mm", json!(0.6)),
+        ("tine_distance_mm", json!(4.0)),
+    ];
+    let lists: [(&str, &[(&str, Json)]); 3] = [
+        ("types", &size),
+        (
+            "rules",
+            &[("fins", json!(0)), ("fin_layer_mm2", json!(0.0))],
+        ),
+        ("edits", &[("missing_mm", json!(0.0))]),
+    ];
+    fill(set, &[("fins", json!([])), ("fin_ends", json!([]))]);
+    for (list, defaults) in lists {
+        for each in set
+            .get_mut(list)
+            .and_then(Json::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            fill(each, defaults);
+        }
+    }
+    let groups = set.get_mut("groups").and_then(Json::as_array_mut);
+    for group in groups.into_iter().flatten() {
+        if let Some(of) = group.get_mut("size") {
+            fill(of, &size);
+        }
+    }
 }
 
 /// The bytes of the entry.
@@ -68,7 +115,9 @@ fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
 pub(super) fn from_bytes(bytes: &[u8]) -> Option<Vec<SavedSupports>> {
     lines(bytes)
         .map(|line| {
-            let line: Line = serde_json::from_slice(line).ok()?;
+            let mut line: Json = serde_json::from_slice(line).ok()?;
+            fill_fins(line.get_mut("set")?);
+            let line: Line = serde_json::from_value(line).ok()?;
             Some(SavedSupports {
                 key: blake3::Hash::from_hex(&line.key).ok()?,
                 versions: blake3::Hash::from_hex(&line.versions).ok()?,

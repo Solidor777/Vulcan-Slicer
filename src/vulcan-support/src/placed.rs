@@ -8,6 +8,7 @@ use std::sync::Arc;
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::surface::{SurfaceHit, SurfaceTree};
 use vulcan_geom::{INSIDE, Mesh};
+use vulcan_task::{Cancelled, TaskContext};
 
 pub use crate::clearances::Clearances;
 
@@ -21,6 +22,21 @@ pub struct ModelParts {
     pub frame: DAffine3,
 }
 
+/// Walls that trunks and branches keep away from, though nothing may stand on them or touch them.
+#[derive(Debug)]
+pub struct Obstacle {
+    mesh: Mesh,
+    tree: SurfaceTree,
+}
+
+impl Obstacle {
+    /// The walls of `mesh`, closed shells with their faces outward, in plate coordinates.
+    pub fn new(mesh: Mesh, task: &TaskContext) -> Result<Obstacle, Cancelled> {
+        let tree = SurfaceTree::new(&mesh, task)?;
+        Ok(Obstacle { mesh, tree })
+    }
+}
+
 /// A face a ray meets, in the coordinates of the description.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Hit {
@@ -32,13 +48,15 @@ pub(crate) struct Hit {
     pub distance: f32,
 }
 
-/// A model and the answers already given about it. Every question is put to each part and the
-/// nearest answer wins.
+/// A model and the answers already given about it. A question about where the model is goes to
+/// each part and the nearest answer wins; a test of free room asks the walls beside it too.
 #[derive(Debug)]
 pub struct Placed<'a> {
     model: &'a ModelParts,
     /// For each part, from the coordinates of the description into the mesh's.
     inverses: Vec<DAffine3>,
+    /// The walls that free room is also kept from.
+    walls: Option<&'a Obstacle>,
     pub(crate) clearances: &'a Clearances,
 }
 
@@ -53,7 +71,18 @@ impl<'a> Placed<'a> {
                 .iter()
                 .map(|(_, _, placement, _)| placement.inverse())
                 .collect(),
+            walls: None,
             clearances,
+        }
+    }
+
+    /// The model with `walls` beside it: free room is kept from them as from the model, and
+    /// nothing stands on them. The answers kept take the walls in, so their [`Clearances`] must
+    /// not have been used without them or with others.
+    pub fn beside(self, walls: &'a Obstacle) -> Placed<'a> {
+        Placed {
+            walls: Some(walls),
+            ..self
         }
     }
 
@@ -135,6 +164,29 @@ impl<'a> Placed<'a> {
         self.model.parts.len()
     }
 
+    /// How many bodies free room is tested against: the parts, then the walls, if any. Each is
+    /// named to [`Self::raycast_part`] and [`Self::reaches_ball`] by its index.
+    pub(crate) fn obstacles(&self) -> usize {
+        self.parts() + usize::from(self.walls.is_some())
+    }
+
+    /// The mesh of obstacle `index`, the tree over it, where it stands and the way back into
+    /// the mesh's coordinates. The walls are in the description's coordinates already.
+    fn obstacle(&self, index: usize) -> (&'a Mesh, &'a SurfaceTree, DAffine3, DAffine3) {
+        match self.walls {
+            Some(walls) if index == self.parts() => (
+                &walls.mesh,
+                &walls.tree,
+                DAffine3::IDENTITY,
+                DAffine3::IDENTITY,
+            ),
+            _ => {
+                let (mesh, tree, placement, _) = &self.model.parts[index];
+                (mesh, tree, *placement, self.inverses[index])
+            }
+        }
+    }
+
     /// The first face on the way from `from` along the unit vector `direction`.
     pub(crate) fn raycast(&self, from: Vec3, direction: Vec3) -> Option<Hit> {
         self.raycast_within(from, direction, f32::INFINITY)
@@ -147,7 +199,7 @@ impl<'a> Placed<'a> {
             .min_by(|a, b| a.distance.total_cmp(&b.distance))
     }
 
-    /// [`Self::raycast_within`] against part `part` alone.
+    /// [`Self::raycast_within`] against obstacle `part` alone.
     pub(crate) fn raycast_part(
         &self,
         part: usize,
@@ -155,8 +207,7 @@ impl<'a> Placed<'a> {
         direction: Vec3,
         max_mm: f32,
     ) -> Option<Hit> {
-        let (mesh, tree, ..) = &self.model.parts[part];
-        let inverse = self.inverses[part];
+        let (mesh, tree, _, inverse) = self.obstacle(part);
         let along = inverse.transform_vector3(direction.as_dvec3());
         // A millimetre of the ray is this long in the mesh's coordinates.
         let scale = along.length();
@@ -177,7 +228,7 @@ impl<'a> Placed<'a> {
     /// The normal of a face of part `part` in the coordinates of the description.
     fn normal_out(&self, part: usize, normal: DVec3) -> DVec3 {
         // A normal goes by the inverse transpose, which keeps it square to its face.
-        (self.inverses[part].matrix3.transpose() * normal).normalize_or_zero()
+        (self.obstacle(part).3.matrix3.transpose() * normal).normalize_or_zero()
     }
 
     /// The unit normals of the faces within `radius_mm` of `centre`.
@@ -199,7 +250,7 @@ impl<'a> Placed<'a> {
         normals
     }
 
-    /// Whether any face of part `part` comes within `radius_mm` of `centre`; `found` is scratch,
+    /// Whether any face of obstacle `part` comes within `radius_mm` of `centre`; `found` is scratch,
     /// so that a row of balls allocates once.
     pub(crate) fn reaches_ball(
         &self,
@@ -215,10 +266,9 @@ impl<'a> Placed<'a> {
         })
     }
 
-    /// Puts into `found` the faces of part `part` that can come within `radius_mm` of `centre`.
+    /// Puts into `found` the faces of obstacle `part` that can come within `radius_mm` of `centre`.
     fn faces_near(&self, part: usize, centre: Vec3, radius_mm: f32, found: &mut Vec<u32>) {
-        let (mesh, tree, ..) = &self.model.parts[part];
-        let inverse = self.inverses[part];
+        let (mesh, tree, _, inverse) = self.obstacle(part);
         tree.faces_within(
             mesh,
             inverse.transform_point3(centre.as_dvec3()),
@@ -227,9 +277,9 @@ impl<'a> Placed<'a> {
         );
     }
 
-    /// The corners of triangle `face` of part `part` where it stands.
+    /// The corners of triangle `face` of obstacle `part` where it stands.
     fn corners(&self, part: usize, face: u32) -> [Vec3; 3] {
-        let (mesh, _, placement, _) = &self.model.parts[part];
+        let (mesh, _, placement, _) = self.obstacle(part);
         mesh.corners(face as usize)
             .map(|corner| placement.transform_point3(corner.as_dvec3()).as_vec3())
     }
@@ -313,3 +363,6 @@ fn point_triangle(point: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
     let inverse = 1.0 / total;
     a + ab * (along_ac * inverse) + ac * (along_ab * inverse)
 }
+
+#[cfg(test)]
+mod tests;

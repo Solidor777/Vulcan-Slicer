@@ -34,3 +34,53 @@ reason = "specimen set for .claude/hooks/comment-meta-guard.mjs: the strings in 
 file = "scripts/check-license-headers.mjs"
 text = "docs/PROVENANCE.md"
 reason = "the constant holds the location of the provenance list that the licence header gate opens and parses on every run; it is a path the program resolves, not a pointer left for a reader, and the gate cannot find the list without it."
+
+[[allow]]
+file = "src/vulcan-profile/src/machines.rs"
+text = "D2"
+reason = "'D2' is part of the name of an Anycubic printer, which a person picks by it and which its print files state; it is not a work item. Approved by the owner."
+
+[[allow]]
+file = "src/vulcan-profile/src/machines.rs"
+text = "M3"
+reason = "'M3' is part of the name of an Anycubic printer, which a person picks by it and which its print files state; it is not a work item. Approved by the owner."
+
+[[allow]]
+file = "src/vulcan-profile/src/machines.rs"
+text = "M5"
+reason = "'M5' is part of the name of an Anycubic printer, which a person picks by it and which its print files state; it is not a work item. Approved by the owner."
+
+[[allow]]
+file = "src/vulcan-profile/src/machines.rs"
+text = "M5s"
+reason = "'M5s' is part of the name of an Anycubic printer, which a person picks by it and which its print files state; it is not a work item. Approved by the owner."
+
+[[allow]]
+file = "src/vulcan-profile/src/machines.rs"
+text = "M7"
+reason = "'M7' is part of the name of an Anycubic printer, which a person picks by it and which its print files state; it is not a work item. Approved by the owner."
+
+[[allow]]
+file = "src/vulcan-profile/src/machines/tests.rs"
+text = "M5"
+reason = "'M5' is part of the name of an Anycubic printer, which a person picks by it and which its print files state; it is not a work item. Approved by the owner."
+
+[[allow]]
+file = "src/vulcan-profile/src/machines/tests.rs"
+text = "M5s"
+reason = "'M5s' is part of the name of an Anycubic printer, which a person picks by it and which its print files state; it is not a work item. Approved by the owner."
+
+[[allow]]
+file = "src/vulcan-profile/src/machines/tests.rs"
+text = "M7"
+reason = "'M7' is part of the name of an Anycubic printer, which a person picks by it and which its print files state; it is not a work item. Approved by the owner."
+
+[[allow]]
+file = "src/vulcan-resin/src/print/goo.rs"
+text = "V3"
+reason = "'V3.0' is the text every .goo file begins with, which the program writes and compares; it is not a version of this code. Approved by the owner."
+
+[[allow]]
+file = "src/vulcan-resin/src/print/reader.rs"
+text = "V3"
+reason = "'V3.0' is the text every .goo file begins with, which the program writes and compares; it is not a version of this code. Approved by the owner."

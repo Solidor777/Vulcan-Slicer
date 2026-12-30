@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Encrust contributors
-//! The room the model leaves round the foot of a support.
+//! The room the model and the walls beside it leave round the foot of a support.
 
 use glam::{Vec2, Vec3};
 
@@ -38,7 +38,7 @@ pub(crate) fn pad_cut(
 /// How far a pad standing at `base` reaches in each sector before it comes within its
 /// clearance of the model, capped at its radius, mm: each sector's edges and middle.
 fn room_round(placed: &Placed, base: Vec3, profile: &SupportProfile) -> [f32; PAD_SECTORS] {
-    (0..placed.parts()).fold([profile.base_radius_mm(); PAD_SECTORS], |room, part| {
+    (0..placed.obstacles()).fold([profile.base_radius_mm(); PAD_SECTORS], |room, part| {
         let beside = placed
             .clearances
             .pad_room(part, pad_key(base, profile), || {
@@ -72,7 +72,7 @@ fn looked_round(
 /// Whether a pad standing at `base` keeps its clearance from the model all round, asked
 /// the way [`room_round`] is and stopping at the first look that finds the model.
 pub(crate) fn pad_clear(placed: &Placed, base: Vec3, profile: &SupportProfile) -> bool {
-    (0..placed.parts()).all(|part| {
+    (0..placed.obstacles()).all(|part| {
         placed
             .clearances
             .pad_clear(part, pad_key(base, profile), || {

@@ -48,23 +48,31 @@ const OLD_TINT: u8 = 110;
 struct Part {
     /// Where the picture's first dot starts, printer pixels from the layer's first.
     from: [f64; 2],
-    /// Screen pixels per printer pixel.
+    /// Screen pixels per printer pixel across.
     zoom: f64,
+    /// How much longer than wide one printer pixel is.
+    tall: f64,
     /// The picture's size, screen pixels.
     size: [u32; 2],
     /// Whether the machine's screen is mirrored, which the picture turns back.
     mirrored: bool,
 }
 
+/// Screen pixels per printer pixel across and down, at the zoom `zoom` across, for pixels `tall`
+/// times as long as wide.
+fn scales(zoom: f64, tall: f64) -> [f64; 2] {
+    [zoom, zoom * tall]
+}
+
 /// The grey bytes of `part` of a layer, row by row, as the plate is seen from above.
 fn greys(seen: &SeenLayer, part: Part) -> Vec<u8> {
     let runs = &seen.runs;
-    let step = part.zoom.recip();
+    let step = scales(part.zoom, part.tall).map(f64::recip);
     let mut from = part.from;
     // A mirrored screen holds the layer flipped along X: the flipped part of it is read and each
     // row turned around.
     if part.mirrored {
-        from[0] = f64::from(runs.width()) - from[0] - f64::from(part.size[0]) * step;
+        from[0] = f64::from(runs.width()) - from[0] - f64::from(part.size[0]) * step[0];
     }
     let mut grey = runs.picture(from, step, part.size);
     if part.mirrored {
@@ -78,26 +86,40 @@ fn greys(seen: &SeenLayer, part: Part) -> Vec<u8> {
 /// Where the person has zoomed and panned to.
 #[derive(Debug, Clone, Copy)]
 struct Look {
-    /// Screen pixels per printer pixel.
+    /// Screen pixels per printer pixel across.
     zoom: f64,
     /// The printer pixel in the middle of the picture.
     centre: [f64; 2],
 }
 
 impl Look {
+    /// The part of a layer that fills a picture of `dots` screen pixels.
+    fn part(self, dots: [f64; 2], tall: f64, mirrored: bool) -> Part {
+        let scale = scales(self.zoom, tall);
+        Part {
+            from: [0, 1].map(|axis| self.centre[axis] - dots[axis] / 2.0 / scale[axis]),
+            zoom: self.zoom,
+            tall,
+            size: dots.map(|side| side as u32),
+            mirrored,
+        }
+    }
+
     /// Zooms by `factor` within `range`, keeping still what is `off` screen pixels from the middle.
-    fn zoom_by(&mut self, factor: f64, off: [f64; 2], range: [f64; 2]) {
+    fn zoom_by(&mut self, factor: f64, off: [f64; 2], range: [f64; 2], tall: f64) {
         let zoom = (self.zoom * factor).clamp(range[0], range[1]);
-        for (centre, off) in self.centre.iter_mut().zip(off) {
-            *centre += off / self.zoom - off / zoom;
+        let (old, new) = (scales(self.zoom, tall), scales(zoom, tall));
+        for (axis, centre) in self.centre.iter_mut().enumerate() {
+            *centre += off[axis] / old[axis] - off[axis] / new[axis];
         }
         self.zoom = zoom;
     }
 
     /// Moves what is shown by `by` screen pixels.
-    fn pan(&mut self, by: [f64; 2]) {
-        for (centre, by) in self.centre.iter_mut().zip(by) {
-            *centre += by / self.zoom;
+    fn pan(&mut self, by: [f64; 2], tall: f64) {
+        let scale = scales(self.zoom, tall);
+        for (axis, centre) in self.centre.iter_mut().enumerate() {
+            *centre += by[axis] / scale[axis];
         }
     }
 }
@@ -183,7 +205,16 @@ impl LayerPanel {
         let dots =
             [rect.width(), rect.height()].map(|side| (f64::from(side) * ppp).round().max(1.0));
         let layer = [seen.runs.width(), seen.runs.height()].map(f64::from);
-        let fit = (dots[0] / layer[0]).min(dots[1] / layer[1]);
+        let document = cx.session().editor().document();
+        let machine = slice_step(document)
+            .and_then(|(plate, _)| machine(document, plate))
+            .map(|machine| MachineValues::of(&machine));
+        let mirrored = machine.as_ref().is_some_and(|machine| machine.mirrored);
+        let tall = machine.map_or(1.0, |machine| {
+            let [wide, long] = machine.pixel_mm();
+            long / wide
+        });
+        let fit = (dots[0] / layer[0]).min(dots[1] / (layer[1] * tall));
         let range = [fit.min(1.0), fit.max(MAX_ZOOM)];
         let fitted = Look {
             zoom: fit,
@@ -204,12 +235,12 @@ impl LayerPanel {
             });
             let factor = (scroll * WHEEL_ZOOM).exp() * pinch;
             if let Some(at) = at.filter(|_| factor != 1.0) {
-                look.zoom_by(f64::from(factor), off(at), range);
+                look.zoom_by(f64::from(factor), off(at), range, tall);
                 moved = true;
             }
         }
         if response.dragged() {
-            look.pan(screen(-response.drag_delta()));
+            look.pan(screen(-response.drag_delta()), tall);
             moved = true;
         }
         if response.clicked() || response.drag_started() || cx.take_focus_request() {
@@ -247,8 +278,8 @@ impl LayerPanel {
                 (by, zoom)
             });
             if by != Vec2::ZERO || zoom != 1.0 {
-                look.pan(screen(by));
-                look.zoom_by(zoom, [0.0; 2], range);
+                look.pan(screen(by), tall);
+                look.zoom_by(zoom, [0.0; 2], range, tall);
                 moved = true;
             }
         }
@@ -259,29 +290,22 @@ impl LayerPanel {
             self.look = Some(look);
         }
 
-        let document = cx.session().editor().document();
-        let machine = slice_step(document).and_then(|(plate, _)| machine(document, plate));
-        let part = Part {
-            mirrored: machine.is_some_and(|machine| MachineValues::of(&machine).mirrored),
-            from: [0, 1].map(|axis| look.centre[axis] - dots[axis] / 2.0 / look.zoom),
-            zoom: look.zoom,
-            size: dots.map(|side| side as u32),
-        };
+        let part = look.part(dots, tall, mirrored);
+        let scale = scales(part.zoom, tall);
         self.draw_texture(ui.ctx(), cx, seen, part);
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
         // Where a printer pixel's near corner is on the screen.
         let at = |x: f64, y: f64| {
-            let shift =
-                [x - part.from[0], y - part.from[1]].map(|by| (by * part.zoom / ppp) as f32);
+            let shift = [(x - part.from[0]) * scale[0], (y - part.from[1]) * scale[1]]
+                .map(|by| (by / ppp) as f32);
             rect.min + egui::vec2(shift[0], shift[1])
         };
         if let Some(drawn) = &self.drawn {
             // Until the picture of this part comes, the last one is moved and scaled to it.
-            let [width, height] = drawn
-                .part
-                .size
-                .map(|side| f64::from(side) / drawn.part.zoom);
+            let across_down = scales(drawn.part.zoom, drawn.part.tall);
+            let [width, height] =
+                [0, 1].map(|axis| f64::from(drawn.part.size[axis]) / across_down[axis]);
             let [x, y] = drawn.part.from;
             let area = Rect::from_min_max(at(x, y), at(x + width, y + height));
             let whole = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
@@ -295,7 +319,7 @@ impl LayerPanel {
         if part.zoom >= GRID_ZOOM {
             let stroke = Stroke::new(1.0 / ppp as f32, Color32::from_white_alpha(40));
             let shown = [0, 1].map(|axis| {
-                let past = part.from[axis] + dots[axis] / part.zoom;
+                let past = part.from[axis] + dots[axis] / scale[axis];
                 part.from[axis].max(0.0).ceil() as u32..=past.min(layer[axis]).max(0.0) as u32
             });
             let (first, last) = (at(0.0, 0.0), at(layer[0], layer[1]));
@@ -368,3 +392,6 @@ impl LayerPanel {
 fn middle(seen: &SeenLayer) -> [f64; 2] {
     [seen.runs.width(), seen.runs.height()].map(|side| f64::from(side) / 2.0)
 }
+
+#[cfg(test)]
+mod tests;

@@ -81,10 +81,16 @@ impl SurfaceTree {
         let direction = direction.normalize();
         let ray = Ray::new(parry(from.as_vec3()), parry(direction.as_vec3()));
         let reach = (reach_mm as f32).next_up();
-        let (face, distance) = self.bvh.cast_ray(&ray, reach, |face, best| {
-            let distance = triangle(mesh, face).cast_local_ray(&ray, best, true)?;
-            (f64::from(distance) <= reach_mm).then_some(distance)
-        })?;
+        // Not `Bvh::cast_ray`: its box test takes a direction of 0 for one of 1.2e-7 and so passes
+        // over boxes a ray runs just inside of, as beside an edge in one of the planes of the axes.
+        let (face, distance) = self.bvh.find_best(
+            reach,
+            |node, best| node.cast_ray(&ray, best),
+            |face, best| {
+                let distance = triangle(mesh, face).cast_local_ray(&ray, best, true)?;
+                (f64::from(distance) <= reach_mm).then_some(distance)
+            },
+        )?;
         let distance_mm = f64::from(distance);
         Some(SurfaceHit {
             face,

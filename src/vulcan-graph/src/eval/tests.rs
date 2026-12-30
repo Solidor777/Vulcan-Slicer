@@ -95,6 +95,9 @@ fn one_tree() -> SupportSet {
         distance_mm: 0.5,
         steepest_lean_deg: 45.0,
         small_pillars: false,
+        tines: true,
+        gap_mm: 0.6,
+        tine_distance_mm: 4.0,
     };
     let node = |z, parent, point| TreeNode {
         position: Vec3::new(0.0, 0.0, z),
@@ -129,9 +132,11 @@ fn one_tree() -> SupportSet {
         }],
         trees: vec![SupportTree::new(nodes, 0, Landing::on_part(Vec3::ZERO))],
         braces: Vec::new(),
+        fins: Vec::new(),
         rules: Vec::new(),
         edits: Vec::new(),
         tree_ends: vec![1],
+        fin_ends: Vec::new(),
     }
 }
 

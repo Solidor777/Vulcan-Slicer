@@ -10,7 +10,7 @@ use vulcan_graph::scene::PLATE;
 use vulcan_graph::{
     KindId, Message, ObjectId, ParamDef, ParamName, ParamType, ParamValues, QualifiedName, Value,
 };
-use vulcan_profile::{Kind, Library, MachineValues, Profile, ProfileError};
+use vulcan_profile::{Kind, Library, MachineValues, Profile, ProfileError, file_endings};
 use vulcan_resin::print::{Moves, PrintFile};
 
 pub(crate) use crate::command::{command_id, schema};
@@ -54,6 +54,11 @@ impl Mod for ProfileMod {
     fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
         register_messages(registrar, &TEXTS)?;
         let to = || line("to", "New name", None, "The name the profile gets.");
+        // A Prusa file is not read for its resin.
+        let imported: Vec<&str> = std::iter::once("json")
+            .chain(file_endings())
+            .filter(|ending| !matches!(*ending, "sl1" | "sl1s"))
+            .collect();
         let commands: [(&str, &str, Run, Vec<ParamDef>); 8] = [
             (
                 "profile.new",
@@ -95,9 +100,10 @@ impl Mod for ProfileMod {
                         "name",
                         "Name",
                         Some(Value::Text(String::new())),
-                        "For a print file, the new resin's name; empty for the one in the file.",
+                        "For a print file, the new resin's name; empty for the one in the file, or else \
+                         the file's.",
                     ),
-                    path_setting(false, &["json", "pp1m"], "A profile file or a print file."),
+                    path_setting(false, &imported, "A profile file or a print file."),
                 ],
             ),
             (
@@ -409,16 +415,13 @@ fn import(
     params: &ParamValues,
 ) -> Result<(), CommandError> {
     let path = path_of(params);
-    let print = path
+    let profile_file = path
         .extension()
-        .is_some_and(|end| end.eq_ignore_ascii_case("pp1m"));
-    if !print {
+        .is_some_and(|end| end.eq_ignore_ascii_case("json"));
+    if profile_file {
         return lock(library).import(path).map(drop).map_err(failure);
     }
     let mut resin = resin_from_print(path, text(params, "name")).map_err(CommandError::Failed)?;
-    if resin.name.is_empty() {
-        return Err(refusal("A profile needs a name.".to_owned()));
-    }
     let mut saved = lock(library);
     resin.name = saved.free_name(Kind::Resin, &resin.name);
     name_known_machine(&mut resin, &saved).map_err(failure)?;
@@ -536,12 +539,16 @@ fn save_from_project(
     })
 }
 
-/// The resin that the print file `file` was written with, called `name`, or as the file calls it
-/// when `name` is empty.
+/// The resin that the print file `file` was written with, called `name`; when that is empty, as the
+/// file calls it, or else as the file is called.
 pub(crate) fn resin_from_print(file: &Path, name: &str) -> Result<Profile, Message> {
     let print = PrintFile::open(file).map_err(|error| plain(error.to_string()))?;
     let held = print.settings();
-    let name = if name.is_empty() { &held.resin } else { name };
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    let name = [name, &held.resin]
+        .into_iter()
+        .find(|name| !name.is_empty())
+        .unwrap_or(&stem);
     let mut resin = Profile::new(Kind::Resin, name);
     let file_name = vulcan_io::file_name(file);
     let text = |text: &str| Value::Text(text.to_owned());

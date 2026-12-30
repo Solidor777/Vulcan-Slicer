@@ -13,11 +13,13 @@ use std::task::Poll;
 use egui::text::{CCursor, CCursorRange};
 use egui::{Context, Response};
 use glam::DVec3;
+use vulcan_cmd::plate::file_ending;
 use vulcan_cmd::{CommandDef, CommandId, Session};
-use vulcan_graph::{ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Value};
+use vulcan_graph::{Document, ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Value};
 
 use crate::asks::Field;
 use crate::editors::{colour_picker, holds_focus, names_its_axes, show_field};
+use crate::properties::slice_step;
 use crate::status::file_title;
 use crate::strings::define_texts;
 use crate::{EditorEnv, FieldValue, ParamChange, ParamEdit, Strings};
@@ -148,6 +150,31 @@ pub(crate) fn start_pick(
     } else {
         dialogs.pick_open(title, extensions)
     })
+}
+
+/// Narrows the print file that `def` saves to the ending of the plate's machine, so that a picker
+/// offers that ending alone and a name typed without one gets it. Other commands stay as they are.
+pub(crate) fn offer_machine_ending(def: &mut CommandDef, document: &Document) {
+    if def.id.to_string() != "slice.save" {
+        return;
+    }
+    let ending = slice_step(document).and_then(|(plate, _)| file_ending(document, plate));
+    let Some(ending) = ending else {
+        return;
+    };
+    let mut defs = def.params.defs().to_vec();
+    for param in &mut defs {
+        if let ParamType::FilePath {
+            save: true,
+            extensions,
+        } = &mut param.ty
+        {
+            *extensions = vec![ending.clone()];
+        }
+    }
+    def.params = ParamSchema::new(defs)
+        .and_then(|schema| schema.with_groups(def.params.groups().to_vec()))
+        .expect("the command's own settings with another ending");
 }
 
 /// The file name a save picker starts with: the project's file name when `extensions` offer its

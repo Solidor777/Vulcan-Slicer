@@ -194,6 +194,10 @@ pub(super) struct Input {
     pub(super) key: SliceKey,
     /// What the print file states, with the values in use now.
     pub(super) print: Option<PrintSettings>,
+    /// The ending of the print files of the plate's machine.
+    pub(super) ending: Option<String>,
+    /// Whether print files for that machine have been compared with those of its maker's program.
+    pub(super) tried: bool,
     /// The hardest pull of a layer that the machine of the plate is to see, newtons.
     pub(super) peel_limit_n: Option<f64>,
     pub(super) ready: Result<Arc<Prepared>, Box<Refusal>>,
@@ -262,7 +266,9 @@ pub(super) fn read(
                 _ => None,
             });
     let machine = profile.as_ref().map(MachineValues::of);
+    let tried = profile.as_ref().is_some_and(plate::tried);
     let volume = machine.as_ref().map(|machine| machine.size_mm);
+    let ending = machine.as_ref().map(|machine| machine.file_ending.clone());
     let found = find(document, evaluator, plate, volume, facts, tools);
     let key = SliceKey {
         cut: print.as_ref().map(|print| Cut {
@@ -281,6 +287,8 @@ pub(super) fn read(
     Input {
         key,
         print,
+        ending,
+        tried,
         peel_limit_n,
         ready,
         broken: found.broken,

@@ -10,8 +10,13 @@ use serde_json::Value;
 use zip::ZipArchive;
 use zip::result::ZipError;
 
+use super::anycubic::{self, AnycubicFile};
+use super::bytes::shortest;
+use super::ctb::{self, CtbFile};
+use super::goo::{self, GooFile};
 use super::pwsz::layer_name;
 use super::settings::{LAYERS, MACHINE, PLAIN_ANTI_COUNT};
+use super::sl1::{self, Sl1File};
 use super::{FileKind, Format, Moves, PrintError, PrintSettings, Travel, code, file_name};
 use crate::raster::{Edges, LayerRuns, Screen};
 
@@ -21,7 +26,8 @@ use crate::raster::{Edges, LayerRuns, Screen};
 /// What a file does not hold reads back as 0, as an empty text or, for the smoothing of edges,
 /// as on. A PWSZ file has no place for these of the [`PrintSettings`]: the faintest grey, the
 /// blur, the smoothing between layers, and the speeds of a second stage that is not there. Its
-/// screen reads as mirrored.
+/// screen reads as mirrored. The other forms lack more: the maker and the type of the resin, the
+/// film and the temperature, and an older Anycubic file the name of the resin too.
 pub struct PrintFile {
     path: PathBuf,
     open: Open,
@@ -32,6 +38,10 @@ pub struct PrintFile {
 /// A file as its layers are read from it, by its form.
 enum Open {
     Pwsz(ZipArchive<BufReader<File>>),
+    Anycubic(AnycubicFile),
+    Ctb(CtbFile),
+    Goo(GooFile),
+    Sl1(Sl1File),
 }
 
 impl PrintFile {
@@ -42,12 +52,29 @@ impl PrintFile {
             _ => PrintError::io(path, &error),
         };
         let mut file = File::open(path).map_err(failed)?;
-        let mut first = [0; 2];
+        let mut first = [0; 8];
         file.read_exact(&mut first).map_err(failed)?;
         file.rewind().map_err(failed)?;
-        match &first {
-            b"PK" => open_zip(path, file),
-            _ => Err(not_a_print_file(path)),
+        let opened = |(settings, layers, open)| PrintFile {
+            path: path.to_owned(),
+            open,
+            settings,
+            layers,
+        };
+        let name = file_name(path);
+        if first.starts_with(b"PK") {
+            open_zip(path, file)
+        } else if first == *b"ANYCUBIC" {
+            let (settings, layers, file) = anycubic::open(BufReader::new(file), &name)?;
+            Ok(opened((settings, layers, Open::Anycubic(file))))
+        } else if first.starts_with(&ctb::MAGIC.to_le_bytes()) {
+            let (settings, layers, file) = ctb::open(BufReader::new(file), &name)?;
+            Ok(opened((settings, layers, Open::Ctb(file))))
+        } else if first.starts_with(b"V3.0") {
+            let (settings, layers, file) = goo::open(BufReader::new(file), &name)?;
+            Ok(opened((settings, layers, Open::Goo(file))))
+        } else {
+            Err(not_a_print_file(path))
         }
     }
 
@@ -65,6 +92,10 @@ impl PrintFile {
     pub fn layer(&mut self, index: u32) -> Result<LayerRuns, PrintError> {
         let runs = match &mut self.open {
             Open::Pwsz(zip) => code::decode(&read(zip, &self.path, &layer_name(index))?),
+            Open::Anycubic(file) => file.layer(index),
+            Open::Ctb(file) => file.layer(index),
+            Open::Goo(file) => file.layer(index),
+            Open::Sl1(file) => file.layer(index),
         };
         let runs = runs.ok_or_else(|| not_a_print_file(&self.path))?;
         let [width, height] = self.settings.screen.pixels;
@@ -75,6 +106,15 @@ impl PrintFile {
 /// Opens the ZIP `file` as a print file of the form that the names of its entries tell.
 fn open_zip(path: &Path, file: File) -> Result<PrintFile, PrintError> {
     let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|error| broken(path, error))?;
+    if zip.index_for_name(sl1::CONFIG).is_some() {
+        let (settings, layers, file) = sl1::open(zip, &file_name(path))?;
+        return Ok(PrintFile {
+            path: path.to_owned(),
+            open: Open::Sl1(file),
+            settings,
+            layers,
+        });
+    }
     if zip.index_for_name(MACHINE).is_none() {
         return Err(not_a_print_file(path));
     }
@@ -185,9 +225,8 @@ fn moves_of(stages: [&Value; 2], rests: [f64; 3]) -> Moves {
 
 fn number(value: &Value) -> f64 {
     let wide = value.as_f64().unwrap_or_default();
-    // The file holds 32-bit numbers: the shortest decimal that gives the same one is the value
-    // that was written, without the noise of widening it.
-    (wide as f32).to_string().parse().unwrap_or(wide)
+    // The file holds 32-bit numbers.
+    shortest(wide as f32)
 }
 
 fn whole(value: &Value) -> Option<u32> {

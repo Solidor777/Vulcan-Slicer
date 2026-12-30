@@ -37,7 +37,7 @@ use crate::gpu::{self, GpuHealth};
 use crate::icons::install_fonts;
 use crate::invoke::{
     FileDialogs, PICK_POLL, ParamPrompt, PendingPick, PickInFlight, PromptAnswer, PromptEnv,
-    add_save_extensions, start_pick,
+    add_save_extensions, offer_machine_ending, start_pick,
 };
 use crate::labels;
 use crate::menu::{MenuBar, choice_effect, open_recent_effect};
@@ -773,9 +773,10 @@ impl ShellApp {
     /// Runs `command` with the settings `given`, after asking for those it still lacks.
     fn invoke_with(&mut self, command: &CommandId, given: ParamValues) {
         let session = self.core.engine.session();
-        let Some(def) = session.registry().command(command).cloned() else {
+        let Some(mut def) = session.registry().command(command).cloned() else {
             return;
         };
+        offer_machine_ending(&mut def, session.editor().document());
         if let Some(reason) = self.core.env(false).disabled_reason(command) {
             self.message = Some(self.core.strings.message(&reason));
             return;
@@ -907,8 +908,9 @@ impl ShellApp {
             Poll::Ready(Some(path)) => {
                 let mut params = one.given;
                 params.insert(one.param, Value::Path(path));
-                let registry = self.core.engine.session().registry();
-                if let Some(def) = registry.command(&one.command) {
+                let session = self.core.engine.session();
+                if let Some(mut def) = session.registry().command(&one.command).cloned() {
+                    offer_machine_ending(&mut def, session.editor().document());
                     add_save_extensions(&def.params, &mut params);
                 }
                 let before = self.resin_names();
@@ -1586,6 +1588,15 @@ impl ShellApp {
                 && self.told.insert(job.id)
             {
                 self.message = Some(self.core.strings.message(said));
+            }
+            if job.state == JobState::Done
+                && job.command.to_string() == CMD_SAVE_PRINT
+                && self.told.insert(job.id)
+            {
+                let document = self.core.engine.session().editor().document();
+                if let Some(said) = status::saved_print(&self.core.strings, document) {
+                    self.message = Some(said);
+                }
             }
             if let JobState::Failed(why) = &job.state
                 && self.told.insert(job.id)

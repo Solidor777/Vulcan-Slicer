@@ -158,16 +158,15 @@ pub(crate) fn rule_cards(
             .iter()
             .enumerate()
             .map(|(index, item)| {
-                let tips = supports.as_ref().and_then(|supports| {
+                let made = supports.as_ref().and_then(|supports| {
                     let results = &supports.set.rules;
-                    let result = results.iter().find(|result| result.rule == item.number);
-                    result.map(|result| result.tips)
+                    results.iter().find(|result| result.rule == item.number)
                 });
                 let card = Card {
                     step,
                     item,
                     place: index + 1,
-                    tips,
+                    made,
                     types: &types,
                 };
                 let drag = Dragged(step, item.number);

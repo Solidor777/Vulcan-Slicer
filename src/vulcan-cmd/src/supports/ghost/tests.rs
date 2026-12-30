@@ -4,7 +4,7 @@
 use glam::{DAffine3, DVec3};
 
 use super::*;
-use crate::supports::tests::Bench;
+use crate::supports::tests::{Bench, SLAB};
 
 impl Bench {
     /// A Supports step with no rules, and an Edit supports step with the built-in type Medium.
@@ -106,4 +106,92 @@ fn a_ghost_shows_what_the_command_then_makes() {
     assert_eq!(all.len(), made.len() + ghost.len());
     assert!(has(&all, &ghost));
     cube.close();
+}
+
+#[test]
+fn the_faint_fin_is_the_one_the_click_makes() {
+    let mut slab = Bench::holding("faint-fin", &SLAB);
+    let first = Spot {
+        at: DVec3::new(8.0, 10.0, 0.0),
+        facing: -DVec3::Z,
+        origin: 0,
+    };
+    let ask = GhostAsk::AddFin {
+        first: Some(first),
+        from: slab.under(0.75, 0.5) - DVec3::Z * 10.0,
+        direction: DVec3::Z,
+        type_name: "Medium".to_owned(),
+        cut: None,
+    };
+    slab.engine.ask_ghost(slab.model(), Some(ask.clone()));
+    slab.pump_until(|engine| engine.ghost().is_some_and(|ghost| ghost.ask == ask));
+    let ghost = slab.engine.ghost().unwrap();
+    let (mesh, placement) = ghost.made.clone().unwrap();
+
+    let values = &ghost.edit.as_ref().unwrap().values;
+    let settings: Vec<(&str, Value)> = ["first", "second", "type"]
+        .map(|setting| (setting, values[&name(setting)].clone()))
+        .to_vec();
+    slab.run("support.place_fin", &settings);
+
+    let bodies = slab.engine.evaluator().bodies(slab.model(), None).unwrap();
+    let support = bodies
+        .bodies
+        .iter()
+        .find(|body| body.role == BodyRole::Support)
+        .unwrap();
+    let ghost_faces = faces(&mesh, &placement);
+    assert!(!ghost_faces.is_empty());
+    assert!(has(&faces(&support.mesh, &support.placement), &ghost_faces));
+    slab.close();
+}
+
+#[test]
+fn the_first_click_of_a_fin_is_taken_at_the_edge() {
+    let mut slab = Bench::holding("edge-fin", &SLAB);
+    let at = slab.under(39.0 / 40.0, 0.5);
+    let ask = GhostAsk::AddFin {
+        first: None,
+        from: at - DVec3::Z * 10.0,
+        direction: DVec3::Z,
+        type_name: "Medium".to_owned(),
+        cut: None,
+    };
+    slab.engine.ask_ghost(slab.model(), Some(ask.clone()));
+    slab.pump_until(|engine| engine.ghost().is_some_and(|ghost| ghost.ask == ask));
+    let ghost = slab.engine.ghost().unwrap();
+    ghost.made.clone().unwrap();
+    let first = ghost.edit.as_ref().unwrap().values[&name("first")]
+        .as_spot()
+        .unwrap();
+    assert!((first.at.x - 39.0).abs() < 0.01, "{}", first.at);
+    slab.close();
+}
+
+#[test]
+fn a_fin_dragged_by_its_middle_follows_a_level_pointer() {
+    let mut slab = Bench::holding("level-drag", &SLAB);
+    let spot = |x: f64| Spot {
+        at: DVec3::new(x, 10.0, 0.0),
+        facing: -DVec3::Z,
+        origin: 0,
+    };
+    let grabbed_at = slab.under(0.5, 0.5);
+    let ask = GhostAsk::MoveFin {
+        ends: [spot(8.0), spot(20.0)],
+        part: FinPart::Middle,
+        grabbed_at,
+        from: grabbed_at + DVec3::new(5.0, -100.0, 0.0),
+        direction: DVec3::Y,
+        cut: None,
+    };
+    slab.engine.ask_ghost(slab.model(), Some(ask.clone()));
+    slab.pump_until(|engine| engine.ghost().is_some_and(|ghost| ghost.ask == ask));
+    let ghost = slab.engine.ghost().unwrap();
+    let values = &ghost.edit.as_ref().unwrap().values;
+    for (moved, at) in [("to_first", 13.0), ("to_second", 25.0)] {
+        let to = values[&name(moved)].as_spot().unwrap().at;
+        assert!(to.distance(DVec3::new(at, 10.0, 0.0)) < 0.01, "{to}");
+    }
+    slab.close();
 }

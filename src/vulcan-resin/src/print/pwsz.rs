@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Encrust contributors
-//! The `.pp1m` form of the Anycubic PWSZ family: a ZIP of two preview pictures, one image per
-//! layer and the settings.
+// Copyright (c) 2020-2026 PTRTECH
+//! The form of the Anycubic PWSZ family (`.pp1m`, `.pp1`, `.pm4u`, `.pm7`, `.pm7m` and
+//! `.pwsz`): a ZIP of two preview pictures, one image per layer and the settings. The endings of
+//! the family are translated from UVtools (AGPL-3.0), `AnycubicZipFile.cs`, which writes all of
+//! them with the same keys, pictures and layer images; a file states its own ending.
 
 use std::io::{self, Cursor, Seek, Write};
 
@@ -12,7 +15,10 @@ use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
 use super::{code, scene, settings};
 use crate::raster::LayerRuns;
 
-/// The sizes of the two preview pictures, smallest first.
+#[cfg(test)]
+pub(super) mod tests;
+
+/// The sizes of the two preview pictures of every ending of the family, smallest first.
 pub(super) const PICTURE_SIZES: [[u32; 2]; 2] = [[224, 168], [336, 252]];
 
 /// The writer of the form. It holds every setting.

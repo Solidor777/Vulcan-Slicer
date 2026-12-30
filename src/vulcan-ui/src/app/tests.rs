@@ -49,6 +49,32 @@ struct Window {
     folder: ScratchDir,
 }
 
+/// What a save picker was opened with: the endings it offers and the name it starts with.
+type Asked = Arc<Mutex<Vec<(Vec<String>, String)>>>;
+
+/// File pickers that note what a save picker is asked and are then cancelled.
+struct Cancelled(Asked);
+
+impl FileDialogs for Cancelled {
+    fn pick_open(&self, _title: &str, _extensions: &[String]) -> PendingPick {
+        PendingPick::answered(None)
+    }
+
+    fn pick_open_many(
+        &self,
+        _title: &str,
+        _extensions: &[String],
+    ) -> PendingPick<Vec<std::path::PathBuf>> {
+        PendingPick::answered(None)
+    }
+
+    fn pick_save(&self, _title: &str, extensions: &[String], suggested_name: &str) -> PendingPick {
+        let asked = (extensions.to_vec(), suggested_name.to_owned());
+        self.0.lock().unwrap().push(asked);
+        PendingPick::answered(None)
+    }
+}
+
 impl Window {
     fn new(server: Option<Box<dyn RemoteServer>>) -> Window {
         let folder = scratch_dir();
@@ -1119,4 +1145,26 @@ fn enter_does_not_save_a_print_file_that_lost_hand_edits() {
 
     assert!(window.harness.query_by_label("Save anyway").is_none());
     assert!(!print.exists());
+}
+
+#[test]
+fn the_save_dialog_offers_the_machines_ending() {
+    let asked = Asked::default();
+    let mut window = Window::new(None);
+    window.app().dialogs = Some(Box::new(Cancelled(Arc::clone(&asked))));
+    let (plate, _) = slice_step(window.app().session().editor().document()).unwrap();
+    let name = Value::Text("Elegoo Saturn".to_owned());
+    let settings = [("plate", Value::Ref(Some(plate))), ("name", name)];
+    window.edit("plate.set_machine", &settings);
+    let project = window.folder.join("name.vulcan");
+    window.edit("file.save_as", &[("path", Value::Path(project))]);
+    window.finish_jobs();
+
+    window
+        .app()
+        .invoke(&CommandId::parse("slice.save").unwrap());
+    window.frames();
+
+    let offered = (vec!["ctb".to_owned()], "name.ctb".to_owned());
+    assert_eq!(*asked.lock().unwrap(), [offered]);
 }

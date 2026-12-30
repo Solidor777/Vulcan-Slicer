@@ -32,7 +32,7 @@ It serves these requests of the owner: "Support fins for both SLA and FDM print"
 |---|---|
 | Part of an overhang where no fin fits | Normal supports of the same type stand there; the card counts them |
 | A place that neither can reach | Listed with the rule and the reason, as today |
-| Shape Fin in a rule for points (Islands, Lowest points, Edges) | The entry is grey: "Fins need an area. Use Overhangs or a painted area." |
+| Shape Fin in a rule for points or rims (Lowest points, Edges) | The entry is grey: "Fins need an area. Use Islands, Overhangs or a painted area." |
 | A drawn fin lost an end | Held, moved or lost, with [Re-place], [Confirm] and [Remove], as for supports |
 | The model is in the way of a drawn fin | The faint fin shows only the stretch that can stand; with none, the reason stands beside the pointer |
 | The resin has settings the file cannot hold | A count in the bar, the names in its hint; those rows are marked in the Profiles window |
@@ -272,7 +272,7 @@ The name offered is the project's, with the machine's ending. The file dialog sh
 - Tines, Gap and Tine distance belong to the support type, not to the rule, like every other size of a contact.
 - Fins stand on the raft or the plate, not on the model.
 - What fins cannot hold gets normal supports in the same rule.
-- Fins are offered only for areas: Overhangs and painted areas.
+- Fins are offered only for areas: Islands, Overhangs and painted areas. A level underside that begins in the air counts as an island in the program, and it is where a fin helps most. The first reading showed it: without islands, fins held 95 % and 99 % of the overhangs of two models and 1 % of the third, whose level underside is an island and whose other overhangs lie above its own base (*measured*).
 - Drawn fins are straight. The source also bends one through a third point; nobody asked for it.
 - The starting rules do not use fins, since their sizes are untested.
 - `.ctb` is written in version 3, not 4.

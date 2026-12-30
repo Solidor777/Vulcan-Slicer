@@ -162,16 +162,16 @@ fn saving_a_resin_in_use_updates_the_project_in_one_entry() {
     assert_eq!(bench.used("bottom_exposure"), 30.0);
 }
 
-/// Writes a print file of one empty layer.
+/// Writes a print file of one layer, lit all over, under the ending of its settings.
 fn print_file(folder: &std::path::Path, settings: &PrintSettings) -> PathBuf {
-    let target = folder.join("tile.pp1m");
+    let target = folder.join(format!("tile.{}", settings.file.ending));
     let mut file = LayerFile::create(&folder.join("layers.zip")).unwrap();
     let [width, height] = settings.screen.pixels;
-    let empty = Run {
+    let lit = Run {
         length: width * height,
-        grey: 0,
+        grey: 255,
     };
-    let runs = LayerRuns::from_runs(width, height, [empty]);
+    let runs = LayerRuns::from_runs(width, height, [lit]);
     file.add(pack(0, &runs, &settings.screen, &settings.file))
         .unwrap();
     let previews: Vec<Picture> = picture_sizes(&settings.file)
@@ -348,4 +348,99 @@ fn a_copied_and_renamed_machine_keeps_its_name_in_print_files() {
     let read = lock(&bench.library).get(Kind::Resin, "Read").cloned();
     let of = &read.unwrap().values[&ParamName::new("machine").unwrap()];
     assert_eq!(*of, Value::Text("Photon P1 Max".to_owned()));
+}
+
+#[test]
+fn a_resin_is_read_from_each_kind_of_file() {
+    let mut bench = Bench::new("each-file");
+    let travel = |height_mm, speed_mm_s| Travel {
+        height_mm,
+        speed_mm_s,
+    };
+    let moves = Moves {
+        lift: [travel(6.0, 1.0), travel(0.0, 0.0)],
+        down_speed_mm_s: [2.0, 0.0],
+        rest_before_exposure_s: 1.0,
+        rest_before_lift_s: 0.0,
+        rest_after_lift_s: 0.0,
+    };
+    for (format, ending, print_name, machine, file, called) in [
+        (
+            Format::Goo,
+            "goo",
+            "Elegoo Saturn 3",
+            "Elegoo Saturn 3",
+            "from goo",
+            "Test resin",
+        ),
+        (
+            Format::Ctb,
+            "ctb",
+            "Elegoo Saturn",
+            "Elegoo Saturn",
+            "from ctb",
+            "from ctb",
+        ),
+        (
+            Format::Anycubic { version: 517 },
+            "px6s",
+            "Photon Mono X 6Ks",
+            "Anycubic Photon Mono X 6Ks",
+            "from px6s",
+            "from px6s",
+        ),
+    ] {
+        let settings = PrintSettings {
+            machine: print_name.to_owned(),
+            screen: Screen {
+                pixels: [64, 48],
+                size_mm: [64.0, 48.0],
+                mirrored: true,
+            },
+            build_height_mm: 100.0,
+            layer_mm: 0.05,
+            exposure_s: 2.5,
+            bottom_exposure_s: 33.0,
+            bottom_layers: 4,
+            transition_layers: 3,
+            bottom: moves,
+            normal: moves,
+            edges: Edges {
+                smooth: true,
+                faintest_grey: 0,
+                blur_mm: 0.0,
+            },
+            smooth_between_layers: false,
+            resin: "Test resin".to_owned(),
+            resin_maker: "Test maker".to_owned(),
+            resin_type: "test type".to_owned(),
+            film: "Test film".to_owned(),
+            density_g_ml: 1.15,
+            vat_celsius: 30.0,
+            file: FileKind {
+                format,
+                ending: ending.to_owned(),
+            },
+        };
+        let path = bench.folder.join(format!("{file}.{ending}"));
+        fs::rename(print_file(&bench.folder, &settings), &path).unwrap();
+
+        bench.run("profile.import", &[("path", Value::Path(path))]);
+
+        let resin = lock(&bench.library).get(Kind::Resin, called).cloned();
+        let resin = resin.unwrap_or_else(|| panic!("no resin called {called}"));
+        let value = |setting: &str| resin.values[&ParamName::new(setting).unwrap()].clone();
+        assert_eq!(number(&value("exposure")), 2.5, "{ending}");
+        assert_eq!(number(&value("bottom_exposure")), 33.0, "{ending}");
+        assert_eq!(number(&value("normal_lift_1")), 6.0, "{ending}");
+        assert_eq!(number(&value("bottom_lift_1_speed")), 1.0, "{ending}");
+        assert!((number(&value("density")) - 1.15).abs() < 0.01, "{ending}");
+        assert_eq!(value("film"), Value::Text(String::new()), "{ending}");
+        assert_eq!(value("maker"), Value::Text(String::new()), "{ending}");
+        assert_eq!(
+            value("machine"),
+            Value::Text(machine.to_owned()),
+            "{ending}"
+        );
+    }
 }

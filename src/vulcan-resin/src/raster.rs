@@ -19,7 +19,8 @@ pub use runs::{LayerRuns, Run};
 /// The exposure screen a layer is drawn for. The plate's origin is at a corner of the screen.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Screen {
-    /// Pixels along x and along y.
+    /// Pixels along x, the plate's width, then along y, its depth. The first number counts
+    /// across the plate as a person sees it, however the screen is mounted in the machine.
     pub pixels: [u32; 2],
     /// Width and depth of the lit area, millimetres.
     pub size_mm: [f64; 2],

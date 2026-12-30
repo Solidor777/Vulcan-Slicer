@@ -16,6 +16,7 @@ use vulcan_graph::{
 };
 use vulcan_io::{read_stl, write_stl};
 use vulcan_profile::{Kind, Profile};
+use vulcan_resin::print::PrintFile;
 use vulcan_resin::raster::{Edges, LayerRuns, Rings, Screen, draw};
 use vulcan_task::{Pool, PoolConfig, Queue, TaskContext};
 
@@ -948,4 +949,122 @@ fn draw_cut(soup: &Mesh, screen: Screen, height_mm: f32, task: &TaskContext) -> 
         blur_mm: 0.0,
     };
     draw(&[rings], &screen, &edges)
+}
+
+/// The width and depth of the box round the lit pixels of `runs`, pixels.
+fn lit_box(runs: &LayerRuns) -> [u32; 2] {
+    let (mut low, mut high) = ([u32::MAX; 2], [0; 2]);
+    let mut at = 0;
+    for run in runs.runs() {
+        if run.grey > 0 {
+            for pixel in at..at + run.length {
+                let spot = [pixel % runs.width(), pixel / runs.width()];
+                for axis in 0..2 {
+                    low[axis] = low[axis].min(spot[axis]);
+                    high[axis] = high[axis].max(spot[axis] + 1);
+                }
+            }
+        }
+        at += run.length;
+    }
+    [high[0] - low[0], high[1] - low[1]]
+}
+
+impl Plate {
+    /// A cube of 2 mm on a plate, with a resin for layers of 0.05 mm.
+    fn small_cube(folder: &Folder) -> Plate {
+        let mut resin = resin("");
+        let layer = ParamName::new("layer_height").unwrap();
+        let Value::Number { unit, .. } = resin.values[&layer] else {
+            panic!("the layer height is a number");
+        };
+        resin
+            .set(&layer, Value::Number { value: 0.05, unit })
+            .unwrap();
+        Plate::holding(folder, 4, &resin, &[(Vec3::ZERO, Vec3::splat(2.0))])
+    }
+
+    /// Gives the plate the machine called `machine` and puts the model on it.
+    fn on_machine(&mut self, machine: &str) {
+        let plate = Value::Ref(Some(self.plate));
+        let given = [
+            ("plate", plate.clone()),
+            ("name", Value::Text(machine.to_owned())),
+        ];
+        self.run("plate.set_machine", &given);
+        let arrange = self.run("plate.arrange", &[("plate", plate)]);
+        self.finish(arrange);
+    }
+}
+
+#[test]
+fn a_plate_is_saved_as_its_machine_reads_it() {
+    let folder = Folder::new("each-type");
+    let mut plate = Plate::small_cube(&folder);
+    for (machine, ending) in [
+        ("Photon P1 Max", "pp1m"),
+        ("Anycubic Photon Mono X 6Ks", "px6s"),
+        ("Elegoo Saturn 3", "goo"),
+        ("Elegoo Saturn", "ctb"),
+        ("Prusa SL1", "sl1"),
+    ] {
+        plate.on_machine(machine);
+        plate.slice();
+        let numbers = plate.info().numbers.unwrap();
+        assert_eq!(numbers.at_least, ending == "sl1", "{machine}");
+        if machine == "Elegoo Saturn" {
+            let wrong = folder.0.join("wrong.goo");
+            let given = settings(&[("path", Value::Path(wrong.clone()))]);
+            let refused = plate.engine.run(&cmd("slice.save"), &given, None);
+            let Err(CommandError::Failed(why)) = refused else {
+                panic!("a .goo file was not refused");
+            };
+            assert_eq!(plate.text(&why), "This printer reads .ctb files.");
+            assert!(!wrong.exists());
+        }
+        let path = folder.0.join(format!("cube.{ending}"));
+        assert_eq!(plate.save(&path), Some(JobState::Done), "{machine}");
+
+        let mut print = PrintFile::open(&path).unwrap();
+        assert_eq!(print.layers(), 40, "{machine}");
+        assert_eq!(print.settings().exposure_s, 2.0, "{machine}");
+        let screen = print.settings().screen;
+        let lit = lit_box(&print.layer(20).unwrap());
+        for ((lit, size_mm), pixels) in lit.into_iter().zip(screen.size_mm).zip(screen.pixels) {
+            let pixel_mm = size_mm / f64::from(pixels);
+            let wide_mm = f64::from(lit) * pixel_mm;
+            assert!(
+                (wide_mm - 2.0).abs() < 2.0 * pixel_mm,
+                "{machine}: {wide_mm} mm"
+            );
+        }
+    }
+}
+
+#[test]
+fn another_machine_makes_the_slice_old() {
+    let folder = Folder::new("version");
+    let mut plate = Plate::small_cube(&folder);
+    plate.on_machine("Anycubic Photon Mono X 6Ks");
+    plate.slice();
+
+    plate.set_machine(&[("file_version", Value::Choice("516".to_owned()))]);
+    plate.settle();
+
+    assert_eq!(plate.out_of_date(), "the machine was changed");
+}
+
+#[test]
+fn a_typed_file_ending_names_the_print_file() {
+    let folder = Folder::new("typed-ending");
+    let mut plate = Plate::small_cube(&folder);
+    plate.set_machine(&[
+        ("file_type", Value::Choice("ctb".to_owned())),
+        ("file_ending", Value::Text(".CTB ".to_owned())),
+    ]);
+    plate.slice();
+
+    let path = folder.0.join("cube.ctb");
+    assert_eq!(plate.save(&path), Some(JobState::Done));
+    assert_eq!(PrintFile::open(&path).unwrap().layers(), 40);
 }

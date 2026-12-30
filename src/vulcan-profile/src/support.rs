@@ -110,14 +110,18 @@ fn rule(id: &str, label: &str, own: Vec<ParamDef>, has_area: bool) -> ItemKind {
             "The largest area of a spot, or 0 for no limit.",
         ));
     }
+    let mut shapes = vec![
+        ("vertical", "Vertical"),
+        ("angled", "Angled"),
+        ("tree", "Tree"),
+    ];
+    if matches!(id, "islands" | "overhangs" | "painted") {
+        shapes.push(("fin", "Fin"));
+    }
     let mut shape = choice(
         "shape",
         "Shape",
-        &[
-            ("vertical", "Vertical"),
-            ("angled", "Angled"),
-            ("tree", "Tree"),
-        ],
+        &shapes,
         "How a support gets from its tip down.",
     )
     .def;

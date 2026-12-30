@@ -30,6 +30,9 @@ fn group(tip_mm: f32, trunk_mm: f32) -> Group {
             distance_mm: 0.6,
             steepest_lean_deg: 45.0,
             small_pillars: true,
+            tines: true,
+            gap_mm: 0.6,
+            tine_distance_mm: 4.0,
         },
         shape: Shape::Tree,
         lean_deg: 45.0,
@@ -112,9 +115,11 @@ fn empty_set() -> SupportSet {
         tips: Vec::new(),
         trees: Vec::new(),
         braces: Vec::new(),
+        fins: Vec::new(),
         rules: Vec::new(),
         edits: Vec::new(),
         tree_ends: Vec::new(),
+        fin_ends: Vec::new(),
     }
 }
 

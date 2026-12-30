@@ -106,6 +106,14 @@ impl SupportProfile {
         }
     }
 
+    /// Height at which the wall of a fin ends, mm: the plate, or the middle of the raft.
+    pub(crate) fn wall_bottom_mm(&self) -> f32 {
+        match self.raft {
+            Raft::None => 0.0,
+            Raft::Plate { thickness_mm } | Raft::Strips { thickness_mm } => thickness_mm / 2.0,
+        }
+    }
+
     /// Height at which the trunk of a support resting on `landing` ends, mm.
     pub fn pillar_bottom_z(&self, landing: &Landing) -> f32 {
         landing.pillar_bottom_z(&self.size, self.raft)

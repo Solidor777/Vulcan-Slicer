@@ -5,6 +5,7 @@ use glam::{DAffine3, DMat4};
 use serde::{Deserialize, Serialize};
 use vulcan_geom::Spot;
 
+use crate::fins::Fin;
 use crate::groups::{Group, SupportType};
 use crate::tree::SupportTree;
 
@@ -122,6 +123,10 @@ pub struct RuleResult {
     pub tips: u32,
     /// The spots it could not support.
     pub unreached: Vec<Unreached>,
+    /// How many fins it placed.
+    pub fins: u32,
+    /// The lit area of the walls of its fins at the height of the plate, mm2.
+    pub fin_layer_mm2: f32,
 }
 
 /// Why a hand edit, or a part of one, could not be done.
@@ -172,6 +177,8 @@ pub struct EditResult {
     /// The spot of each tip that the edit was done to, as it was before the edit, by the place in
     /// the edit of the part that names it.
     pub taken: Vec<(u32, Spot)>,
+    /// For a drawn fin how much of its line has no wall, as [`Fin::missing_mm`] says, else 0.
+    pub missing_mm: f32,
 }
 
 /// The description of the supports of a body. Lengths are mm in the coordinates the step worked
@@ -193,22 +200,27 @@ pub struct SupportSet {
     pub trees: Vec<SupportTree>,
     /// The braces put by hand.
     pub braces: Vec<HandBrace>,
+    /// The fins.
+    pub fins: Vec<Fin>,
     /// What each rule of the step that gave this set did; empty in the results of other steps.
     pub rules: Vec<RuleResult>,
     /// How each edit of the step that gave this set fared; empty in the results of other steps.
     pub edits: Vec<EditResult>,
-    /// For each tree, where its faces end in the mesh; raft and braces follow.
+    /// For each tree, where its faces end in the mesh; the fins, the braces and the raft follow.
     pub tree_ends: Vec<u32>,
+    /// For each fin, where its faces end in the mesh; the fins follow the trees.
+    pub fin_ends: Vec<u32>,
 }
 
 impl SupportSet {
-    /// The same set with its trees put through `matrix`. Spots stay as they are, being in
+    /// The same set with its trees and fins put through `matrix`. Spots stay as they are, being in
     /// imported coordinates.
     #[must_use]
     pub fn moved(&self, matrix: &DAffine3) -> SupportSet {
         let matrix = DMat4::from(*matrix).as_mat4();
         SupportSet {
             trees: self.trees.iter().map(|tree| tree.moved(matrix)).collect(),
+            fins: self.fins.iter().map(|fin| fin.moved(matrix)).collect(),
             ..self.clone()
         }
     }
@@ -220,7 +232,7 @@ impl SupportSet {
             .position(|tree| tree.points().any(|point| point == tip))
     }
 
-    /// Removes the tips and groups that no tree uses and the braces that lose a tip with them,
+    /// Removes the tips that no tree uses, the groups that neither a tree nor a fin uses and the braces that lose a tip with them,
     /// and renumbers the rest.
     pub fn drop_unused(&mut self) {
         let mut tip_used = vec![false; self.tips.len()];
@@ -233,6 +245,9 @@ impl SupportSet {
             for node in 0..tree.nodes().len() {
                 group_used[usize::from(tree.head_group(node))] = true;
             }
+        }
+        for fin in &self.fins {
+            group_used[usize::from(fin.group)] = true;
         }
         let gone_tips: Vec<usize> = (0..self.tips.len()).filter(|tip| !tip_used[*tip]).collect();
         let gone_groups: Vec<u16> = (0..self.groups.len())
@@ -247,6 +262,9 @@ impl SupportSet {
         for tree in &mut self.trees {
             tree.close_up_points(&gone_tips);
             tree.close_up_groups(&gone_groups);
+        }
+        for fin in &mut self.fins {
+            fin.group -= gone_groups.partition_point(|&before| before < fin.group) as u16;
         }
         self.braces
             .retain(|brace| tip_used[brace.first] && tip_used[brace.second]);

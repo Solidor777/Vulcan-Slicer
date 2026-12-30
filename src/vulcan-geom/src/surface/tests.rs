@@ -81,6 +81,53 @@ fn a_ray_finds_the_first_face() {
     assert_eq!(hit.distance_mm, 10.0);
 }
 
+/// A ball of 26 mm radius standing on z = 0, of 48 bands and 96 slices, with edges and corners
+/// within a millionth of a millimetre of the plane x = 0.
+fn ball() -> Mesh {
+    let (bands, slices) = (48_u32, 96_u32);
+    let mut vertices = Vec::new();
+    for band in 0..=bands {
+        let (sin, cos) = (std::f32::consts::PI * band as f32 / bands as f32).sin_cos();
+        for slice in 0..slices {
+            let turn = std::f32::consts::TAU * slice as f32 / slices as f32;
+            let (y, x) = turn.sin_cos();
+            vertices.push(Vec3::new(sin * x, sin * y, 1.0 - cos) * 26.0);
+        }
+    }
+    let mut faces = Vec::new();
+    for band in 0..bands {
+        for slice in 0..slices {
+            let at = |band: u32, slice: u32| {
+                let pole = band == 0 || band == bands;
+                band * slices + if pole { 0 } else { slice % slices }
+            };
+            let [a, b] = [at(band, slice), at(band, slice + 1)];
+            let [c, d] = [at(band + 1, slice + 1), at(band + 1, slice)];
+            if band > 0 {
+                faces.push([a, b, c]);
+            }
+            if band + 1 < bands {
+                faces.push([a, c, d]);
+            }
+        }
+    }
+    Mesh::new(vertices, faces)
+}
+
+#[test]
+fn a_ray_beside_an_edge_meets_the_surface() {
+    let missed = searched(ball(), |tree, mesh| {
+        [-18.0, -14.0, -10.0, -6.0, -2.0]
+            .into_iter()
+            .filter(|&y| {
+                let from = DVec3::new(0.0, y, -5.0);
+                tree.first_hit(mesh, from, DVec3::Z, 100.0).is_none()
+            })
+            .collect::<Vec<_>>()
+    });
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
 #[test]
 fn the_nearest_face_that_looks_the_right_way() {
     let hit = searched(cube(), |tree, mesh| {

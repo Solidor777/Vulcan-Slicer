@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Fitting the settings to what a form of print file holds. A value that has no place gives way
-//! to the safer side: distances add up, speeds take the slower one, rests add up or take the
-//! longer one, so that the print is given no less time and no rougher movement than asked.
+//! Fitting the settings to what a form of print file holds. Where the form states one value for
+//! several, distances add up, speeds take the slower one, and rests add up or take the longer
+//! one. What a form has no place for at all is left out: the rests round the lift, or every rest,
+//! and the movement of a printer that moves by itself. A printer that lights three layers at the
+//! full bottom exposure and fades from there gets 3 bottom layers, so that any further ones are
+//! lit for less than the full bottom exposure.
 
 use std::collections::BTreeSet;
 

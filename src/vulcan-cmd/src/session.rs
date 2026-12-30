@@ -31,13 +31,16 @@ pub(crate) enum Request {
     RunAgain(ObjectId, ObjectId),
 }
 
-/// The supports chosen under one model, each by the spot of one of its tips.
+/// The supports chosen under one model, each by the spot of one of its tips, and the chosen fins,
+/// each by the spots of its ends.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SupportSelection {
     /// The model they stand under.
     pub model: Option<ObjectId>,
     /// The spots of the chosen tips, in the model's imported coordinates.
     pub spots: Vec<Spot>,
+    /// The ends of the chosen fins, in the model's imported coordinates.
+    pub fins: Vec<[Spot; 2]>,
 }
 
 /// What a command chose among the supports and islands, held until it has succeeded.
@@ -219,6 +222,17 @@ impl Session {
     /// Keeps of the chosen supports those whose spot `held` accepts.
     pub(crate) fn keep_supports(&mut self, held: impl Fn(Spot) -> bool) {
         self.supports.spots.retain(|&spot| held(spot));
+    }
+
+    /// Gives each chosen fin the ends `held` answers for it, and drops those it answers none for.
+    pub(crate) fn follow_fins(&mut self, held: impl Fn([Spot; 2]) -> Option<[Spot; 2]>) {
+        let mut fins: Vec<[Spot; 2]> = Vec::new();
+        for ends in self.supports.fins.drain(..).filter_map(held) {
+            if !fins.contains(&ends) {
+                fins.push(ends);
+            }
+        }
+        self.supports.fins = fins;
     }
 
     /// The file path of the project, if it has one.

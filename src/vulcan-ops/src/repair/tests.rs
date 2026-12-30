@@ -37,9 +37,11 @@ fn repair_after_supports_leaves_them_alone() {
         tips: Vec::new(),
         trees: Vec::new(),
         braces: Vec::new(),
+        fins: Vec::new(),
         rules: Vec::new(),
         edits: Vec::new(),
         tree_ends: Vec::new(),
+        fin_ends: Vec::new(),
     });
     let input = Arc::new(Bodies {
         bodies: vec![part, support.clone()],

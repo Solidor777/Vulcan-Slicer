@@ -2,11 +2,11 @@
 //! Reading the supports of a model, and the spot a ray meets on it, for a caller outside the
 //! window. Both are worked out on a worker.
 
-use glam::DVec3;
+use glam::{DAffine3, DVec3};
 use vulcan_geom::Spot;
 use vulcan_graph::{BodyRole, ObjectId, Supports};
 use vulcan_ops::supports::volume_mm3;
-use vulcan_support::{EditResult, Maker, RuleResult, Shape, SupportType};
+use vulcan_support::{EditResult, Maker, RuleResult, Shape, SupportSet, SupportType};
 use vulcan_task::{Queue, Task};
 
 use crate::engine::Engine;
@@ -32,6 +32,27 @@ pub struct SupportsInfo {
     pub edits: Vec<EditResult>,
     /// Every tip, when they are asked for.
     pub tips: Option<Vec<TipInfo>>,
+    /// How many fins there are.
+    pub fins: usize,
+    /// Every fin, when the tips are asked for.
+    pub fin_list: Option<Vec<FinInfo>>,
+}
+
+/// One fin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinInfo {
+    /// The spots that name the fin, in imported coordinates.
+    pub ends: [Spot; 2],
+    /// Where those ends are, world millimetres.
+    pub at: [DVec3; 2],
+    /// The name of its support type.
+    pub type_name: String,
+    /// The rule or the hand edit that made it.
+    pub maker: Maker,
+    /// How many tines it has; 0 where its edge joins the model.
+    pub tines: usize,
+    /// How much of its line has no wall, millimetres.
+    pub missing_mm: f32,
 }
 
 /// One tip and the support that carries it.
@@ -87,6 +108,8 @@ impl Engine {
         let supports = self.evaluator().supports(model, step).map_err(text)?;
         let supports = supports.ok_or_else(none)?;
         let parts = self.evaluator().parts(model, step).map_err(text)?;
+        // Takes imported coordinates to the world, without the lift of the supports.
+        let frame = self.evaluator().bodies(model, step).map_err(text)?.frame;
         let meshes = std::sync::Arc::clone(&self.meshes);
         Ok(self
             .pool()
@@ -98,13 +121,29 @@ impl Engine {
                         mm3 += volume_mm3(&mesh, &part.placement);
                     }
                 }
-                Some(info(&supports, mm3, with_tips))
+                Some(info(&supports, &frame, mm3, with_tips))
             }))
     }
 }
 
-/// What `supports` holds, its mesh enclosing `mm3`.
-fn info(supports: &Supports, mm3: f64, with_tips: bool) -> SupportsInfo {
+/// The fins of `set`; `to_world` takes imported coordinates to the world.
+fn fin_list(set: &SupportSet, to_world: &DAffine3) -> Vec<FinInfo> {
+    set.fins
+        .iter()
+        .map(|fin| FinInfo {
+            ends: fin.ends,
+            at: fin.ends.map(|end| to_world.transform_point3(end.at)),
+            type_name: set.groups[usize::from(fin.group)].size.name.clone(),
+            maker: fin.maker,
+            tines: fin.pieces.iter().map(|piece| piece.tines.len()).sum(),
+            missing_mm: fin.missing_mm,
+        })
+        .collect()
+}
+
+/// What `supports` holds, its mesh enclosing `mm3`. `frame` takes imported coordinates to the
+/// world but for the lift of the supports.
+fn info(supports: &Supports, frame: &DAffine3, mm3: f64, with_tips: bool) -> SupportsInfo {
     let set = &supports.set;
     let world = |at: glam::Vec3| supports.placement.transform_point3(at.as_dvec3());
     let tips = with_tips.then(|| {
@@ -137,7 +176,11 @@ fn info(supports: &Supports, mm3: f64, with_tips: bool) -> SupportsInfo {
         tips.sort_by_key(|&(index, _)| index);
         tips.into_iter().map(|(_, tip)| tip).collect()
     });
+    let lift = DVec3::Z * f64::from(set.base.lift_mm);
+    let to_world = DAffine3::from_translation(lift) * *frame;
     SupportsInfo {
+        fins: set.fins.len(),
+        fin_list: with_tips.then(|| fin_list(set, &to_world)),
         supports: set.tips.len(),
         trees: set.trees.len(),
         millilitres: mm3 / 1000.0,

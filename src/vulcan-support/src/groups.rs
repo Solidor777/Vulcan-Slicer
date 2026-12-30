@@ -30,6 +30,12 @@ pub struct SupportType {
     pub steepest_lean_deg: f32,
     /// Whether thin pillars stand where only the model lies below.
     pub small_pillars: bool,
+    /// Whether a fin holds the model by tines, or its edge joins the model itself.
+    pub tines: bool,
+    /// How far the edge of a fin with tines stays under the model, mm.
+    pub gap_mm: f32,
+    /// How far apart the tines of a fin are at most, mm.
+    pub tine_distance_mm: f32,
 }
 
 /// How a support gets from its tip down.
@@ -41,6 +47,8 @@ pub enum Shape {
     Angled,
     /// Trunks that join on the way down.
     Tree,
+    /// Upright walls that hold the model along lines.
+    Fin,
 }
 
 /// What a tree is built to.

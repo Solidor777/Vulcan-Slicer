@@ -4,12 +4,13 @@
 use vulcan_graph::{Item, ParamName, ParamType, ParamValues, Value};
 
 use crate::support::STARTING_RULES;
-use crate::{Kind, Profile, fields};
+use crate::{Kind, Profile, fields, machines};
 
-/// The name of the built-in machine.
+/// The name of the starting machine.
 const MACHINE: &str = "Photon P1 Max";
 
-/// The built-in machine, the Anycubic Photon P1 Max. Its values are the starting values of a machine.
+/// The starting machine, the Anycubic Photon P1 Max, which comes with the program. Its values are the
+/// starting values of a machine.
 ///
 /// Sources:
 /// - 11520 x 8640 pixels and the mirrored image: the machine list of UVtools and the PrusaSlicer
@@ -24,7 +25,7 @@ pub fn photon_p1_max() -> Profile {
 /// The built-in profiles of `kind`, in the order they are listed.
 pub(crate) fn profiles(kind: Kind) -> Vec<Profile> {
     match kind {
-        Kind::Machine => vec![photon_p1_max()],
+        Kind::Machine => machines::profiles(),
         Kind::Resin => Vec::new(),
         Kind::SupportType => support_types(),
         Kind::SupportRules => vec![starting_rules()],

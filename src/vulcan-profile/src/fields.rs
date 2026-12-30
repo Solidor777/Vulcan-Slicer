@@ -57,6 +57,10 @@ pub enum Group {
     More,
     /// The forces a machine should not pass.
     Limits,
+    /// The settings of the fins of a support type.
+    Fin,
+    /// The print files a machine reads.
+    PrintFile,
 }
 
 /// One setting of a profile.
@@ -105,6 +109,9 @@ pub fn fields(kind: Kind) -> &'static [Field] {
 
 /// The longest text a setting holds, in characters.
 const TEXT_CHARS: usize = 255;
+
+/// The ending of the print files of the Photon P1 Max, where a new machine starts.
+pub(crate) const P1_MAX_ENDING: &str = "pp1m";
 
 pub(crate) fn field(name: &str, label: &str, ty: ParamType, default: Value, help: &str) -> Field {
     Field {
@@ -186,7 +193,7 @@ fn needed(field: Field) -> Field {
     }
 }
 
-/// The settings of a machine. A new machine starts from the screen and height of the built-in one.
+/// The settings of a machine. A new machine starts from the values of the Photon P1 Max.
 fn machine_fields() -> Vec<Field> {
     let layer = |name: &str, label: &str, start: f64, help: &str| {
         number(name, label, Unit::Millimetre, 1.0, start, help)
@@ -198,6 +205,17 @@ fn machine_fields() -> Vec<Field> {
         group: Some(Group::Limits),
         ..ranged(name, label, Unit::Newton, [0.1, 1000.0], start, help)
     };
+    let print_file = |field: Field| Field {
+        group: Some(Group::PrintFile),
+        ..field
+    };
+    let mut version = choice(
+        "file_version",
+        "Version",
+        &[("1", "1"), ("516", "516"), ("517", "517"), ("518", "518")],
+        "The version of the file, for the older Anycubic format only.",
+    );
+    version.def.default = Some(Value::Choice("517".to_owned()));
     vec![
         text(
             "print_name",
@@ -224,13 +242,13 @@ fn machine_fields() -> Vec<Field> {
             "layer_min",
             "Thinnest layer",
             0.02,
-            "The smallest layer height.",
+            "The smallest layer height. Except for the Photon P1 Max, this range is ours, not the maker's.",
         ),
         layer(
             "layer_max",
             "Thickest layer",
             0.15,
-            "The largest layer height.",
+            "The largest layer height. Except for the Photon P1 Max, this range is ours, not the maker's.",
         ),
         limit(
             "peel_limit",
@@ -244,6 +262,25 @@ fn machine_fields() -> Vec<Field> {
             10.0,
             "The largest pull of a suction cup wanted, a force that is not calibrated for this printer.",
         ),
+        print_file(choice(
+            "file_type",
+            "Type",
+            &[
+                ("pwsz", "Anycubic, newer"),
+                ("anycubic", "Anycubic, older"),
+                ("goo", ".goo"),
+                ("ctb", ".ctb"),
+                ("sl1", ".sl1"),
+            ],
+            "The format of the print files the machine reads.",
+        )),
+        print_file(text(
+            "file_ending",
+            "Ending",
+            P1_MAX_ENDING,
+            "The ending of the machine's print files, without the point.",
+        )),
+        print_file(version),
     ]
 }
 
@@ -255,6 +292,10 @@ fn support_type_fields() -> Vec<Field> {
     };
     let more = |field: Field| Field {
         group: Some(Group::More),
+        ..field
+    };
+    let fin = |field: Field| Field {
+        group: Some(Group::Fin),
         ..field
     };
     vec![
@@ -337,6 +378,28 @@ fn support_type_fields() -> Vec<Field> {
             "Small pillars",
             true,
             "Whether thin pillars stand where only the model lies below.",
+        )),
+        fin(yes_no(
+            "tines",
+            "Tines",
+            true,
+            "Small teeth hold the model. Without them the whole edge joins it: about 15 times the area, a stronger hold and a line to sand.",
+        )),
+        fin(ranged(
+            "gap",
+            "Gap",
+            Unit::Millimetre,
+            [0.1, 5.0],
+            0.6,
+            "The distance between the wall and the model.",
+        )),
+        fin(ranged(
+            "tine_distance",
+            "Tine distance",
+            Unit::Millimetre,
+            [0.5, 50.0],
+            4.0,
+            "How far apart the tines stand; never farther than the fins.",
         )),
     ]
 }

@@ -75,13 +75,16 @@ pub(crate) fn moved<'a>(
 }
 
 /// Whether `spot` is reached from `contact` along the face they sit on, under it by
-/// [`LEVEL_MM`]: a wall hanging between them parts what each holds.
+/// [`LEVEL_MM`]: a wall of the model or beside it standing between them parts what each holds.
 fn along_face(placed: &Placed, contact: Vec3, spot: Vec3) -> bool {
     let from = contact - Vec3::Z * LEVEL_MM;
     let to = spot - Vec3::Z * LEVEL_MM;
-    placed
-        .raycast_within(from, (to - from).normalize_or_zero(), from.distance(to))
-        .is_none()
+    let direction = (to - from).normalize_or_zero();
+    (0..placed.obstacles()).all(|part| {
+        placed
+            .raycast_part(part, from, direction, from.distance(to))
+            .is_none()
+    })
 }
 
 /// The spots of faces looking down round `contact`, ring by ring out to `reach_mm`.

@@ -60,17 +60,17 @@ impl Beam {
     }
 }
 
-/// Whether `beam` reaches its far end without meeting the model: on each part, a ring of rays
+/// Whether `beam` reaches its far end without meeting the model or a wall: on each, a ring of rays
 /// down its surface and a row of balls down its axis, kept inside its ends.
 pub(crate) fn clear(placed: &Placed, beam: &Beam) -> bool {
-    (0..placed.parts()).all(|part| {
+    (0..placed.obstacles()).all(|part| {
         placed.clearances.answer(part, beam, || {
             rays_clear(placed, part, beam) && balls_clear(placed, part, beam)
         })
     })
 }
 
-/// Whether no face of part `part` comes inside a row of balls filling `beam`, each as wide
+/// Whether no face of obstacle `part` comes inside a row of balls filling `beam`, each as wide
 /// as the beam where it stands and no wider than its distance to the nearer end.
 fn balls_clear(placed: &Placed, part: usize, beam: &Beam) -> bool {
     let offset = beam.to - beam.from;
@@ -124,7 +124,7 @@ fn rays_clear(placed: &Placed, part: usize, beam: &Beam) -> bool {
         && ring.all(|(from, to)| unobstructed(placed, part, from, to, 0.0))
 }
 
-/// Whether the segment `from`..`to` crosses part `part` or, looking `past_mm` beyond its end,
+/// Whether the segment `from`..`to` crosses obstacle `part` or, looking `past_mm` beyond its end,
 /// starts inside it: a first hit on a back face means it set off in the solid.
 fn unobstructed(placed: &Placed, part: usize, from: Vec3, to: Vec3, past_mm: f32) -> bool {
     let offset = to - from;

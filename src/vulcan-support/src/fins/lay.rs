@@ -5,7 +5,7 @@
 //! at one spacing, one grid for surfaces above each other, and one line along the middle of a
 //! strip.
 //!
-//! Source: `web/fins/traced.js`. Chosen because it lays long lines that leave channels between
+//! Source: `tracedWalls` of support-fins and its `layout`. Chosen because it lays long lines that leave channels between
 //! them, where laying patch by patch scatters short walls at random angles.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -32,6 +32,9 @@ const COHERENT: f64 = 0.3;
 
 /// Two surfaces share a grid when this share of the smaller one's cells lies over the other.
 const GROUP_OVERLAP: f64 = 0.15;
+
+/// The share of a strip's cells that may lie out of reach of its line: the corners of a bend.
+const STRAY_SHARE: f64 = 0.1;
 
 /// How far past its surface each end of a line runs, millimetres.
 const OVERRUN_MM: f64 = 3.0;
@@ -140,9 +143,14 @@ impl Patch {
         }
         let half_width = far.values().copied().max().unwrap_or(0);
         let long = self.cells.len() > 12 * half_width as usize;
+        // Counted from cell to cell, the edge of a strip turned on the plate is farther from its
+        // middle than the strip is wide, so a straight strip is also known by its own width.
+        let narrow = half_width <= BAND_HALF_MM
+            || straight_strip(self)
+                .is_some_and(|(_, width)| width <= f64::from(2 * BAND_HALF_MM) + HALF_CELL_MM);
         let kind = if self.area_mm2() < TINY_MM2 {
             Kind::Small
-        } else if half_width <= BAND_HALF_MM && long {
+        } else if narrow && long {
             Kind::Strip
         } else {
             Kind::Rows
@@ -223,16 +231,37 @@ fn heading(patches: &[&Patch]) -> DVec2 {
     if steep / count as f64 >= LEVEL && sum.length() / steep >= COHERENT {
         return sum.normalize();
     }
-    let cells = || patches.iter().flat_map(|patch| patch.cells.keys().copied());
-    let middle = cells().map(centre).sum::<DVec2>() / count as f64;
+    longer_side(patches.iter().flat_map(|patch| patch.cells.keys().copied())).1
+}
+
+/// The middle of `cells`, at least one, and the way their longer side runs: the principal axis of
+/// their middles.
+pub(super) fn longer_side(cells: impl Iterator<Item = Key> + Clone) -> (DVec2, DVec2) {
+    let count = cells.clone().count();
+    let middle = cells.clone().map(centre).sum::<DVec2>() / count as f64;
     let (mut xx, mut xy, mut yy) = (0.0, 0.0, 0.0);
-    for key in cells() {
+    for key in cells {
         let off = centre(key) - middle;
         xx += off.x * off.x;
         xy += off.x * off.y;
         yy += off.y * off.y;
     }
-    DVec2::from_angle(0.5 * f64::atan2(2.0 * xy, xx - yy))
+    (
+        middle,
+        DVec2::from_angle(0.5 * f64::atan2(2.0 * xy, xx - yy)),
+    )
+}
+
+/// The ends of the middle of `patch` and the width it has on average, both millimetres, where its
+/// cells make a straight strip: across its longer side they reach no farther than that width.
+pub(super) fn straight_strip(patch: &Patch) -> Option<([DVec2; 2], f64)> {
+    let (middle, way) = longer_side(patch.cells.keys().copied());
+    let offs = || patch.cells.keys().map(|&key| centre(key) - middle);
+    let [from, to] = ends(offs().map(|off| off.dot(way)));
+    let [low, high] = ends(offs().map(|off| way.perp_dot(off)));
+    let width = patch.area_mm2() / (to - from + 2.0 * HALF_CELL_MM);
+    (high - low <= width + 2.0 * HALF_CELL_MM)
+        .then_some(([middle + way * from, middle + way * to], width))
 }
 
 /// The least and most of `values`; the least is above the most when there is none.
@@ -411,19 +440,36 @@ fn row_lines(patch: &Patch, grid: &Grid, row: f64) -> Vec<Vec<Vec3>> {
     run(patch, to - from, |far| along * (from + far) + across * row)
 }
 
-/// The lines along the long strips of `patch` that none of `laid` comes within `reach` of.
-fn fingers(patch: &Patch, laid: &Buckets<Vec3>, reach: f32) -> Vec<Vec<Vec3>> {
-    let held = |key: Key, height: f32| {
-        let at = centre(key).as_vec2().extend(height);
-        laid.around(at.truncate())
-            .any(|point| point.distance_squared(at) <= reach * reach)
-    };
-    let mut bare: BTreeMap<Key, f32> = patch
+/// The points of `lines`, sorted into buckets of `reach`.
+fn buckets<'a>(lines: impl Iterator<Item = &'a Vec<Vec3>>, reach: f32) -> Buckets<Vec3> {
+    let mut laid = Buckets::new(reach);
+    for &point in lines.flatten() {
+        laid.insert(point.truncate(), point);
+    }
+    laid
+}
+
+/// The cells of `patch` that no point of `laid` comes within `reach` of.
+fn bare<'a>(
+    patch: &'a Patch,
+    laid: &'a Buckets<Vec3>,
+    reach: f32,
+) -> impl Iterator<Item = (Key, f32)> + 'a {
+    patch
         .cells
         .iter()
-        .filter(|&(&key, &height)| !held(key, height))
         .map(|(&key, &height)| (key, height))
-        .collect();
+        .filter(move |&(key, height)| {
+            let at = centre(key).as_vec2().extend(height);
+            !laid
+                .around(at.truncate())
+                .any(|point| point.distance_squared(at) <= reach * reach)
+        })
+}
+
+/// The lines along the long strips of `patch` that none of `laid` comes within `reach` of.
+fn fingers(patch: &Patch, laid: &Buckets<Vec3>, reach: f32) -> Vec<Vec<Vec3>> {
+    let mut bare: BTreeMap<Key, f32> = bare(patch, laid, reach).collect();
     let mut found = Vec::new();
     while let Some((key, height)) = bare.pop_first() {
         let mut part = Patch {
@@ -462,13 +508,26 @@ pub(super) fn lines(
     let mut patches: Vec<(usize, Patch)> = sheets.iter().map(Patch::of).enumerate().collect();
     // The larger surfaces come first, so that their walls stand before others ask for room.
     patches.sort_by_key(|(_, patch)| std::cmp::Reverse(patch.cells.len()));
+    let reach = HELD_WITHIN * spacing_mm;
     let (mut areas, mut strips) = (Vec::new(), Vec::new());
     for (sheet, patch) in patches {
         task.check()?;
         let shape = patch.shape();
         match shape.kind {
             Kind::Small => {}
-            Kind::Strip => strips.push((sheet, patch, shape)),
+            Kind::Strip => {
+                let along = band::lines(&patch, &shape, 0.0);
+                // A strip that one line down its middle cannot hold gets rows. A ring has no side
+                // for rows to run along.
+                let held = shape.holed
+                    || bare(&patch, &buckets(along.iter(), reach), reach).count() as f64
+                        <= STRAY_SHARE * patch.cells.len() as f64;
+                if held {
+                    strips.push((sheet, along));
+                } else {
+                    areas.push((sheet, patch));
+                }
+            }
             Kind::Rows => areas.push((sheet, patch)),
         }
     }
@@ -486,16 +545,11 @@ pub(super) fn lines(
             }
         }
     }
-    for (sheet, patch, shape) in &strips {
-        task.check()?;
-        lines.extend(of_sheet(*sheet, band::lines(patch, shape, 0.0)));
+    for (sheet, along) in strips {
+        lines.extend(of_sheet(sheet, along));
     }
 
-    let reach = HELD_WITHIN * spacing_mm;
-    let mut laid = Buckets::new(reach);
-    for &point in lines.iter().flat_map(|line| &line.points) {
-        laid.insert(point.truncate(), point);
-    }
+    let laid = buckets(lines.iter().map(|line| &line.points), reach);
     for (sheet, patch) in &areas {
         task.check()?;
         lines.extend(of_sheet(*sheet, fingers(patch, &laid, reach)));

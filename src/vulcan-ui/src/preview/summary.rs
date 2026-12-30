@@ -35,6 +35,8 @@ define_texts! {
         AboutHours => "preview.about_hours" = "about {hours} h {minutes} min",
         /// Placeholder: `minutes`.
         AboutMinutes => "preview.about_minutes" = "about {minutes} min",
+        AtLeastHours => "preview.at_least_hours" = "at least {hours} h {minutes} min",
+        AtLeastMinutes => "preview.at_least_minutes" = "at least {minutes} min",
         /// Placeholder: `amount`.
         Millilitres => "preview.millilitres" = "{amount} ml",
         /// Placeholder: `amount`.
@@ -261,12 +263,18 @@ fn summary(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
             if let Some(seconds) = numbers.time_s {
                 let total = (seconds / 60.0).round().max(1.0) as u64;
                 let minutes = (total % 60).to_string();
+                // Where the printer's own moves are left out, the time is a lower bound.
+                let (within, beyond) = if numbers.at_least {
+                    (SummaryText::AtLeastMinutes, SummaryText::AtLeastHours)
+                } else {
+                    (SummaryText::AboutMinutes, SummaryText::AboutHours)
+                };
                 ui.label(if total < 60 {
-                    strings.format(SummaryText::AboutMinutes, &[("minutes", &minutes)])
+                    strings.format(within, &[("minutes", &minutes)])
                 } else {
                     let hours = grouped(total / 60);
                     let args = [("hours", hours.as_str()), ("minutes", &minutes)];
-                    strings.format(SummaryText::AboutHours, &args)
+                    strings.format(beyond, &args)
                 });
             }
             let ml = amount(numbers.resin_ml);

@@ -9,6 +9,8 @@ use vulcan_graph::{Item, Value, built_in_name};
 use super::EditsView;
 use crate::fixtures::PanelBench;
 use crate::lists::is_kind;
+use crate::support::asked_re_place;
+use crate::view3d::View3dUiMod;
 
 #[test]
 fn a_lost_edit_comes_first_and_can_be_removed() {
@@ -65,4 +67,65 @@ fn a_lost_edit_comes_first_and_can_be_removed() {
     };
     let numbers: Vec<u32> = edits.iter().map(|edit: &Item| edit.number).collect();
     assert_eq!(numbers, [1]);
+}
+
+#[test]
+fn a_drawn_fin_that_lost_an_end_can_be_put_back() {
+    // Asking for a new place also chooses a tool of the 3D view.
+    let view3d = Box::new(View3dUiMod::default());
+    let mut bench = PanelBench::with_mods(Box::new(EditsView), vec![view3d]);
+    let model = bench.import();
+    bench.run("support.add", &[("models", Value::RefList(vec![model]))]);
+    bench.run(
+        "step.add",
+        &[
+            ("model", Value::Ref(Some(model))),
+            ("kind", Value::Text(EDIT_SUPPORTS.to_owned())),
+        ],
+    );
+    let document = bench.engine().session().editor().document();
+    let step = steps_of(document, model)
+        .into_iter()
+        .find(|&step| is_kind(document, step, EDIT_SUPPORTS))
+        .unwrap();
+    let spot = |at: DVec3| Value::Spot {
+        at,
+        facing: DVec3::NEG_Z,
+        origin: 0,
+    };
+    // A fin whose second end is beside the bottom face.
+    let values = serde_json::json!({
+        "first": value_to_json(&spot(DVec3::new(1.0, 2.0, 0.0))),
+        "second": value_to_json(&spot(DVec3::new(30.0, 2.0, 0.0))),
+    });
+    bench.run(
+        "step.add_item",
+        &[
+            ("step", Value::Ref(Some(step))),
+            ("setting", Value::Text("edits".to_owned())),
+            ("kind", Value::Text("add_fin".to_owned())),
+            ("values", Value::Text(values.to_string())),
+        ],
+    );
+    bench.wait_for_steps();
+    bench.harness.get_by_label("Draw fin: 1 of 2 lost");
+
+    bench.harness.get_by_label("Re-place edit 1").click();
+    bench.draw();
+    let asked = asked_re_place(&bench.harness.ctx).unwrap();
+    // The new place is clicked on the model, not on a support.
+    assert!(!asked.on_support);
+    bench.run(
+        "support.re_place",
+        &[
+            ("step", Value::Ref(Some(asked.step))),
+            ("item", Value::Int(i64::from(asked.item))),
+            ("spot", spot(DVec3::new(6.0, 2.0, 0.0))),
+        ],
+    );
+    bench.wait_for_steps();
+
+    bench.harness.get_by_label("Draw fin").click();
+    bench.draw();
+    assert_eq!(bench.engine().session().supports().fins.len(), 1);
 }

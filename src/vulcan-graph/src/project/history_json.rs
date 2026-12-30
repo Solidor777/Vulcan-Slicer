@@ -14,7 +14,7 @@ use serde_json::{Value as Json, json};
 use super::records_json::{object_from_json, object_to_json};
 use super::values;
 use crate::history::Op;
-use crate::{Catalog, Entry, EntryId, History, ParamName};
+use crate::{Catalog, Document, Entry, EntryId, History, ParamName, ParamSchema};
 
 /// The name of the history entry.
 pub(super) const ENTRY: &str = "history.json";
@@ -98,6 +98,41 @@ fn entry_from_json(json: &Json, catalog: &Catalog) -> Option<Entry> {
     })
 }
 
+/// Gives the values of each set operation the defaults of the settings they lack, as the records
+/// take them, so that a walk through the history meets the values the records hold. `document`
+/// and the records that `entries` insert or remove tell the kind of each object.
+fn fill_sets(entries: &mut BTreeMap<EntryId, Entry>, document: &Document, catalog: &Catalog) {
+    let mut kinds: BTreeMap<_, _> = document
+        .objects()
+        .map(|object| (object.id(), object.kind().clone()))
+        .collect();
+    for op in entries.values().flat_map(|entry| &entry.ops) {
+        if let Op::Insert(object) | Op::Remove(object) = op {
+            kinds.insert(object.id(), object.kind().clone());
+        }
+    }
+    for op in entries.values_mut().flat_map(|entry| &mut entry.ops) {
+        let Op::Set { id, name, old, new } = op else {
+            continue;
+        };
+        let def = kinds
+            .get(id)
+            .and_then(|kind| catalog.kind(kind))
+            .and_then(|schema| schema.params.get(name));
+        // A schema of this one setting fills the items of its list as a record's schema does.
+        let Some(Ok(alone)) = def.map(|def| ParamSchema::new(vec![def.clone()])) else {
+            continue;
+        };
+        for value in [old, new] {
+            let given = [(name.clone(), value.clone())].into();
+            let filled = alone.resolve(&given).ok();
+            if let Some(filled) = filled.and_then(|mut filled| filled.remove(name)) {
+                *value = filled;
+            }
+        }
+    }
+}
+
 /// The JSON form of `history`.
 pub(super) fn to_json(history: &History) -> Json {
     json!({
@@ -108,13 +143,15 @@ pub(super) fn to_json(history: &History) -> Json {
     })
 }
 
-/// Reads a history, or `None` when it cannot be read or its current entry is not in it.
-pub(super) fn from_json(json: &Json, catalog: &Catalog) -> Option<History> {
+/// Reads the history of `document`, or `None` when it cannot be read or its current entry is not
+/// in it.
+pub(super) fn from_json(json: &Json, document: &Document, catalog: &Catalog) -> Option<History> {
     let mut entries = BTreeMap::new();
     for item in json["entries"].as_array()? {
         let entry = entry_from_json(item, catalog)?;
         entries.insert(entry.id, entry);
     }
+    fill_sets(&mut entries, document, catalog);
     let current = link(&json["current"])?;
     if current.is_some_and(|current| !entries.contains_key(&current)) {
         return None;

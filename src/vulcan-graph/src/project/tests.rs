@@ -11,6 +11,10 @@ use vulcan_geom::view::{CameraPose, ViewCamera};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use vulcan_support::{
+    Base, Braces, EditResult, EditState, Group, Raft, RuleResult, Shape, SupportSet, SupportType,
+};
+
 use super::*;
 use crate::{
     Editor, ItemKind, KindId, KindSchema, Message, ParamDef, ParamName, ParamSchema, ParamType,
@@ -36,6 +40,11 @@ fn param(text: &str, ty: ParamType, default: Value) -> ParamDef {
 }
 
 fn catalog() -> Catalog {
+    catalog_of(rules())
+}
+
+/// A catalog of the one kind of step, whose list of rules is `rules`.
+fn catalog_of(rules: ParamType) -> Catalog {
     let input = ParamType::Ref {
         kinds: Vec::new(),
         optional: true,
@@ -46,7 +55,7 @@ fn catalog() -> Catalog {
         param("frozen", ParamType::Bool, Value::Bool(false)),
         param("kept_meshes", ParamType::Any, Value::List(Vec::new())),
         param("move", ParamType::Point3, Value::Point3(DVec3::ZERO)),
-        param("rules", rules(), Value::Items(Vec::new())),
+        param("rules", rules, Value::Items(Vec::new())),
     ])
     .unwrap();
     let mut catalog = Catalog::new();
@@ -62,6 +71,11 @@ fn catalog() -> Catalog {
 
 /// A list of items of two kinds, whose settings hold a number, a spot and a list of spots.
 fn rules() -> ParamType {
+    rules_of(true)
+}
+
+/// [`rules`], with the force of a rule for overhangs or without it.
+fn rules_of(with_force: bool) -> ParamType {
     let number = |unit| ParamType::Number {
         unit,
         min: 0.0,
@@ -86,11 +100,18 @@ fn rules() -> ParamType {
         kinds: vec![
             kind(
                 "overhangs",
-                vec![
-                    param("spacing", number(Unit::Millimetre), Value::mm(4.0)),
-                    param("force", number(Unit::Newton), newtons(30.0)),
-                    param("area", number(Unit::SquareMillimetre), square_mm(1.0)),
-                ],
+                [
+                    Some(param("spacing", number(Unit::Millimetre), Value::mm(4.0))),
+                    with_force.then(|| param("force", number(Unit::Newton), newtons(30.0))),
+                    Some(param(
+                        "area",
+                        number(Unit::SquareMillimetre),
+                        square_mm(1.0),
+                    )),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
             kind(
                 "remove",
@@ -258,7 +279,7 @@ fn a_newer_file_that_we_can_read_keeps_its_unknown_step() {
     newer.document.restore_next_id(unknown.next().unwrap());
     let [first, second, third] = ["a.vulcan", "b.vulcan", "c.vulcan"].map(|f| folder.join(f));
     save_to(&first, &newer, &store);
-    rewrite(&first, &second, manifest::ENTRY, manifest(5, 4));
+    rewrite(&first, &second, manifest::ENTRY, manifest(6, 5));
 
     let loaded = open_from(&second, &store).unwrap();
     assert_eq!(loaded.warnings, [LoadWarning::UnknownStep(unknown)]);
@@ -275,7 +296,7 @@ fn a_newer_file_that_we_cannot_read_is_refused() {
     let store = MeshStore::new(folder.join("meshes"));
     let [first, second] = ["a.vulcan", "b.vulcan"].map(|f| folder.join(f));
     save_to(&first, &project(&store), &store);
-    rewrite(&first, &second, manifest::ENTRY, manifest(5, 5));
+    rewrite(&first, &second, manifest::ENTRY, manifest(6, 6));
 
     let error = open_from(&second, &store).unwrap_err();
 
@@ -417,5 +438,156 @@ fn items_survive_the_project_file() {
     assert_eq!(loaded.warnings, []);
     let read = loaded.snapshot.document.object(object).unwrap();
     assert_eq!(read.value(&name("rules")), Some(&items));
+    vulcan_io::recycle(&folder).unwrap();
+}
+
+/// A set of supports with a type, a group, a rule and an edit, and no fins.
+fn a_set() -> SupportSet {
+    let size = SupportType {
+        name: "Medium".to_owned(),
+        tip_mm: 0.4,
+        tip_depth_mm: 0.2,
+        head_mm: 2.0,
+        trunk_mm: 1.0,
+        foot_mm: 4.0,
+        foot_height_mm: 1.0,
+        widest_trunk_mm: 2.0,
+        most_tips: 4,
+        distance_mm: 0.5,
+        steepest_lean_deg: 45.0,
+        small_pillars: false,
+        tines: true,
+        gap_mm: 0.6,
+        tine_distance_mm: 4.0,
+    };
+    SupportSet {
+        base: Base {
+            lift_mm: 5.0,
+            raft: Raft::None,
+            braces: Braces::None,
+            on_model: true,
+        },
+        passes: 1,
+        types: vec![size.clone()],
+        groups: vec![Group {
+            size,
+            shape: Shape::Tree,
+            lean_deg: 45.0,
+            spacing_mm: 4.0,
+        }],
+        tips: Vec::new(),
+        trees: Vec::new(),
+        braces: Vec::new(),
+        fins: Vec::new(),
+        rules: vec![RuleResult {
+            rule: 1,
+            tips: 0,
+            unreached: Vec::new(),
+            fins: 0,
+            fin_layer_mm2: 0.0,
+        }],
+        edits: vec![EditResult {
+            edit: 1,
+            state: EditState::Held,
+            lost: Vec::new(),
+            dropped: Vec::new(),
+            taken: Vec::new(),
+            missing_mm: 0.0,
+        }],
+        tree_ends: Vec::new(),
+        fin_ends: Vec::new(),
+    }
+}
+
+/// The results entry of `set` as the layout before this one holds it: without what is about fins.
+fn old_results(set: &SupportSet) -> serde_json::Value {
+    let mut set = serde_json::to_value(set).unwrap();
+    let drop = |object: &mut serde_json::Value, fields: &[&str]| {
+        let object = object.as_object_mut().unwrap();
+        for &field in fields {
+            assert!(object.remove(field).is_some(), "{field}");
+        }
+    };
+    let size = ["tines", "gap_mm", "tine_distance_mm"];
+    drop(&mut set, &["fins", "fin_ends"]);
+    drop(&mut set["types"][0], &size);
+    drop(&mut set["groups"][0]["size"], &size);
+    drop(&mut set["rules"][0], &["fins", "fin_layer_mm2"]);
+    drop(&mut set["edits"][0], &["missing_mm"]);
+    let hash = blake3::hash(b"supports").to_hex().to_string();
+    json!({ "key": hash, "versions": hash, "set": set, "facts": "", "warnings": [] })
+}
+
+#[test]
+fn a_project_of_the_version_before_opens_with_the_new_settings_at_their_defaults() {
+    let folder = folder("version-before");
+    let store = MeshStore::new(folder.join("meshes"));
+    // A rule list that is put in and then changed, so that the history holds it on both sides.
+    let made = |rules: ParamType| {
+        let mut editor = Editor::new(Arc::new(catalog_of(rules.clone())));
+        let label = Message::parse("graph.edit").unwrap();
+        let items = |spacing_mm| {
+            let given = ParamValues::from([(name("spacing"), Value::mm(spacing_mm))]);
+            Value::Items(vec![
+                rules.new_item(&name("overhangs"), &given, &[]).unwrap(),
+            ])
+        };
+        let values = ParamValues::from([(name("rules"), items(4.0))]);
+        let object = editor
+            .edit(&label, None, |t| t.insert(&kind(), values))
+            .unwrap();
+        editor
+            .edit(&label, None, |t| t.set(object, &name("rules"), items(5.0)))
+            .unwrap();
+        Snapshot {
+            document: editor.document().clone(),
+            history: editor.history().clone(),
+            view: ViewState::default(),
+            results: Vec::new(),
+        }
+    };
+    let [first, second, third, fourth] =
+        ["a.vulcan", "b.vulcan", "c.vulcan", "d.vulcan"].map(|f| folder.join(f));
+    save_to(&first, &made(rules_of(false)), &store);
+    rewrite(&first, &second, manifest::ENTRY, manifest(4, 4));
+    let set = a_set();
+    rewrite(
+        &second,
+        &third,
+        results_json::ENTRY,
+        Some(old_results(&set)),
+    );
+
+    let loaded = open_from(&third, &store).unwrap();
+
+    assert_eq!(loaded.warnings, []);
+    let read = loaded.snapshot;
+    let now = made(rules());
+    assert_eq!(read.document.content(), now.document.content());
+    // The history walks back over the list as the records now hold it.
+    let mut walked = [&read, &now].map(|snapshot| {
+        let (document, history) = (snapshot.document.clone(), snapshot.history.clone());
+        Editor::from_parts(document, history, Arc::new(catalog()))
+    });
+    for _ in 0..2 {
+        let [old, new] = walked.each_mut().map(|editor| editor.undo().unwrap());
+        assert!(old && new);
+        assert_eq!(
+            walked[0].document().content(),
+            walked[1].document().content()
+        );
+    }
+    assert_eq!(*read.results[0].set, set);
+
+    save_to(&fourth, &read, &store);
+    let mut saved = ZipArchive::new(File::open(&fourth).unwrap()).unwrap();
+    let manifest_entry = saved.by_name(manifest::ENTRY).unwrap();
+    let written: serde_json::Value = serde_json::from_reader(manifest_entry).unwrap();
+    assert_eq!(written["version"], 5);
+    assert_eq!(written["oldest_reader"], 5);
+    drop(saved);
+    rewrite(&first, &second, manifest::ENTRY, manifest(3, 3));
+    let refused = open_from(&second, &store).unwrap_err();
+    assert!(matches!(refused, ProjectError::Older), "{refused}");
     vulcan_io::recycle(&folder).unwrap();
 }

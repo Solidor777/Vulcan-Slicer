@@ -25,6 +25,7 @@ use crate::set::{HandBrace, Maker, SupportSet, Unreached};
 use crate::tree::{SupportTree, TreeNode};
 
 mod column;
+mod fin;
 mod footing;
 mod give_way;
 mod joint;
@@ -33,6 +34,7 @@ mod riders;
 mod tip;
 
 pub use column::move_foot;
+pub use fin::{add_fin, find_fin, follow_fin, is_ring, move_fin, remove_fins, set_fin_type};
 pub use tip::{add, move_tip};
 
 /// Why a change by hand is not made.
@@ -49,6 +51,10 @@ pub enum Refused {
     TooSteep,
     /// Too little height is left under the tip for what has to fit there.
     BelowTheTip,
+    /// The two ends of a fin are too near each other.
+    TooShort,
+    /// The fin runs in a ring, which has no two ends to draw it between.
+    Ring,
 }
 
 /// The tip nearest to `spot` within 0.5 mm on the plate whose own spot faces within 30 degrees of

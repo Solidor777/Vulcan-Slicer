@@ -3,13 +3,17 @@
 //! sizes of its support type.
 
 use egui::emath::round_to_decimals;
-use vulcan_graph::{GestureId, Item, ObjectId, ParamDef, Value, built_in_name};
+use vulcan_graph::{
+    GestureId, Item, ItemKind, ObjectId, ParamDef, ParamType, Value, built_in_name,
+};
 use vulcan_profile::support::rule_items;
 use vulcan_profile::{Group, Kind, fields};
+use vulcan_support::RuleResult;
 
 use super::rules::run;
 use crate::editors::{Suffix, show_field_with};
 use crate::invoke::edited;
+use crate::profiles::{ProfileText, off_without_tines};
 use crate::shape::paint;
 use crate::strings::define_texts;
 use crate::units::{DECIMALS, to_display};
@@ -54,6 +58,18 @@ define_texts! {
         OneSupport => "support.one_support" = "1 support",
         /// Placeholder: `count`.
         Supports => "support.count" = "{count} supports",
+        OneFin => "support.one_fin" = "1 fin",
+        /// Placeholder: `count`.
+        Fins => "support.fins" = "{count} fins",
+        /// Placeholders: `fins`, `supports`.
+        FinsAndSupports => "support.fins_and_supports" = "{fins}, {supports}",
+        /// Placeholders: `made`, `area`.
+        FinArea => "support.fin_area" = "{made}. Fins add up to {area} mm² to a layer.",
+        FinsNeedArea => "support.fins_need_area"
+            = "Fins need an area. Use Islands, Overhangs or a painted area.",
+        FinToFin => "support.fin_to_fin" = "Fin to fin",
+        JoinFill => "support.join_fill"
+            = "Whether the supports that fill in may run into earlier ones.",
         On => "support.on" = "On",
         /// Placeholder: `number`.
         OnRule => "support.on_rule" = "Rule {number} on",
@@ -93,8 +109,8 @@ pub(super) struct Card<'a> {
     pub(super) item: &'a Item,
     /// The place in the list, from 1.
     pub(super) place: usize,
-    /// How many supports the rule made; none while that is not known.
-    pub(super) tips: Option<u32>,
+    /// What the rule made; none while that is not known.
+    pub(super) made: Option<&'a RuleResult>,
     pub(super) types: &'a [KnownType<'a>],
 }
 
@@ -182,6 +198,28 @@ pub(crate) fn sentence(strings: &Strings, item: &Item) -> String {
     strings.format(CardText::Sentence, &args)
 }
 
+/// What a rule made, in words: its fins and supports, and what the fins add to a layer.
+pub(super) fn made_line(strings: &Strings, made: &RuleResult) -> String {
+    let counted = |count: u32, one, many| match count {
+        1 => strings.text(one).to_owned(),
+        _ => strings.format(many, &[("count", &count.to_string())]),
+    };
+    let supports = || counted(made.tips, CardText::OneSupport, CardText::Supports);
+    if made.fins == 0 {
+        return match made.tips {
+            0 => strings.text(CardText::Nothing).to_owned(),
+            _ => supports(),
+        };
+    }
+    let mut what = counted(made.fins, CardText::OneFin, CardText::Fins);
+    if made.tips > 0 {
+        let args = [("fins", what.as_str()), ("supports", &supports())];
+        what = strings.format(CardText::FinsAndSupports, &args);
+    }
+    let area = format!("{:.0}", made.fin_layer_mm2);
+    strings.format(CardText::FinArea, &[("made", &what), ("area", &area)])
+}
+
 /// Draws the handle, named `name`, that drags `payload` to another place in its list.
 pub(super) fn grip<P: std::any::Any + Send + Sync>(ui: &mut egui::Ui, name: &str, payload: P) {
     let grip = ui.add(
@@ -221,15 +259,10 @@ pub(super) fn card<P: std::any::Any + Send + Sync>(
         });
         // The line is there also while the count is not known, so that nothing below it moves and
         // every field keeps its id while the step runs.
-        ui.weak(match card.tips {
-            None => String::new(),
-            Some(0) => strings.text(CardText::Nothing).to_owned(),
-            Some(1) => strings.text(CardText::OneSupport).to_owned(),
-            Some(tips) => {
-                let count = tips.to_string();
-                strings.format(CardText::Supports, &[("count", &count)])
-            }
-        });
+        ui.weak(
+            card.made
+                .map_or_else(String::new, |made| made_line(strings, made)),
+        );
         ui.horizontal_wrapped(|ui| {
             let mut on = item.on;
             let response = ui.checkbox(&mut on, strings.text(CardText::On));
@@ -429,23 +462,85 @@ fn support(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>) {
         return;
     };
     type_row(ui, cx, card);
-    for setting in ["shape", "lean", "spacing", "join"] {
+    let fin = text(item, "shape") == "fin";
+    if let Some(def) = kind.params.get(&built_in_name("shape")) {
+        shape_row(ui, cx, card, def, &kinds);
+        if fin {
+            ui.weak(strings.text(ProfileText::FinUntried));
+        }
+    }
+    for setting in ["lean", "spacing", "join"] {
         let Some(def) = kind.params.get(&built_in_name(setting)) else {
             continue;
         };
         if setting == "lean" && text(item, "shape") != "angled" {
             continue;
         }
-        let label = if setting == "lean" {
-            strings.text(CardText::LeanUpTo)
-        } else {
-            def.label.as_str()
+        let mut def = def.clone();
+        if fin && setting == "join" {
+            strings.text(CardText::JoinFill).clone_into(&mut def.help);
+        }
+        let label = match setting {
+            "lean" => strings.text(CardText::LeanUpTo),
+            "spacing" if fin => strings.text(CardText::FinToFin),
+            _ => def.label.as_str(),
         };
         ui.horizontal(|ui| {
             ui.label(label);
-            rule_field(ui, cx, card, def, label);
+            rule_field(ui, cx, card, &def, label);
         });
     }
+}
+
+/// The drop-down of shapes. It lists every shape a kind of rule has, those that the rule's own
+/// kind cannot take greyed.
+fn shape_row(
+    ui: &mut egui::Ui,
+    cx: &mut PanelContext<'_>,
+    card: &Card<'_>,
+    def: &ParamDef,
+    kinds: &[ItemKind],
+) {
+    let strings = cx.strings();
+    let options = |def: &ParamDef| match &def.ty {
+        ParamType::Choice { options } => options.clone(),
+        _ => Vec::new(),
+    };
+    let own = options(def);
+    let all = kinds
+        .iter()
+        .filter_map(|kind| kind.params.get(&def.name))
+        .map(options)
+        .max_by_key(Vec::len)
+        .unwrap_or_default();
+    let wanted = text(card.item, "shape");
+    let shown = all.iter().find(|option| option.id == wanted);
+    ui.horizontal(|ui| {
+        ui.label(&def.label);
+        egui::ComboBox::from_id_salt("shape")
+            .selected_text(shown.map_or("", |option| option.label.as_str()))
+            .show_ui(ui, |ui| {
+                for option in &all {
+                    let offered = own.iter().any(|own| own.id == option.id);
+                    let selected = option.id == wanted;
+                    let button = egui::Button::selectable(selected, &option.label);
+                    let response = ui.add_enabled(offered, button);
+                    // Only fins are left out of some kinds.
+                    let response =
+                        response.on_disabled_hover_text(strings.text(CardText::FinsNeedArea));
+                    if response.clicked() && !selected {
+                        let own = vec![
+                            ("name", Value::Text(def.name.as_str().to_owned())),
+                            ("value", Value::Choice(option.id.clone())),
+                        ];
+                        change(cx, card, "step.set_item", own, None);
+                    }
+                }
+            })
+            .response
+            .accessible_name(&def.label)
+            .on_hover_text(&def.help);
+    });
 }
 
 /// The drop-down of support types, and the sizes of the one the rule names.
@@ -531,14 +626,26 @@ fn type_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>, he
             }
         });
     };
-    let (more, sizes): (Vec<_>, Vec<_>) = fields(Kind::SupportType)
+    let all = fields(Kind::SupportType);
+    let of = |group| all.iter().filter(move |field| field.group == Some(group));
+    for field in all
         .iter()
-        .partition(|field| field.group == Some(Group::More));
-    for field in sizes {
+        .filter(|field| !matches!(field.group, Some(Group::Fin | Group::More)))
+    {
         row(ui, &field.def);
     }
+    ui.weak(strings.text(ProfileText::Fin));
+    for field in of(Group::Fin) {
+        let off = off_without_tines(&held.item.values, &field.def.name);
+        let shown = ui.add_enabled_ui(!off, |ui| row(ui, &field.def));
+        if off {
+            shown
+                .response
+                .on_disabled_hover_text(strings.text(ProfileText::TinesOff));
+        }
+    }
     ui.collapsing(strings.text(CardText::More), |ui| {
-        for field in more {
+        for field in of(Group::More) {
             row(ui, &field.def);
         }
     });

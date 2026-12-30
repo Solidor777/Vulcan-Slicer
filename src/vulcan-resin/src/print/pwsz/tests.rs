@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use std::fs::{self, File};
+use std::io::Read;
+
+use serde_json::Value;
+use zip::ZipArchive;
+
+use crate::print::{
+    FileKind, Format, LayerFile, Moves, Picture, PrintFile, PrintSettings, Travel, pack,
+    picture_sizes, write_print,
+};
+use crate::raster::{Edges, LayerRuns, Run, Screen};
+
+const SCREEN: Screen = Screen {
+    pixels: [64, 32],
+    size_mm: [64.0, 32.0],
+    mirrored: true,
+};
+
+/// Settings with a value of its own in every field, for the tests of the forms.
+pub(in crate::print) fn settings() -> PrintSettings {
+    let travel = |height_mm, speed_mm_s| Travel {
+        height_mm,
+        speed_mm_s,
+    };
+    let moves = |height_mm, rest_s| Moves {
+        lift: [travel(height_mm, 1.0), travel(2.0, 2.5)],
+        down_speed_mm_s: [4.0, 0.75],
+        rest_before_exposure_s: rest_s,
+        rest_before_lift_s: 0.25,
+        rest_after_lift_s: 0.5,
+    };
+    PrintSettings {
+        machine: "Test machine".to_owned(),
+        screen: SCREEN,
+        build_height_mm: 300.0,
+        layer_mm: 0.05,
+        exposure_s: 2.5,
+        bottom_exposure_s: 33.0,
+        bottom_layers: 5,
+        transition_layers: 4,
+        bottom: moves(3.0, 5.0),
+        normal: moves(6.0, 1.0),
+        edges: Edges {
+            smooth: true,
+            faintest_grey: 40,
+            blur_mm: 0.05,
+        },
+        smooth_between_layers: true,
+        resin: "Test resin".to_owned(),
+        resin_maker: "Test maker".to_owned(),
+        resin_type: "test type".to_owned(),
+        film: "Test film".to_owned(),
+        density_g_ml: 1.15,
+        vat_celsius: 30.0,
+        file: FileKind {
+            format: Format::Pwsz,
+            ending: "pp1m".to_owned(),
+        },
+    }
+}
+
+#[test]
+fn each_newer_anycubic_ending_names_its_machine() {
+    let name = format!("vulcan-resin-{}-endings", std::process::id());
+    let folder = std::env::temp_dir().join(name);
+    fs::create_dir_all(&folder).unwrap();
+    let runs = [(100, 0), (40, 255), (20, 119)].map(|(length, grey)| Run { length, grey });
+    let drawn = LayerRuns::from_runs(SCREEN.pixels[0], SCREEN.pixels[1], runs);
+
+    for ending in ["pp1m", "pp1", "pm4u", "pm7", "pm7m", "pwsz"] {
+        let mut settings = settings();
+        settings.file = FileKind {
+            format: Format::Pwsz,
+            ending: ending.to_owned(),
+        };
+        let sizes = picture_sizes(&settings.file);
+        assert_eq!(sizes, [[224, 168], [336, 252]]);
+        let pictures: Vec<Picture> = sizes
+            .iter()
+            .map(|&size| Picture {
+                size,
+                rgba: vec![255; (size[0] * size[1] * 4) as usize],
+            })
+            .collect();
+        let mut layers = LayerFile::create(&folder.join(format!("{ending}.layers"))).unwrap();
+        layers
+            .add(pack(0, &drawn, &SCREEN, &settings.file))
+            .unwrap();
+        let layers = layers.finish().unwrap();
+        let target = folder.join(format!("print.{ending}"));
+        write_print(&target, &settings, &layers, &pictures, &mut |_| true).unwrap();
+
+        let mut zip = ZipArchive::new(File::open(&target).unwrap()).unwrap();
+        let mut machine = String::new();
+        zip.by_name("anycubic_photon_resins.pwsp")
+            .unwrap()
+            .read_to_string(&mut machine)
+            .unwrap();
+        let machine: Value = serde_json::from_str(&machine).unwrap();
+        assert_eq!(machine["machine_type"]["key_suffix"], ending);
+        for (index, size) in sizes.iter().enumerate() {
+            let mut png = Vec::new();
+            zip.by_name(&format!("preview_images/preview_{index}.png"))
+                .unwrap()
+                .read_to_end(&mut png)
+                .unwrap();
+            let reader = png::Decoder::new(std::io::Cursor::new(png))
+                .read_info()
+                .unwrap();
+            assert_eq!([reader.info().width, reader.info().height], *size);
+        }
+        let mut read = PrintFile::open(&target).unwrap();
+        assert_eq!(read.settings().file, settings.file);
+        assert_eq!(read.settings().machine, settings.machine);
+        assert_eq!(read.layer(0).unwrap(), drawn);
+    }
+    vulcan_io::recycle(&folder).unwrap();
+}

@@ -4,6 +4,7 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use glam::{DVec3, Vec3};
 use serde_json::{Value as Json, json};
 use vulcan_graph::project::value_from_json;
 use vulcan_graph::{ParamValues, Value, built_in_name as name};
@@ -60,6 +61,39 @@ fn the_supports_are_read_over_control() {
     cube.add_item(edits, "edits", "remove", &removed);
     let edited = read(&mut cube, json!({ "model": model }));
     assert_eq!(edited["supports"].as_u64().unwrap(), count - 1);
-    assert_eq!(edited["edits"], json!([{ "edit": 1, "state": "held" }]));
+    let held = json!([{ "edit": 1, "state": "held", "missing_mm": 0.0 }]);
+    assert_eq!(edited["edits"], held);
     cube.close();
+}
+
+#[test]
+fn the_answers_list_fins() {
+    // Two slabs with a gap between them, which a fin drawn across it stops at.
+    let slabs = [
+        (Vec3::ZERO, Vec3::new(15.0, 10.0, 4.0)),
+        (Vec3::new(25.0, 0.0, 0.0), Vec3::new(40.0, 10.0, 4.0)),
+    ];
+    let mut bench = Bench::holding("read-fins", &slabs);
+    let model = bench.model().raw();
+    for (y, to) in [(3.0, 12.0), (7.0, 38.0)] {
+        let [first, second] = [2.0, to].map(|x| Value::Spot {
+            at: DVec3::new(x, y, 0.0),
+            facing: -DVec3::Z,
+            origin: 0,
+        });
+        bench.run("support.place_fin", &[("first", first), ("second", second)]);
+    }
+
+    let read = read(&mut bench, json!({ "model": model, "with_tips": true }));
+
+    assert_eq!(read["fins"], 2);
+    let fins = read["fin_list"].as_array().unwrap();
+    assert_eq!(fins.len(), 2);
+    let missing = |fin: &Json| fin["missing_mm"].as_f64().unwrap();
+    assert_eq!(missing(&fins[0]), 0.0);
+    assert!(missing(&fins[1]) > 20.0, "{}", fins[1]);
+    assert_eq!(missing(&read["edits"][1]), missing(&fins[1]));
+    assert_eq!(fins[0]["made_by"]["edit"], 1);
+    assert!(fins[0]["tines"].as_u64().unwrap() > 0);
+    bench.close();
 }

@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Print files: one description of a print, written in the form a machine reads, and read back.
 
+mod anycubic;
+mod bytes;
 mod code;
+mod ctb;
 mod form;
+mod goo;
 mod layers;
 mod narrow;
 mod pwsz;
 mod reader;
 mod scene;
 mod settings;
+mod sl1;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +34,17 @@ use crate::raster::{Edges, Screen};
 pub enum Format {
     /// The ZIP of the Anycubic PWSZ family.
     Pwsz,
+    /// The file of tables of the older Anycubic printers.
+    Anycubic {
+        /// The version of its tables: 1, 516, 517 or 518; 515 is read only.
+        version: u32,
+    },
+    /// The file of printers that Chitubox slices for, version 3.
+    Ctb,
+    /// The file of the Elegoo printers, `.goo`, and the same as `.prz`.
+    Goo,
+    /// The ZIP of the Prusa printers, `.sl1` and `.sl1s`.
+    Sl1,
 }
 
 /// What kind of file a machine reads.

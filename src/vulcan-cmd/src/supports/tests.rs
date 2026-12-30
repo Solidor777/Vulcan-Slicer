@@ -38,7 +38,7 @@ impl Bench {
     }
 
     /// An engine that holds one model of boxes, each from its lowest to its highest corner.
-    fn holding(test: &str, boxes: &[(Vec3, Vec3)]) -> Bench {
+    pub(super) fn holding(test: &str, boxes: &[(Vec3, Vec3)]) -> Bench {
         let id = format!("vulcan-supports-{test}-{}", std::process::id());
         let folder = std::env::temp_dir().join(id);
         fs::create_dir_all(&folder).unwrap();
@@ -690,5 +690,331 @@ fn an_added_support_is_confirmed_with_no_supports_step_before_it() {
     );
 
     assert_eq!(bench.states(), [EditState::Held]);
+    bench.close();
+}
+
+/// A slab of 40 by 20 by 4 mm.
+pub(super) const SLAB: [(Vec3, Vec3); 1] = [(Vec3::ZERO, Vec3::new(40.0, 20.0, 4.0))];
+
+/// The value a command takes for the ends of a fin under `SLAB`, both at `y`.
+fn fin_under(y: f64, from: f64, to: f64) -> [Value; 2] {
+    [under(from, y, 0.0), under(to, y, 0.0)]
+}
+
+impl Bench {
+    /// How far along x and across y the ends of each fin are, in imported coordinates.
+    fn fin_places(&self) -> Vec<[(f64, f64); 2]> {
+        let set = self.description();
+        set.fins
+            .iter()
+            .map(|fin| fin.ends.map(|end| (end.at.x, end.at.y)))
+            .collect()
+    }
+
+    /// The edits of the Edit supports step.
+    fn edits(&self) -> (ObjectId, Vec<Item>) {
+        let document = self.engine.session().editor().document();
+        let step = scene::steps_of(document, self.model())
+            .into_iter()
+            .find_map(|step| {
+                document
+                    .object(step)
+                    .filter(|step| step.kind().to_string() == EDIT_SUPPORTS)
+            })
+            .unwrap();
+        match step.value(&name("edits")) {
+            Some(Value::Items(edits)) => (step.id(), edits.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn draw_fin(&mut self, [first, second]: [Value; 2]) {
+        self.run("support.place_fin", &[("first", first), ("second", second)]);
+    }
+}
+
+#[test]
+fn a_fin_is_drawn_stretched_moved_and_removed_by_commands() {
+    let mut bench = Bench::holding("fin-commands", &SLAB);
+    let drawn = fin_under(6.0, 8.0, 20.0);
+    let stretched = fin_under(6.0, 8.0, 32.0);
+    let moved = fin_under(11.0, 8.0, 32.0);
+    let shift = |bench: &mut Bench, from: &[Value; 2], to: &[Value; 2]| {
+        let settings = [
+            ("first", from[0].clone()),
+            ("second", from[1].clone()),
+            ("to_first", to[0].clone()),
+            ("to_second", to[1].clone()),
+        ];
+        bench.run("support.move_fin", &settings);
+    };
+
+    bench.draw_fin(drawn.clone());
+    assert_eq!(bench.fin_places(), [[(8.0, 6.0), (20.0, 6.0)]]);
+    shift(&mut bench, &drawn, &stretched);
+    assert_eq!(bench.fin_places(), [[(8.0, 6.0), (32.0, 6.0)]]);
+    shift(&mut bench, &stretched, &moved);
+    assert_eq!(bench.fin_places(), [[(8.0, 11.0), (32.0, 11.0)]]);
+    // The second move changes the first one's edit.
+    let (_, edits) = bench.edits();
+    let kinds: Vec<&str> = edits.iter().map(|edit| edit.kind.as_str()).collect();
+    assert_eq!(kinds, ["add_fin", "move_fin"]);
+    // The moved fin is still the chosen one, which the removal takes.
+    bench.run("support.remove", &[]);
+    assert!(bench.fin_places().is_empty());
+
+    for _ in 0..3 {
+        bench.run("edit.undo", &[]);
+    }
+    assert_eq!(bench.fin_places(), [[(8.0, 6.0), (20.0, 6.0)]]);
+    bench.run("edit.undo", &[]);
+    assert_eq!(bench.supports_step(), None);
+    bench.close();
+}
+
+#[test]
+fn mirror_and_delete_take_tips_and_fins_together() {
+    let mut bench = Bench::holding("fin-mirror", &SLAB);
+    let [first, second] = fin_under(6.0, 5.0, 15.0);
+    bench.draw_fin([first.clone(), second.clone()]);
+    let tip = under(5.0, 14.0, 0.0);
+    bench.run("support.place", &[("spot", tip.clone())]);
+    let both = [
+        ("spots", Value::List(vec![tip])),
+        ("fins", Value::List(vec![first, second])),
+    ];
+    bench.run("support.select", &both);
+
+    bench.run("support.mirror", &[]);
+
+    assert_eq!(bench.description().tips.len(), 2);
+    assert_eq!(bench.fin_places().len(), 2);
+    // What was chosen stays chosen: the originals.
+    bench.run("support.remove", &[]);
+    let set = bench.description();
+    assert_eq!(set.tips.len(), 1);
+    assert!((set.tips[0].spot.at.x - 35.0).abs() < 1e-4);
+    assert_eq!(bench.fin_places(), [[(35.0, 6.0), (25.0, 6.0)]]);
+    bench.close();
+}
+
+#[test]
+fn a_selected_fin_of_a_rule_stays_selected() {
+    let mut bench = Bench::holding("fin-rule", &SLAB);
+    let models = Value::RefList(vec![bench.model()]);
+    bench.run("support.add", &[("models", models)]);
+    let step = bench.supports_step().unwrap();
+    let step_value = ("step", Value::Ref(Some(step)));
+    let text = |text: &str| Value::Text(text.to_owned());
+    let none = Value::Items(Vec::new());
+    bench.run(
+        "step.set",
+        &[step_value.clone(), ("name", text("rules")), ("value", none)],
+    );
+    let shape = ParamValues::from([(name("shape"), Value::Choice("fin".to_owned()))]);
+    bench.add_item(step, "rules", "islands", &shape);
+    let ends = bench.description().fins[1].ends;
+    let chosen = ends.map(|end| Value::Spot {
+        at: end.at,
+        facing: end.facing,
+        origin: end.origin,
+    });
+    bench.run("support.select", &[("fins", Value::List(chosen.to_vec()))]);
+    // Whether the one chosen fin is a fin of the model.
+    let stays = |bench: &Bench| {
+        let chosen = &bench.engine.session().supports().fins;
+        let set = bench.description();
+        chosen.len() == 1 && set.fins.iter().any(|fin| fin.ends == chosen[0])
+    };
+
+    bench.run(
+        "step.set",
+        &[
+            step_value.clone(),
+            ("name", text("lift")),
+            ("value", Value::mm(8.0)),
+        ],
+    );
+    assert!(stays(&bench));
+
+    // A wider spacing lays the fins at other places.
+    bench.run(
+        "step.set_item",
+        &[
+            step_value,
+            ("setting", text("rules")),
+            ("item", Value::Int(1)),
+            ("name", text("spacing")),
+            ("value", Value::mm(5.0)),
+        ],
+    );
+    assert!(stays(&bench));
+    bench.close();
+}
+
+#[test]
+fn confirm_and_remove_lost_keep_to_the_fins_of_an_edit() {
+    let mut bench = Bench::holding("fin-kept", &SLAB);
+    let drawn = fin_under(6.0, 8.0, 20.0);
+    bench.draw_fin(drawn.clone());
+    let (step, _) = bench.edits();
+    let confirm = |bench: &mut Bench, item: i64| {
+        let step = ("step", Value::Ref(Some(step)));
+        bench.run("support.confirm", &[step, ("item", Value::Int(item))]);
+    };
+    // A fin whose ends are a little off the surface, and a removal that names the first fin and
+    // one that is not there.
+    let [first, second] = [under(8.0, 12.0, -0.2), under(20.0, 12.0, -0.2)];
+    let values = ParamValues::from([
+        (name("first"), first),
+        (name("second"), second),
+        (name("type"), Value::Text("Medium".to_owned())),
+    ]);
+    bench.add_item(step, "edits", "add_fin", &values);
+    let mut named = drawn.to_vec();
+    named.extend(fin_under(16.0, 8.0, 20.0).map(|end| match end {
+        Value::Spot { at, facing, origin } => Value::Spot {
+            at: at - DVec3::Z * 3.0,
+            facing,
+            origin,
+        },
+        other => other,
+    }));
+    let values = ParamValues::from([(name("fins"), Value::List(named))]);
+    bench.add_item(step, "edits", "remove", &values);
+    let state = |bench: &Bench, item: u32| {
+        let set = bench.description();
+        set.edits
+            .iter()
+            .find(|edit| edit.edit == item)
+            .unwrap()
+            .state
+    };
+    assert!(matches!(state(&bench, 2), EditState::Moved { .. }));
+
+    confirm(&mut bench, 2);
+    confirm(&mut bench, 3);
+
+    assert_eq!(state(&bench, 2), EditState::Held);
+    let fins = |bench: &Bench| match bench.edits().1[2].values.get(&name("fins")) {
+        Some(Value::List(spots)) => spots.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(fins(&bench)[..2], drawn);
+
+    let step = ("step", Value::Ref(Some(step)));
+    bench.run("support.remove_lost", &[step, ("item", Value::Int(3))]);
+
+    assert_eq!(fins(&bench), drawn);
+    assert_eq!(state(&bench, 3), EditState::Held);
+    bench.close();
+}
+
+/// A frame of 40 by 40 by 3 mm with sides 5 mm wide, under which a rule's fin runs in a ring.
+fn square_frame() -> [(Vec3, Vec3); 4] {
+    [
+        (Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 5.0, 3.0)),
+        (Vec3::new(0.0, 35.0, 0.0), Vec3::new(40.0, 40.0, 3.0)),
+        (Vec3::new(0.0, 5.0, 0.0), Vec3::new(5.0, 35.0, 3.0)),
+        (Vec3::new(35.0, 5.0, 0.0), Vec3::new(40.0, 35.0, 3.0)),
+    ]
+}
+
+#[test]
+fn a_fin_that_runs_in_a_ring_is_neither_moved_nor_mirrored() {
+    let mut bench = Bench::holding("fin-ring", &square_frame());
+    let models = Value::RefList(vec![bench.model()]);
+    bench.run("support.add", &[("models", models)]);
+    let step = bench.supports_step().unwrap();
+    let none = Value::Items(Vec::new());
+    let settings = [
+        ("step", Value::Ref(Some(step))),
+        ("name", Value::Text("rules".to_owned())),
+        ("value", none),
+    ];
+    bench.run("step.set", &settings);
+    let shape = ParamValues::from([(name("shape"), Value::Choice("fin".to_owned()))]);
+    bench.add_item(step, "rules", "islands", &shape);
+    let ring = |bench: &Bench| {
+        let set = bench.description();
+        let ring = set.fins.iter().find(|fin| fin.ends[0].at == fin.ends[1].at);
+        ring.map(|fin| {
+            (
+                fin.ends,
+                set.groups[usize::from(fin.group)].size.name.clone(),
+            )
+        })
+    };
+    let (ends, _) = ring(&bench).expect("a fin runs in a ring");
+    let [first, second] = ends.map(|end| Value::Spot {
+        at: end.at,
+        facing: end.facing,
+        origin: end.origin,
+    });
+    let fins = ("fins", Value::List(vec![first.clone(), second.clone()]));
+
+    let settings = [
+        ("first", first.clone()),
+        ("second", second.clone()),
+        ("to_first", first),
+        ("to_second", second),
+    ];
+    bench.run("support.move_fin", &settings);
+    let jobs = bench.engine.jobs();
+    let why = jobs.iter().find_map(|job| match &job.state {
+        JobState::Failed(why) => Some(why),
+        _ => None,
+    });
+    let registry = bench.engine.session().registry();
+    assert_eq!(
+        registry.text(why.expect("the move is refused")),
+        "A fin that runs in a ring cannot be moved. Delete it and draw new ones."
+    );
+    let asked = ParamValues::from([(name(fins.0), fins.1.clone())]);
+    let refused = bench.engine.run(&cmd("support.mirror"), &asked, None);
+    assert_eq!(
+        bench
+            .engine
+            .session()
+            .registry()
+            .text(&refused.unwrap_err().message()),
+        "A fin that runs in a ring cannot be mirrored. Delete it and draw new ones."
+    );
+
+    bench.run("support.select", std::slice::from_ref(&fins));
+    assert_eq!(bench.engine.session().supports().fins, [ends]);
+    bench.run(
+        "support.set_type",
+        &[fins.clone(), ("type", Value::Text("Heavy".to_owned()))],
+    );
+    assert_eq!(ring(&bench).expect("the ring stands").1, "Heavy");
+    bench.run("support.remove", &[fins]);
+    assert_eq!(ring(&bench), None);
+    bench.close();
+}
+
+#[test]
+fn re_place_gives_a_lost_drawn_fin_its_ends() {
+    let mut bench = Bench::holding("fin-replace", &SLAB);
+    bench.draw_fin(fin_under(6.0, 8.0, 20.0));
+    let (step, _) = bench.edits();
+    // A fin beside the slab, where there is no surface.
+    let [first, second] = fin_under(30.0, 8.0, 20.0);
+    let values = ParamValues::from([
+        (name("first"), first),
+        (name("second"), second),
+        (name("type"), Value::Text("Medium".to_owned())),
+    ]);
+    bench.add_item(step, "edits", "add_fin", &values);
+    assert!(matches!(bench.states()[1], EditState::Lost { .. }));
+
+    for spot in fin_under(12.0, 8.0, 20.0) {
+        let item = ("item", Value::Int(2));
+        let step = ("step", Value::Ref(Some(step)));
+        bench.run("support.re_place", &[step, item, ("spot", spot)]);
+    }
+
+    assert_eq!(bench.states(), [EditState::Held; 2]);
+    assert_eq!(bench.fin_places()[1], [(8.0, 12.0), (20.0, 12.0)]);
     bench.close();
 }

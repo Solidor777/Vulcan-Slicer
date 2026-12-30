@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Encrust contributors
-//! Which support a ray meets, which tips a grab stands for and which supports are inside a region
-//! of the view.
+//! Which support or fin a ray meets, which tips a grab stands for and which supports and fins are
+//! inside a region of the view.
 //!
 //! Source: Encrust, which takes the support whose drawn width the ray enters first, else the one
 //! it passes nearest on screen, and then its part by a wider aim. Chosen because a thin support
-//! can be taken without a click being lost to a wider one behind it.
+//! can be taken without a click being lost to a wider one behind it. A fin is taken as the upright
+//! sheet under its edge, as thick as its wall, which is what a ray can meet of it.
 
 use glam::Vec3;
 
 use crate::edit::sizes;
+use crate::fins::{Fin, Station};
 use crate::mesher::{is_small, trunk_radius_at_mm};
 use crate::profile::{Profiles, SupportProfile};
 use crate::set::SupportSet;
@@ -26,8 +28,13 @@ const JOINT_REACH: f32 = 1.6;
 /// stick itself it would begin endlessly far off.
 const LEAST_SLANT: f32 = 0.2;
 
-/// How far apart the points of a trunk looked at by [`in_view`] are, mm.
+/// How far apart the points of a trunk or a wall looked at by [`in_view`] and [`fins_in_view`]
+/// are, mm.
 const SAMPLE_MM: f32 = 0.5;
+
+/// How much of a fin's line at each end is taken as that end, mm; a third of a line shorter than
+/// three times this.
+const END_MM: f32 = 3.0;
 
 /// Which piece of a support a ray met.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +60,31 @@ pub struct Grab {
     pub along_mm: f32,
 }
 
+/// Which piece of a fin a ray met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinPart {
+    /// An end, by its place in [`Fin::ends`]: 0 or 1.
+    End(usize),
+    /// The rest of the line.
+    Middle,
+}
+
+/// What a ray met of all that holds the model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Grabbed {
+    /// A support.
+    Support(Grab),
+    /// A fin.
+    Fin {
+        /// Index of the fin in the set.
+        fin: usize,
+        /// The piece of it.
+        part: FinPart,
+        /// How far along the ray it was met, mm.
+        along_mm: f32,
+    },
+}
+
 /// What the pointer aims at for a part: a capsule `from`..`to` of radius `radius_mm`, drawn
 /// `drawn_mm` wide at its two ends.
 #[derive(Clone, Copy)]
@@ -75,11 +107,47 @@ struct Met {
     off_drawn: f32,
 }
 
-/// The part of a support the ray from `from` along `direction` takes. `slack_mm` gives how far
-/// the ray may pass a part and still take it, at a distance along the ray. `beyond_mm` gives how
-/// far a point lies into what is cut away from the view, above 0 there; it has to change evenly
-/// along any line. What is cut away of a support is not met.
-pub fn grab(
+/// The support or fin the ray from `from` along `direction` takes: of the two the one it meets
+/// first. `slack_mm` gives how far the ray may pass a part and still take it, at a distance along
+/// the ray. `beyond_mm` gives how far a point lies into what is cut away from the view, above 0
+/// there; it has to change evenly along any line. What is cut away is not met.
+pub fn grabbed(
+    set: &SupportSet,
+    from: Vec3,
+    direction: Vec3,
+    slack_mm: impl Fn(f32) -> f32,
+    beyond_mm: impl Fn(Vec3) -> f32,
+) -> Option<Grabbed> {
+    let support = grab(set, from, direction, &slack_mm, &beyond_mm);
+    let direction = direction.normalize_or_zero();
+    let fin = set
+        .fins
+        .iter()
+        .enumerate()
+        .filter_map(|(index, fin)| {
+            let half_mm = set.groups[usize::from(fin.group)].size.trunk_mm / 2.0;
+            let met = meet_fin(fin, half_mm, from, direction, &slack_mm, &beyond_mm)?;
+            Some((index, met))
+        })
+        .min_by(|(_, a), (_, b)| {
+            a.off
+                .total_cmp(&b.off)
+                .then_with(|| a.along_mm.total_cmp(&b.along_mm))
+        });
+    match fin {
+        Some((index, met)) if support.is_none_or(|grab| met.along_mm < grab.along_mm) => {
+            Some(Grabbed::Fin {
+                fin: index,
+                part: met.part,
+                along_mm: met.along_mm,
+            })
+        }
+        _ => support.map(Grabbed::Support),
+    }
+}
+
+/// The part of a support the ray takes, as [`grabbed`] reads its arguments.
+fn grab(
     set: &SupportSet,
     from: Vec3,
     direction: Vec3,
@@ -169,6 +237,145 @@ pub fn in_view(set: &SupportSet, inside: impl Fn(Vec3) -> bool) -> Vec<usize> {
     }
     found.sort_unstable();
     found
+}
+
+/// The fins with a point of their walls `inside`, in order.
+pub fn fins_in_view(set: &SupportSet, inside: impl Fn(Vec3) -> bool) -> Vec<usize> {
+    let seen = |station: &Station| {
+        let (top, base) = (station.top, station.top.with_z(0.0));
+        let steps = (top.z / SAMPLE_MM).ceil().max(1.0) as u32;
+        (0..=steps).any(|step| inside(top.lerp(base, step as f32 / steps as f32)))
+    };
+    set.fins
+        .iter()
+        .enumerate()
+        .filter(|(_, fin)| {
+            fin.pieces
+                .iter()
+                .any(|piece| piece.stations.iter().any(seen))
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// How a ray passes a fin: the miss as a share of the slack there.
+struct MetFin {
+    part: FinPart,
+    along_mm: f32,
+    off: f32,
+}
+
+/// How the ray passes `fin`, a wall `half_mm` to each side of its middle; `None` past the slack.
+fn meet_fin(
+    fin: &Fin,
+    half_mm: f32,
+    from: Vec3,
+    direction: Vec3,
+    slack_mm: &impl Fn(f32) -> f32,
+    beyond_mm: &impl Fn(Vec3) -> f32,
+) -> Option<MetFin> {
+    // The fin's line as seen from above runs through the tops of its stations in order.
+    let tops: Vec<Vec3> = fin
+        .pieces
+        .iter()
+        .flat_map(|piece| piece.stations.iter().map(|station| station.top))
+        .collect();
+    let mut gone = vec![0.0];
+    for pair in tops.windows(2) {
+        let step = pair[0].truncate().distance(pair[1].truncate());
+        gone.push(gone[gone.len() - 1] + step);
+    }
+    let long = gone[gone.len() - 1];
+
+    let mut best: Option<(f32, f32, f32)> = None;
+    let mut first = 0;
+    for piece in &fin.pieces {
+        for (at, pair) in piece.stations.windows(2).enumerate() {
+            let (a, b) = (pair[0].top, pair[1].top);
+            let sheet = shown_sheet([a.with_z(0.0), b.with_z(0.0), b, a], beyond_mm);
+            let Some((along_mm, distance, point)) = nearest_on(from, direction, &sheet) else {
+                continue;
+            };
+            let reach = slack_mm(along_mm).max(0.0);
+            let miss = (distance - half_mm).max(0.0);
+            if miss > reach {
+                continue;
+            }
+            let off = if reach > 0.0 { miss / reach } else { miss };
+            if best.is_none_or(|best| (off, along_mm) < (best.0, best.1)) {
+                let way = (b - a).truncate();
+                let share = (point - a).truncate().dot(way) / way.length_squared();
+                let index = first + at;
+                let place = gone[index] + (gone[index + 1] - gone[index]) * share.clamp(0.0, 1.0);
+                best = Some((off, along_mm, place));
+            }
+        }
+        first += piece.stations.len();
+    }
+
+    let (off, along_mm, place) = best?;
+    let end_mm = END_MM.min(long / 3.0);
+    let part = if place < end_mm {
+        FinPart::End(0)
+    } else if place > long - end_mm {
+        FinPart::End(1)
+    } else {
+        FinPart::Middle
+    };
+    Some(MetFin {
+        part,
+        along_mm,
+        off,
+    })
+}
+
+/// The corners of what the view shows of the flat convex `sheet`, by the clipping of Sutherland
+/// and Hodgman against the one side that is cut away, chosen because what is cut away is one half
+/// of space.
+fn shown_sheet(sheet: [Vec3; 4], beyond_mm: &impl Fn(Vec3) -> f32) -> Vec<Vec3> {
+    let mut shown = Vec::with_capacity(5);
+    for (index, &here) in sheet.iter().enumerate() {
+        let next = sheet[(index + 1) % sheet.len()];
+        let (near, far) = (beyond_mm(here), beyond_mm(next));
+        if near <= 0.0 {
+            shown.push(here);
+        }
+        if (near <= 0.0) != (far <= 0.0) {
+            shown.push(here.lerp(next, near / (near - far)));
+        }
+    }
+    shown
+}
+
+/// Where the ray comes closest to the upright convex `sheet`: how far along the ray, how far
+/// apart there, mm, and the point of the sheet. `None` for a sheet with no corner.
+fn nearest_on(from: Vec3, direction: Vec3, sheet: &[Vec3]) -> Option<(f32, f32, Vec3)> {
+    let edges = || (0..sheet.len()).map(|at| (sheet[at], sheet[(at + 1) % sheet.len()]));
+    // The sheet is upright, so the widest of its level extents gives its plane.
+    let origin = *sheet.first()?;
+    let level = sheet
+        .iter()
+        .map(|&corner| (corner - origin).truncate())
+        .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))?;
+    let normal = level.perp().normalize_or_zero().extend(0.0);
+    let facing = direction.dot(normal);
+    if facing.abs() > PARALLEL_EPSILON {
+        let along = (origin - from).dot(normal) / facing;
+        let point = from + direction * along;
+        let sides = edges().map(|(a, b)| (b - a).cross(point - a).dot(normal));
+        let (left, right) = sides.fold((true, true), |(left, right), side| {
+            (left && side >= 0.0, right && side <= 0.0)
+        });
+        if along >= 0.0 && (left || right) {
+            return Some((along, 0.0, point));
+        }
+    }
+    edges()
+        .map(|(a, b)| {
+            let (along, distance, share) = closest_approach(from, direction, a, b);
+            (along, distance, a.lerp(b, share))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.total_cmp(&b.0)))
 }
 
 /// Every part of `tree` as the pointer aims at it.

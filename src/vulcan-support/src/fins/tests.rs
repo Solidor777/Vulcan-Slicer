@@ -14,6 +14,8 @@ use crate::find::{Ask, Solid, Where, find};
 use crate::fixtures::block;
 use crate::placed::{Clearances, ModelParts};
 
+mod contact;
+
 /// What `work` answers on a worker.
 fn on_worker<T: Send + 'static>(work: impl FnOnce(&TaskContext) -> T + Send + 'static) -> T {
     let pool = Pool::new(PoolConfig {
@@ -40,6 +42,9 @@ fn medium() -> SupportType {
         distance_mm: 0.6,
         steepest_lean_deg: 45.0,
         small_pillars: true,
+        tines: true,
+        gap_mm: 0.6,
+        tine_distance_mm: 4.0,
     }
 }
 
@@ -183,6 +188,31 @@ fn a_narrow_strip_gets_one_line_along_its_middle() {
     assert!(along >= 28.0, "{along}");
 }
 
+#[test]
+fn a_wide_strip_gets_one_straight_line_along_its_middle() {
+    for turn in [0.0f32, 30.0] {
+        let (sin, cos) = turn.to_radians().sin_cos();
+        // Turns a place from plate coordinates into those along and across the strip.
+        let turned = move |x: f32, y: f32| Vec2::new(x * cos + y * sin, y * cos - x * sin);
+        let strip = flat(15, move |x, y| {
+            turned(x, y).abs().cmple(Vec2::new(10.0, 4.0)).all()
+        });
+        let lines = on_worker(move |task| lay(&[strip], 5.0, task).expect("not cancelled"));
+
+        let [line] = &lines[..] else {
+            panic!("one line at {turn}, not {}", lines.len());
+        };
+        let points: Vec<Vec2> = line.points.iter().map(|p| turned(p.x, p.y)).collect();
+        assert!(
+            points.iter().all(|point| point.y.abs() <= 0.6),
+            "{points:?}"
+        );
+        let ends = [points[0].x, points[points.len() - 1].x];
+        assert!(ends[0].min(ends[1]) <= -9.5, "{ends:?}");
+        assert!(ends[0].max(ends[1]) >= 9.5, "{ends:?}");
+    }
+}
+
 /// A level ring 2 mm thick, its underside 8 mm up, from `inner` to `outer` mm round the origin.
 fn ring(inner: f32, outer: f32) -> Mesh {
     const SIDES: u32 = 96;
@@ -289,4 +319,74 @@ fn a_wall_opens_where_the_model_is_in_its_way() {
         past.iter().all(|&x| !(9.01..16.99).contains(&x)),
         "{past:?}"
     );
+}
+
+#[test]
+fn one_point_with_no_surface_still_makes_a_full_opening() {
+    let found = on_worker(|task| {
+        // A slit narrower than the step between two looked-at points, over the one at x = 15.
+        let meshes = [
+            Arc::new(block([0.0, -3.0, 8.0], [14.9, 3.0, 10.0])),
+            Arc::new(block([15.1, -3.0, 8.0], [30.0, 3.0, 10.0])),
+        ];
+        let line: Vec<Vec3> = (10..=50)
+            .map(|at| Vec3::new(at as f32 * 0.5, 0.0, 8.0))
+            .collect();
+        let model = model(&meshes, task);
+        let clearances = Clearances::default();
+        let placed = Placed::new(&model, &clearances);
+        stretches(&line, &medium(), 6.0, &Busy::default(), &placed)
+    });
+
+    let [first, second] = &found[..] else {
+        panic!("two parts, not {}", found.len());
+    };
+    let open = second.points[0].x - first.points[first.points.len() - 1].x;
+    assert!((open - CHANNEL_MM).abs() <= 1e-3, "{open}");
+}
+
+#[test]
+fn a_wall_does_not_fold_through_itself_at_a_sharp_bend() {
+    // An edge at z = 5 that runs along x to (4, 0) and turns square towards y there.
+    let stations: Vec<Station> = (0..=32)
+        .map(|at| {
+            let gone = at as f32 * 0.25;
+            let top = Vec3::new(gone.min(4.0), (gone - 4.0).max(0.0), 5.0);
+            Station {
+                sides: [top; 2],
+                top,
+            }
+        })
+        .collect();
+    let piece = Piece {
+        stations,
+        tines: Vec::new(),
+        foot_mm: 1.0,
+    };
+    let mut mesh = Mesh::default();
+    wall::wall(&mut mesh, &piece, &medium(), 0.0);
+
+    // How often the upright ray from each point of a grid round the bend leaves the wall, less
+    // how often it enters it: 1 inside and 0 outside, and something else in a fold. The grid is
+    // set off the stations so that no ray runs along an edge.
+    for (i, j) in (0..30).flat_map(|i| (0..30).map(move |j| (i, j))) {
+        let at = Vec2::new(3.013 + i as f32 * 0.067, -0.987 + j as f32 * 0.067);
+        let mut turns = 0;
+        for face in 0..mesh.faces.len() {
+            let corners = mesh.corners(face);
+            let sides = [0, 1, 2].map(|from| {
+                let (one, two) = (corners[from], corners[(from + 1) % 3]);
+                (two - one).xy().perp_dot(at - one.xy())
+            });
+            let area = sides.iter().sum::<f32>();
+            if area != 0.0 && sides.iter().all(|&side| side * area > 0.0) {
+                let shares = [sides[1], sides[2], sides[0]].map(|side| side / area);
+                let height: f32 = (0..3).map(|at| shares[at] * corners[at].z).sum();
+                if height > 2.0 {
+                    turns += if area > 0.0 { 1 } else { -1 };
+                }
+            }
+        }
+        assert!((0..=1).contains(&turns), "{turns} at {at}");
+    }
 }

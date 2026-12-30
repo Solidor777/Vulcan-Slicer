@@ -9,7 +9,7 @@ use vulcan_resin::print::{Picture, PrintError, picture_sizes, write_print};
 use vulcan_task::Queue;
 
 use super::input::mesh_of;
-use super::{LOST_EDIT, LOST_EDITS, NO_SLICE, SharedSlices, lock, plate_in};
+use super::{LOST_EDIT, LOST_EDITS, NO_SLICE, SharedSlices, WRONG_ENDING, lock, plate_in};
 use crate::command::plain;
 use crate::problems::message;
 use crate::{CommandError, JobFinish, JobKind, JobWork};
@@ -37,15 +37,23 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
     }
     let made = Arc::clone(plate_slice.current().ok_or_else(none)?);
     let settings = plate_slice.now.print.clone().ok_or_else(none)?;
-    let bodies = plate_slice.now.bodies.clone();
-    let plate_mm = plate_slice.now.plate_mm;
-    let pictures = held.pictures.clone();
-    let meshes = Arc::clone(&held.meshes);
     let path = match params.get(&name("path")) {
         // A full path stays the same file whatever the current folder is when the job runs.
         Some(Value::Path(path)) => std::path::absolute(path).unwrap_or_else(|_| path.clone()),
         _ => Default::default(),
     };
+    let ending = &settings.file.ending;
+    if !path
+        .extension()
+        .is_some_and(|end| end.eq_ignore_ascii_case(ending))
+    {
+        let why = message(WRONG_ENDING).with_arg(name("ending"), Value::Text(ending.clone()));
+        return Err(CommandError::Failed(why));
+    }
+    let bodies = plate_slice.now.bodies.clone();
+    let plate_mm = plate_slice.now.plate_mm;
+    let pictures = held.pictures.clone();
+    let meshes = Arc::clone(&held.meshes);
     Ok(JobWork {
         kind: JobKind::Export,
         queue: Queue::Background,

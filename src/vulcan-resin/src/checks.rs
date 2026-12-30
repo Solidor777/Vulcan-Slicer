@@ -49,6 +49,9 @@ pub struct Findings {
 pub struct Climb {
     layers: u32,
     below: Option<Cured>,
+    /// Which pieces of `below` are loose and too small to name. What rests on them alone is as
+    /// loose as they are, so an island that starts as a point is found once it is large enough.
+    grains: Vec<bool>,
     islands: Vec<LooseIsland>,
     cups: Cups,
     pockets: Pockets,
@@ -71,10 +74,16 @@ impl Climb {
             self.cups.of_holes(),
             thickness_mm,
         );
+        let mut grains = vec![false; layer.pieces().len()];
         if let Some(below) = &self.below {
-            for (piece, (shape, held)) in (0..).zip(layer.pieces().iter().zip(held(&layer, below)))
-            {
-                if !held && shape.area_mm2 >= MIN_ISLAND_MM2 && shape.lit_pixels > 1 {
+            let held = held(&layer, below, &self.grains);
+            for (piece, (shape, held)) in (0..).zip(layer.pieces().iter().zip(held)) {
+                if held {
+                    continue;
+                }
+                if shape.area_mm2 < MIN_ISLAND_MM2 || shape.lit_pixels == 1 {
+                    grains[piece as usize] = true;
+                } else {
                     self.islands.push(LooseIsland {
                         layer: self.layers,
                         at_mm: layer.lower_left(layer.pixel_near_middle(piece)),
@@ -85,6 +94,7 @@ impl Climb {
         }
         self.layers += 1;
         self.below = Some(layer);
+        self.grains = grains;
     }
 
     /// What the layers taken hold. A hollow that is closed all round is a pocket of trapped resin

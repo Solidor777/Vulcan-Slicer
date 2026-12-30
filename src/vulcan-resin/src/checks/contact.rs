@@ -4,14 +4,14 @@
 
 use super::pieces::Cured;
 
-/// A piece smaller than this is a speck of edge grey, not an island worth naming, mm^2. A single
-/// pixel of a coarse screen is larger than this, and a lone one is no island either: a hard edge
-/// can leave it at a model's rim where the printed layer joins it to the part.
+/// A loose piece smaller than this is a grain: too small to name, but nothing to rest on, mm^2. A
+/// single pixel of a coarse screen is larger than this, and a lone one is a grain too: a hard
+/// edge can leave it at a model's rim where the printed layer joins it to the part.
 pub(super) const MIN_ISLAND_MM2: f64 = 0.01;
 
-/// Whether each piece of `above` shares a pixel with the layer `below` it, one flag a piece.
-/// One walk down both layers' spans.
-pub(super) fn held(above: &Cured, below: &Cured) -> Vec<bool> {
+/// Whether each piece of `above` shares a pixel with a piece of the layer `below` it that is none
+/// of the `grains`, one flag a piece. One walk down both layers' spans.
+pub(super) fn held(above: &Cured, below: &Cured, grains: &[bool]) -> Vec<bool> {
     let (upper, lower) = (above.spans(), below.spans());
     let mut held = vec![false; above.pieces().len()];
     let (mut i, mut j) = (0, 0);
@@ -25,7 +25,7 @@ pub(super) fn held(above: &Cured, below: &Cured) -> Vec<bool> {
             j += 1;
             continue;
         }
-        held[a.piece as usize] = true;
+        held[a.piece as usize] |= !grains[b.piece as usize];
         if a.x1 <= b.x1 {
             i += 1;
         } else {

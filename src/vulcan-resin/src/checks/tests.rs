@@ -238,3 +238,51 @@ fn a_lone_coarse_pixel_is_no_island_and_two_joined_ones_are() {
         found.islands
     );
 }
+
+#[test]
+fn a_point_is_an_island_once_it_has_grown_and_a_grain_at_the_rim_is_none() {
+    let screen = Screen {
+        pixels: [40, 40],
+        size_mm: [4.0; 2],
+        mirrored: false,
+    };
+    let edges = Edges {
+        smooth: false,
+        faintest_grey: 0,
+        blur_mm: 0.0,
+    };
+    let cured = |rings: &[Vec<Vec2>]| {
+        let points = rings.concat();
+        let ring_ends: Vec<u32> = (1..=rings.len() as u32).map(|ring| ring * 4).collect();
+        let cut = Rings {
+            points: &points,
+            ring_ends: &ring_ends,
+        };
+        cure(&draw(&[cut], &screen, &edges), screen.pixels, [0.1; 2])
+    };
+    let block = solid([0.2, 0.2], [1.0, 1.0]);
+    let mut climb = Climb::new();
+    climb.push(cured(std::slice::from_ref(&block)), 0.05);
+    // A pixel two pixels off the block, which the next layer joins to it, and the point of a pin.
+    climb.push(
+        cured(&[
+            block,
+            solid([1.2, 0.2], [1.3, 0.3]),
+            solid([3.0, 3.0], [3.1, 3.1]),
+        ]),
+        0.05,
+    );
+    for wide in [3.2, 3.3] {
+        climb.push(
+            cured(&[
+                solid([0.2, 0.2], [1.4, 1.0]),
+                solid([3.0, 3.0], [wide, wide]),
+            ]),
+            0.05,
+        );
+    }
+
+    let islands = climb.finish().islands;
+    assert_eq!(islands.len(), 1, "{islands:?}");
+    assert_eq!(islands[0].layer, 2);
+}

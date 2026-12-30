@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Fins: upright walls under the overhanging surfaces of a model. [`lay`] says where on each
+//! Fins: upright walls under the overhanging surfaces of a model. [`lay()`] says where on each
 //! surface a fin should run, and [`stretches`] which parts of such a line a wall can stand under.
 
 use glam::{Mat4, Vec2, Vec3};

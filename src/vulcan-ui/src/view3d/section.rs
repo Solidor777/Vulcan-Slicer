@@ -15,7 +15,8 @@ use vulcan_render::{Camera, CutPlane};
 
 use super::bars::View3dText;
 use super::{Shared, chosen, command_id, lock, name};
-use crate::PanelContext;
+use crate::editors::show_field;
+use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit};
 
 /// The choice that leaves a setting as it is.
 const KEEP: &str = "keep";
@@ -37,7 +38,7 @@ const STEM: f32 = 22.0;
 /// How far beside the models the handle stands, millimetres.
 const BESIDE_MM: f64 = 5.0;
 
-fn param(id: &str, label: &str, ty: ParamType, default: Value) -> ParamDef {
+pub(super) fn param(id: &str, label: &str, ty: ParamType, default: Value) -> ParamDef {
     ParamDef {
         name: name(id),
         label: label.to_owned(),
@@ -47,7 +48,7 @@ fn param(id: &str, label: &str, ty: ParamType, default: Value) -> ParamDef {
     }
 }
 
-fn options(ids: &[(&str, &str)]) -> ParamType {
+pub(super) fn options(ids: &[(&str, &str)]) -> ParamType {
     let options = ids
         .iter()
         .map(|&(id, label)| ChoiceOption {
@@ -62,7 +63,7 @@ fn choice(id: &str) -> Value {
     Value::Choice(id.to_owned())
 }
 
-fn schema(defs: Vec<ParamDef>) -> ParamSchema {
+pub(super) fn schema(defs: Vec<ParamDef>) -> ParamSchema {
     ParamSchema::new(defs)
         .expect("the view settings are valid")
         .grouped_as_options()
@@ -80,6 +81,31 @@ fn stepped(layer: u32, step: &str, number: u32) -> u32 {
     }
 }
 
+/// The number of the setting `id`, a list of at most one length in millimetres.
+fn millimetres(params: &ParamValues, id: &str) -> Option<f64> {
+    match params.get(&name(id)) {
+        Some(Value::List(numbers)) => match numbers.first() {
+            Some(&Value::Number { value, .. }) => Some(value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The thickness of the slab the settings give, millimetres.
+fn thickness(params: &ParamValues) -> Option<f64> {
+    millimetres(params, "thickness").filter(|&thickness| thickness > 0.0)
+}
+
+/// Turns `held` on or off as `choice` says.
+fn switch(held: &mut bool, choice: &str) {
+    match choice {
+        "on" => *held = true,
+        "off" => *held = false,
+        _ => {}
+    }
+}
+
 /// The section that the settings of `view.section` make of `held`. With nothing given it turns
 /// the section on or off. A section that gets no position stands through `middle`.
 fn changed(held: Option<Section>, params: &ParamValues, middle: DVec3) -> Option<Section> {
@@ -88,14 +114,13 @@ fn changed(held: Option<Section>, params: &ParamValues, middle: DVec3) -> Option
         .into_iter()
         .find(|(_, id)| *id == chosen(params, "axis"))
         .map(|(axis, _)| axis);
-    let position = match params.get(&name("position")) {
-        Some(Value::List(numbers)) => match numbers.first() {
-            Some(&Value::Number { value, .. }) => Some(value),
-            _ => None,
-        },
-        _ => None,
-    };
+    let position = millimetres(params, "position");
     let bare = on == KEEP && axis.is_none() && position.is_none();
+    // A change of the side or the thickness alone leaves the section as it is.
+    let sides = [chosen(params, "flip"), chosen(params, "slab")];
+    if bare && (sides.iter().any(|side| *side != KEEP) || thickness(params).is_some()) {
+        return held;
+    }
     if on == "off" || (bare && held.is_some()) {
         return None;
     }
@@ -158,6 +183,8 @@ pub(super) fn register(
     let shared = Arc::clone(shared);
     let on = options(&[(KEEP, "Keep"), ("on", "On"), ("off", "Off")]);
     let axis = options(&[(KEEP, "Keep"), ("layers", "Layers"), ("x", "X"), ("y", "Y")]);
+    let flip = on.clone();
+    let slab = on.clone();
     let millimetres = ParamType::Number {
         unit: Unit::Millimetre,
         min: f64::MIN,
@@ -168,10 +195,17 @@ pub(super) fn register(
         min_len: 0,
         max_len: 1,
     };
+    let thicknesses = position.clone();
     let id = command_id("view.section");
     let section = CommandDef::new(id, "Cross-section", move |context, params| {
         let mut shared = lock(&shared);
         let middle = shared.around.centre();
+        let choices = shared.choices_mut();
+        switch(&mut choices.flip, chosen(params, "flip"));
+        switch(&mut choices.slab, chosen(params, "slab"));
+        if let Some(thickness) = thickness(params) {
+            choices.slab_mm = thickness;
+        }
         if shared.preview {
             shared.preview_section = changed(shared.preview_section, params, middle);
         } else {
@@ -185,6 +219,14 @@ pub(super) fn register(
         param("on", "On", on, choice(KEEP)),
         param("axis", "Along", axis, choice(KEEP)),
         param("position", "Position", position, Value::List(Vec::new())),
+        param("flip", "Flip", flip, choice(KEEP)),
+        param("slab", "Slab", slab, choice(KEEP)),
+        param(
+            "thickness",
+            "Thickness",
+            thicknesses,
+            Value::List(Vec::new()),
+        ),
     ]));
     registrar.command(section.with_shortcut(chord("X")))
 }
@@ -224,8 +266,13 @@ pub(super) fn shown(cx: &PanelContext<'_>, shared: &Shared) -> Option<Section> {
 }
 
 /// The switch of the cross-section and, while there is one, the buttons that choose which way
-/// it cuts.
-pub(super) fn axis_choice(ui: &mut Ui, cx: &mut PanelContext<'_>, held: Option<Section>) {
+/// it cuts, which side it keeps and how much.
+pub(super) fn axis_choice(
+    ui: &mut Ui,
+    cx: &mut PanelContext<'_>,
+    held: Option<Section>,
+    shared: &Mutex<Shared>,
+) {
     // A line parts the switch from what stands before it in the row.
     if ui.cursor().left() > ui.max_rect().left() {
         ui.separator();
@@ -248,6 +295,47 @@ pub(super) fn axis_choice(ui: &mut Ui, cx: &mut PanelContext<'_>, held: Option<S
             let values = ParamValues::from([(name("axis"), choice(id))]);
             cx.run_command(command_id("view.section"), values, None);
         }
+    }
+    let choices = *lock(shared).choices();
+    for (on, id, label, help) in [
+        (choices.flip, "flip", View3dText::Flip, View3dText::FlipHelp),
+        (choices.slab, "slab", View3dText::Slab, View3dText::SlabHelp),
+    ] {
+        let label = cx.strings().text(label);
+        let help = cx.strings().text(help);
+        if ui.selectable_label(on, label).on_hover_text(help).clicked() {
+            let side = choice(if on { "off" } else { "on" });
+            let values = ParamValues::from([(name(id), side)]);
+            cx.run_command(command_id("view.section"), values, None);
+        }
+    }
+    if choices.slab {
+        thickness_field(ui, cx, choices.slab_mm);
+    }
+}
+
+/// The field of the thickness of the slab.
+fn thickness_field(ui: &mut Ui, cx: &mut PanelContext<'_>, held: f64) {
+    let unit = Unit::Millimetre;
+    let ty = ParamType::Number {
+        unit,
+        min: 0.01,
+        max: f64::MAX,
+    };
+    let label = cx.strings().text(View3dText::Thickness);
+    let def = param("thickness", label, ty, Value::mm(1.0));
+    let value = FieldValue::Single(Value::mm(held));
+    let env = EditorEnv {
+        strings: cx.strings(),
+        enabled: true,
+    };
+    let (typed, field) = show_field(ui, &def, &value, &env);
+    field.on_hover_text(cx.strings().text(View3dText::ThicknessHelp));
+    if let Some(typed) = typed
+        && let ParamEdit::Set(value @ Value::Number { .. }) = typed.edit
+    {
+        let values = ParamValues::from([(name("thickness"), Value::List(vec![value]))]);
+        cx.run_command(command_id("view.section"), values, typed.gesture);
     }
 }
 
@@ -297,7 +385,12 @@ impl Cut {
             SectionAxis::X => (DVec3::X, DVec3::X * at),
             SectionAxis::Y => (DVec3::NEG_Y, DVec3::Y * at),
         };
-        CutPlane { normal, at }
+        CutPlane {
+            normal,
+            at,
+            slab_mm: None,
+            ghost: false,
+        }
     }
 
     fn along(&self) -> DVec3 {

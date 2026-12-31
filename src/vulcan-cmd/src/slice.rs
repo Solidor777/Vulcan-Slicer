@@ -24,13 +24,20 @@ use vulcan_graph::{
 };
 use vulcan_io::MeshStore;
 use vulcan_profile::file_endings;
+use vulcan_resin::checks::LayerFigure;
 use vulcan_resin::estimate::{print_time_s, resin_ml};
 use vulcan_resin::print::{Format, Layers, layer_png, narrowed};
-use vulcan_resin::raster::{LayerRuns, Run};
 use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
-pub(crate) use self::input::{Facts, mesh_of, skin_to_cut, smooth_below_mm};
+/// What the pixels of a [`SeenLayer`] are made of.
+pub use vulcan_resin::raster::{LayerRuns, Run};
+/// What the layer fixes changed on a [`SeenLayer`].
+pub use vulcan_resin::repair::{LayerRepair, PixelRun};
+
+pub(crate) use self::input::{
+    Facts, beside_plate, failed_step, mesh_of, repairs, skin_to_cut, smooth_below_mm, strays,
+};
 use self::input::{Input, Prepared, Unplanned};
 use self::run::Looked;
 use crate::control::Picture;
@@ -45,12 +52,15 @@ use crate::{
 
 /// The layer pictures kept for looking back and forth.
 const PICTURES_KEPT: usize = 8;
+/// The most layers beside the one looked at that are held for comparing it with them.
+const NEAR_KEPT: usize = 7;
 
 const RUN: &str = "slice.run";
 const SAVE: &str = "slice.save";
 
 const NOTHING: &str = "slice.nothing";
-const NO_RESIN: &str = "slice.no_resin";
+/// The message of what needs a resin on a plate without one.
+pub(crate) const NO_RESIN: &str = "slice.no_resin";
 const NO_LAYER_HEIGHT: &str = "slice.no_layer_height";
 const BROKEN: &str = "slice.broken";
 const BUSY: &str = "slice.busy";
@@ -78,28 +88,35 @@ const LAYER_HEIGHT: &str = "slice.layer_height";
 const ANTI_ALIASING: &str = "slice.anti_aliasing";
 const MACHINE: &str = "slice.machine";
 const RESIN: &str = "slice.resin";
+const REPAIRS: &str = "slice.repairs";
 const FILL_IN: &str = "slice.fill_in";
 const AGAIN: &str = "slice.again";
 const START: &str = "slice.start";
 const SHOW: &str = "slice.show";
 
-const TEXTS: [(&str, &str); 32] = [
+const TEXTS: [(&str, &str); 33] = [
     (TOOL, "{name} now shapes another model"),
     (NOTHING, "Nothing to slice. Add a model in Prepare."),
     (NO_RESIN, "Choose a resin first."),
     (NO_LAYER_HEIGHT, "{resin} has no layer height."),
-    (BROKEN, "{name} has a step that failed."),
-    (BUSY, "{name} is still being worked out."),
-    (OUTSIDE, "{name} is partly outside the build volume."),
+    (BROKEN, "{name} has a failed step. Open Problems."),
+    (BUSY, "{name} is not ready yet. Try again shortly."),
+    (
+        OUTSIDE,
+        "{name} is partly outside the build volume. Move or scale it.",
+    ),
     (UNREADABLE, "The mesh of {name} cannot be read."),
     (
         LAYER_RANGE,
-        "The machine cannot print a layer height of {height} mm, only {min} to {max} mm.",
+        "Layer height {height} mm is out of range. Use {min} to {max} mm.",
     ),
     (MISSING, "{resin} has no {setting}."),
     (NO_SLICE, "There is no slice yet."),
     (WRONG_ENDING, "This printer reads .{ending} files."),
-    (NO_ENDING, "The machine has no ending for its print files."),
+    (
+        NO_ENDING,
+        "No file ending set. Add one to the printer profile.",
+    ),
     (NO_MACHINE, "Choose a printer first."),
     (LOST_EDIT, "1 hand edit lost its place. Save anyway?"),
     (
@@ -108,7 +125,7 @@ const TEXTS: [(&str, &str); 32] = [
     ),
     (OUT_OF_DATE, "The slice is out of date."),
     (STILL_RUNNING, "The plate is still being sliced."),
-    (PENDING, "{name} is still being worked out"),
+    (PENDING, "{name} is not ready yet"),
     (MOVED, "{name} was moved"),
     (CHANGED, "{name} was changed"),
     (ADDED, "{name} was added"),
@@ -116,8 +133,9 @@ const TEXTS: [(&str, &str); 32] = [
     (HIDDEN, "{name} was hidden"),
     (LAYER_HEIGHT, "the layer height was changed"),
     (ANTI_ALIASING, "the anti-aliasing was changed"),
-    (MACHINE, "the machine was changed"),
+    (MACHINE, "the printer was changed"),
     (RESIN, "the resin was changed"),
+    (REPAIRS, "the repairs were changed"),
     (FILL_IN, "Fill in"),
     (AGAIN, "Slice again"),
     (START, "Slice now"),
@@ -154,6 +172,19 @@ pub enum SliceState {
     },
 }
 
+/// What the layer fixes changed in a slice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RepairSum {
+    /// The loose specks removed.
+    pub specks: u32,
+    /// The loose pieces joined to what lies under them.
+    pub joins: u32,
+    /// The empty layers left out of the print file.
+    pub skipped: u32,
+    /// The lowest layer a fix changed or left out, counted from 0; none when none was.
+    pub first: Option<u32>,
+}
+
 /// What a person is shown about the slice of a plate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SliceInfo {
@@ -185,6 +216,10 @@ pub struct SliceInfo {
     pub left_out: Vec<ParamName>,
     /// The gaps of broken meshes that slicing closed.
     pub gaps: Vec<LayerGaps>,
+    /// What each layer of the last slice cures, from the bottom up, as the fixes left it.
+    pub figures: Arc<Vec<LayerFigure>>,
+    /// What the layer fixes changed in the last slice.
+    pub repaired: RepairSum,
 }
 
 /// What printing a slice takes, with the values in use now.
@@ -231,12 +266,12 @@ fn squared(runs: &LayerRuns, pixel_mm: [f64; 2], longest_side: u32) -> LayerRuns
     LayerRuns::from_runs(size[0], size[1], dots)
 }
 
-/// The peel of layers that pull `pulls_n` newtons each, from the bottom, on a machine with the
-/// limit `limit_n`; none without layers.
-fn peel(pulls_n: &[f64], limit_n: Option<f64>) -> Option<Peel> {
-    let (mut layer, mut force_n) = (0, *pulls_n.first()?);
+/// The peel of the layers of `figures`, from the bottom, on a machine with the limit `limit_n`,
+/// newtons; none without layers.
+fn peel(figures: &[LayerFigure], limit_n: Option<f64>) -> Option<Peel> {
+    let (mut layer, mut force_n) = (0, figures.first()?.pull_n);
     let mut over: Vec<Range<u32>> = Vec::new();
-    for (at, &pull_n) in (0..).zip(pulls_n) {
+    for (at, pull_n) in (0..).zip(figures.iter().map(|figure| figure.pull_n)) {
         if pull_n > force_n {
             (layer, force_n) = (at, pull_n);
         }
@@ -276,6 +311,9 @@ pub struct SeenLayer {
     pub area_mm2: f64,
     /// The pixels.
     pub runs: LayerRuns,
+    /// What the layer fixes of the slice changed on this layer; nothing before the plate is
+    /// sliced.
+    pub repair: LayerRepair,
     /// Whether the plate has changed since what the picture shows.
     pub old: bool,
 }
@@ -313,8 +351,11 @@ struct Made {
     prepared: Arc<Prepared>,
     layers: Layers,
     gaps: Vec<LayerGaps>,
-    /// The pull of each layer on the film, from the bottom, newtons.
-    pulls_n: Vec<f64>,
+    /// What each layer cures, from the bottom, skipped layers too.
+    figures: Arc<Vec<LayerFigure>>,
+    /// What the fixes changed, by layer.
+    repairs: BTreeMap<u32, LayerRepair>,
+    repaired: RepairSum,
     /// Keeps the file of `layers`.
     _file: LayerPath,
 }
@@ -338,6 +379,11 @@ struct Look {
     pictures: VecDeque<(Arc<Prepared>, Arc<SeenLayer>)>,
     /// The picture to show, with what it was drawn from.
     seen: Option<(Arc<Prepared>, Arc<SeenLayer>)>,
+    /// The layers beside the one shown that are asked for, counted from it.
+    offsets: Vec<i32>,
+    /// The pictures of those layers that are drawn.
+    near: Vec<(Arc<Prepared>, Arc<SeenLayer>)>,
+    near_task: Option<Task<Looked>>,
 }
 
 /// A hand edit of a model on a plate that was not done in full.
@@ -519,9 +565,9 @@ impl PlateSlice {
             self.made.as_ref().map(|made| &made.prepared),
             self.now.ready.as_ref().ok(),
         ];
-        self.look
-            .pictures
-            .retain(|(of, _)| current.iter().flatten().any(|held| held.key == of.key));
+        let fits = |of: &Arc<Prepared>| current.iter().flatten().any(|held| held.key == of.key);
+        self.look.pictures.retain(|(of, _)| fits(of));
+        self.look.near.retain(|(of, _)| fits(of));
     }
 
     fn cannot_save(&self, plate: ObjectId) -> Option<Refusal> {
@@ -566,7 +612,7 @@ impl PlateSlice {
             at_least: settings.file.format == Format::Sl1,
             resin_ml: ml,
             weight_g: (settings.density_g_ml > 0.0).then_some(ml * settings.density_g_ml),
-            peel: peel(&made.pulls_n, self.now.peel_limit_n),
+            peel: peel(&made.figures, self.now.peel_limit_n),
         })
     }
 
@@ -582,6 +628,15 @@ impl PlateSlice {
             }
             _ => self.now.ready.clone().ok(),
         }
+    }
+
+    /// What the fixes of the slice changed on layer `layer` as `of` draws it.
+    fn repair_of(&self, of: &Prepared, layer: u32) -> LayerRepair {
+        let made = self.made.as_ref();
+        made.filter(|made| made.prepared.key == of.key)
+            .and_then(|made| made.repairs.get(&layer))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Marks the picture shown as old once the plate differs from what it was drawn from.
@@ -602,11 +657,11 @@ impl PlateSlice {
         let Some((prepared, layer)) = &self.look.wanted else {
             return;
         };
-        let kept = self
-            .look
-            .pictures
-            .iter()
-            .find(|(of, seen)| of.key == prepared.key && seen.index == *layer);
+        // A picture drawn before the slice was made lacks what its fixes changed.
+        let repair = self.repair_of(prepared, *layer);
+        let kept = self.look.pictures.iter().find(|(of, seen)| {
+            of.key == prepared.key && seen.index == *layer && seen.repair == repair
+        });
         if let Some((of, seen)) = kept {
             self.look.seen = Some((Arc::clone(of), Arc::clone(seen)));
             self.look.wanted = None;
@@ -618,8 +673,86 @@ impl PlateSlice {
         }
         let (prepared, layer) = (Arc::clone(prepared), *layer);
         self.look.task = Some(pool.submit(Queue::LivePreview, "slice.look", move |task| {
-            run::look(prepared, layer, task)
+            run::look(prepared, layer, repair, task)
         }));
+    }
+
+    /// The layer `offset` layers from the one shown; none below the plate or above the top.
+    fn beside(&self, offset: i32) -> Option<u32> {
+        let (prepared, seen) = self.look.seen.as_ref()?;
+        let layer = seen.index.checked_add_signed(offset)?;
+        (layer < prepared.layers).then_some(layer)
+    }
+
+    /// The picture of layer `layer` among `pictures`, drawn as the one shown is.
+    fn drawn_as_seen<'a>(
+        &self,
+        mut pictures: impl Iterator<Item = &'a (Arc<Prepared>, Arc<SeenLayer>)>,
+        layer: u32,
+    ) -> Option<&'a (Arc<Prepared>, Arc<SeenLayer>)> {
+        let (prepared, _) = self.look.seen.as_ref()?;
+        let repair = self.repair_of(prepared, layer);
+        pictures.find(|(of, seen)| {
+            of.key == prepared.key && seen.index == layer && seen.repair == repair
+        })
+    }
+
+    /// Keeps the pictures of the layers asked for beside the one shown, and starts to draw the
+    /// first that is missing. The layer shown comes first.
+    fn draw_near(&mut self, pool: &Pool) {
+        let wanted: Vec<u32> = self
+            .look
+            .offsets
+            .iter()
+            .filter_map(|&offset| self.beside(offset))
+            .collect();
+        let near: Vec<_> = wanted
+            .iter()
+            .filter_map(|&layer| {
+                let held = self.drawn_as_seen(self.look.near.iter(), layer);
+                held.or_else(|| self.drawn_as_seen(self.look.pictures.iter(), layer))
+                    .map(|(of, seen)| (Arc::clone(of), Arc::clone(seen)))
+            })
+            .collect();
+        self.look.near = near;
+        if self.look.task.is_some() || self.look.near_task.is_some() {
+            return;
+        }
+        let missing = wanted
+            .into_iter()
+            .find(|&layer| self.drawn_as_seen(self.look.near.iter(), layer).is_none());
+        let (Some(layer), Some((prepared, _))) = (missing, &self.look.seen) else {
+            return;
+        };
+        let repair = self.repair_of(prepared, layer);
+        let prepared = Arc::clone(prepared);
+        self.look.near_task = Some(pool.submit(Queue::LivePreview, "slice.look", move |task| {
+            run::look(prepared, layer, repair, task)
+        }));
+    }
+
+    /// Takes in a picture of a layer beside the one shown. True when the task had ended.
+    fn take_near(&mut self, pool: &Pool) -> bool {
+        let Some(end) = self.look.near_task.as_mut().and_then(Task::try_take) else {
+            return false;
+        };
+        self.look.near_task = None;
+        match end {
+            TaskEnd::Done(Ok((prepared, seen))) => {
+                self.look.near.push((prepared, Arc::new(seen)));
+            }
+            TaskEnd::Done(Err(Unplanned::Unreadable(error))) => {
+                tracing::warn!(%error, "a layer could not be drawn");
+                self.look.offsets.clear();
+            }
+            TaskEnd::Done(Err(Unplanned::Stopped)) | TaskEnd::Cancelled => {}
+            TaskEnd::Panicked(text) => {
+                tracing::error!(%text, "drawing a layer panicked");
+                self.look.offsets.clear();
+            }
+        }
+        self.draw_near(pool);
+        true
     }
 
     /// Takes in a picture that has been drawn. True when the task had ended.
@@ -653,6 +786,7 @@ impl PlateSlice {
             }
         }
         self.draw_wanted(pool);
+        self.draw_near(pool);
         true
     }
 }
@@ -752,6 +886,7 @@ impl Slices {
                 }
             }
             changed |= held.take_picture(pool);
+            changed |= held.take_near(pool);
         }
         changed
     }
@@ -772,9 +907,10 @@ impl Slices {
             refusal.map_or_else(|| message(NOTHING), |refusal| refusal.why.clone())
         })?;
         let layer = layer.min(prepared.layers - 1);
+        let repair = held.repair_of(&prepared, layer);
         Ok(
             pool.submit(Queue::LivePreview, "slice.picture", move |task| {
-                let (prepared, seen) = run::look(prepared, layer, task).ok()?;
+                let (prepared, seen) = run::look(prepared, layer, repair, task).ok()?;
                 let square = squared(&seen.runs, run::pixel_mm(&prepared), longest_side);
                 let png = layer_png(&square, longest_side);
                 // The PNG format puts the width and the height at these places.
@@ -813,7 +949,7 @@ impl Slices {
                 problems.push(gaps_closed(gaps.model, name_of, gaps.count, layers));
             }
             if let Some(limit_n) = held.now.peel_limit_n
-                && let Some(peel) = peel(&made.pulls_n, Some(limit_n))
+                && let Some(peel) = peel(&made.figures, Some(limit_n))
                 && !peel.over.is_empty()
             {
                 problems.push(peels_hard(peel.layer, peel.force_n, limit_n));
@@ -838,6 +974,8 @@ impl Slices {
                 tried: false,
                 left_out: Vec::new(),
                 gaps: Vec::new(),
+                figures: Arc::default(),
+                repaired: RepairSum::default(),
             };
         };
         let state = held.state();
@@ -875,6 +1013,14 @@ impl Slices {
             gaps: held
                 .current()
                 .map_or_else(Vec::new, |made| made.gaps.clone()),
+            figures: held
+                .made
+                .as_ref()
+                .map_or_else(Arc::default, |made| Arc::clone(&made.figures)),
+            repaired: held
+                .made
+                .as_ref()
+                .map_or_else(RepairSum::default, |made| made.repaired),
             state,
         }
     }
@@ -905,12 +1051,35 @@ impl Engine {
             (of, layer)
         });
         held.draw_wanted(&self.pool);
+        held.draw_near(&self.pool);
     }
 
     /// The last picture of a layer of `plate` that was asked for and is drawn.
     pub fn seen_layer(&self, plate: ObjectId) -> Option<Arc<SeenLayer>> {
         let slices = lock(&self.slices);
         let (_, seen) = slices.plates.get(&plate)?.look.seen.as_ref()?;
+        Some(Arc::clone(seen))
+    }
+
+    /// Asks for the pictures of the layers `offsets` layers above the one of
+    /// [`Engine::seen_layer`] of `plate`, below it where negative; the first seven are kept. They
+    /// follow the layer looked at until other offsets are asked for, and none ends it.
+    pub fn look_near(&mut self, plate: ObjectId, offsets: &[i32]) {
+        let mut slices = lock(&self.slices);
+        let Some(held) = slices.plates.get_mut(&plate) else {
+            return;
+        };
+        held.look.offsets = offsets.iter().copied().take(NEAR_KEPT).collect();
+        held.draw_near(&self.pool);
+    }
+
+    /// The picture of the layer `offset` layers from the one of [`Engine::seen_layer`], when
+    /// [`Engine::look_near`] asked for it and it is drawn.
+    pub fn seen_near(&self, plate: ObjectId, offset: i32) -> Option<Arc<SeenLayer>> {
+        let slices = lock(&self.slices);
+        let held = slices.plates.get(&plate)?;
+        let layer = held.beside(offset)?;
+        let (_, seen) = held.drawn_as_seen(held.look.near.iter(), layer)?;
         Some(Arc::clone(seen))
     }
 }

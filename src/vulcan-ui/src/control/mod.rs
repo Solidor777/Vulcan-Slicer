@@ -18,6 +18,8 @@ use crate::app::ShellApp;
 use crate::strings::define_texts;
 
 pub(crate) use controls::{mark_status, name_panel};
+#[cfg(test)]
+pub(crate) use input::take_unanswered;
 pub(crate) use input::{Driver, Reply, input_unanswered, wake};
 
 define_texts! {

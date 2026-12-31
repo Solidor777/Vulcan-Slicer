@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The list panels: Objects, Steps, History, Problems and Tasks, and what their rows share.
+//! The list panels: Objects, Steps, History, Issues, Problems and Tasks, and what their rows share.
 
 use std::sync::Arc;
 
@@ -13,6 +13,7 @@ use crate::strings::define_texts;
 use crate::{Icon, PanelContext, PanelView, Strings, UiMod, UiRegistrar, UiRegistryError};
 
 mod history;
+pub(crate) mod issues;
 mod objects;
 pub(crate) mod problems;
 mod steps;
@@ -84,7 +85,7 @@ define_texts! {
         NoTasks => "lists.no_tasks" = "Nothing is running",
         Done => "lists.done" = "Done",
         Stopped => "lists.stopped" = "Stopped",
-        SaveAs => "lists.save_as" = "Save as",
+        SaveAs => "lists.save_as" = "Save as…",
     }
 }
 
@@ -104,6 +105,8 @@ mod glyph {
     pub(super) const WARNING: Icon = Icon('\u{f071}');
     pub(super) const BAN: Icon = Icon('\u{f05e}');
     pub(super) const QUESTION: Icon = Icon('\u{f059}');
+    pub(super) const CHEVRON_LEFT: Icon = Icon('\u{f053}');
+    pub(super) const XMARK: Icon = Icon('\u{f00d}');
     pub(super) const CHEVRON_RIGHT: Icon = Icon('\u{f054}');
     pub(super) const CHEVRON_DOWN: Icon = Icon('\u{f078}');
     pub(super) const GROUP: Icon = Icon('\u{f247}');
@@ -118,7 +121,7 @@ type Panel = (
     fn() -> Box<dyn PanelView>,
 );
 
-const PANELS: [Panel; 5] = [
+const PANELS: [Panel; 6] = [
     ("lists.objects", "Objects", DockSide::Right, || {
         Box::<objects::ObjectsPanel>::default()
     }),
@@ -128,6 +131,9 @@ const PANELS: [Panel; 5] = [
     ("lists.history", "History", DockSide::Right, || {
         Box::<history::HistoryPanel>::default()
     }),
+    ("lists.issues", "Issues", DockSide::Bottom, || {
+        Box::<issues::IssuesPanel>::default()
+    }),
     ("lists.problems", "Problems", DockSide::Bottom, || {
         Box::new(problems::ProblemsPanel)
     }),
@@ -136,7 +142,7 @@ const PANELS: [Panel; 5] = [
     }),
 ];
 
-/// The Objects, Steps, History, Problems and Tasks panels. It is both the engine mod that
+/// The Objects, Steps, History, Issues, Problems and Tasks panels. It is both the engine mod that
 /// registers them and the interface mod that draws them.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ListsUiMod;

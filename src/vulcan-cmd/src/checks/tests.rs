@@ -16,8 +16,9 @@ use vulcan_ops::supports::SupportsStep;
 use vulcan_task::PoolConfig;
 
 use super::*;
-use crate::engine::{EngineConfig, Ran};
+use crate::engine::{Engine, EngineConfig, Ran};
 use crate::fixtures::{cmd, pick_printer};
+use crate::issues::{Issue, IssueKind, IssueList};
 use crate::{CommandError, JobState};
 
 /// A folder for one test, moved to the recycle bin at the end.
@@ -150,16 +151,27 @@ impl Supported {
         );
     }
 
-    /// The checks of the model once they are those of its present shape.
-    fn checked(&mut self) -> Arc<ModelChecks> {
-        let model = self.model;
+    /// The islands of the model once it is checked as it is.
+    fn checked(&mut self) -> Vec<Issue> {
         pump_until(&mut self.engine, |engine| {
-            engine
-                .checks(model)
-                .is_some_and(|checks| checks.state == CheckState::Ready)
+            issues(engine).state == CheckState::Ready
         });
-        self.engine.checks(model).unwrap()
+        islands(&self.engine)
     }
+}
+
+/// The issues of the plate.
+fn issues(engine: &Engine) -> Arc<IssueList> {
+    let kind = KindId::parse(scene::PLATE).unwrap();
+    let document = engine.session().editor().document();
+    let plate = document.objects_of_kind(&kind).next().unwrap().id();
+    engine.issues(plate)
+}
+
+fn islands(engine: &Engine) -> Vec<Issue> {
+    let mut found = issues(engine).issues.clone();
+    found.retain(|issue| issue.kind == IssueKind::Island);
+    found
 }
 
 fn pump_until(engine: &mut Engine, done: impl Fn(&Engine) -> bool) {
@@ -190,12 +202,12 @@ fn item(setting: &str, kind: &str) -> Item {
 #[test]
 fn a_hanging_block_is_listed_and_a_support_takes_it_off() {
     let mut supported = Supported::hanging_block("hanging");
-    let checks = supported.checked();
-    let [island] = &checks.islands[..] else {
-        panic!("one island, not {:?}", checks.islands);
+    let found = supported.checked();
+    let [island] = &found[..] else {
+        panic!("one island, not {found:?}");
     };
     // The block starts 12 mm up, and layers are 0.05 mm.
-    assert_eq!(island.layer, 240);
+    assert_eq!(island.layer, Some(240));
     let on_plate = supported.engine.world_box(supported.model).unwrap();
     let in_model = island.at - on_plate.min;
     assert!((7.5..12.5).contains(&in_model.x), "{in_model}");
@@ -208,7 +220,7 @@ fn a_hanging_block_is_listed_and_a_support_takes_it_off() {
         .insert(name("name"), Value::Text("Medium".to_owned()));
     supported.set("types", Value::Items(vec![medium]));
     supported.set("rules", Value::Items(vec![item("rules", "islands")]));
-    assert_eq!(supported.checked().islands, []);
+    assert_eq!(supported.checked(), []);
 }
 
 #[test]
@@ -225,13 +237,13 @@ fn a_move_on_the_plate_checks_nothing_again() {
             ("by", Value::Point3(by)),
         ],
     );
-    let after = supported.engine.checks(model).unwrap();
-    assert_eq!(after.state, CheckState::Ready);
+    assert_eq!(issues(&supported.engine).state, CheckState::Ready);
     assert!(Arc::ptr_eq(
         &found,
         &supported.engine.checks.models[&model].found
     ));
-    assert!(after.islands[0].at.distance(before.islands[0].at + by) < 1e-9);
+    let after = islands(&supported.engine);
+    assert!(after[0].at.distance(before[0].at + by) < 1e-9);
 }
 
 #[test]
@@ -249,7 +261,7 @@ fn a_check_that_fails_is_not_shown_as_done() {
         task: pool.submit(Queue::Background, "test", |_| None),
     });
     pump_until(&mut supported.engine, |engine| {
-        engine.checks(model).unwrap().state == CheckState::Failed
+        issues(engine).state == CheckState::Failed
     });
     let told = supported.engine.problems().iter().any(|problem| {
         problem.model == Some(model) && problem.text.key().to_string() == "problem.unchecked"
@@ -260,13 +272,11 @@ fn a_check_that_fails_is_not_shown_as_done() {
 #[test]
 fn without_a_printer_the_checks_ask_for_one_and_run_once_it_is_chosen() {
     let mut supported = Supported::without_printer("no-printer");
-    let model = supported.model;
-    let checks = supported.engine.checks(model).unwrap();
-    assert_eq!(checks.state, CheckState::NoPrinter);
-    let next = cmd("support.next_island");
-    let settings = ParamValues::from([(name("model"), Value::Ref(Some(model)))]);
+    assert_eq!(issues(&supported.engine).state, CheckState::NoPrinter);
+    let next = cmd("issue.next");
+    let settings = ParamValues::new();
     let Err(CommandError::Failed(why)) = supported.engine.run(&next, &settings, None) else {
-        panic!("the next island was not refused");
+        panic!("the next issue was not refused");
     };
     let said = supported.engine.session().registry().text(&why);
     assert_eq!(said, "Choose a printer first.");
@@ -280,7 +290,7 @@ fn without_a_printer_the_checks_ask_for_one_and_run_once_it_is_chosen() {
         [("plate", Value::Ref(Some(plate))), ("name", printer)],
     );
 
-    assert_eq!(supported.checked().islands.len(), 1);
+    assert_eq!(supported.checked().len(), 1);
 }
 
 #[test]

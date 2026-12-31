@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::checks::CheckState;
 use crate::command::{SessionChanges, plain};
 use crate::{
     Action, CommandBody, CommandContext, CommandDef, CommandError, CommandId, CommandStatus,
-    JobFinish, JobStart, JobWork, KeyLimit, Keymap, KeymapConflict, Platform, Registry, Selection,
-    Shapes,
+    IssueKind, IssueList, JobFinish, JobStart, JobWork, KeyLimit, Keymap, KeymapConflict, Platform,
+    Registry, Selection, Shapes,
 };
-use glam::DVec3;
 use vulcan_geom::Spot;
 use vulcan_geom::view::{CameraPose, ViewCamera};
 use vulcan_graph::eval::SavedSupports;
@@ -43,11 +43,87 @@ pub struct SupportSelection {
     pub fins: Vec<[Spot; 2]>,
 }
 
-/// What a command chose among the supports and islands, held until it has succeeded.
+/// The order of a list of issues.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IssueSort {
+    /// From the plate up.
+    #[default]
+    Layer,
+    /// The largest first, among sizes of one unit.
+    Size,
+    /// By what they are.
+    Kind,
+}
+
+impl IssueSort {
+    /// Every order.
+    pub const ALL: [IssueSort; 3] = [IssueSort::Layer, IssueSort::Size, IssueSort::Kind];
+
+    /// The order's choice in `issue.sort` and in what outside programs read.
+    pub fn choice_id(self) -> &'static str {
+        match self {
+            IssueSort::Layer => "layer",
+            IssueSort::Size => "size",
+            IssueSort::Kind => "kind",
+        }
+    }
+}
+
+/// Which issues the list shows, and in what order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IssueView {
+    /// The one kind shown; none for all of them.
+    pub kind: Option<IssueKind>,
+    /// The order of the rows.
+    pub sort: IssueSort,
+}
+
+/// What the graph of the layers shows, and what a view that colours the model by layer reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PeelValue {
+    /// The estimated pull of a layer on the film.
+    #[default]
+    Pull,
+    /// The cured area.
+    Area,
+    /// The change of area against the layer below.
+    Growth,
+    /// How far the middle moves against the layer below.
+    Shift,
+    /// The change of area and the shift together.
+    Risk,
+}
+
+impl PeelValue {
+    /// Every value.
+    pub const ALL: [PeelValue; 5] = [
+        PeelValue::Pull,
+        PeelValue::Area,
+        PeelValue::Growth,
+        PeelValue::Shift,
+        PeelValue::Risk,
+    ];
+
+    /// The value's choice in `preview.peel_shows`.
+    pub fn choice_id(self) -> &'static str {
+        match self {
+            PeelValue::Pull => "pull",
+            PeelValue::Area => "area",
+            PeelValue::Growth => "growth",
+            PeelValue::Shift => "shift",
+            PeelValue::Risk => "risk",
+        }
+    }
+}
+
+/// What a command chose among the supports, the issues and the values of the layers, held until
+/// it has succeeded.
 #[derive(Debug, Default)]
 struct Chosen {
     supports: Option<SupportSelection>,
-    island: Option<(ObjectId, usize)>,
+    issue: Option<(String, usize)>,
+    issue_view: Option<IssueView>,
+    peel_value: Option<PeelValue>,
 }
 
 /// One open project and what is done with it.
@@ -75,11 +151,14 @@ pub struct Session {
     view: ViewState,
     /// The chosen supports.
     supports: SupportSelection,
-    /// The island gone to last, as its model and its number from the lowest.
-    island: Option<(ObjectId, usize)>,
-    /// Where the islands of one model are, in world millimetres, as the engine gave them to the
-    /// command that is running.
-    found_islands: Result<Vec<DVec3>, Message>,
+    /// The issue gone to last, as its key and its place in the list it was chosen from.
+    issue: Option<(String, usize)>,
+    /// Which issues the list shows, and in what order.
+    issue_view: IssueView,
+    /// The value of the layers that is shown.
+    peel_value: PeelValue,
+    /// The issues of the plate, as the engine gave them to the command that is running.
+    found_issues: Arc<IssueList>,
     /// What the running command chose.
     chosen: Mutex<Chosen>,
     /// What the last run that succeeded had to tell.
@@ -115,8 +194,14 @@ impl Session {
             selected_step: None,
             view: ViewState::default(),
             supports: SupportSelection::default(),
-            island: None,
-            found_islands: Ok(Vec::new()),
+            issue: None,
+            issue_view: IssueView::default(),
+            peel_value: PeelValue::default(),
+            found_issues: Arc::new(IssueList {
+                state: CheckState::NoPrinter,
+                issues: Vec::new(),
+                unchecked: Vec::new(),
+            }),
             chosen: Mutex::default(),
             said: Vec::new(),
             keymap,
@@ -168,7 +253,7 @@ impl Session {
         self.selected_step = None;
         self.view = view;
         self.supports = SupportSelection::default();
-        self.island = None;
+        self.issue = None;
         self.prune();
     }
 
@@ -177,9 +262,36 @@ impl Session {
         &self.supports
     }
 
-    /// The island gone to last, as its model and its number from the lowest.
-    pub fn island(&self) -> Option<(ObjectId, usize)> {
-        self.island
+    /// The key of the chosen issue: the one gone to last.
+    pub fn issue(&self) -> Option<&str> {
+        self.issue.as_ref().map(|(key, _)| key.as_str())
+    }
+
+    /// The chosen issue's key, with its place in the list it was chosen from.
+    pub(crate) fn chosen_issue(&self) -> Option<&(String, usize)> {
+        self.issue.as_ref()
+    }
+
+    /// Which issues the list shows, and in what order.
+    pub fn issue_view(&self) -> IssueView {
+        self.issue_view
+    }
+
+    /// Shows the issues as `view` says once the running command has succeeded.
+    pub(crate) fn choose_issue_view(&self, view: IssueView) {
+        let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        chosen.issue_view = Some(view);
+    }
+
+    /// The value of the layers that is shown.
+    pub fn peel_value(&self) -> PeelValue {
+        self.peel_value
+    }
+
+    /// Shows the value `value` of the layers once the running command has succeeded.
+    pub fn choose_peel_value(&self, value: PeelValue) {
+        let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        chosen.peel_value = Some(value);
     }
 
     /// Chooses the supports `supports` once the running command has succeeded.
@@ -188,10 +300,10 @@ impl Session {
         chosen.supports = Some(supports);
     }
 
-    /// Makes `island` the one gone to once the running command has succeeded.
-    pub(crate) fn choose_island(&self, island: (ObjectId, usize)) {
+    /// Makes `issue` the one gone to once the running command has succeeded.
+    pub(crate) fn choose_issue(&self, issue: (String, usize)) {
         let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
-        chosen.island = Some(island);
+        chosen.issue = Some(issue);
     }
 
     /// Takes what the command that ran chose, and applies it when the command `succeeded`.
@@ -205,18 +317,20 @@ impl Session {
             if let Some(supports) = chosen.supports {
                 self.supports = supports;
             }
-            self.island = chosen.island.or(self.island);
+            self.issue = chosen.issue.or_else(|| self.issue.take());
+            self.issue_view = chosen.issue_view.unwrap_or(self.issue_view);
+            self.peel_value = chosen.peel_value.unwrap_or(self.peel_value);
         }
     }
 
-    /// Takes in where the islands are that the next command steps through, or why none can be told.
-    pub(crate) fn set_found_islands(&mut self, islands: Result<Vec<DVec3>, Message>) {
-        self.found_islands = islands;
+    /// Takes in the issues that the next command is about.
+    pub(crate) fn set_found_issues(&mut self, issues: Arc<IssueList>) {
+        self.found_issues = issues;
     }
 
-    /// Where those islands are, in world millimetres.
-    pub(crate) fn found_islands(&self) -> Result<&[DVec3], &Message> {
-        self.found_islands.as_deref()
+    /// The issues the running command is about.
+    pub(crate) fn found_issues(&self) -> &Arc<IssueList> {
+        &self.found_issues
     }
 
     /// Keeps of the chosen supports those whose spot `held` accepts.
@@ -524,7 +638,6 @@ impl Session {
         if self.supports.model.is_some_and(|model| !exists(model)) {
             self.supports = SupportSelection::default();
         }
-        self.island = self.island.filter(|&(model, _)| exists(model));
     }
 }
 

@@ -10,17 +10,17 @@ use std::sync::{Arc, MutexGuard};
 
 use eframe::egui_wgpu::RenderState;
 use glam::DAffine3;
-use vulcan_cmd::checks::ModelChecks;
 use vulcan_cmd::engine::Engine;
 use vulcan_cmd::ghosts::{HoleAsk, HoleGhost};
 use vulcan_cmd::slice::LostEdit;
 use vulcan_cmd::slice::{SeenLayer, SliceInfo};
 use vulcan_cmd::supports::ghost::{Ghost, GhostAsk};
-use vulcan_cmd::{CommandId, JobId, Jobs, MeshFacts, PanelId, Platform, Problem, Session};
+use vulcan_cmd::{
+    CommandId, IssueList, JobId, Jobs, MeshFacts, PanelId, Platform, Problem, Session,
+};
 use vulcan_geom::{Box3, Mesh, Spot};
 use vulcan_graph::eval::Evaluator;
-use vulcan_graph::scene::PLATE;
-use vulcan_graph::{GestureId, KindId, Message, ObjectId, ParamValues};
+use vulcan_graph::{GestureId, Message, ObjectId, ParamValues};
 use vulcan_profile::Library;
 use vulcan_task::Pool;
 
@@ -51,6 +51,13 @@ pub(crate) enum PanelEffect {
     AskHole(ObjectId, Option<HoleAsk>),
     /// Make the meshes with their skin of a model that are not made yet.
     AskSkin(ObjectId),
+    /// Draw the layers beside the one looked at on a plate, at these offsets from it.
+    LookNear(ObjectId, Vec<i32>),
+}
+
+/// The first plate of the project.
+pub(crate) fn plate_of(session: &Session) -> ObjectId {
+    vulcan_cmd::plate::first_plate(session.editor().document())
 }
 
 /// What every panel reads, the same for all of them in one frame.
@@ -196,9 +203,14 @@ impl<'a> PanelContext<'a> {
         self.env.engine.lost_edits()
     }
 
-    /// What the layers of `model` hold; none for a model without a Supports step that is on.
-    pub(crate) fn checks(&self, model: ObjectId) -> Option<Arc<ModelChecks>> {
-        self.env.engine.checks(model)
+    /// The plate the panels are about.
+    fn plate(&self) -> ObjectId {
+        plate_of(self.session())
+    }
+
+    /// All that can spoil the print of the plate.
+    pub(crate) fn issues(&self) -> Arc<IssueList> {
+        self.env.engine.issues(self.plate())
     }
 
     /// The jobs, running and ended.
@@ -237,6 +249,19 @@ impl<'a> PanelContext<'a> {
         self.env.engine.seen_layer(self.plate())
     }
 
+    /// The picture of the layer `offset` layers from the one of [`PanelContext::seen_layer`], when
+    /// [`PanelContext::look_near`] asked for it and it is drawn.
+    pub(crate) fn seen_near(&self, offset: i32) -> Option<Arc<SeenLayer>> {
+        self.env.engine.seen_near(self.plate(), offset)
+    }
+
+    /// Queues asking for the pictures of the layers `offsets` from the one shown, as
+    /// [`Engine::look_near`] takes them.
+    pub(crate) fn look_near(&mut self, offsets: Vec<i32>) {
+        self.effects
+            .push(PanelEffect::LookNear(self.plate(), offsets));
+    }
+
     /// The last ghost of a change to supports that was worked out.
     pub fn ghost(&self) -> Option<Arc<Ghost>> {
         self.env.engine.ghost()
@@ -264,15 +289,7 @@ impl<'a> PanelContext<'a> {
         self.env.engine.tools()
     }
 
-    /// The first plate of the project.
-    fn plate(&self) -> ObjectId {
-        let kind = KindId::parse(PLATE).expect("a built-in kind id is valid");
-        let document = self.session().editor().document();
-        let plate = document.objects_of_kind(&kind).next();
-        plate.expect("a project has a plate").id()
-    }
-
-    /// The workers.
+    /// The workers that slow work of a panel goes to, so that the interface does not wait.
     pub fn pool(&self) -> &'a Pool {
         self.env.engine.pool()
     }

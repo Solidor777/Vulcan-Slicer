@@ -221,9 +221,9 @@ fn machine_fields() -> Vec<Field> {
     vec![
         needed(text(
             "print_name",
-            "Name in print files",
+            "Printer code",
             "",
-            "The machine's name as its own print files write it.",
+            "The printer name written into print files.",
         )),
         needed(field(
             "size",
@@ -275,13 +275,13 @@ fn machine_fields() -> Vec<Field> {
                 ("ctb", ".ctb"),
                 ("sl1", ".sl1"),
             ],
-            "The format of the print files the machine reads.",
+            "The format of the print files the printer reads.",
         ))),
         print_file(text(
             "file_ending",
             "Ending",
             "",
-            "The ending of the machine's print files, without the point.",
+            "The ending of the printer's print files, without the point.",
         )),
         print_file(version),
     ]
@@ -328,45 +328,45 @@ fn support_type_fields() -> Vec<Field> {
             "Trunk across",
             [0.2, 5.0],
             1.0,
-            "The diameter of the trunk.",
+            "Thicker is stronger and leaves more to remove.",
         ),
         size(
             "foot",
             "Foot across",
             [0.5, 30.0],
             6.0,
-            "The diameter of the foot on the plate.",
+            "Wider holds the plate better.",
         ),
         size(
             "foot_height",
             "Foot height",
             [0.1, 5.0],
             0.8,
-            "The height of the foot.",
+            "The thick base under a support.",
         ),
         more(ranged(
             "widest_trunk",
-            "Widest trunk of a tree",
+            "Widest trunk",
             Unit::Millimetre,
             [0.2, 10.0],
             3.0,
-            "The diameter the trunk of a tree grows to at most.",
+            "The most a tree trunk may grow across.",
         )),
         more(whole(
             "most_tips",
-            "Most tips on a trunk",
+            "Tips per trunk",
             1,
             100,
             6,
-            "How many tips one trunk carries at most.",
+            "The most tips one tree trunk carries.",
         )),
         more(ranged(
             "distance",
-            "Distance from the model",
+            "Model clearance",
             Unit::Millimetre,
             [0.0, 5.0],
             0.6,
-            "The distance a support keeps from the model.",
+            "The gap supports keep from the model.",
         )),
         more(ranged(
             "steepest_lean",
@@ -450,7 +450,7 @@ fn resin_fields() -> Vec<Field> {
             Unit::Millimetre,
             0.3,
             0.0,
-            "The thickness of each layer.",
+            "Thinner layers look smoother and print slower.",
         )),
         needed(seconds(
             "exposure",
@@ -467,12 +467,12 @@ fn resin_fields() -> Vec<Field> {
         layers(
             "bottom_layers",
             "Bottom layers",
-            "How many first layers get the bottom values.",
+            "First layers that get the bottom values; 0 for none.",
         ),
         layers(
             "transition_layers",
             "Transition layers",
-            "How many layers step from the bottom exposure to the normal one.",
+            "Layers that step down to the normal exposure; 0 jumps straight.",
         ),
         text(
             "values_from",
@@ -492,21 +492,21 @@ fn resin_fields() -> Vec<Field> {
         let speed = |name: String, label: &str, help: &str| {
             number(&name, label, Unit::MillimetrePerSecond, 30.0, 0.0, help)
         };
-        for (stage, stage_label) in [(1, ""), (2, "second ")] {
+        for (stage, stage_label, height_help) in [
+            (1, "", "How far the plate rises after a layer."),
+            (
+                2,
+                "second ",
+                "How far the plate lifts. 0 means no second lift.",
+            ),
+        ] {
             let name = format!("{prefix}_lift_{stage}");
             let label = title(&format!("{stage_label}lift"));
-            let distance = number(
-                &name,
-                &label,
-                Unit::Millimetre,
-                50.0,
-                0.0,
-                "How far the plate moves in this stage.",
-            );
+            let distance = number(&name, &label, Unit::Millimetre, 50.0, 0.0, height_help);
             let speed = speed(
                 format!("{name}_speed"),
                 &format!("{label} speed"),
-                "How fast the plate moves in this stage.",
+                "How fast the plate lifts.",
             );
             if stage == 1 {
                 movement.extend([distance, speed].map(needed));
@@ -517,28 +517,28 @@ fn resin_fields() -> Vec<Field> {
         let first_down = speed(
             format!("{prefix}_return_1_speed"),
             &title("return speed"),
-            "How fast the plate comes down. With a second lift, over the first part of the way.",
+            "How fast the plate comes down; with a second lift, over the first part.",
         );
         movement.push(needed(first_down));
         movement.push(speed(
             format!("{prefix}_return_2_speed"),
-            &title("second return speed"),
-            "How fast the plate comes down over the last part of the way, after a second lift.",
+            &title("final return speed"),
+            "Speed over the last part of the way down, after a second lift.",
         ));
         for (rest, label, help) in [
             (
                 "rest_before_exposure",
-                "rest before exposure",
+                "pre-exposure rest",
                 "The wait before the light goes on.",
             ),
             (
                 "rest_before_lift",
-                "rest before lift",
+                "pre-lift rest",
                 "The wait after the light goes off.",
             ),
             (
                 "rest_after_lift",
-                "rest after lift",
+                "post-lift rest",
                 "The wait at the top of the lift.",
             ),
         ] {
@@ -561,7 +561,7 @@ fn resin_fields() -> Vec<Field> {
             0,
             255,
             0,
-            "Any lit pixel gets at least this grey.",
+            "Lit pixels are at least this grey; 0 sets no floor.",
         ),
         number(
             "blur",
@@ -569,7 +569,7 @@ fn resin_fields() -> Vec<Field> {
             Unit::Millimetre,
             0.5,
             0.0,
-            "How far the edge is softened, in whole pixels of the machine.",
+            "Softens edges, in steps of whole pixels; 0 is off.",
         ),
         yes_no(
             "smooth_between_layers",
@@ -585,7 +585,7 @@ fn resin_fields() -> Vec<Field> {
         Unit::GramPerMillilitre,
         5.0,
         0.0,
-        "The weight of one millilitre of resin.",
+        "Used for the weight shown and written into print files; empty gives no weight.",
     );
     let mut resin = vec![
         Field {
@@ -602,11 +602,16 @@ fn resin_fields() -> Vec<Field> {
         ),
         text(
             "resin_type",
-            "Resin type",
+            "Type",
             "standard resin normal",
-            "The type of resin.",
+            "Written into print files that name a resin type.",
         ),
-        text("film", "Film", "", "The film in the vat."),
+        text(
+            "film",
+            "Film",
+            "",
+            "The vat film these values are for, written into newer Anycubic files. May be empty.",
+        ),
         text("maker", "Maker", "", "Who makes the resin."),
     ];
 
@@ -623,7 +628,7 @@ fn resin_fields() -> Vec<Field> {
         }
     }
 
-    let machine = text("machine", "Machine", "", "The machine the resin is for.");
+    let machine = text("machine", "Printer", "", "The printer the resin is for.");
     let mut all = exposure;
     all.extend(movement);
     all.extend(anti_aliasing);

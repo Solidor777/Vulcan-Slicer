@@ -41,6 +41,29 @@ pub(crate) enum Asked {
     Instead(CommandId, ParamValues),
 }
 
+/// Whether running `command` from an entry asks for something before it does anything.
+pub(crate) fn opens_question(command: &CommandId) -> bool {
+    let asking = [
+        "file.open",
+        "file.save_as",
+        "file.import",
+        "file.export",
+        "slice.save",
+        "step.replace_file",
+        "step.add",
+        "step.rename",
+        "step.set_colour",
+        "object.rename",
+        "object.group",
+        "object.set_parent",
+        "object.scale",
+        "object.set_colour",
+        "object.copy",
+        "graph.fold",
+    ];
+    asking.contains(&command.to_string().as_str())
+}
+
 /// What an entry of the menu bar does. Join, Subtract and Intersect take the other model from the
 /// next click in the view while a model is selected. Every other entry, and those without one,
 /// runs its command and asks for what that lacks, as the search does.

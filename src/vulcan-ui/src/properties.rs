@@ -9,7 +9,7 @@ use vulcan_cmd::CommandId;
 use vulcan_cmd::objects::{PlaceTarget, place_target};
 use vulcan_cmd::plate::picked_resin;
 use vulcan_graph::scene::{
-    self, BOOLEAN, CUT, EDIT_SUPPORTS, HOLES, MODEL, PLACE, PLATE, SKIN, SLICE, SUPPORTS,
+    self, BOOLEAN, CUT, EDIT_SUPPORTS, FILL, HOLES, MODEL, PLACE, PLATE, SKIN, SLICE, SUPPORTS,
 };
 use vulcan_graph::{
     Document, GestureId, KindId, Object, ObjectId, ParamDef, ParamName, ParamType, ParamValues,
@@ -17,14 +17,15 @@ use vulcan_graph::{
 };
 
 use crate::editors::{
-    EditorEnv, FieldValue, ParamEdit, Suffix, common_params, is_editable, names_its_axes,
-    show_field_axes, take_cancelled_gestures,
+    EditorEnv, FieldValue, ParamEdit, Suffix, common_params, is_editable, show_field_axes,
+    take_cancelled_gestures,
 };
 use crate::icons::ICON_FAMILY;
+use crate::invoke::attach_label;
 use crate::lists::{is_kind, kind_is, model_of};
 use crate::panel_context::{follow_focus, scrolled_rows};
-use crate::property_heading::rows_by_property;
-use crate::shape::{self, holes, paint};
+use crate::property_heading::{movement_heading, movement_row, rows_by_property};
+use crate::shape::{self, fills, holes, paint};
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
 use crate::support::{edit_list, rule_cards};
@@ -50,7 +51,9 @@ define_texts! {
         SetInPlaceBefore => "properties.set_before_supports"
             = "Set tilt, scale and height in the Place before the supports.",
         SetWithTools => "properties.place_with_tools"
-            = "Change tilt, scale and height with the move, rotate and scale tools, which add a Place before the supports.",
+            = "Use the tools to tilt, scale or raise.",
+        SetWithToolsHelp => "properties.place_with_tools_help"
+            = "The tools add a Place step before the supports, so the supports are not resized.",
     }
 }
 
@@ -290,6 +293,9 @@ impl Columns {
 
 /// The name of a setting as its row writes it, with the unit of a point or a rotation.
 fn shown_name(strings: &Strings, def: &ParamDef) -> String {
+    if let Some(row) = movement_row(def) {
+        return row.name;
+    }
     let name = def.label.as_str();
     let unit = match def.ty {
         // A direction has no unit.
@@ -369,6 +375,8 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
     if let [step] = existing[..] {
         if kind_is(first, HOLES) {
             holes::list(ui, cx, step);
+        } else if kind_is(first, FILL) {
+            fills::list(ui, cx, step);
         } else if kind_is(first, SKIN) {
             paint::line(ui, cx, step);
         } else if kind_is(first, CUT) {
@@ -435,7 +443,11 @@ pub(crate) fn setting_rows(
             ui.add_space(f32::from(PANEL_MARGIN) / 2.0);
             ui.weak(&group.label);
         }
+        let mut layers = None;
         for def in defs {
+            if let Some(heading) = movement_heading(strings, def, &mut layers) {
+                ui.weak(heading);
+            }
             let writer = Writer::of(&objects, def.name.as_str()).map(|writer| match writer {
                 Writer::Step(step) if kind_is(first, CUT) => {
                     shape::owner(session, step).map_or(writer, |model| Writer::Cut(model, step))
@@ -493,9 +505,7 @@ pub(crate) fn setting_rows(
                     };
                     let (change, response) =
                         show_field_axes(ui, def, &value, &env, Suffix::Hidden, open);
-                    if !names_its_axes(&def.ty) {
-                        response.clone().labelled_by(label.id).accessible_name(name);
-                    }
+                    attach_label(&response, &label, name, def);
                     follow_focus(&response);
                     if focus_wanted && enabled {
                         response.request_focus();
@@ -550,7 +560,10 @@ pub(crate) fn setting_rows(
             PlaceTarget::Edit(_) => SupportsText::SetInPlaceBefore,
             PlaceTarget::NewAfter(_) => SupportsText::SetWithTools,
         };
-        ui.label(strings.text(note));
+        let shown = ui.label(strings.text(note));
+        if matches!(note, SupportsText::SetWithTools) {
+            shown.on_hover_text(strings.text(SupportsText::SetWithToolsHelp));
+        }
     }
     if resin.is_some() && ui.button(strings.text(SliceText::SaveToResin)).clicked() {
         cx.invoke(command_id("profile.save_from_project"));

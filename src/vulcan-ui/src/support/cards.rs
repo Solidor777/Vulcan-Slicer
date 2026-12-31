@@ -11,7 +11,7 @@ use vulcan_profile::{Group, Kind, fields};
 use vulcan_support::RuleResult;
 
 use super::rules::run;
-use crate::editors::{Suffix, show_field_with};
+use crate::editors::{Suffix, show_field_with, with_help};
 use crate::invoke::edited;
 use crate::profiles::{ProfileText, off_without_tines};
 use crate::shape::paint;
@@ -81,18 +81,20 @@ define_texts! {
         /// Placeholder: `number`.
         RemoveRule => "support.remove_rule" = "Remove rule {number}",
         Where => "support.where" = "Where",
-        Angles => "support.angles" = "Angle from the vertical",
+        Angles => "support.angles" = "Angles",
         Height => "support.height" = "Height",
         Area => "support.area" = "Area",
         To => "support.to" = "to",
-        AddCondition => "support.add_condition" = "Add a condition",
+        AddCondition => "support.add_condition" = "Add condition",
+        AddConditionHelp => "support.add_condition_help" = "Limits the rule by height or area.",
         Type => "support.type" = "Type",
         /// Placeholder: `name`.
         TypeChanged => "support.type_changed" = "{name}, changed",
         EditType => "support.edit_type" = "Edit type",
         More => "support.more" = "More",
-        NewTypeName => "support.new_type_name" = "Name of the new type",
-        SaveType => "support.save_type" = "Save as a new type",
+        NewTypeName => "support.new_type_name" = "Type name",
+        SaveType => "support.save_type" = "Save new type",
+        SaveTypeHelp => "support.save_type_help" = "Keeps these sizes as a type of your own.",
         LeanUpTo => "support.lean" = "Lean up to",
     }
 }
@@ -377,7 +379,7 @@ pub(crate) fn field(
         show_field_with(ui, def, &current, &env, Suffix::Shown)
     });
     let (change, response) = shown.inner;
-    response.accessible_name(name).on_hover_text(&def.help);
+    with_help(response.accessible_name(name), &def.help);
     change.map(|change| (edited(&current, &change.edit), change.gesture))
 }
 
@@ -424,7 +426,7 @@ fn place(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>) {
     });
     if let Some(of) = def("of") {
         ui.horizontal_wrapped(|ui| {
-            ui.label(&of.label);
+            with_help(ui.label(&of.label), &of.help);
             rule_field(ui, cx, card, of, &of.label);
         });
     }
@@ -459,13 +461,16 @@ fn place(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>) {
         }
     }
     if !hidden.is_empty() {
-        ui.menu_button(strings.text(CardText::AddCondition), |ui| {
+        let added = ui.menu_button(strings.text(CardText::AddCondition), |ui| {
             for (label, id) in hidden {
                 if ui.button(strings.text(label)).clicked() {
                     ui.data_mut(|data| data.insert_temp(id, true));
                 }
             }
         });
+        added
+            .response
+            .on_hover_text(strings.text(CardText::AddConditionHelp));
     }
 }
 
@@ -477,7 +482,9 @@ fn support(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>) {
     let Some(kind) = kinds.iter().find(|kind| kind.id == item.kind) else {
         return;
     };
-    type_row(ui, cx, card);
+    if let Some(def) = kind.params.get(&built_in_name("type")) {
+        type_row(ui, cx, card, def);
+    }
     let fin = text(item, "shape") == "fin";
     if let Some(def) = kind.params.get(&built_in_name("shape")) {
         shape_row(ui, cx, card, def, &kinds);
@@ -502,7 +509,7 @@ fn support(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>) {
             _ => def.label.as_str(),
         };
         ui.horizontal_wrapped(|ui| {
-            ui.label(label);
+            with_help(ui.label(label), &def.help);
             rule_field(ui, cx, card, &def, label);
         });
     }
@@ -532,8 +539,8 @@ fn shape_row(
     let wanted = text(card.item, "shape");
     let shown = all.iter().find(|option| option.id == wanted);
     ui.horizontal_wrapped(|ui| {
-        ui.label(&def.label);
-        egui::ComboBox::from_id_salt("shape")
+        with_help(ui.label(&def.label), &def.help);
+        let shape = egui::ComboBox::from_id_salt("shape")
             .selected_text(shown.map_or("", |option| option.label.as_str()))
             .show_ui(ui, |ui| {
                 for option in &all {
@@ -554,13 +561,13 @@ fn shape_row(
                 }
             })
             .response
-            .accessible_name(&def.label)
-            .on_hover_text(&def.help);
+            .accessible_name(&def.label);
+        with_help(shape, &def.help);
     });
 }
 
 /// The drop-down of support types, and the sizes of the one the rule names.
-fn type_row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>) {
+fn type_row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>, def: &ParamDef) {
     let strings = cx.strings();
     let wanted = text(card.item, "type");
     let held = card
@@ -594,13 +601,13 @@ fn type_row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>) {
         .unwrap_or_default();
     ui.horizontal_wrapped(|ui| {
         let name = strings.text(CardText::Type);
-        ui.label(name);
+        with_help(ui.label(name), &def.help);
         let shown = if changed {
             strings.format(CardText::TypeChanged, &[("name", wanted)])
         } else {
             wanted.to_owned()
         };
-        egui::ComboBox::from_id_salt("type")
+        let picked = egui::ComboBox::from_id_salt("type")
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 for other in &names {
@@ -616,6 +623,7 @@ fn type_row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>) {
             })
             .response
             .accessible_name(name);
+        with_help(picked, &def.help);
         let button = egui::Button::selectable(editing, strings.text(CardText::EditType));
         if ui.add_enabled(held.is_some(), button).clicked() {
             editing = !editing;
@@ -632,7 +640,7 @@ fn type_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>, he
     let strings = cx.strings();
     let mut row = |ui: &mut egui::Ui, def: &ParamDef| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(&def.label);
+            with_help(ui.label(&def.label), &def.help);
             if let Some((value, gesture)) = field(ui, strings, def, held.item, &def.label) {
                 let setting = Value::Text(def.name.as_str().to_owned());
                 let own = vec![("name", setting), ("value", value)];
@@ -676,7 +684,10 @@ fn type_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, card: &Card<'_>, he
             .desired_width(140.0);
         ui.add(edit).accessible_name(hint);
         let save = egui::Button::new(strings.text(CardText::SaveType));
-        if ui.add_enabled(!new.is_empty() && !taken, save).clicked() {
+        let saved = ui
+            .add_enabled(!new.is_empty() && !taken, save)
+            .on_hover_text(strings.text(CardText::SaveTypeHelp));
+        if saved.clicked() {
             let settings = vec![
                 ("step", Value::Ref(Some(card.step))),
                 ("type", Value::Text(text(held.item, "name").to_owned())),

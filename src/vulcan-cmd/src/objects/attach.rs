@@ -205,9 +205,9 @@ pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryErro
         optional("there", "Place there", ParamType::Spot, there),
         optional(
             "turn",
-            "Turn",
+            "Rotate",
             angle,
-            "The turn about the line through the two places.",
+            "The rotation about the line through the two places.",
         ),
         optional(
             "distance",

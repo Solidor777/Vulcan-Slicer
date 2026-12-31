@@ -54,11 +54,11 @@ fn the_pages_report_theme_memory_and_outside_control_changes() {
     };
     click(harness, "Dark");
     click(harness, "Memory");
-    click(harness, "Set a memory limit");
+    click(harness, "Limit memory");
     click(harness, "Outside control");
-    click(harness, "Let programs on this computer control Vulcan");
+    click(harness, "Allow outside control");
     click(harness, "Copy");
-    click(harness, "New key");
+    click(harness, "New access key");
     assert_eq!(
         *changes.borrow(),
         [

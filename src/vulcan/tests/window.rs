@@ -19,7 +19,7 @@ use vulcan_cmd::control::{
     ControlAnswer, ControlHandle, ControlInfo, ControlRequest, KeysAction, MouseAction,
     MouseButton, Place,
 };
-use vulcan_cmd::{JobState, Key, KeyChord, Modifiers};
+use vulcan_cmd::{IssueKind, JobState, Key, KeyChord, Modifiers};
 use vulcan_ui::{AppDirs, FileDialogs, PendingPick, ShellApp, ShellConfig};
 
 use crate::common::{Folder, assert_corners, write_box, write_stl};
@@ -130,14 +130,12 @@ impl Window {
         harness.get_by_label("Edit").click();
         frames(&mut harness);
         // The menu entry comes before the panel tab of the same name.
-        let entry = harness.get_all_by_label("Settings").next();
+        let entry = harness.get_all_by_label("Preferences").next();
         entry.expect("the Edit menu has Settings").click();
         frames(&mut harness);
         harness.get_by_label("Outside control").click();
         frames(&mut harness);
-        harness
-            .get_by_label("Let programs on this computer control Vulcan")
-            .click();
+        harness.get_by_label("Allow outside control").click();
         frames(&mut harness);
         let control = calls.lock().unwrap().take().expect("the server started");
         let mut window = Window {
@@ -349,11 +347,11 @@ impl Window {
     /// with every value a print needs.
     fn set_up_printer(&mut self, machine: &Path) {
         self.click("Edit");
-        self.click("Profiles...");
+        self.click("Profiles…");
         self.picks.queue(&[machine]);
-        self.click_leftmost("Import");
+        self.click_leftmost("Import…");
         self.press("Escape");
-        self.click("Machine");
+        self.click("Printer");
         self.click_last("Small");
 
         self.click("Resin");
@@ -417,7 +415,7 @@ fn from_a_file_to_a_saved_print_file() {
     window.set_up_printer(&machine);
 
     window.picks.queue(&[&part]);
-    window.click_last("Import");
+    window.click_last("Import…");
 
     // Slicing the open box closes gaps, and their fix leads to the layer.
     window.press("Mod+R");
@@ -425,6 +423,7 @@ fn from_a_file_to_a_saved_print_file() {
     window.click_first("Go to");
     assert!(!window.places("Slice settings").is_empty());
     window.press("Mod+1");
+    window.click("Problems");
     window.click_first("Repair");
 
     // Lay the box on a face, make two more of it and arrange the three.
@@ -456,9 +455,9 @@ fn from_a_file_to_a_saved_print_file() {
 
     // The file holds the new exposure.
     window.click("Edit");
-    window.click("Profiles...");
+    window.click("Profiles…");
     window.picks.queue(&[&saved]);
-    window.click_leftmost("Import");
+    window.click_leftmost("Import…");
     let ControlAnswer::Profiles { resins, .. } = window.run_tool("read_profiles", json!({})) else {
         panic!("the profiles are read");
     };
@@ -517,10 +516,10 @@ fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
     let mut window = Window::open(&folder.file("window"));
     // Import, from the right-click menu of the empty 3D view.
     window.picks.queue(&[&first, &second]);
-    let [x, y] = window.places("Open project")[0];
+    let [x, y] = window.places("Open project…")[0];
     window.click_at([x, y + 80.0], MouseButton::Secondary);
     // The menu's entry comes after the empty view's button of the same name.
-    let entry = *window.places("Import").last().unwrap();
+    let entry = *window.places("Import…").last().unwrap();
     window.click_at(entry, MouseButton::Primary);
 
     // Group: both rows of the object list, then the shortcut and the rename key.
@@ -535,7 +534,7 @@ fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
     window.click("Add step");
     let entry = *window.places("Place").last().unwrap();
     window.click_at(entry, MouseButton::Primary);
-    for (row, field) in [(0, "Turn X"), (1, "Turn Z")] {
+    for (row, field) in [(0, "Rotate X"), (1, "Rotate Z")] {
         let at = window.places("Place")[row];
         window.click_at(at, MouseButton::Primary);
         window.click(field);
@@ -692,14 +691,16 @@ impl Window {
     fn islands(&mut self, model: u64) -> Vec<[f64; 3]> {
         let deadline = Instant::now() + Duration::from_secs(300);
         loop {
-            let answer = self.run_tool("read_checks", json!({ "model": model }));
-            let ControlAnswer::Checks(checks) = answer else {
-                panic!("the checks are read");
+            let answer = self.run_tool("read_issues", json!({}));
+            let ControlAnswer::Issues(found, ..) = answer else {
+                panic!("the issues are read");
             };
-            if format!("{:?}", checks.state) == "Ready" {
-                return checks
-                    .islands
+            if format!("{:?}", found.state) == "Ready" {
+                return found
+                    .issues
                     .iter()
+                    .filter(|issue| issue.kind == IssueKind::Island)
+                    .filter(|issue| issue.model.is_some_and(|on| on.raw() == model))
                     .map(|island| island.at.to_array())
                     .collect();
             }
@@ -748,7 +749,7 @@ fn supports_by_rules_and_by_hand_to_a_print_file() {
     let mut window = Window::open(&folder.file("data"));
     window.set_up_printer(&machine);
     window.picks.queue(&[&part]);
-    window.click_last("Import");
+    window.click_last("Import…");
     window.press("Mod+2");
     window.click("Add supports");
     let held = window.held();
@@ -894,7 +895,7 @@ fn the_four_tools_answer_the_pointer() {
     write_box(&second, [6.0, 6.0, 6.0]);
     let mut window = Window::open(&folder.file("data"));
     window.picks.queue(&[&first, &second]);
-    window.click_last("Import");
+    window.click_last("Import…");
 
     window.click_leftmost("Drain hole");
     window.frame("base");
@@ -941,7 +942,7 @@ fn a_fin_is_drawn_and_deleted_with_the_pointer() {
     window.run_tool("run_command", choose);
     window.settle();
     window.picks.queue(&[&part]);
-    window.click_last("Import");
+    window.click_last("Import…");
     window.press("Mod+2");
     window.click("Add supports");
     let held = window.held();

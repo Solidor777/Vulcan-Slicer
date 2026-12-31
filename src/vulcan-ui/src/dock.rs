@@ -47,6 +47,9 @@ const CENTRE_SHARE: f32 = 0.75;
 /// The share of the middle column's height the bottom panels take by default.
 const BOTTOM_SHARE: f32 = 0.25;
 
+/// The panel whose tab counts the issues.
+const ISSUES_PANEL: &str = "lists.issues";
+
 /// The command that puts the current workspace's default layout back.
 const RESET_LAYOUT: &str = "layout.reset";
 
@@ -311,9 +314,9 @@ fn add_panel(tree: &mut Tree<Pane>, slots: &Slots, side: Side, group: &[PanelId]
     tree.root = add_linear(&mut tree.tiles, dir, &parts);
 }
 
-/// The tree of `layout`, with each panel of `slots` it lacks added and the panels of its hidden
-/// list hidden. `None` when the tree is not usable: its panes name a panel twice, or one that is
-/// not in the workspace.
+/// The tree of `layout`, without the panes of panels the workspace does not have, with each panel
+/// of `slots` it lacks added and the panels of its hidden list hidden. `None` when the tree is not
+/// usable: its panes name a panel of the workspace twice.
 ///
 /// Visibility comes from the hidden list alone, whatever the tree's own record of it says, and
 /// only a panel outside the centre is hidden.
@@ -323,10 +326,17 @@ fn usable_tree(layout: SavedLayout, slots: &Slots) -> Option<Tree<Pane>> {
         .groups()
         .flat_map(|(_, group)| group.iter().map(ToString::to_string))
         .collect();
-    for (_, pane) in panes_in_order(&tree)? {
-        if !expected.remove(&pane.panel) {
+    let known = expected.clone();
+    let mut unknown = Vec::new();
+    for (tile, pane) in panes_in_order(&tree)? {
+        if !known.contains(&pane.panel) {
+            unknown.push(tile);
+        } else if !expected.remove(&pane.panel) {
             return None;
         }
+    }
+    for tile in unknown {
+        tree.remove_recursively(tile);
     }
     for (side, group) in slots.groups() {
         for panel in group {
@@ -708,8 +718,8 @@ impl Behavior<Pane> for DockBehavior<'_> {
         let panel = PanelId::parse(&pane.panel).ok();
         let def = panel.and_then(|panel| self.env.session().registry().panel(&panel));
         match def {
-            Some(def) if pane.panel == "support.islands" => {
-                crate::support::tab_title(self.env, &def.label).into()
+            Some(def) if pane.panel == ISSUES_PANEL => {
+                crate::lists::issues::tab_title(self.env, &def.label).into()
             }
             Some(def) => def.label.as_str().into(),
             None => pane.panel.as_str().into(),

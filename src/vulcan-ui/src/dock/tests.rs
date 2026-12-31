@@ -81,15 +81,16 @@ fn each_workspace_keeps_its_own_layout() {
 }
 
 #[test]
-fn a_layout_with_a_panel_that_is_not_installed_is_not_used() {
+fn a_panel_that_is_not_installed_leaves_the_rest_of_the_layout() {
     let (_scratch, path, mut dock) = fresh();
     dock.toggle(&p("t.problems"));
     dock.save().unwrap();
     let mut fewer = slots();
     fewer[0].right.pop();
     let (narrow, messages) = Dock::load(path, fewer, &strings());
-    assert_eq!(messages.len(), 1);
-    assert!(narrow.is_visible(&p("t.problems")));
+    assert!(messages.is_empty(), "{messages:?}");
+    assert!(!narrow.is_visible(&p("t.problems")));
+    assert!(narrow.is_visible(&p("t.history")));
 }
 
 #[test]

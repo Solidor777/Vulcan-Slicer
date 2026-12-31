@@ -25,7 +25,7 @@ mod tests;
 /// The English text of each message of this module, by key.
 pub(crate) const TEXTS: [(&str, &str); 5] = [
     (NOTHING_LEFT, "Nothing is left of the model."),
-    (NOT_CLOSED, "This model is not closed, so it cannot be cut."),
+    (NOT_CLOSED, "This model is not closed. Add a Repair step."),
     (CUTTER_NOT_CLOSED, "The model it cuts with is not closed."),
     (
         CROSSES,

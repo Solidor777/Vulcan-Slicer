@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use egui_kittest::Harness;
 use vulcan_cmd::engine::{Engine, EngineConfig, Ran};
 use vulcan_cmd::{JobState, PanelId, Platform};
-use vulcan_graph::{ObjectId, ParamValues, Value};
+use vulcan_graph::{KindId, ObjectId, ParamValues, Value, scene};
 use vulcan_profile::{Library, photon_p1_max};
 use vulcan_task::PoolConfig;
 
@@ -30,6 +30,15 @@ pub(crate) fn pick_printer(data: &Path) {
     let mut library = Library::open(&data.join("profiles"));
     library.pick_machine(&name).unwrap();
 }
+
+/// The boxes of a cup of 30 mm, closed on the plate side and open towards the film.
+pub(crate) const CUP: [[[f32; 3]; 2]; 5] = [
+    [[0.0, 0.0, 0.0], [30.0, 30.0, 2.0]],
+    [[0.0, 0.0, 1.0], [2.0, 30.0, 10.0]],
+    [[28.0, 0.0, 1.0], [30.0, 30.0, 10.0]],
+    [[1.0, 0.0, 1.0], [29.0, 2.0, 10.0]],
+    [[1.0, 28.0, 1.0], [29.0, 30.0, 10.0]],
+];
 
 /// Strings over a registry with no mods.
 pub(crate) fn strings() -> Strings {
@@ -179,6 +188,9 @@ impl BenchState {
                 PanelEffect::AskSkin(model) => {
                     self.engine_mut().skinned(model);
                 }
+                PanelEffect::LookNear(plate, offsets) => {
+                    self.engine_mut().look_near(plate, &offsets);
+                }
             }
         }
         self.engine_mut().pump();
@@ -201,6 +213,15 @@ impl PanelBench {
     pub(crate) fn with_mods(view: Box<dyn PanelView>, mods: Vec<Box<dyn Mod>>) -> PanelBench {
         let folder = scratch_dir();
         pick_printer(&folder.join("data"));
+        PanelBench::open(folder, view, mods)
+    }
+
+    /// A bench whose projects have no printer chosen.
+    pub(crate) fn without_printer(view: Box<dyn PanelView>) -> PanelBench {
+        PanelBench::open(scratch_dir(), view, Vec::new())
+    }
+
+    fn open(folder: ScratchDir, view: Box<dyn PanelView>, mods: Vec<Box<dyn Mod>>) -> PanelBench {
         let engine = Engine::new(EngineConfig {
             data: folder.join("data"),
             pool: PoolConfig {
@@ -251,7 +272,6 @@ impl PanelBench {
 
     /// Imports a tetrahedron and returns its model.
     pub(crate) fn import(&mut self) -> ObjectId {
-        let path = self.folder.join("solid.stl");
         let corners = [[0, 0, 0], [10, 0, 0], [0, 10, 0], [0, 0, 10]];
         let mut text = String::from("solid t\n");
         for triangle in [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]] {
@@ -262,6 +282,12 @@ impl PanelBench {
             text.push_str("endloop\nendfacet\n");
         }
         text.push_str("endsolid t\n");
+        self.import_text("solid.stl", text)
+    }
+
+    /// Imports the ASCII STL `text` as the file `name` and returns its model.
+    fn import_text(&mut self, name: &str, text: String) -> ObjectId {
+        let path = self.folder.join(name);
         std::fs::write(&path, text).unwrap();
         let paths = Value::List(vec![Value::Path(path)]);
         let Ran::Job(id) = self.run("file.import", &[("paths", paths)]) else {
@@ -275,6 +301,65 @@ impl PanelBench {
         });
         self.wait_for_steps();
         self.engine().session().selection().primary().unwrap()
+    }
+
+    /// Imports the boxes, each from its lowest corner to its highest, as one model.
+    pub(crate) fn import_boxes(&mut self, boxes: &[[[f32; 3]; 2]]) -> ObjectId {
+        const FACES: [[usize; 4]; 6] = [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ];
+        let mut text = String::from("solid b\n");
+        for [low, high] in boxes {
+            let corner = |index: usize| {
+                [0, 1, 2].map(|axis| {
+                    let from = if index >> axis & 1 == 0 { low } else { high };
+                    from[axis]
+                })
+            };
+            for [a, b, c, d] in FACES {
+                for triangle in [[a, b, c], [a, c, d]] {
+                    text.push_str("facet normal 0 0 0\nouter loop\n");
+                    for [x, y, z] in triangle.map(corner) {
+                        text.push_str(&format!("vertex {x} {y} {z}\n"));
+                    }
+                    text.push_str("endloop\nendfacet\n");
+                }
+            }
+        }
+        text.push_str("endsolid b\n");
+        self.import_text("boxes.stl", text)
+    }
+
+    /// Gives the plate a resin of its own, whose layers are 0.05 mm.
+    pub(crate) fn pick_resin(&mut self) {
+        let text = |text: &str| Value::Text(text.to_owned());
+        let resin = [
+            ("kind", Value::Choice("resin".to_owned())),
+            ("name", text("My grey")),
+        ];
+        self.run("profile.new", &resin);
+        let plate = Value::Ref(Some(self.first_of(scene::PLATE)));
+        let chosen = [("plate", plate), ("name", text("My grey"))];
+        self.run("plate.set_resin", &chosen);
+        let step = Value::Ref(Some(self.first_of(scene::SLICE)));
+        let height = [
+            ("step", step),
+            ("name", text("layer_height")),
+            ("value", Value::mm(0.05)),
+        ];
+        self.run("step.set", &height);
+    }
+
+    /// The first object of the kind `kind` in the project.
+    pub(crate) fn first_of(&self, kind: &str) -> ObjectId {
+        let kind = KindId::parse(kind).unwrap();
+        let document = self.engine().session().editor().document();
+        document.objects_of_kind(&kind).next().unwrap().id()
     }
 
     /// Waits until every step has its result, and draws it.

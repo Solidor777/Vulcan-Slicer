@@ -71,13 +71,13 @@ define_texts! {
         /// The part of a Place step's fact line for its move. Placeholder: `axes`.
         PlaceMove => "place.move" = "move {axes}",
         /// The part of a Place step's fact line for its turn. Placeholder: `axes`.
-        PlaceTurn => "place.turn" = "turn {axes}",
+        PlaceTurn => "place.turn" = "rotate {axes}",
         /// The part of a Place step's fact line for its scale. Placeholder: `factors`.
         PlaceScale => "place.scale" = "scale {factors}",
         /// The fact line of a Place step that changes nothing.
         PlaceNone => "place.none" = "not moved",
         /// The name of a command that shows or hides a panel. Placeholder: `panel`.
-        LabelTogglePanel => "label.toggle_panel" = "Show or Hide {panel}",
+        LabelTogglePanel => "label.toggle_panel" = "Toggle {panel}",
         /// A reference to no object.
         FieldNone => "field.none" = "None",
         /// A list, by how many it holds. Placeholder: `count`.

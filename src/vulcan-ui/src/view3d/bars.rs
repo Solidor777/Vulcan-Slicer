@@ -23,11 +23,12 @@ use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
 
 define_texts! {
     pub enum View3dText {
-        ShowingStep => "view3d.showing_step"
-            = "{model}: showing step {step} of {count}. New steps go here.",
+        /// Placeholders: `model`, `step`, `count`.
+        ShowingStep => "view3d.showing_step" = "{model}: step {step} of {count}",
+        ShowingStepHelp => "view3d.showing_step_help" = "New steps are added after this one.",
         Select => "view3d.select" = "Select",
         Move => "view3d.move" = "Move",
-        Turn => "view3d.turn" = "Turn",
+        Turn => "view3d.turn" = "Rotate",
         Scale => "view3d.scale" = "Scale",
         Free => "view3d.free" = "Free",
         Top => "view3d.top" = "Top",
@@ -38,11 +39,27 @@ define_texts! {
         Right => "view3d.right" = "Right",
         ShowFinal => "view3d.show_final" = "Show final",
         DropFiles => "view3d.drop_files" = "Drop model files here",
-        Import => "view3d.import" = "Import",
-        OpenProject => "view3d.open_project" = "Open project",
+        Import => "view3d.import" = "Import…",
+        OpenProject => "view3d.open_project" = "Open project…",
         RecentProjects => "view3d.recent_projects" = "Recent projects",
         NoGraphics => "view3d.no_graphics" = "The 3D view needs a graphics card.",
-        ToolHint => "view3d.tool_hint" = "{tool} ({key})",
+        /// Placeholders: `help`, `key`.
+        ToolHint => "view3d.tool_hint" = "{help} ({key})",
+        SelectHelp => "view3d.select_help" = "Click a model to select it.",
+        MoveHelp => "view3d.move_help" = "Drag a model across the plate.",
+        TurnHelp => "view3d.turn_help" = "Drag a ring to rotate a model.",
+        ScaleHelp => "view3d.scale_help" = "Drag a handle to resize a model.",
+        LayOnFaceHelp => "view3d.lay_on_face_help" = "Click a flat area to put it on the plate.",
+        CutHelp => "view3d.cut_help" = "Cut a model in two with a plane.",
+        AttachHelp => "view3d.attach_help"
+            = "Fix one model to a place on another. Drag the mark to adjust; Esc cancels.",
+        DrainHoleHelp => "view3d.drain_hole_help"
+            = "Add holes that let resin out. Drag a hole to move it, Delete removes it.",
+        PaintHelp => "view3d.paint_help"
+            = "Paint where a skin or supports go. [ and ] change the brush size.",
+        PickSupportHelp => "view3d.pick_support_help" = "Click a support to select it.",
+        AddSupportHelp => "view3d.add_support_help" = "Click a model to add a support.",
+        BraceHelp => "view3d.brace_help" = "Click two supports to brace them.",
         Hide => "view3d.hide" = "Hide",
         FrameAll => "view3d.frame_all" = "Frame all",
         LookFrom => "view3d.look_from" = "Look from",
@@ -62,8 +79,49 @@ define_texts! {
         Copy => "view3d.copy" = "Copy",
         HowMany => "view3d.how_many" = "How many?",
         Arrange => "view3d.arrange" = "Arrange",
-        Turns => "view3d.turns" = "Turn models",
+        Turns => "view3d.turns" = "Rotate models",
         Section => "view3d.section" = "Cross-section",
+        Flip => "view3d.flip" = "Flip",
+        FlipHelp => "view3d.flip_help" = "Keeps the other side of the cut.",
+        Slab => "view3d.slab" = "Slab",
+        SlabHelp => "view3d.slab_help" = "Shows only a slice of the models at the cut.",
+        Thickness => "view3d.thickness" = "Thickness",
+        ThicknessHelp => "view3d.thickness_help" = "How thick the slice is.",
+        Look => "view3d.look" = "Look",
+        LookHelp => "view3d.look_help" = "How the models are drawn.",
+        Solid => "view3d.solid" = "Solid",
+        SolidHelp => "view3d.solid_help" = "Shaded surfaces that hide what is behind them.",
+        Xray => "view3d.xray" = "X-ray",
+        XrayHelp => "view3d.xray_help"
+            = "See-through surfaces, so that what is inside shows. Shift+X switches it.",
+        Wireframe => "view3d.wireframe" = "Wireframe",
+        WireframeHelp => "view3d.wireframe_help" = "Only the edges of the triangles.",
+        Colours => "view3d.colours" = "Colours",
+        ColoursHelp => "view3d.colours_help" = "What colours the models.",
+        OwnColour => "view3d.own_colour" = "Model",
+        OwnColourHelp => "view3d.own_colour_help" = "Each model in its own colour.",
+        Overhang => "view3d.overhang" = "Overhang",
+        OverhangHelp => "view3d.overhang_help"
+            = "Faces that look down: yellow within 60 degrees of flat, red within 45.",
+        Zones => "view3d.zones" = "Exposure zones",
+        ZonesHelp => "view3d.zones_help"
+            = "Blue marks the bottom layers, light blue the transition layers. Needs a printer and a resin.",
+        Contact => "view3d.contact" = "Plate contact",
+        ContactHelp => "view3d.contact_help"
+            = "Orange marks what the first layer cures. Needs a printer and a resin.",
+        Show => "view3d.show" = "Show",
+        ShowHelp => "view3d.show_help" = "What shows besides the models, and the light on them.",
+        Issues => "view3d.issues" = "Issues",
+        IssuesHelp => "view3d.issues_help" = "Shows the issues on the models.",
+        Light => "view3d.light" = "Light",
+        LightHelp => "view3d.light_help" = "Where the light comes from.",
+        Headlight => "view3d.headlight" = "Headlight",
+        HeadlightHelp => "view3d.headlight_help" = "Lit from where you look.",
+        Studio => "view3d.studio" = "Studio",
+        StudioHelp => "view3d.studio_help"
+            = "Lit from the upper left front and weakly from behind.",
+        Flat => "view3d.flat" = "Flat",
+        FlatHelp => "view3d.flat_help" = "No shading: every face shows its colour as it is.",
         Layers => "view3d.layers" = "Layers",
         AxisX => "view3d.axis_x" = "X",
         AxisY => "view3d.axis_y" = "Y",
@@ -79,7 +137,8 @@ define_texts! {
         NoCavity => "view3d.no_cavity" = "No cavity here",
         OpenModel => "view3d.open_model" = "This model is not closed.",
         SupportsApart => "view3d.supports_apart"
-            = "Supports do not avoid each other. Join the two to support them as one.",
+            = "Supports may cross each other.",
+        SupportsApartHelp => "view3d.supports_apart_help" = "Join the two models to support them as one.",
         Join => "view3d.join" = "Join",
         Fill => "view3d.fill" = "Fill",
         Erase => "view3d.erase" = "Erase",
@@ -111,24 +170,25 @@ pub(super) fn tool_rail(
     ui: &mut Ui,
     cx: &mut PanelContext<'_>,
     command: &str,
-    tools: &[(&str, View3dText)],
+    tools: &[(&str, View3dText, View3dText)],
     active: &str,
 ) {
     let size = egui::vec2(RAIL_WIDTH, ui.available_height());
     let justified = egui::Layout::top_down(egui::Align::Min).with_cross_justify(true);
     ui.allocate_ui_with_layout(size, justified, |ui| {
         ui.set_width(RAIL_WIDTH);
-        for &(id, label) in tools {
+        for &(id, label, help) in tools {
             let label = cx.strings().text(label).to_owned();
             let action = Action::Choice {
                 command: command_id(command),
                 option: id.to_owned(),
             };
+            let help = cx.strings().text(help);
             let hint = match shortcut_text(cx.session(), &action, cx.platform()) {
                 Some(key) => cx
                     .strings()
-                    .format(View3dText::ToolHint, &[("tool", &label), ("key", &key)]),
-                None => label.clone(),
+                    .format(View3dText::ToolHint, &[("help", help), ("key", &key)]),
+                None => help.to_owned(),
             };
             if ui
                 .selectable_label(id == active, label)
@@ -182,7 +242,8 @@ pub(super) fn step_bar(ui: &mut Ui, cx: &mut PanelContext<'_>, rect: Rect) {
             .inner_margin(4)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.colored_label(Color32::WHITE, words);
+                    let help = cx.strings().text(View3dText::ShowingStepHelp);
+                    ui.colored_label(Color32::WHITE, words).on_hover_text(help);
                     if ui
                         .button(cx.strings().text(View3dText::ShowFinal))
                         .clicked()

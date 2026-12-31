@@ -2,8 +2,10 @@
 //! Adding drain holes and making their plugs, which are one model beside the part.
 
 use vulcan_graph::built_in_name as name;
-use vulcan_graph::scene::{self, HOLES, MODEL};
-use vulcan_graph::{Item, ObjectId, ParamDef, ParamType, ParamValues, Transaction, Value};
+use vulcan_graph::scene::{self, BOOLEAN, HOLES, HOLLOW, MODEL, shape_end};
+use vulcan_graph::{
+    Document, Item, Object, ObjectId, ParamDef, ParamType, ParamValues, Transaction, Value,
+};
 
 use super::cut::SpareModel;
 use super::{
@@ -11,7 +13,7 @@ use super::{
     step_of,
 };
 use crate::command::setting;
-use crate::objects::Removal;
+use crate::objects::{Removal, is_live};
 use crate::steps::add_step;
 use crate::{CommandContext, CommandError, Registrar, RegistryError};
 
@@ -80,21 +82,57 @@ impl Plugs {
     }
 }
 
-/// Adds a hole to the last Drain holes step before the supports, which is added when there is none.
-fn add_hole(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
-    let model = model_of(context, params)?;
-    let document = context.session().editor().document();
-    let chain = scene::steps_of(document, model);
+/// The steps of `model` before its supports, the last one first.
+fn steps_before_supports(
+    document: &Document,
+    model: ObjectId,
+) -> impl Iterator<Item = ObjectId> + use<> {
+    let mut chain = scene::steps_of(document, model);
     let end = scene::shape_end(document, model);
     let before = chain.iter().position(|&id| Some(id) == end);
-    let step = chain[..before.map_or(0, |at| at + 1)]
-        .iter()
-        .rfind(|&&id| {
-            document
-                .object(id)
-                .is_some_and(|step| step.kind().to_string() == HOLES)
+    chain.truncate(before.map_or(0, |at| at + 1));
+    chain.into_iter().rev()
+}
+
+/// Whether `step` is on and can leave a model with a new hollow.
+fn hollows(document: &Document, step: ObjectId) -> bool {
+    document.object(step).is_some_and(|step| {
+        [HOLLOW, BOOLEAN].contains(&step.kind().to_string().as_str())
+            && step.value(&name("on")) != Some(&Value::Bool(false))
+    })
+}
+
+/// The last step of `model` of the kind `kind` before the supports that is on, not frozen and
+/// after every step that hollows the model.
+pub(crate) fn step_after_hollow(
+    document: &Document,
+    model: ObjectId,
+    kind: &str,
+) -> Option<ObjectId> {
+    steps_before_supports(document, model)
+        .take_while(|&step| !hollows(document, step))
+        .find(|&step| {
+            let of_kind = |step: &Object| step.kind().to_string() == kind;
+            document.object(step).is_some_and(of_kind) && is_live(document, step)
         })
-        .copied();
+}
+
+/// Adds a hole to the last Drain holes step before the supports that is on, not frozen and after
+/// every step that hollows the model. Where there is none, one is added at the end of the shape.
+fn add_hole(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let model = model_of(context, params)?;
+    push_hole(context, model, params)
+}
+
+/// [`add_hole`] for `model`, with the settings of the hole in `params`.
+pub(super) fn push_hole(
+    context: &mut CommandContext<'_>,
+    model: ObjectId,
+    params: &ParamValues,
+) -> Result<(), CommandError> {
+    let document = context.session().editor().document();
+    let step = step_after_hollow(document, model, HOLES);
+    let end = shape_end(document, model);
     let mut items = step.map_or_else(Vec::new, |step| items_of(document, step, "holes"));
     let hole = new_item(context, HOLES, "holes", "hole", params, &items)?;
     let first_plug = plugged(&hole) && !items.iter().any(plugged);
@@ -115,7 +153,7 @@ fn add_hole(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<()
                 model,
                 &kind_id(HOLES),
                 values,
-                None,
+                end,
                 |edit, step| plugs.map_or(Ok(()), |plugs| plugs.make(edit, step)),
             )
         }
@@ -165,6 +203,6 @@ pub(super) fn register(
             "Whether the hole has a plug.",
         ),
     ];
-    registrar.command(command("shape.add_hole", "Add a hole", add_hole, adding).internal())?;
-    registrar.command(command("shape.set_plug", "Make a plug", set_plug, plugging).internal())
+    registrar.command(command("shape.add_hole", "Add hole", add_hole, adding).internal())?;
+    registrar.command(command("shape.set_plug", "Add plug", set_plug, plugging).internal())
 }

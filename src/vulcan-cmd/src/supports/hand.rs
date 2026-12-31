@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The commands that change supports by hand, choose them and step through the islands.
+//! The commands that change supports by hand and choose them.
 //!
 //! A hand edit is an item of an Edit supports step. A command that records one first tries it on a
 //! worker on the supports as they are, so that one that cannot be done is refused with its reason.
@@ -26,15 +26,14 @@ use vulcan_support::{EditResult, Maker, Shape, SupportSet, SupportType};
 use vulcan_task::{Queue, TaskContext};
 
 use super::rules::{is_kind, items, known_types, layer_mm, named, push_type};
-use crate::checks::CheckState;
 use crate::command::{command_id, schema, setting};
 use crate::engine::Engine;
 use crate::objects::is_live;
 use crate::profiles::{SharedLibrary, found, lock, refusal};
 use crate::steps::register_messages;
 use crate::{
-    CommandContext, CommandDef, CommandError, CommandId, JobFinish, JobKind, JobStart, JobWork,
-    KeyChord, Registrar, RegistryError, Session, Shapes, SupportSelection,
+    CommandContext, CommandDef, CommandError, JobFinish, JobKind, JobStart, JobWork, KeyChord,
+    Registrar, RegistryError, Session, Shapes, SupportSelection,
 };
 
 /// The workspace in which the keys of these commands work.
@@ -46,31 +45,20 @@ const MIRROR_REACH_MM: f32 = 1.0;
 const SELECT_FIRST: &str = "support.select_first";
 const TWO: &str = "support.two";
 const NO_MATCH: &str = "support.no_match";
-const NO_ISLANDS: &str = "support.no_islands";
 const NO_ROOM_ACROSS: &str = "support.no_room_across";
-const NO_SUPPORTS_CHECKED: &str = "support.no_supports_checked";
-const NOT_CHECKED: &str = "support.not_checked";
-const CHECK_FAILED: &str = "support.check_failed";
 const RING_MIRROR: &str = "support.ring_mirror";
 
-const TEXTS: [(&str, &str); 9] = [
+const TEXTS: [(&str, &str); 5] = [
     (SELECT_FIRST, "Select a support first."),
     (TWO, "Select two supports to brace them."),
     (
         NO_MATCH,
         "{lost} of {of} have no matching place on the other side.",
     ),
-    (NO_ISLANDS, "The model has no islands."),
     (
         NO_ROOM_ACROSS,
         "{lost} of {of} have no room on the other side.",
     ),
-    (
-        NO_SUPPORTS_CHECKED,
-        "Add supports to have the model checked for islands.",
-    ),
-    (NOT_CHECKED, "The layers are not checked yet."),
-    (CHECK_FAILED, "The layers could not be checked."),
     (
         RING_MIRROR,
         "A fin that runs in a ring cannot be mirrored. Delete it and draw new ones.",
@@ -263,26 +251,6 @@ pub(super) fn register(
             .internal(),
     )?;
 
-    let islands = [
-        ("support.next_island", "Next island", "N", true),
-        (
-            "support.previous_island",
-            "Previous island",
-            "Shift+N",
-            false,
-        ),
-    ];
-    for (id, label, chord, forward) in islands {
-        let command = CommandDef::new(command_id(id), label, move |context, params| {
-            go_to_island(context, params, forward)
-        });
-        registrar.command(
-            command
-                .with_params(schema(vec![model()]))
-                .with_shortcut(key(chord))
-                .with_shortcut_workspace(WORKSPACE),
-        )?;
-    }
     Ok(())
 }
 
@@ -384,7 +352,7 @@ fn same_fin(one: [Spot; 2], other: [Spot; 2]) -> bool {
 }
 
 /// `spot` as a value of a setting.
-fn spot_value(spot: Spot) -> Value {
+pub(super) fn spot_value(spot: Spot) -> Value {
     Value::Spot {
         at: spot.at,
         facing: spot.facing,
@@ -414,7 +382,10 @@ fn model_of(session: &Session, params: &ParamValues) -> Option<ObjectId> {
 }
 
 /// [`model_of`], refused when there is none.
-fn needed_model(session: &Session, params: &ParamValues) -> Result<ObjectId, CommandError> {
+pub(super) fn needed_model(
+    session: &Session,
+    params: &ParamValues,
+) -> Result<ObjectId, CommandError> {
     // An end without its other end names no fin, and what is left then names fewer fins than asked.
     if !spot_list(params, "fins").len().is_multiple_of(2) {
         return Err(refusal("A fin is named by its two ends.".to_owned()));
@@ -449,7 +420,7 @@ fn select(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
 }
 
 /// The setting type of `setting` of the Edit supports step, which knows the kinds of its items.
-fn edit_setting(session: &Session, setting: &str) -> ParamType {
+pub(super) fn edit_setting(session: &Session, setting: &str) -> ParamType {
     let kind = KindId::parse(EDIT_SUPPORTS).expect("a built-in kind id is valid");
     let catalog = session.editor().catalog();
     catalog
@@ -472,7 +443,7 @@ fn open_step(document: &Document, model: ObjectId) -> Option<ObjectId> {
 
 /// The type called `wanted` as a new edit of `model` finds it, for the step that takes the edit to
 /// keep, so that the edit has its type whatever becomes of the steps before it.
-fn type_for(
+pub(super) fn type_for(
     document: &Document,
     model: ObjectId,
     wanted: &str,
@@ -493,7 +464,11 @@ fn type_for(
 
 /// The types that an edit of `model` is tried with: those of the step that takes it, then
 /// `copied`.
-fn tried_types(document: &Document, model: ObjectId, copied: &[ParamValues]) -> Vec<SupportType> {
+pub(super) fn tried_types(
+    document: &Document,
+    model: ObjectId,
+    copied: &[ParamValues],
+) -> Vec<SupportType> {
     let own = open_step(document, model).map_or(&[][..], |step| items(document, step, "types"));
     own.iter()
         .map(|item| &item.values)
@@ -503,12 +478,15 @@ fn tried_types(document: &Document, model: ObjectId, copied: &[ParamValues]) -> 
 }
 
 /// Records the edits `new`, each a kind with its values, for `model` in one history entry, with the
-/// steps that are needed to hold them. The step gets a copy of each of the types `copied`.
-fn push_edits(
+/// steps that are needed to hold them. The step gets a copy of each of the types `copied`. A
+/// Supports step that is added holds the model `lift_mm` off the plate, or as high as such a step
+/// starts.
+pub(super) fn push_edits(
     context: &mut CommandContext<'_>,
     model: ObjectId,
     new: Vec<(&str, ParamValues)>,
     copied: Vec<ParamValues>,
+    lift_mm: Option<f64>,
 ) -> Result<(), CommandError> {
     let edits_ty = edit_setting(context.session(), "edits");
     let types_ty = edit_setting(context.session(), "types");
@@ -517,7 +495,11 @@ fn push_edits(
         let chain = scene::steps_of(document, model);
         if !chain.iter().any(|&step| is_kind(document, step, SUPPORTS)) {
             let layer = Value::mm(layer_mm(document, model));
-            copies::add_supports(edit, model, ParamValues::from([(name("layer"), layer)]))?;
+            let mut settings = ParamValues::from([(name("layer"), layer)]);
+            if let Some(lift_mm) = lift_mm {
+                settings.insert(name("lift"), Value::mm(lift_mm));
+            }
+            copies::add_supports(edit, model, settings)?;
         }
         let step = match open_step(edit.document(), model) {
             Some(step) => step,
@@ -620,7 +602,7 @@ fn record(
                 if kind == "move_fin" && moved_again(context, model, &item.values)? {
                     return Ok(());
                 }
-                push_edits(context, model, vec![(kind, item.values)], copied)
+                push_edits(context, model, vec![(kind, item.values)], copied, None)
             });
             Ok(finish)
         }),
@@ -781,7 +763,7 @@ fn under_supports(
 /// The spot of `model`'s surface nearest to `at`, at most `reach_mm` away, among the faces that
 /// face about as `facing` does and, with `origin`, have that number. `at` and `facing` are in the
 /// coordinates of the description.
-fn surface_spot(
+pub(super) fn surface_spot(
     model: &ModelParts,
     (at, facing): (DVec3, Vec3),
     reach_mm: f32,
@@ -951,7 +933,7 @@ fn mirror(
                 if adds.is_empty() {
                     return Ok(());
                 }
-                push_edits(context, model, adds, copied)
+                push_edits(context, model, adds, copied, None)
             });
             Ok(finish)
         }),
@@ -1292,59 +1274,7 @@ fn remove_lost(context: &mut CommandContext<'_>, params: &ParamValues) -> Result
     context.edit(|edit| Ok(edit.set(target.step, &name("edits"), Value::Items(target.edits))?))
 }
 
-/// Looks at the island after, or before, the one gone to last.
-fn go_to_island(
-    context: &mut CommandContext<'_>,
-    params: &ParamValues,
-    forward: bool,
-) -> Result<(), CommandError> {
-    let session = context.session();
-    let model = needed_model(session, params)?;
-    let islands = session
-        .found_islands()
-        .map_err(|why| CommandError::Failed(why.clone()))?;
-    let count = islands.len();
-    if count == 0 {
-        return Err(CommandError::Failed(message(NO_ISLANDS)));
-    }
-    let index = match session.island() {
-        Some((last, index)) if last == model => {
-            let step = if forward { 1 } else { count - 1 };
-            (index + step) % count
-        }
-        _ if forward => 0,
-        _ => count - 1,
-    };
-    let at = ParamValues::from([(name("at"), Value::Point3(islands[index]))]);
-    session.choose_island((model, index));
-    crate::camera::go_to(context, &at)
-}
-
 impl Engine {
-    /// Gives the session the islands that the command `command` with `settings` steps through.
-    pub(crate) fn hand_over_islands(&mut self, command: &CommandId, settings: &ParamValues) {
-        if !command.to_string().ends_with("_island") {
-            return;
-        }
-        let checks = model_of(&self.session, settings)
-            .and_then(|model| self.checks(model))
-            .filter(|checks| checks.supported);
-        let islands = match checks {
-            None => Err(message(NO_SUPPORTS_CHECKED)),
-            // Islands found before are stepped through while the layers are checked anew.
-            Some(checks) if !checks.islands.is_empty() && checks.state != CheckState::NoPrinter => {
-                Ok(checks.islands.iter().map(|island| island.at).collect())
-            }
-            Some(checks) => match checks.state {
-                CheckState::Ready => Ok(Vec::new()),
-                CheckState::Checking { .. } => Err(message(NOT_CHECKED)),
-                CheckState::Failed => Err(message(CHECK_FAILED)),
-                CheckState::NoPrinter => Err(message(crate::slice::NO_MACHINE)),
-            },
-        };
-        self.session.set_found_islands(islands);
-    }
-
     /// Takes out of the chosen supports those whose tip the latest supports of their model do not
     /// have, and gives each chosen fin the ends of the fin it is now.
     pub(crate) fn follow_supports(&mut self) {

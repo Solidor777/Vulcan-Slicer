@@ -7,6 +7,7 @@ use std::f64::consts::FRAC_PI_4;
 use glam::DVec3;
 use vulcan_geom::view::{CameraPose, Projection, ViewCamera};
 use vulcan_graph::built_in_name as name;
+use vulcan_graph::project::ViewState;
 use vulcan_graph::{ChoiceOption, ParamSchema, ParamType, Unit};
 
 use crate::command::{plain, setting as def};
@@ -60,6 +61,13 @@ pub(crate) fn go_to(
         return Ok(());
     };
     let mut view = context.session().view_state().clone();
+    aim(&mut view, at);
+    context.set_view_state(view);
+    Ok(())
+}
+
+/// Turns the active camera of `view` to look at `at`, world millimetres, as [`go_to`] does.
+pub(crate) fn aim(view: &mut ViewState, at: DVec3) {
     let camera = view.active;
     // A camera that was never stored looks as a new free camera does.
     let pose = view
@@ -68,8 +76,6 @@ pub(crate) fn go_to(
         .or_insert_with(CameraPose::free_default);
     pose.eye = at - (pose.target - pose.eye).normalize() * GO_TO_MM;
     pose.target = at;
-    context.set_view_state(view);
-    Ok(())
 }
 
 fn choice<'a>(ids: impl IntoIterator<Item = &'a str>) -> ParamType {

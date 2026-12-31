@@ -435,7 +435,7 @@ impl PaintTool {
             let cut = sight.cut;
             let task = cx
                 .pool()
-                .submit(Queue::LivePreview, "view.stroke_cast", move |task| {
+                .submit(Queue::Interface, "view.stroke_cast", move |task| {
                     rays.iter()
                         .take_while(|_| task.check().is_ok())
                         .filter_map(|ray| {

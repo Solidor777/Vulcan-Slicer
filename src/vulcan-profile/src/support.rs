@@ -127,7 +127,13 @@ fn rule(id: &str, label: &str, own: Vec<ParamDef>, has_area: bool) -> ItemKind {
     .def;
     shape.default = Some(Value::Choice("tree".to_owned()));
     params.extend([
-        text("type", "Type", "Medium", "The name of the support type.").def,
+        text(
+            "type",
+            "Type",
+            "Medium",
+            "Sets the sizes of tip, trunk and foot.",
+        )
+        .def,
         shape,
         ranged(
             "lean",

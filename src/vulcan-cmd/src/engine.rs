@@ -27,11 +27,13 @@ use vulcan_task::{Pool, PoolConfig, Queue, Task, TaskEnd};
 
 use crate::answers::{Waiting, WorkerCall};
 use crate::attached::Attachments;
+use crate::balance::Balances;
 use crate::camera::CameraMod;
 use crate::checks::{Checks, Sources};
 use crate::command::plain;
 use crate::files::{self, FileMod, Runs, SharedRuns, StepFilesMod};
 use crate::ghosts::HoleGhosts;
+use crate::issues::IssueMod;
 use crate::mesh_facts::{FactStore, MeshFacts};
 use crate::objects::{EditMod, HistoryMod, ObjectMod, SelectMod};
 use crate::plate::{self, PlateMod};
@@ -140,8 +142,10 @@ pub struct Engine {
     pub(crate) slices: SharedSlices,
     pub(crate) library: SharedLibrary,
     facts: FactStore,
-    /// The islands and cups of the supported models.
+    /// What the layers of the models hold, and the issues listed from it.
     pub(crate) checks: Checks,
+    /// Where the weight of each plate falls.
+    pub(crate) balances: Balances,
     /// The support that the pointer would make.
     pub(crate) ghosts: Ghosts,
     /// The drain hole that the pointer would drill.
@@ -219,7 +223,7 @@ impl Engine {
         let step_files = StepFilesMod {
             library: Arc::clone(&library),
         };
-        let built_in: [&dyn Mod; 16] = [
+        let built_in: [&dyn Mod; 17] = [
             &SceneMod,
             &OpsMod,
             &ObjectMod,
@@ -236,6 +240,7 @@ impl Engine {
             &support,
             &crate::shape::ShapeMod,
             &ProblemMod,
+            &IssueMod,
         ];
         let given = config.mods.iter().map(|given| &**given);
         let registry = Arc::new(Registry::from_mods(built_in.into_iter().chain(given))?);
@@ -277,6 +282,7 @@ impl Engine {
             library,
             facts,
             checks: Checks::default(),
+            balances: Balances::default(),
             ghosts: Ghosts::default(),
             holes: HoleGhosts::default(),
             skins: Skins::default(),
@@ -309,7 +315,7 @@ impl Engine {
         settings: &ParamValues,
         gesture: Option<GestureId>,
     ) -> Result<Ran, CommandError> {
-        self.hand_over_islands(command, settings);
+        self.hand_over_issues(command);
         let shapes = EngineShapes {
             evaluator: &self.evaluator,
             models: &self.models,
@@ -471,6 +477,14 @@ impl Engine {
             pool: &self.pool,
             meshes: &self.meshes,
         });
+        {
+            changed |= self.balances.poll(&Sources {
+                document: self.session.editor().document(),
+                evaluator: &self.evaluator,
+                pool: &self.pool,
+                meshes: &self.meshes,
+            });
+        }
         changed |= self.poll_ghost();
         changed |= self.poll_hole();
         changed |= self.poll_skins();
@@ -596,6 +610,7 @@ impl Engine {
         problems.extend(self.broken_meshes());
         problems.extend(self.foreign_resins());
         problems.extend(slice::lock(&self.slices).problems());
+        problems.extend(self.issue_problems());
         problems.extend(
             self.checks
                 .problems(self.session.editor().document(), &self.evaluator),
@@ -1018,6 +1033,7 @@ impl Engine {
             self.evaluator.reset();
             self.facts.clear();
             self.checks.clear();
+            self.balances.clear();
             self.ghosts.clear();
             self.holes.clear();
             self.skins = Skins::default();
@@ -1061,7 +1077,7 @@ impl Engine {
         self.skins.forget(document, &self.evaluator);
     }
 
-    /// Has the checks take in the document and the results of the steps.
+    /// Has the checks, and the balance, take in the document and the results of the steps.
     fn refresh_checks(&mut self) {
         let document = self.session.editor().document();
         let sources = Sources {
@@ -1070,8 +1086,8 @@ impl Engine {
             pool: &self.pool,
             meshes: &self.meshes,
         };
-        let facts = |source: &MeshSource| self.facts.of(&self.pool, source);
-        self.checks.refresh(&sources, &self.tools, &facts);
+        self.checks.refresh(&sources, &self.tools);
+        self.balances.refresh(&sources, &self.tools);
     }
 
     /// Has the slices read what their plates hold now, and cancels the runs of those that have

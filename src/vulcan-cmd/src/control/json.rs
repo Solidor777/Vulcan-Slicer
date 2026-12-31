@@ -27,10 +27,13 @@ use super::{
     KeysAction, MouseAction, MouseButton, ObjectChanges, ObjectFilter, Place, ProjectState,
     ResultInfo, StepKindInfo, Texts, ToolInfo, WaitUntil,
 };
-use crate::checks::{CheckState, ModelChecks};
+use crate::IssueView;
+use crate::checks::CheckState;
+use crate::issues::{Issue, IssueKind, IssueList, IssueSize};
 use crate::slice::{Refusal, SliceInfo, SliceState};
 use crate::supports::read::{FinInfo, SupportsInfo, TipInfo};
 use crate::{CommandId, Fix, FixAct, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem};
+use vulcan_resin::checks::{LayerFigure, changes};
 use vulcan_support::{EditResult, EditState, LostWhy, Maker, NoStand, Shape};
 
 /// The wait limit used when a call gives none, in seconds.
@@ -277,10 +280,13 @@ pub fn functions() -> Vec<FunctionDef> {
         },
         FunctionDef {
             name: "read_slice",
-            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, the ending of the machine's print files, the resin settings they cannot hold, tried (whether files for this printer have been compared with those of another program; false means they are untested), and why it cannot be sliced or saved.",
+            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, the ending of the machine's print files, the resin settings they cannot hold, tried (whether files for this printer have been compared with those of another program; false means they are untested), why it cannot be sliced or saved, and repaired: the specks removed, gaps closed and empty layers left out by the layer fixes of the last slice, with the first layer they changed. With figures, each layer of that slice, from the lowest, has its area_mm2, its pull_n, its area_percent and shift_mm against the layer below and its risk, and growth lists the layers that grow suddenly.",
             input_schema: json!({
                 "type": "object",
-                "properties": { "plate": { "type": "integer", "minimum": 1 } },
+                "properties": {
+                    "plate": { "type": "integer", "minimum": 1 },
+                    "figures": { "type": "boolean", "default": false },
+                },
             }),
         },
         FunctionDef {
@@ -297,12 +303,11 @@ pub fn functions() -> Vec<FunctionDef> {
             }),
         },
         FunctionDef {
-            name: "read_checks",
-            description: "Reads the loose islands, suction cups and pockets of trapped resin of a model with supports or a hollow: each with its layer counted from 0 and its place in mm, and whether the check is ready. The state is no_printer while no printer is chosen, and no check runs then. A model that has no supports says so with supported false and lists no islands.",
+            name: "read_issues",
+            description: "Reads all that can spoil the print of a plate: islands, overhangs, resin traps, suction cups, models against the edge of the screen or above the printer's height, and empty layers. Each issue has a key for issue.go_to and issue.hide, its kind, its model, its first and last layer counted from 0 (null for a model against the edge, and for one above the printer's height without a resin), a place in mm, its size, whether it is hidden or strong, and what mends it as commands to run. kind and order say which issues the Issues list shows and in what order, which issue.next and issue.previous go through; issue.show_kind and issue.sort set them. The state says whether the checks are done: ready, checking, failed, no_printer or no_resin. unchecked lists the models left out because a step of theirs failed. Without a resin the layers of a model without supports are not checked.",
             input_schema: json!({
                 "type": "object",
-                "properties": { "model": { "type": "integer", "minimum": 1 } },
-                "required": ["model"],
+                "properties": { "plate": { "type": "integer", "minimum": 1 } },
             }),
         },
         FunctionDef {
@@ -663,6 +668,12 @@ pub fn request_from_json(function: &str, arguments: &Json) -> Result<ControlRequ
         "read_profiles" => ControlRequest::ReadProfiles,
         "read_slice" => ControlRequest::ReadSlice {
             plate: plate(&mut args)?,
+            figures: match args.take("figures") {
+                None => false,
+                Some(json) => json
+                    .as_bool()
+                    .ok_or_else(|| args.bad("figures", "must be true or false"))?,
+            },
         },
         "read_layer" => {
             let layer = args
@@ -704,13 +715,12 @@ pub fn request_from_json(function: &str, arguments: &Json) -> Result<ControlRequ
                 step,
             }
         }
-        "read_checks" => {
-            let model = args
-                .take("model")
-                .ok_or_else(|| args.bad("model", "is required"))?;
-            ControlRequest::ReadChecks {
-                model: object_id(function, "model", &model)?,
-            }
+        "read_issues" => {
+            let plate = match args.take("plate") {
+                None => None,
+                Some(json) => Some(object_id(function, "plate", &json)?),
+            };
+            ControlRequest::ReadIssues { plate }
         }
         "find_spot" => {
             let model = args
@@ -1156,7 +1166,7 @@ fn slice_json(slice: &SliceInfo, texts: &Texts) -> Json {
             "fix": refusal.fix.as_ref().map(|fix| fix_json(fix, texts)),
         })
     };
-    json!({
+    let mut out = json!({
         "state": state,
         "layers": slice.layers,
         "layer_mm": slice.layer_mm,
@@ -1183,6 +1193,30 @@ fn slice_json(slice: &SliceInfo, texts: &Texts) -> Json {
                 "layers": [gaps.layers.start, gaps.layers.end],
             }))
             .collect::<Vec<_>>(),
+        "repaired": {
+            "specks": slice.repaired.specks,
+            "joins": slice.repaired.joins,
+            "skipped": slice.repaired.skipped,
+            "first": slice.repaired.first,
+        },
+    });
+    if !slice.figures.is_empty() {
+        out["figures"] = figures_json(&slice.figures);
+    }
+    out
+}
+
+/// What each layer cures, from the lowest up, and how it differs from the one below, as JSON.
+fn figures_json(figures: &[LayerFigure]) -> Json {
+    let changes = changes(figures);
+    let of = |value: fn(&LayerFigure) -> f64| figures.iter().map(value).collect::<Vec<_>>();
+    json!({
+        "area_mm2": of(|figure| figure.area_mm2),
+        "pull_n": of(|figure| figure.pull_n),
+        "area_percent": changes.area_percent,
+        "shift_mm": changes.shift_mm,
+        "risk": changes.risk,
+        "growth": changes.growth,
     })
 }
 
@@ -1391,43 +1425,50 @@ fn tip_json(tip: &TipInfo) -> Json {
     })
 }
 
-/// The checks of a model as JSON. Layers are counted from 0.
-fn checks_json(checks: &ModelChecks) -> Json {
-    let state = match checks.state {
+/// The issues of a plate as JSON. Layers are counted from 0.
+fn issues_json(list: &IssueList, texts: &Texts, view: IssueView) -> Json {
+    let state = match list.state {
         CheckState::Checking { progress } => json!({ "checking": { "progress": progress } }),
         CheckState::Ready => json!("ready"),
         CheckState::Failed => json!("failed"),
         CheckState::NoPrinter => json!("no_printer"),
+        CheckState::NoResin => json!("no_resin"),
     };
-    let islands = checks.islands.iter().map(|island| {
-        json!({
-            "layer": island.layer,
-            "at": island.at.to_array(),
-            "area_mm2": island.area_mm2,
-        })
-    });
-    let cups = checks
-        .cups
-        .iter()
-        .map(|cup| json!({ "layer": cup.layer, "at": cup.at.to_array(), "force_n": cup.force_n }));
-    let pockets = checks.pockets.iter().map(|pocket| {
-        json!({
-            "layer": pocket.layer,
-            "at": pocket.at.to_array(),
-            "volume_mm3": pocket.volume_mm3,
-        })
-    });
-    let mut json = json!({
+    let issues = list.issues.iter().map(|issue| issue_json(issue, texts));
+    json!({
         "state": state,
-        "supported": checks.supported,
-        "cups": cups.collect::<Vec<_>>(),
-        "pockets": pockets.collect::<Vec<_>>(),
-    });
-    // Islands are looked for on supports: without them there is no list, not an empty one.
-    if checks.supported {
-        json["islands"] = islands.collect::<Vec<_>>().into();
-    }
-    json
+        "issues": issues.collect::<Vec<_>>(),
+        "unchecked": ids_json(&list.unchecked),
+        "kind": view.kind.map_or("all", IssueKind::word),
+        "order": view.sort.choice_id(),
+    })
+}
+
+/// One issue as JSON.
+fn issue_json(issue: &Issue, texts: &Texts) -> Json {
+    let size = match issue.size {
+        IssueSize::AreaMm2(area) => json!({ "area_mm2": area }),
+        IssueSize::VolumeMm3(volume) => json!({ "volume_mm3": volume }),
+        IssueSize::ForceN(force) => json!({ "force_n": force }),
+        IssueSize::LengthMm(length) => json!({ "length_mm": length }),
+        IssueSize::Layers(layers) => json!({ "layers": layers }),
+    };
+    let layers = issue
+        .layers
+        .as_ref()
+        .map(|layers| [layers.start, layers.end - 1]);
+    let fixes = issue.fixes.iter().map(|fix| fix_json(fix, texts));
+    json!({
+        "key": issue.key,
+        "kind": issue.kind.word(),
+        "model": issue.model.map(ObjectId::raw),
+        "layers": layers,
+        "at": issue.at.to_array(),
+        "size": size,
+        "strong": issue.strong,
+        "hidden": issue.hidden,
+        "fixes": fixes.collect::<Vec<_>>(),
+    })
 }
 
 impl ControlAnswer {
@@ -1481,7 +1522,7 @@ impl ControlAnswer {
                 "resins": resins.iter().map(profile_json).collect::<Vec<_>>(),
             }),
             ControlAnswer::Slice(slice, texts) => slice_json(slice, texts),
-            ControlAnswer::Checks(checks) => checks_json(checks),
+            ControlAnswer::Issues(list, texts, view) => issues_json(list, texts, *view),
             ControlAnswer::Spot(spot) => json!({ "spot": spot.map(spot_json) }),
             ControlAnswer::Supports(info) => supports_json(info),
         }

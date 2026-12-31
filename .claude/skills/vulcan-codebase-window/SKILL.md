@@ -17,10 +17,10 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 | `dock.rs` | The Prepare, Support, Preview and Graph workspaces and their saved layouts |
 | `shell_mod.rs`, `shell_ui_mod.rs` | Window commands (`workspace`, `layout`, `app` namespaces), panel show and hide, the Settings panel |
 | `builtin_tree.rs`, `menu_skeleton.rs`, `menu.rs`, `sections.rs` | Menus |
-| `lists/` | Objects, Steps, History, Problems, Tasks (`ListsUiMod`); `fix_button` draws a `Fix` |
+| `lists/` | Objects, Steps, History, Issues, Problems, Tasks (`ListsUiMod`); `fix_button` draws a `Fix`, `issues::issue_buttons` those of an issue |
 | `preview/` | `PreviewUiMod`: the layer, Slice settings and summary panels; `Follow` asks for the layer picture |
-| `shape/` | What the Settings panel and the lists add for the shape steps, attached models and tools |
-| `support/` | `SupportUiMod`: the Rules panel and its cards, the Islands and Hand edits panels |
+| `shape/` | What the Settings panel and the lists add for the shape steps (drain holes, fills, painted areas), attached models and tools |
+| `support/` | `SupportUiMod`: the Rules panel and its cards, the Hand edits panel |
 | `profiles/` | The machine and resin bar (`plate_bar`, not in Graph) and `ProfilesWindow` (`app.profiles`) |
 | `pictures.rs` | `ViewPictures`, the preview pictures of print files |
 | `graph.rs`, `graph/` | The graph workspace (`GraphUiMod`) |
@@ -40,7 +40,7 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 - Per-frame work that needs no drawing goes in `ShellApp::logic`, not `frame`: only `logic` runs while the window is minimized or covered, so calls, jobs and close requests are served there.
 - A panel never changes anything itself. It reads through `PanelContext` and queues `run_command`, `invoke`, `cancel_gesture` or `cancel_job`. `invoke` asks for missing settings first, as a menu does.
 - A person can complete every command that the menus, the search and the keys offer: a command that needs a setting its schema cannot ask for gets it in `asks.rs`, and a command only a program or a panel runs is marked `internal` in its definition.
-- No shortcut acts behind an open question, the palette, the Profiles window or the Settings window (`keys_blocked`).
+- No shortcut acts behind an open question, the palette, the Profiles window or the Preferences window (`keys_blocked`).
 - The profile and `plate.set_` commands are `internal`: the bar and the Profiles window run them. Starting `slice.run` in the window shows Preview.
 - `PanelContext::library` returns a lock guard over the profiles.
 - A drag is one history entry: one `GestureId` for all its runs, `cancel_gesture` on Escape.

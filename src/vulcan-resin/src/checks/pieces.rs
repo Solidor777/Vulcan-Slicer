@@ -15,16 +15,26 @@ use crate::raster::LayerRuns;
 
 /// One connected piece of a layer.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Piece {
+pub(crate) struct Piece {
     /// Cured area, square millimetres; a grey pixel counts for the share of light it gets.
     pub area_mm2: f64,
     /// The lit pixels, whatever their greys.
     pub lit_pixels: u64,
+    /// The pixels lit at half grey or more: those a hard edge lights.
+    pub solid_pixels: u64,
     /// Centre of the cured area, millimetres from the screen's top left corner.
     pub centre_mm: [f64; 2],
     /// The piece's peel force, newtons. The numbers rest on published pulls and one print of
     /// one resin, and are known to about a factor of three.
     pub pull_n: f64,
+}
+
+impl Piece {
+    /// The area of the pixels that a hard edge lights, on pixels of `pixel_mm`, square
+    /// millimetres.
+    pub fn solid_mm2(&self, [pixel_x, pixel_y]: [f64; 2]) -> f64 {
+        self.solid_pixels as f64 * pixel_x * pixel_y
+    }
 }
 
 /// One layer's pieces, joined over their sides.
@@ -39,7 +49,7 @@ pub struct Cured {
 
 /// Lit pixels of one row, `x0..x1`, whatever their greys, and the piece they belong to.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Span {
+pub(crate) struct Span {
     pub row: u32,
     pub x0: u32,
     pub x1: u32,
@@ -52,7 +62,7 @@ pub fn cure(runs: &LayerRuns, pixels: [u32; 2], pixel_mm: [f64; 2]) -> Cured {
     let [width, height] = pixels;
     let raw = spans(runs, width, pixel_mm);
     let mut roots = Roots::new(raw.len());
-    join(&raw, &mut roots);
+    join(&raw, |span| (span.row, span.x0, span.x1), &mut roots);
 
     let mut piece_of = vec![u32::MAX; raw.len()];
     let mut moments: Vec<Moments> = Vec::new();
@@ -90,11 +100,11 @@ impl Cured {
         self.pieces.iter().map(|piece| piece.pull_n).sum()
     }
 
-    pub(super) fn pieces(&self) -> &[Piece] {
+    pub(crate) fn pieces(&self) -> &[Piece] {
         &self.pieces
     }
 
-    pub(super) fn spans(&self) -> &[Span] {
+    pub(crate) fn spans(&self) -> &[Span] {
         &self.spans
     }
 
@@ -102,7 +112,7 @@ impl Cured {
         &self.holes
     }
 
-    pub(super) fn pixel_mm(&self) -> [f64; 2] {
+    pub(crate) fn pixel_mm(&self) -> [f64; 2] {
         self.pixel_mm
     }
 
@@ -113,6 +123,16 @@ impl Cured {
             at_mm[0],
             f64::from(self.pixels[1]) * self.pixel_mm[1] - at_mm[1],
         ]
+    }
+
+    /// The centre of the pixel in `column` of `row`, millimetres from the screen's lower left
+    /// corner.
+    pub(super) fn pixel_centre(&self, [column, row]: [u32; 2]) -> [f64; 2] {
+        let [pixel_x, pixel_y] = self.pixel_mm;
+        self.lower_left([
+            (f64::from(column) + 0.5) * pixel_x,
+            (f64::from(row) + 0.5) * pixel_y,
+        ])
     }
 
     /// The centre of the pixel of `piece` nearest the piece's middle, millimetres from the
@@ -193,15 +213,20 @@ fn advanced(row: u32, x: u32, length: u32, width: u32) -> (u32, u32) {
     }
 }
 
-/// Unites spans overlapping the row above.
-fn join(spans: &[Raw], roots: &mut Roots) {
+/// Unites spans overlapping the row above. `run` gives the row of a span and its pixels
+/// `x0..x1`; the spans are in reading order.
+pub(super) fn join<T>(spans: &[T], run: impl Fn(&T) -> (u32, u32, u32) + Copy, roots: &mut Roots) {
     let mut above = 0..0;
     let mut start = 0;
     while start < spans.len() {
-        let row = spans[start].row;
-        let end = start + spans[start..].iter().take_while(|s| s.row == row).count();
-        if !above.is_empty() && spans[above.start].row + 1 == row {
-            overlapping(spans, above, start..end, roots);
+        let row = run(&spans[start]).0;
+        let end = start
+            + spans[start..]
+                .iter()
+                .take_while(|s| run(s).0 == row)
+                .count();
+        if !above.is_empty() && run(&spans[above.start]).0 + 1 == row {
+            overlapping(spans, run, above, start..end, roots);
         }
         above = start..end;
         start = end;
@@ -210,14 +235,20 @@ fn join(spans: &[Raw], roots: &mut Roots) {
 
 /// Unites every span of `here` with the spans of the row above it overlaps, walking both
 /// rows once.
-fn overlapping(spans: &[Raw], above: Range<usize>, here: Range<usize>, roots: &mut Roots) {
+fn overlapping<T>(
+    spans: &[T],
+    run: impl Fn(&T) -> (u32, u32, u32),
+    above: Range<usize>,
+    here: Range<usize>,
+    roots: &mut Roots,
+) {
     let (mut up, mut down) = (above.start, here.start);
     while up < above.end && down < here.end {
-        let (a, b) = (&spans[up], &spans[down]);
-        if a.x0 < b.x1 && b.x0 < a.x1 {
+        let ((_, a_x0, a_x1), (_, b_x0, b_x1)) = (run(&spans[up]), run(&spans[down]));
+        if a_x0 < b_x1 && b_x0 < a_x1 {
             roots.union(up, down);
         }
-        if a.x1 <= b.x1 {
+        if a_x1 <= b_x1 {
             up += 1;
         } else {
             down += 1;
@@ -255,6 +286,7 @@ impl Roots {
 #[derive(Debug, Clone, Copy, Default)]
 struct Moments {
     lit_pixels: u64,
+    solid_pixels: u64,
     area: f64,
     x: f64,
     y: f64,
@@ -271,7 +303,11 @@ impl Moments {
         let (y0, y1) = (f64::from(row) * py, f64::from(row + 1) * py);
         let (across, down) = ((x1 - x0) * weight, (y1 - y0) * weight);
 
-        self.lit_pixels += u64::from(columns.end - columns.start);
+        let count = u64::from(columns.end - columns.start);
+        self.lit_pixels += count;
+        if weight > 0.5 {
+            self.solid_pixels += count;
+        }
         self.area += across * (y1 - y0);
         self.x += down * (x1 * x1 - x0 * x0) / 2.0;
         self.xx += down * (x1.powi(3) - x0.powi(3)) / 3.0;
@@ -281,6 +317,7 @@ impl Moments {
 
     fn merge(&mut self, other: &Self) {
         self.lit_pixels += other.lit_pixels;
+        self.solid_pixels += other.solid_pixels;
         self.area += other.area;
         self.x += other.x;
         self.y += other.y;
@@ -295,6 +332,7 @@ impl Moments {
         Piece {
             area_mm2: self.area,
             lit_pixels: self.lit_pixels,
+            solid_pixels: self.solid_pixels,
             centre_mm: [self.x / self.area, self.y / self.area],
             pull_n: pull_n(self.area, polar),
         }

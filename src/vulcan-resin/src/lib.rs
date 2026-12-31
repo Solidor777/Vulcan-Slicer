@@ -6,3 +6,4 @@ pub mod compare;
 pub mod estimate;
 pub mod print;
 pub mod raster;
+pub mod repair;

@@ -22,10 +22,10 @@ use vulcan_graph::{
 };
 use vulcan_profile::Profile;
 
-use crate::checks::ModelChecks;
+use crate::issues::IssueList;
 use crate::slice::SliceInfo;
 use crate::supports::read::SupportsInfo;
-use crate::{CommandId, JobInfo, KeyChord, Modifiers, PanelId, Problem, Registry};
+use crate::{CommandId, IssueView, JobInfo, KeyChord, Modifiers, PanelId, Problem, Registry};
 
 pub mod json;
 pub mod server;
@@ -118,6 +118,8 @@ pub enum ControlRequest {
     ReadSlice {
         /// The plate; `None` for the first one.
         plate: Option<ObjectId>,
+        /// Whether what each layer cures and how it differs from the one below are read too.
+        figures: bool,
     },
     /// Draws one layer of a plate as a picture, sliced or not.
     ReadLayer {
@@ -128,11 +130,10 @@ pub enum ControlRequest {
         /// The dots along the longer side of the picture.
         longest_side: u32,
     },
-    /// Reads the loose islands, suction cups and pockets of trapped resin of a model with supports
-    /// or a hollow.
-    ReadChecks {
-        /// The model.
-        model: ObjectId,
+    /// Reads the issues of a plate: all that can spoil its print, with what mends each.
+    ReadIssues {
+        /// The plate; `None` for the first one.
+        plate: Option<ObjectId>,
     },
     /// Finds the spot that a ray meets first on a model.
     FindSpot {
@@ -310,8 +311,8 @@ pub enum ControlAnswer {
     },
     /// The answer to `ControlRequest::ReadSlice`.
     Slice(Box<SliceInfo>, Texts),
-    /// The answer to `ControlRequest::ReadChecks`.
-    Checks(ModelChecks),
+    /// The answer to `ControlRequest::ReadIssues`.
+    Issues(Arc<IssueList>, Texts, IssueView),
     /// The answer to `ControlRequest::FindSpot`; none where the ray meets no model.
     Spot(Option<Spot>),
     /// The answer to `ControlRequest::ReadSupports`.

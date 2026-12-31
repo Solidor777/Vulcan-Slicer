@@ -109,14 +109,15 @@ struct Met {
 
 /// The support or fin the ray from `from` along `direction` takes: of the two the one it meets
 /// first. `slack_mm` gives how far the ray may pass a part and still take it, at a distance along
-/// the ray. `beyond_mm` gives how far a point lies into what is cut away from the view, above 0
-/// there; it has to change evenly along any line. What is cut away is not met.
+/// the ray. `beyond_mm` gives how far a point lies past each of the two sides of what the view
+/// keeps, above 0 where it is cut away; each has to change evenly along any line. What is cut away
+/// is not met.
 pub fn grabbed(
     set: &SupportSet,
     from: Vec3,
     direction: Vec3,
     slack_mm: impl Fn(f32) -> f32,
-    beyond_mm: impl Fn(Vec3) -> f32,
+    beyond_mm: impl Fn(Vec3) -> [f32; 2],
 ) -> Option<Grabbed> {
     let support = grab(set, from, direction, &slack_mm, &beyond_mm);
     let direction = direction.normalize_or_zero();
@@ -152,7 +153,7 @@ fn grab(
     from: Vec3,
     direction: Vec3,
     slack_mm: impl Fn(f32) -> f32,
-    beyond_mm: impl Fn(Vec3) -> f32,
+    beyond_mm: impl Fn(Vec3) -> [f32; 2],
 ) -> Option<Grab> {
     let sizes = sizes(set);
     let profiles = Profiles::new(&sizes)?;
@@ -272,7 +273,7 @@ fn meet_fin(
     from: Vec3,
     direction: Vec3,
     slack_mm: &impl Fn(f32) -> f32,
-    beyond_mm: &impl Fn(Vec3) -> f32,
+    beyond_mm: &impl Fn(Vec3) -> [f32; 2],
 ) -> Option<MetFin> {
     // The fin's line as seen from above runs through the tops of its stations in order.
     let tops: Vec<Vec3> = fin
@@ -330,18 +331,21 @@ fn meet_fin(
 }
 
 /// The corners of what the view shows of the flat convex `sheet`, by the clipping of Sutherland
-/// and Hodgman against the one side that is cut away, chosen because what is cut away is one half
-/// of space.
-fn shown_sheet(sheet: [Vec3; 4], beyond_mm: &impl Fn(Vec3) -> f32) -> Vec<Vec3> {
-    let mut shown = Vec::with_capacity(5);
-    for (index, &here) in sheet.iter().enumerate() {
-        let next = sheet[(index + 1) % sheet.len()];
-        let (near, far) = (beyond_mm(here), beyond_mm(next));
-        if near <= 0.0 {
-            shown.push(here);
-        }
-        if (near <= 0.0) != (far <= 0.0) {
-            shown.push(here.lerp(next, near / (near - far)));
+/// and Hodgman against one side of what is kept after the other, chosen because each side cuts
+/// away one half of space.
+fn shown_sheet(sheet: [Vec3; 4], beyond_mm: &impl Fn(Vec3) -> [f32; 2]) -> Vec<Vec3> {
+    let mut shown = sheet.to_vec();
+    for side in 0..2 {
+        let held = std::mem::take(&mut shown);
+        for (index, &here) in held.iter().enumerate() {
+            let next = held[(index + 1) % held.len()];
+            let (near, far) = (beyond_mm(here)[side], beyond_mm(next)[side]);
+            if near <= 0.0 {
+                shown.push(here);
+            }
+            if (near <= 0.0) != (far <= 0.0) {
+                shown.push(here.lerp(next, near / (near - far)));
+            }
         }
     }
     shown
@@ -454,7 +458,13 @@ fn aims(tree: &SupportTree, profile: &SupportProfile) -> Vec<Aim> {
 }
 
 /// What the view shows of `aim`; `None` when all of it is cut away.
-fn shown(mut aim: Aim, beyond_mm: &impl Fn(Vec3) -> f32) -> Option<Aim> {
+fn shown(aim: Aim, beyond_mm: &impl Fn(Vec3) -> [f32; 2]) -> Option<Aim> {
+    (0..2).try_fold(aim, |aim, side| clipped(aim, |at| beyond_mm(at)[side]))
+}
+
+/// What one side of what the view keeps leaves of `aim`, with `beyond_mm` how far a point lies
+/// past that side.
+fn clipped(mut aim: Aim, beyond_mm: impl Fn(Vec3) -> f32) -> Option<Aim> {
     let (from, to) = (beyond_mm(aim.from), beyond_mm(aim.to));
     if from > 0.0 && to > 0.0 {
         return None;

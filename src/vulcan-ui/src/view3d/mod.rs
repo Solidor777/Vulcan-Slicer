@@ -7,6 +7,7 @@ mod cut;
 mod drag;
 mod holes;
 mod lay;
+mod look;
 mod menu;
 mod paint;
 mod picture;
@@ -81,17 +82,47 @@ enum Tool {
 }
 
 impl Tool {
-    /// Every tool with its choice id and name.
-    const ALL: [(Tool, &str, View3dText); 9] = [
-        (Tool::Select, "select", View3dText::Select),
-        (Tool::Move, "move", View3dText::Move),
-        (Tool::Turn, "turn", View3dText::Turn),
-        (Tool::Scale, "scale", View3dText::Scale),
-        (Tool::LayOnFace, "lay_on_face", View3dText::LayOnFace),
-        (Tool::Cut, "cut", View3dText::Cut),
-        (Tool::Attach, "attach", View3dText::Attach),
-        (Tool::DrainHole, "drain_hole", View3dText::DrainHole),
-        (Tool::Paint, "paint", View3dText::Paint),
+    /// Every tool with its choice id, name and hover text.
+    const ALL: [(Tool, &str, View3dText, View3dText); 9] = [
+        (
+            Tool::Select,
+            "select",
+            View3dText::Select,
+            View3dText::SelectHelp,
+        ),
+        (Tool::Move, "move", View3dText::Move, View3dText::MoveHelp),
+        (Tool::Turn, "turn", View3dText::Turn, View3dText::TurnHelp),
+        (
+            Tool::Scale,
+            "scale",
+            View3dText::Scale,
+            View3dText::ScaleHelp,
+        ),
+        (
+            Tool::LayOnFace,
+            "lay_on_face",
+            View3dText::LayOnFace,
+            View3dText::LayOnFaceHelp,
+        ),
+        (Tool::Cut, "cut", View3dText::Cut, View3dText::CutHelp),
+        (
+            Tool::Attach,
+            "attach",
+            View3dText::Attach,
+            View3dText::AttachHelp,
+        ),
+        (
+            Tool::DrainHole,
+            "drain_hole",
+            View3dText::DrainHole,
+            View3dText::DrainHoleHelp,
+        ),
+        (
+            Tool::Paint,
+            "paint",
+            View3dText::Paint,
+            View3dText::PaintHelp,
+        ),
     ];
 
     /// The choice id of this tool.
@@ -99,7 +130,7 @@ impl Tool {
         Tool::ALL
             .iter()
             .find(|(tool, ..)| *tool == self)
-            .map_or("", |(_, id, _)| id)
+            .map_or("", |(_, id, ..)| id)
     }
 }
 
@@ -116,11 +147,29 @@ enum SupportTool {
 }
 
 impl SupportTool {
-    /// Every tool with its choice id, name and key.
-    const ALL: [(SupportTool, &str, View3dText, Option<&str>); 3] = [
-        (SupportTool::Select, "select", View3dText::Select, Some("V")),
-        (SupportTool::Add, "add", View3dText::AddSupport, Some("S")),
-        (SupportTool::Brace, "brace", View3dText::Brace, None),
+    /// Every tool with its choice id, name, hover text and key.
+    const ALL: [(SupportTool, &str, View3dText, View3dText, Option<&str>); 3] = [
+        (
+            SupportTool::Select,
+            "select",
+            View3dText::Select,
+            View3dText::PickSupportHelp,
+            Some("V"),
+        ),
+        (
+            SupportTool::Add,
+            "add",
+            View3dText::AddSupport,
+            View3dText::AddSupportHelp,
+            Some("S"),
+        ),
+        (
+            SupportTool::Brace,
+            "brace",
+            View3dText::Brace,
+            View3dText::BraceHelp,
+            None,
+        ),
     ];
 
     /// The choice id of this tool.
@@ -223,6 +272,8 @@ struct Shared {
     support: bool,
     /// The section of the Preview workspace; Prepare's is in the view state of the project.
     preview_section: Option<Section>,
+    /// The looks of Prepare, Support and Preview, for as long as the program runs.
+    choices: [look::Choices; 3],
     /// The number of the project whose layer shown is chosen: the top layer once, then what
     /// `view.layer` says.
     topped: Option<u64>,
@@ -256,6 +307,8 @@ impl Default for Shared {
                 axis: SectionAxis::Layers,
                 at_mm: 0.0,
             }),
+            // Issues start off in Prepare, where the model itself is worked on.
+            choices: [false, true, true].map(look::Choices::new),
             topped: None,
             around: Box3 {
                 min: DVec3::ZERO,
@@ -407,7 +460,7 @@ impl Mod for View3dUiMod {
         let shared = Arc::clone(&self.shared);
         let mut tool = CommandDef::new(command_id("view.tool"), "Tool", move |_, params| {
             let id = chosen(params, "tool");
-            if let Some((tool, ..)) = Tool::ALL.into_iter().find(|(_, known, _)| *known == id) {
+            if let Some((tool, ..)) = Tool::ALL.into_iter().find(|(_, known, ..)| *known == id) {
                 let mut shared = lock(&shared);
                 shared.tool = tool;
                 shared.brush_in = None;
@@ -418,7 +471,7 @@ impl Mod for View3dUiMod {
         .with_params(choice(
             "tool",
             "Tool",
-            Tool::ALL.map(|(_, id, label)| (id, label.english())),
+            Tool::ALL.map(|(_, id, label, _)| (id, label.english())),
         ));
         for (option, key) in [
             ("select", "V"),
@@ -470,10 +523,10 @@ impl Mod for View3dUiMod {
         .with_params(choice(
             "tool",
             "Tool",
-            SupportTool::ALL.map(|(_, id, label, _)| (id, label.english())),
+            SupportTool::ALL.map(|(_, id, label, ..)| (id, label.english())),
         ))
         .with_shortcut_workspace("support");
-        for (_, option, _, key) in SupportTool::ALL {
+        for (_, option, _, _, key) in SupportTool::ALL {
             if let Some(key) = key {
                 let chord = KeyChord::parse(key).expect("a built-in shortcut is valid");
                 tool = tool.with_choice_shortcut(option, chord);
@@ -481,6 +534,7 @@ impl Mod for View3dUiMod {
         }
         registrar.command(tool)?;
         section::register(registrar, &self.shared)?;
+        look::register(registrar, &self.shared)?;
 
         let shared = Arc::clone(&self.shared);
         let id = command_id("view.copy");
@@ -568,6 +622,10 @@ impl UiMod for View3dUiMod {
         registrar.menu_item(VIEW_CAMERA, &command_id("view.projection"))?;
         registrar.menu_item(VIEW_MORE, &command_id("view.tool"))?;
         registrar.menu_item(VIEW_MORE, &command_id("view.support_tool"))?;
-        registrar.menu_item(VIEW_MORE, &command_id("view.section"))
+        registrar.menu_item(VIEW_MORE, &command_id("view.section"))?;
+        for command in ["view.look", "view.xray", "view.colours", "view.light"] {
+            registrar.menu_item(VIEW_MORE, &command_id(command))?;
+        }
+        Ok(())
     }
 }

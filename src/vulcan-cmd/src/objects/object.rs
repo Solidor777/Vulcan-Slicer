@@ -42,7 +42,7 @@ const TEXTS: [(&str, &str); 14] = [
     (BAD_CENTRE, "A centre is three numbers."),
     (BAD_PARENT, "Only a model or a group can be a parent."),
     (NOT_SETTABLE, "This setting cannot be set this way."),
-    (PLATE_SIZE, "The plate takes its size from the machine."),
+    (PLATE_SIZE, "The plate takes its size from the printer."),
     (lay::NO_DIRECTION, "A direction needs a length above zero."),
     (
         lay::HOLES_CHANGED,
@@ -556,6 +556,7 @@ impl Mod for ObjectMod {
             .internal(),
         )?;
         attach::register(registrar)?;
+        super::fit::register(registrar)?;
         registrar.command(
             command(
                 "object.drop",
@@ -652,7 +653,7 @@ impl Mod for ObjectMod {
         ))?;
         registrar.command(command(
             "object.turn",
-            "Turn",
+            "Rotate",
             |context, params| transform(context, params, Transform::turning),
             vec![
                 objects_setting(),

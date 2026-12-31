@@ -64,8 +64,9 @@ Remove an entry when it is done.
 - **Our supports have not been compared with another slicer's.** No file at hand holds supports made by the same rules. What is shown is that a supported model and its exported copy give the same number of layers and the same resin.
 - **Supports made by hand are not checked for islands and cups** when the Supports step is off or deleted.
 - **After a check that failed, the islands of the earlier shape stay in the list,** below the line that says the check failed.
-- **Supports after a frozen step can be marked as made by an older version** though nothing they depend on changed. They stay as they are until "Work it out again" is pressed.
+- **Supports after a frozen step can be marked as made by an older version** though nothing they depend on changed. They stay as they are until "Update" is pressed.
 - **Two identical supported models can end up with the same supports** when only one of them was worked out again after an update.
+- **"Support" lifts a model whose Supports step is switched off.** The support itself is added, but the Edit supports step then holds the model 5 mm above the plate. Keeping it down needs a lift setting on Edit supports, or the button must switch the step on again.
 
 ## Support fins
 

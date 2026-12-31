@@ -70,7 +70,7 @@ const TEXTS: [(&str, &str); 12] = [
     ),
     (
         "step.place_with_tools",
-        "Change this with the move, rotate or scale tool, which adds a Place before the supports.",
+        "Use the move, rotate or scale tool.",
     ),
 ];
 
@@ -204,7 +204,7 @@ fn commands() -> Vec<CommandDef> {
                 def("on", "On", ParamType::Bool, None, "Whether it runs."),
             ]))
             .internal(),
-        key_command("step.toggle", "Step on or off", "B", toggle),
+        key_command("step.toggle", "Toggle step", "B", toggle),
         command("step.freeze", "Freeze step", freeze)
             .with_params(schema(vec![step()]))
             .with_enabled_because(
@@ -231,15 +231,15 @@ fn commands() -> Vec<CommandDef> {
                 ),
             ]))
             .internal(),
-        key_command("step.toggle_shown", "Show step or final", "P", toggle_shown),
+        key_command("step.toggle_shown", "Toggle final", "P", toggle_shown),
         // Internal: each is a button beside the result it acts on.
-        on_step(command("step.update", "Work it out again", update))
+        on_step(command("step.update", "Update step", update))
             .with_params(schema(vec![step()]))
             .internal(),
         on_step(command("step.stop", "Stop step", stop))
             .with_params(schema(vec![step()]))
             .internal(),
-        on_step(command("step.run_again", "Run step again", run_again))
+        on_step(command("step.run_again", "Update step", run_again))
             .with_params(schema(vec![step()]))
             .internal(),
         on_step(command("step.rename", "Rename step", rename))

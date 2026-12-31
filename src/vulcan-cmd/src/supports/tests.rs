@@ -595,17 +595,14 @@ fn removing_a_lost_entry_leaves_what_the_edit_did() {
 #[test]
 fn islands_are_not_said_to_be_none_before_a_check() {
     let mut bench = Bench::new("unchecked");
-    let model = ("model", Value::Ref(Some(bench.model())));
-    let settings = ParamValues::from([(name(model.0), model.1)]);
-
     let refused = bench
         .engine
-        .run(&cmd("support.next_island"), &settings, None);
+        .run(&cmd("issue.next"), &ParamValues::new(), None);
 
     let why = refused.unwrap_err().message();
     assert_eq!(
         bench.engine.session().registry().text(&why),
-        "Add supports to have the model checked for islands."
+        "Choose a resin first."
     );
     bench.close();
 }

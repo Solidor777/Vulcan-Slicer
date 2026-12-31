@@ -15,9 +15,10 @@ use vulcan_cmd::{ParamValues, Value};
 use vulcan_geom::Box3;
 use vulcan_geom::view::{CameraPose, Projection, ViewCamera};
 use vulcan_graph::{ObjectId, Unit, scene};
+use vulcan_render::gpu::Look;
 use vulcan_render::navigate::{orbit, pan, side_camera, zoom};
 use vulcan_render::screen::ScreenRect;
-use vulcan_render::{Camera, CutPlane, Gizmo, GizmoDrawing, GizmoMode, GizmoSnap};
+use vulcan_render::{Camera, CutPlane, Gizmo, GizmoDrawing, GizmoMode, GizmoSnap, ItemKind};
 
 use super::attach::AttachTool;
 use super::bars::{
@@ -27,9 +28,10 @@ use super::cut::{CutDrag, CutTool, CutView};
 use super::drag::HandleDrag;
 use super::holes::HoleTool;
 use super::lay::{self, Areas};
+use super::look;
 use super::menu::MenuFor;
 use super::paint::PaintTool;
-use super::picture::{Hit, Picture, Surroundings};
+use super::picture::{Extra, Hit, Picture, Surroundings};
 use super::scene::{Bounds, Model, Target, models, plate_size, selected_nodes, target};
 use super::section::{self, Cut, SectionDrag};
 use super::slider;
@@ -1090,7 +1092,11 @@ impl View3dView {
         let handle = cut.and_then(|cut| section::Handle::new(cut, &around, &self.camera, rect));
         let (faces, facing) = self.faces(cx, tool, cutting, models, rect);
         let over = Overlay { handle, faces };
-        let plane = cutting.map_or_else(|| cut.map(|cut| cut.plane()), |view| Some(view.plane()));
+        let choices = *lock(&self.shared).choices();
+        let plane = cutting.map_or_else(
+            || cut.map(|cut| choices.section_plane(cut.plane())),
+            |view| Some(view.plane()),
+        );
         self.plane = plane;
         self.interact(ui, cx, &response, gizmo, content, &over);
         {
@@ -1156,7 +1162,12 @@ impl View3dView {
             let at =
                 at.filter(|at| rect.contains(*at) && matches!(self.drag, None | Some(Drag::Hole)));
             let shown = self.holes.follow(ui, cx, models, sight, at, &mut handles);
-            extras.extend(shown.extras);
+            // In x-ray the drill of a hole shows in full, as the other markings do.
+            let xray = choices.look == Look::Xray;
+            extras.extend(shown.extras.into_iter().map(|extra| Extra {
+                kind: if xray { ItemKind::Marking } else { extra.kind },
+                ..extra
+            }));
         } else {
             self.holes.leave(ui, cx);
         }
@@ -1187,6 +1198,10 @@ impl View3dView {
             let size = [rect.width() * scale, rect.height() * scale]
                 .map(|side| side.round().max(1.0) as u32);
             let hovered = self.hover.map(|(id, _)| id);
+            let (look, light, colours) = {
+                let shared = lock(&self.shared);
+                (shared.look(), shared.light(), look::colours(&shared, cx))
+            };
             let surroundings = Surroundings {
                 project: cx.session().project(),
                 camera: &self.camera,
@@ -1195,6 +1210,10 @@ impl View3dView {
                 handles: &handles,
                 cut: plane,
                 extras: &extras,
+                look,
+                light,
+                colours,
+                wire_px: scale,
             };
             let (texture, waiting) = picture.draw(cx.pool(), models, hovered, &surroundings);
             behind |= waiting;
@@ -1360,8 +1379,20 @@ impl PanelView for View3dView {
         }
         let view = cx.session().view_state();
         let top = slice.layers.checked_sub(1);
-        // Preview opens at the top layer, where the whole model shows.
-        let opening = preview && topped != Some(cx.session().project());
+        // Preview opens at the top layer, where the whole model shows, unless an issue was gone
+        // to: then at that issue's layer.
+        let mut opening = preview && topped != Some(cx.session().project());
+        let gone_to = cx.session().issue().is_some_and(|key| {
+            let list = cx.issues();
+            let at_layer = |issue: &vulcan_cmd::Issue| issue.layer == Some(view.layer);
+            list.issues
+                .iter()
+                .any(|issue| issue.key == key && at_layer(issue))
+        });
+        if opening && gone_to {
+            section::show_layer(cx, view.layer);
+            opening = false;
+        }
         // The top layer that the view chose by itself stays the top one of another slice.
         let follows = preview && self.auto_top == Some(view.layer);
         // A new slice with fewer layers shows the nearest one it has.
@@ -1382,12 +1413,12 @@ impl PanelView for View3dView {
         ui.horizontal_top(|ui| {
             theme::panel(ui, |ui| match &tooling {
                 Some(tooling) => {
-                    let tools = SupportTool::ALL.map(|(_, id, label, _)| (id, label));
+                    let tools = SupportTool::ALL.map(|(_, id, label, help, _)| (id, label, help));
                     let on = if painting { "" } else { tooling.tool.id() };
                     tool_rail(ui, cx, "view.support_tool", &tools, on);
                 }
                 None => {
-                    let tools = Tool::ALL.map(|(_, id, label)| (id, label));
+                    let tools = Tool::ALL.map(|(_, id, label, help)| (id, label, help));
                     tool_rail(ui, cx, "view.tool", &tools, tool.id());
                 }
             });
@@ -1442,21 +1473,21 @@ impl PanelView for View3dView {
                             shared.add_type = next.type_name;
                             shared.add_shape = next.shape;
                         } else if !matches!(tool, Tool::Move | Tool::Turn | Tool::Scale) {
-                            if preview {
-                                // Nothing is copied or arranged in Preview.
-                                return section::axis_choice(ui, cx, section);
-                            }
-                            // The bar draws on a copy, so no lock is held while it does.
-                            let mut arrange = lock(&self.shared).arrange;
-                            let copy = arrange.show(ui, cx, !models.is_empty());
-                            lock(&self.shared).arrange = arrange;
-                            if copy {
-                                self.copies = Some("1".to_owned());
+                            // Nothing is copied or arranged in Preview.
+                            if !preview {
+                                // The bar draws on a copy, so no lock is held while it does.
+                                let mut arrange = lock(&self.shared).arrange;
+                                let copy = arrange.show(ui, cx, !models.is_empty());
+                                lock(&self.shared).arrange = arrange;
+                                if copy {
+                                    self.copies = Some("1".to_owned());
+                                }
                             }
                         } else {
                             number_bar(ui, cx, tool, target.as_ref(), &mut self.number);
                         }
-                        section::axis_choice(ui, cx, section);
+                        section::axis_choice(ui, cx, section, &self.shared);
+                        look::bar(ui, cx, &self.shared);
                     });
                 }
                 let slides = preview && slice.layers > 0 && slice.layer_mm > 0.0;

@@ -3,7 +3,7 @@
 
 use egui::{Button, ComboBox, Modifiers, PopupCloseBehavior, TextEdit, Ui};
 use serde_json::{Map, Value as Json};
-use vulcan_cmd::plate::{left_out_of, machine};
+use vulcan_cmd::plate::{left_out_of, machine, raised_grey};
 use vulcan_graph::{ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Kind, MachineValues, Profile, ProfileError, fields};
 
@@ -394,6 +394,7 @@ impl ProfilesWindow {
         let marks = printer.as_ref().map(|machine| Marks {
             ending: MachineValues::of(machine).file_ending,
             settings: left_out_of(machine, &draft),
+            raised: raised_grey(machine, &draft),
         });
         let height = ui.available_height() - ui.spacing().interact_size.y * 2.0;
         egui::ScrollArea::vertical()

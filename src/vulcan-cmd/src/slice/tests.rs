@@ -16,16 +16,17 @@ use vulcan_graph::{
 };
 use vulcan_io::{read_stl, write_stl};
 use vulcan_profile::{Kind, Profile};
-use vulcan_resin::print::PrintFile;
+use vulcan_resin::print::{LayerFile, PrintFile, pack};
 use vulcan_resin::raster::{Edges, LayerRuns, Rings, Screen, draw};
+use vulcan_resin::repair::LayerRepair;
 use vulcan_task::{Pool, PoolConfig, Queue, TaskContext};
 
-use super::{SeenLayer, SliceInfo, SliceState, lock};
-use crate::checks::{CheckState, ModelChecks};
+use super::{RepairSum, SeenLayer, SliceInfo, SliceState, lock, run};
+use crate::checks::CheckState;
 use crate::engine::{Engine, EngineConfig, Ran};
 use crate::fixtures::{cmd, pick_printer};
 use crate::mesh_facts::Lookup;
-use crate::{CommandError, FixAct, JobId, JobState, Problem};
+use crate::{CommandError, FixAct, Issue, IssueKind, IssueSize, JobId, JobState, Problem};
 
 /// A folder for one test, moved to the recycle bin at the end.
 struct Folder(PathBuf);
@@ -372,9 +373,13 @@ fn a_new_model_without_facts_stops_the_save() {
         &|_| Lookup::Working,
         &BTreeSet::new(),
     );
-    assert!(plate.out_of_date().ends_with(" is still being worked out"));
+    assert!(plate.out_of_date().ends_with(" is not ready yet"));
     let why = plate.info().cannot_save.unwrap().why;
-    assert!(plate.text(&why).ends_with(" is still being worked out."));
+    assert!(
+        plate
+            .text(&why)
+            .ends_with(" is not ready yet. Try again shortly.")
+    );
 }
 
 #[test]
@@ -413,7 +418,10 @@ fn a_model_1_mm_over_the_edge_is_named_and_not_sliced() {
     // The box stands in the middle of a plate 285.5 mm wide, so this puts it 1 mm over.
     plate.move_box(285.5 / 2.0 - 5.0 + 1.0);
     let why = plate.info().cannot_slice.unwrap().why;
-    assert_eq!(plate.text(&why), "box is partly outside the build volume.");
+    assert_eq!(
+        plate.text(&why),
+        "box is partly outside the build volume. Move or scale it."
+    );
     let given = settings(&[("plate", Value::Ref(Some(plate.plate)))]);
     assert!(plate.engine.run(&cmd("slice.run"), &given, None).is_err());
 }
@@ -527,7 +535,7 @@ fn a_layer_too_thick_for_the_machine_is_not_sliced() {
     let refusal = plate.info().cannot_slice.unwrap();
     assert_eq!(
         plate.text(&refusal.why),
-        "The machine cannot print a layer height of 0.2 mm, only 0.02 to 0.15 mm."
+        "Layer height 0.2 mm is out of range. Use 0.02 to 0.15 mm."
     );
     let setting = ParamName::new("layer_height").unwrap();
     assert_eq!(refusal.fix.unwrap().act, FixAct::FillIn { setting });
@@ -550,12 +558,14 @@ fn a_wide_layer_is_reported_with_its_force() {
     assert_eq!(peel.over, std::iter::once(0..20).collect::<Vec<_>>());
     assert!(peel.layer < 20, "{peel:?}");
     assert!(peel.force_n > 5.0, "{peel:?}");
+    // The line that the layers are still being checked goes once they are.
+    assert_eq!(plate.checked(IssueKind::Island), []);
     let problems = plate.engine.problems();
     let [problem] = &problems[..] else {
         panic!("{problems:?}");
     };
     let want = format!(
-        "Layer {} pulls with about {:.0} N, over the limit of 5 N. Not calibrated for your printer.",
+        "Layer {} pulls with about {:.0} N, over the limit of 5 N.",
         peel.layer + 1,
         peel.force_n
     );
@@ -683,25 +693,14 @@ impl Plate {
         self.engine.seen_layer(plate).unwrap()
     }
 
-    /// The checks of the model once they are those of its present shape.
-    fn checked(&mut self) -> Arc<ModelChecks> {
-        let model = self.model;
+    /// The issues of one kind of the plate, once its models are checked as they are.
+    fn checked(&mut self, kind: IssueKind) -> Vec<Issue> {
+        let plate = self.plate;
         self.settle();
-        self.pump_until(|engine| {
-            engine
-                .checks(model)
-                .is_some_and(|checks| checks.state == CheckState::Ready)
-        });
-        self.engine.checks(model).unwrap()
-    }
-
-    /// The problems that say resin stays inside, each with its words.
-    fn trapped(&self) -> Vec<(String, Problem)> {
-        let problems = self.engine.problems().into_iter();
-        problems
-            .map(|problem| (self.text(&problem.text), problem))
-            .filter(|(text, _)| text.starts_with("Resin stays inside"))
-            .collect()
+        self.pump_until(|engine| engine.issues(plate).state == CheckState::Ready);
+        let mut found = self.engine.issues(plate).issues.clone();
+        found.retain(|issue| issue.kind == kind);
+        found
     }
 }
 
@@ -745,7 +744,7 @@ fn a_closed_hollow_warns_until_it_is_drilled() {
     let folder = Folder::new("drilled");
     let mut plate = Plate::fine(&folder, &[BIG_CUBE]);
     plate.add_step(plate.model, "step.hollow");
-    let pockets = plate.checked().pockets.clone();
+    let pockets = plate.checked(IssueKind::Trap);
 
     let bodies = plate.engine.evaluator().bodies(plate.model, None).unwrap();
     let cavity = bodies
@@ -763,20 +762,18 @@ fn a_closed_hollow_warns_until_it_is_drilled() {
     let [pocket] = &pockets[..] else {
         panic!("one pocket, not {pockets:?}");
     };
-    let off = (pocket.volume_mm3 - cavity_mm3).abs() / cavity_mm3;
-    assert!(off < 0.03, "{} for {cavity_mm3}", pocket.volume_mm3);
-
-    let trapped = plate.trapped();
-    let [(text, problem)] = &trapped[..] else {
-        panic!("one problem, not {trapped:?}");
+    let IssueSize::VolumeMm3(volume_mm3) = pocket.size else {
+        panic!("{pocket:?}");
     };
-    assert_eq!(text, "Resin stays inside: 3.9 ml has no way out.");
-    let labels: Vec<String> = problem
+    let off = (volume_mm3 - cavity_mm3).abs() / cavity_mm3;
+    assert!(off < 0.03, "{volume_mm3} for {cavity_mm3}");
+
+    let labels: Vec<String> = pocket
         .fixes
         .iter()
         .map(|fix| plate.text(&fix.label))
         .collect();
-    assert_eq!(labels, ["Go to", "Add a hole"]);
+    assert_eq!(labels, ["Drain", "Fill"]);
 
     // A hole in the middle of the floor.
     let holes = plate.add_step(plate.model, "step.holes");
@@ -790,8 +787,7 @@ fn a_closed_hollow_warns_until_it_is_drilled() {
             ("values", Value::Text(spot.to_owned())),
         ],
     );
-    assert_eq!(plate.checked().pockets, []);
-    assert!(plate.trapped().is_empty());
+    assert_eq!(plate.checked(IssueKind::Trap), []);
 }
 
 #[test]
@@ -800,13 +796,15 @@ fn a_file_that_is_already_hollow_is_checked() {
     // The second box has its corners swapped along x, so it faces inwards.
     let inside = (Vec3::new(18.0, 2.0, 2.0), Vec3::new(2.0, 18.0, 18.0));
     let mut plate = Plate::fine(&folder, &[BIG_CUBE, inside]);
-    let checks = plate.checked();
-    let [pocket] = &checks.pockets[..] else {
-        panic!("one pocket, not {:?}", checks.pockets);
+    let pockets = plate.checked(IssueKind::Trap);
+    let [pocket] = &pockets[..] else {
+        panic!("one pocket, not {pockets:?}");
     };
-    assert!((pocket.volume_mm3 - 4096.0).abs() < 0.03 * 4096.0);
-    assert!(checks.islands.is_empty());
-    assert_eq!(plate.trapped().len(), 1);
+    let IssueSize::VolumeMm3(volume_mm3) = pocket.size else {
+        panic!("{pocket:?}");
+    };
+    assert!((volume_mm3 - 4096.0).abs() < 0.03 * 4096.0);
+    assert_eq!(plate.checked(IssueKind::Island), []);
     // A cavity faces inwards as it should.
     let problems = plate.engine.problems();
     let wrong = |problem: &Problem| problem.text.key().to_string() == "problem.wrong_way";
@@ -1052,7 +1050,7 @@ fn another_machine_makes_the_slice_old() {
     plate.set_machine(&[("file_version", Value::Choice("516".to_owned()))]);
     plate.settle();
 
-    assert_eq!(plate.out_of_date(), "the machine was changed");
+    assert_eq!(plate.out_of_date(), "the printer was changed");
 }
 
 #[test]
@@ -1068,4 +1066,171 @@ fn a_typed_file_ending_names_the_print_file() {
     let path = folder.0.join("cube.ctb");
     assert_eq!(plate.save(&path), Some(JobState::Done));
     assert_eq!(PrintFile::open(&path).unwrap().layers(), 40);
+}
+
+/// The speck of 0.099 square millimetres between two slabs, on the pixels of a real printer.
+fn specked(folder: &Folder) -> Plate {
+    let slab = |z: f32, high: f32| (Vec3::new(0.0, 0.0, z), Vec3::new(5.0, 5.0, high));
+    let at = Vec3::new(8.0, 2.0, 4.0);
+    let speck = (at, at + Vec3::new(0.2262, 0.4458, 0.1));
+    let boxes = [slab(0.0, 2.0), speck, slab(6.0, 7.0)];
+    let mut plate = Plate::holding(folder, 2, &resin(""), &boxes);
+    let machine = vulcan_profile::photon_p1_max();
+    let pixels = ["pixels_x", "pixels_y"].map(|setting| {
+        let value = machine.values[&ParamName::new(setting).unwrap()].clone();
+        (setting, value)
+    });
+    plate.set_machine(&pixels);
+    plate.settle();
+    plate
+}
+
+#[test]
+fn repairs_off_leave_the_layer_file_as_it_was() {
+    let folder = Folder::new("unrepaired");
+    let slabs = [
+        CUBE,
+        (Vec3::new(0.0, 0.0, 12.0), Vec3::new(10.0, 10.0, 13.0)),
+    ];
+    let mut plate = Plate::holding(&folder, 2, &resin(""), &slabs);
+    plate.slice();
+
+    let (prepared, made) = {
+        let slices = lock(&plate.engine.slices);
+        let made = slices.plates[&plate.plate].made.as_ref().unwrap();
+        (Arc::clone(&made.prepared), made.layers.clone())
+    };
+    let pool = Pool::new(PoolConfig {
+        workers: 2,
+        screen_workers: 0,
+    });
+    let path = folder.0.join("alone");
+    let to = path.clone();
+    let mut alone = pool.submit(Queue::Background, "test", move |task: &TaskContext| {
+        let mut file = LayerFile::create(&to).unwrap();
+        for layer in 0..prepared.layers {
+            let looked = run::look(Arc::clone(&prepared), layer, LayerRepair::default(), task);
+            let Ok((_, seen)) = looked else {
+                panic!("layer {layer} cannot be drawn");
+            };
+            let packed = pack(layer, &seen.runs, &prepared.screen, &prepared.file);
+            file.add(packed).unwrap();
+        }
+        file.finish().unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let alone = loop {
+        if let Some(vulcan_task::TaskEnd::Done(alone)) = alone.try_take() {
+            break alone;
+        }
+        assert!(Instant::now() < deadline, "the layers were not drawn");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+
+    assert_eq!(made.facts.len(), 130);
+    assert_eq!(made.facts, alone.facts);
+    assert_eq!(made.ends, alone.ends);
+    assert_eq!(fs::read(&made.path).unwrap(), fs::read(&path).unwrap());
+    assert_eq!(plate.info().repaired, RepairSum::default());
+}
+
+#[test]
+fn a_removed_speck_is_gone_from_file_preview_and_issues() {
+    let folder = Folder::new("speck");
+    let mut plate = specked(&folder);
+    let islands = plate.checked(IssueKind::Island);
+    let IssueSize::AreaMm2(area_mm2) = islands[0].size else {
+        panic!("an island has no area");
+    };
+    // Less than one pixel of the printer below a hundredth.
+    assert!((0.0994..0.1).contains(&area_mm2), "{area_mm2}");
+    let fix = islands[0]
+        .fixes
+        .iter()
+        .find(|fix| plate.text(&fix.label) == "Remove speck")
+        .unwrap();
+    let FixAct::Run { command, params } = fix.act.clone() else {
+        panic!("the button runs no command");
+    };
+    plate.engine.run(&command, &params, None).unwrap();
+    plate.settle();
+    plate.slice();
+
+    let path = folder.0.join("speck.pp1m");
+    plate.save(&path);
+    let mut print = PrintFile::open(&path).unwrap();
+    assert_eq!(print.layers(), 70);
+    assert_eq!(print.layer(40).unwrap().lit_px(), 0);
+    assert_eq!(plate.layer(40).runs.lit_px(), 0);
+    assert_eq!(plate.layer(40).repair.specks, 1);
+    let info = plate.info();
+    assert_eq!(info.figures[40].area_mm2, 0.0);
+    let repaired = RepairSum {
+        specks: 1,
+        joins: 0,
+        skipped: 0,
+        first: Some(40),
+    };
+    assert_eq!(info.repaired, repaired);
+    // The slab above the gap stays an island.
+    assert_eq!(plate.checked(IssueKind::Island).len(), 1);
+}
+
+#[test]
+fn skipped_layers_are_not_in_the_file() {
+    let folder = Folder::new("skipped");
+    let slabs = [
+        (Vec3::ZERO, Vec3::new(10.0, 10.0, 4.0)),
+        (Vec3::new(0.0, 0.0, 5.0), Vec3::splat(10.0)),
+    ];
+    let mut plate = Plate::holding(&folder, 2, &resin(""), &slabs);
+    plate.set_machine(&[
+        ("file_type", Value::Choice("goo".to_owned())),
+        ("file_ending", Value::Text("goo".to_owned())),
+    ]);
+    plate.settle();
+    plate.slice();
+    let whole = plate.info().numbers.unwrap();
+
+    let step = first(&plate.engine, SLICE);
+    plate.set_step(step, "skip_empty", Value::Bool(true));
+    plate.settle();
+    plate.slice();
+
+    let path = folder.0.join("skipped.goo");
+    plate.save(&path);
+    assert_eq!(PrintFile::open(&path).unwrap().layers(), 90);
+    let info = plate.info();
+    assert_eq!((info.layers, info.figures.len()), (100, 100));
+    let repaired = RepairSum {
+        specks: 0,
+        joins: 0,
+        skipped: 10,
+        first: Some(40),
+    };
+    assert_eq!(info.repaired, repaired);
+    let numbers = info.numbers.unwrap();
+    assert!(numbers.time_s < whole.time_s, "{numbers:?} {whole:?}");
+    assert_eq!(numbers.resin_ml, whole.resin_ml);
+}
+
+#[test]
+fn changing_a_repair_makes_the_slice_out_of_date() {
+    let folder = Folder::new("repairs");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    let step = first(&plate.engine, SLICE);
+    let area = Value::Number {
+        value: 0.05,
+        unit: vulcan_graph::Unit::SquareMillimetre,
+    };
+    for (setting, value) in [
+        ("remove_specks", area),
+        ("join_gaps", Value::Int(2)),
+        ("skip_empty", Value::Bool(true)),
+    ] {
+        plate.slice();
+        plate.set_step(step, setting, value);
+        plate.settle();
+        assert_eq!(plate.out_of_date(), "the repairs were changed", "{setting}");
+    }
 }

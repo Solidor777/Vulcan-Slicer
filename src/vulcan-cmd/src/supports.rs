@@ -17,11 +17,11 @@ pub mod read;
 pub(crate) mod rules;
 #[cfg(test)]
 mod tests;
+mod under;
 
 /// The panels of the Support workspace, which the window draws: the id, name and side of each.
-const PANELS: [(&str, &str, DockSide); 3] = [
+const PANELS: [(&str, &str, DockSide); 2] = [
     ("support.rules", "Rules", DockSide::Right),
-    ("support.islands", "Islands", DockSide::Bottom),
     ("support.edits", "Hand edits", DockSide::Bottom),
 ];
 
@@ -102,6 +102,7 @@ impl Mod for SupportMod {
             registrar.command(command.with_params(schema(settings)).internal())?;
         }
         hand::register(registrar, &self.library)?;
+        under::register(registrar, &self.library)?;
         Ok(())
     }
 }

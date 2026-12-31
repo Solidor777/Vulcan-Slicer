@@ -316,7 +316,8 @@ impl AttachTool {
         for gesture in take_cancelled_gestures(ui.ctx()) {
             cx.cancel_gesture(gesture);
         }
-        ui.label(cx.strings().text(View3dText::SupportsApart));
+        ui.label(cx.strings().text(View3dText::SupportsApart))
+            .on_hover_text(cx.strings().text(View3dText::SupportsApartHelp));
         if ui.button(cx.strings().text(View3dText::Join)).clicked() {
             let settings = ParamValues::from([
                 (name("model"), Value::Ref(Some(held.parent))),

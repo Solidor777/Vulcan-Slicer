@@ -4,12 +4,9 @@
 use std::time::{Duration, Instant};
 
 use vulcan_cmd::slice::{Refusal, SliceInfo, SliceState};
-use vulcan_cmd::{JobId, JobState};
-use vulcan_graph::eval::visible;
-use vulcan_graph::scene::MODEL;
+use vulcan_cmd::{IssueSize, JobId, JobState};
 use vulcan_graph::{Message, Value, built_in_name as name};
 
-use crate::lists::kind_is;
 use crate::lists::problems::fix_button;
 use crate::panel_context::scrolled_rows;
 use crate::shell_mod::{CMD_WORKSPACE, command_id};
@@ -50,10 +47,14 @@ define_texts! {
         Beside => "preview.beside" = "{count} models beside the plate are not in this slice.",
         /// Placeholders: `layer`, `force`.
         StrongestPull => "preview.strongest_pull"
-            = "Strongest pull: layer {layer}, about {force} N, not calibrated for your printer",
+            = "Peak pull: {force} N, layer {layer}",
+        StrongestPullHelp => "preview.strongest_pull_help"
+            = "An estimate, not calibrated for your printer.",
         /// Placeholders: `name`, `layer`, `force`.
         Cup => "preview.cup"
-            = "{name}: suction cup at layer {layer}, about {force} N, not calibrated for your printer",
+            = "{name}: cup at layer {layer}, ~{force} N",
+        CupHelp => "preview.cup_help"
+            = "A suction cup; the force is an estimate, not calibrated for your printer.",
         Show => "preview.show_layer" = "Show",
     }
 }
@@ -205,9 +206,15 @@ fn running(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, info: &SliceInfo, left:
 }
 
 /// A line about the layer `layer`, counted from 0, with the button that shows it.
-fn shown_layer(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, text: &str, layer: u32) {
+fn shown_layer(
+    ui: &mut egui::Ui,
+    cx: &mut PanelContext<'_>,
+    text: &str,
+    help: SummaryText,
+    layer: u32,
+) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(text);
+        ui.label(text).on_hover_text(cx.strings().text(help));
         if ui.button(cx.strings().text(SummaryText::Show)).clicked() {
             let settings = [(name("layer"), Value::Int(layer.into()))];
             let settings = settings.into_iter().collect();
@@ -220,29 +227,32 @@ fn shown_layer(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, text: &str, layer: 
 fn cups(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
     let strings = cx.strings();
     let document = cx.session().editor().document();
-    for object in document.objects() {
-        let model = object.id();
-        if !kind_is(object, MODEL) || !visible(document, model) {
-            continue;
-        }
-        let Some(checks) = cx.checks(model) else {
+    let list = cx.issues();
+    for cup in &list.issues {
+        let (Some(model), Some(at_layer), IssueSize::ForceN(force_n)) =
+            (cup.model, cup.layer, cup.size)
+        else {
             continue;
         };
-        let called = match object.value(&name("name")) {
+        if cup.hidden {
+            continue;
+        }
+        let called = document
+            .object(model)
+            .and_then(|object| object.value(&name("name")));
+        let called = match called {
             Some(Value::Text(called)) => called.as_str(),
             _ => "",
         };
-        for cup in &checks.cups {
-            let layer = grouped(u64::from(cup.layer) + 1);
-            let force = format!("{:.0}", cup.force_n);
-            let args = [
-                ("name", called),
-                ("layer", layer.as_str()),
-                ("force", force.as_str()),
-            ];
-            let text = strings.format(SummaryText::Cup, &args);
-            shown_layer(ui, cx, &text, cup.layer);
-        }
+        let layer = grouped(u64::from(at_layer) + 1);
+        let force = format!("{force_n:.0}");
+        let args = [
+            ("name", called),
+            ("layer", layer.as_str()),
+            ("force", force.as_str()),
+        ];
+        let text = strings.format(SummaryText::Cup, &args);
+        shown_layer(ui, cx, &text, SummaryText::CupHelp, at_layer);
     }
 }
 
@@ -314,7 +324,7 @@ fn summary(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
         let force = format!("{:.0}", peel.force_n);
         let args = [("layer", layer.as_str()), ("force", force.as_str())];
         let text = strings.format(SummaryText::StrongestPull, &args);
-        shown_layer(ui, cx, &text, peel.layer);
+        shown_layer(ui, cx, &text, SummaryText::StrongestPullHelp, peel.layer);
     }
     cups(ui, cx);
     // In every other state the line over the layer says what to do.

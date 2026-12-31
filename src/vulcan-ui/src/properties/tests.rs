@@ -61,13 +61,13 @@ fn a_changed_value_shows_its_default_and_an_arrow_that_reverts_it() {
     let before = point(&bench, step);
     assert!(bench.harness.query_by_label("Keep proportions").is_some());
     assert!(bench.harness.query_by_label("Kept key").is_none());
-    let turn = "Reset Turn to default";
+    let turn = "Reset Rotate to default";
     assert!(bench.harness.query_by_label(turn).is_none());
 
     let count = entries(&bench);
-    bench.harness.get_by_label("Turn X").click();
+    bench.harness.get_by_label("Rotate X").click();
     bench.harness.run();
-    bench.harness.get_by_label("Turn X").type_text("90");
+    bench.harness.get_by_label("Rotate X").type_text("90");
     bench.harness.key_press(egui::Key::Enter);
     bench.harness.run();
     let Value::Rotation(angles) = value(&bench, step, "turn") else {
@@ -107,10 +107,10 @@ fn a_place_after_supports_offers_no_tilt_scale_or_height() {
         let field = bench.harness.get_by_label(label);
         field.accesskit_node().is_disabled()
     };
-    for label in ["Turn X", "Turn Y", "Move Z"] {
+    for label in ["Rotate X", "Rotate Y", "Move Z"] {
         assert!(disabled(label), "{label}");
     }
-    for label in ["Turn Z", "Move X", "Move Y"] {
+    for label in ["Rotate Z", "Move X", "Move Y"] {
         assert!(!disabled(label), "{label}");
     }
     for label in ["Scale X", "Scale Y", "Scale Z", "Keep proportions"] {

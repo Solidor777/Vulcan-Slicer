@@ -9,6 +9,7 @@ mod attach;
 mod copy;
 mod cutters;
 mod edit;
+mod fit;
 mod lay;
 mod object;
 mod place;

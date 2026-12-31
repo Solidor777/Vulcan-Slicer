@@ -8,12 +8,11 @@ use glam::{DAffine3, DVec3, Vec3};
 use serde_json::{Value as Json, json};
 use vulcan_geom::Mesh;
 use vulcan_graph::scene::{self, MODEL, PLATE};
-use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value, built_in_name};
+use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
 use vulcan_io::write_stl;
 use vulcan_profile::{Kind, MachineValues, Profile};
 use vulcan_task::PoolConfig;
 
-use crate::checks::CheckState;
 use crate::control::json::request_from_json;
 use crate::control::{ControlAnswer, PendingCall};
 use crate::engine::{Engine, EngineConfig};
@@ -287,7 +286,7 @@ fn rebuilt(test: &str, triangles: usize) -> Vec<String> {
     let [(text, problem)] = &problems[..] else {
         panic!("{problems:?}");
     };
-    assert!(text.starts_with("Could not close this model:"), "{text}");
+    assert!(text.ends_with("so nothing changed. Try Rebuild."), "{text}");
     let Some(FixAct::Run { command, params }) = problem.fixes.last().map(|fix| &fix.act) else {
         panic!("{problem:?}");
     };
@@ -309,42 +308,6 @@ fn rebuild_closes_the_model_or_says_why_not() {
     assert_eq!(
         flat,
         ["This model encloses no space, so it cannot be drawn anew."]
-    );
-}
-
-#[test]
-fn a_hollow_model_without_supports_does_not_say_it_has_no_islands() {
-    let mut scene = Scene::new("islands", "knob", |_| {});
-    // A model without supports is drawn in layers of the thickness of the plate's resin.
-    scene.slice();
-    let model = scene.first(MODEL);
-    let kind = Value::Text("step.hollow".to_owned());
-    scene.run(
-        "step.add",
-        &[("model", Value::Ref(Some(model))), ("kind", kind)],
-    );
-    let deadline = Instant::now() + Duration::from_secs(300);
-    while scene
-        .engine
-        .checks(model)
-        .is_none_or(|checks| checks.state != CheckState::Ready)
-    {
-        assert!(Instant::now() < deadline, "the check did not end");
-        scene.engine.pump();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-
-    let read = scene
-        .call("read_checks", json!({ "model": model.raw() }))
-        .to_json();
-    assert_eq!(read["supported"], json!(false), "{read}");
-    assert_eq!(read.get("islands"), None, "{read}");
-    let params = ParamValues::from([(built_in_name("model"), Value::Ref(Some(model)))]);
-    let next = scene.engine.run(&cmd("support.next_island"), &params, None);
-    let refusal = next.unwrap_err().message();
-    assert_eq!(
-        scene.engine.session().registry().text(&refusal),
-        "Add supports to have the model checked for islands."
     );
 }
 

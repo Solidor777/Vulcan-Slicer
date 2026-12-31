@@ -46,10 +46,10 @@ impl Place {
             ),
             def(
                 "turn",
-                "Turn",
+                "Rotate",
                 ParamType::Rotation,
                 Value::Rotation(DVec3::ZERO),
-                "Turns about X, then Y, then Z.",
+                "Rotates about X, then Y, then Z.",
             ),
             factor("scale_x", "Scale X", "Factor along the model's own X."),
             factor("scale_y", "Scale Y", "Factor along the model's own Y."),

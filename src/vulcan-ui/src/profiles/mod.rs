@@ -7,7 +7,7 @@ mod machines;
 mod rows;
 mod window;
 
-pub(crate) use bar::{BarAsk, plate_bar};
+pub(crate) use bar::{BarAsk, ask_printer, plate_bar};
 pub(crate) use rows::off_without_tines;
 pub(crate) use window::ProfilesWindow;
 
@@ -33,14 +33,14 @@ pub(crate) enum OpenProfiles {
 define_texts! {
     pub(crate) enum ProfileText {
         Title => "profiles.title" = "Profiles",
-        Machine => "profiles.machine" = "Machine",
+        Machine => "profiles.machine" = "Printer",
         Resin => "profiles.resin" = "Resin",
-        Machines => "profiles.machines" = "Machines",
+        Machines => "profiles.machines" = "Printers",
         Resins => "profiles.resins" = "Resins",
-        ForOtherMachines => "profiles.for_other_machines" = "For other machines",
-        ImportResin => "profiles.import_resin" = "Import a resin",
+        ForOtherMachines => "profiles.for_other_machines" = "For other printers",
+        ImportResin => "profiles.import_resin" = "Import a resin…",
         NewResin => "profiles.new_resin" = "New resin",
-        NewMachine => "profiles.new_machine" = "New machine",
+        NewMachine => "profiles.new_machine" = "New printer",
         NewSupportType => "profiles.new_support_type" = "New support type",
         SupportTypes => "profiles.support_types" = "Support types",
         RuleLists => "profiles.rule_lists" = "Rule lists",
@@ -49,7 +49,7 @@ define_texts! {
         ListRule => "profiles.list_rule" = "{number}. {sentence}",
         /// Placeholders: `number`, `sentence`.
         ListRuleOff => "profiles.list_rule_off" = "{number}. {sentence} (off)",
-        Open => "profiles.open" = "Profiles...",
+        Open => "profiles.open" = "Profiles…",
         /// Placeholder: `count`.
         Changes => "profiles.changes" = "*{count}",
         /// Placeholder: `count`.
@@ -57,10 +57,10 @@ define_texts! {
         Slice => "profiles.slice" = "Slice",
         Save => "profiles.save" = "Save",
         New => "profiles.new" = "New",
-        Import => "profiles.import" = "Import",
-        Export => "profiles.export" = "Export",
+        Import => "profiles.import" = "Import…",
+        Export => "profiles.export" = "Export…",
         Rename => "profiles.rename" = "Rename",
-        CopyToMachine => "profiles.copy_to_machine" = "Copy to machine",
+        CopyToMachine => "profiles.copy_to_machine" = "Copy to printer",
         Delete => "profiles.delete" = "Delete",
         /// Placeholder: `machine`.
         ForMachine => "profiles.for_machine" = "for {machine}",
@@ -89,7 +89,7 @@ define_texts! {
         /// Placeholder: `name`.
         Missing => "profiles.missing" = "The resin {name} is not among the saved resins.",
         Yours => "profiles.yours" = "Yours",
-        FindMachine => "profiles.find_machine" = "Find a machine",
+        FindMachine => "profiles.find_machine" = "Find a printer",
         NoMachine => "profiles.no_machine" = "Not here? Make it with New.",
         NoMachineKinds => "profiles.no_machine_kinds" =
             "Files of Anycubic, .goo, .ctb and .sl1 printers are supported. Encrypted files are not.",
@@ -102,6 +102,9 @@ define_texts! {
         OwnMoves => "profiles.own_moves" =
             "The printer moves by its own settings. Only the first layer gets the full bottom exposure; the next ones fade.",
         NotInFile => "profiles.not_in_file" = "not in file",
+        Raised => "profiles.raised" = "raised",
+        /// Placeholder: `value`.
+        RaisedHint => "profiles.raised_hint" = "Files for this printer hold no grey under {value}.",
         /// Placeholder: `ending`.
         NotInEnding => "profiles.not_in_ending" = "Not in .{ending} files",
         Untried => "profiles.untried" = "Files for this printer have not been tried on a real one.",
@@ -117,7 +120,7 @@ define_texts! {
         /// Placeholder: `name`.
         Confirm => "profiles.confirm" = "Confirm {name}",
         SaveAsNew => "profiles.save_as_new" = "Save as new",
-        Undo => "profiles.undo" = "Undo changes",
+        Undo => "profiles.undo" = "Revert",
         SaveProfile => "profiles.save_profile" = "Save",
         Name => "profiles.name" = "Name",
         Create => "profiles.create" = "Create",
@@ -126,7 +129,7 @@ define_texts! {
         Unsaved => "profiles.unsaved" = "Unsaved changes to {name}",
         /// Placeholder: `name`.
         SaveTo => "profiles.save_to" = "Save to {name}",
-        Throw => "profiles.throw" = "Throw changes away",
+        Throw => "profiles.throw" = "Discard",
         Keep => "profiles.keep" = "Keep editing",
     }
 }

@@ -51,10 +51,10 @@ impl Import {
             def("mesh", "Mesh", ParamType::Mesh, None, "The imported mesh."),
             def(
                 "left_out",
-                "Triangles left out",
+                "Skipped triangles",
                 left_out,
                 Some(Value::Int(0)),
-                "Triangles of the file that could not be used.",
+                "Triangles of the file that could not be used; 0 means all were.",
             ),
             def(
                 "not_read",

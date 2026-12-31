@@ -13,8 +13,9 @@ use vulcan_geom::Mesh;
 use vulcan_graph::ObjectId;
 use vulcan_render::screen::ScreenRect;
 use vulcan_render::{
-    Camera, CutPlane, GizmoDrawing, ItemKind, MESH_MEMORY_BYTES, MeshBlock, PickHit, Scene,
-    SceneItem, ViewRenderer, block_count, build_block,
+    Camera, Colours, CutPlane, GizmoDrawing, ItemKind, LayerColours, Light, Look,
+    MESH_MEMORY_BYTES, MeshBlock, PickHit, Scene, SceneItem, ViewRenderer, WireBlock, block_count,
+    build_block, build_wire,
 };
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
@@ -53,17 +54,39 @@ pub(super) struct Surroundings<'a> {
     pub(super) cut: Option<CutPlane>,
     /// What is drawn over the models.
     pub(super) extras: &'a [Extra],
+    pub(super) look: Look,
+    pub(super) light: Light,
+    pub(super) colours: Colours,
+    /// The width of the lines of a wireframe, in pixels of the picture.
+    pub(super) wire_px: f32,
 }
+
+/// What a worker builds of one block of a mesh.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Part {
+    /// The block itself.
+    Block,
+    /// The corners its edges are drawn from.
+    Wire,
+}
+
+/// A `Part` as built.
+enum Built {
+    Block(MeshBlock),
+    Wire(WireBlock),
+}
+
+/// One thing to build: the mesh's address, the block number and what of it.
+type Key = (usize, usize, Part);
 
 /// The renderer of one view and what it draws.
 pub(super) struct Picture {
     state: RenderState,
     renderer: ViewRenderer,
-    /// The blocks being built, by mesh address and block number.
-    building: HashMap<(usize, usize), (Arc<Mesh>, Task<MeshBlock>)>,
-    /// The blocks whose building failed, by mesh address and block number. They are not built
-    /// again while their mesh lives.
-    failed: HashMap<(usize, usize), Weak<Mesh>>,
+    /// What is being built.
+    building: HashMap<Key, (Arc<Mesh>, Task<Built>)>,
+    /// What failed to build. It is not built again while its mesh lives.
+    failed: HashMap<Key, Weak<Mesh>>,
     /// The number of the project that `ready` belongs to.
     project: u64,
     /// The newest parts of each model whose blocks are all on the graphics card or failed, and
@@ -71,6 +94,8 @@ pub(super) struct Picture {
     ready: BTreeMap<ObjectId, (Parts, usize)>,
     /// The model of each object number of the last drawn picture.
     numbers: Vec<ObjectId>,
+    /// The table of colours by layer last drawn with, so that an equal one is not sent anew.
+    layers: Option<Arc<LayerColours>>,
     /// The models the last picture drew see-through.
     #[cfg(test)]
     pub(super) faint: Vec<ObjectId>,
@@ -88,6 +113,7 @@ impl Picture {
             project: 0,
             ready: BTreeMap::new(),
             numbers: Vec::new(),
+            layers: None,
             #[cfg(test)]
             faint: Vec::new(),
             texture: None,
@@ -110,7 +136,12 @@ impl Picture {
         }
         for (key, (mesh, task)) in &mut self.building {
             match task.try_take() {
-                Some(TaskEnd::Done(block)) => self.renderer.add_block(mesh, key.1, block),
+                Some(TaskEnd::Done(Built::Block(block))) => {
+                    self.renderer.add_block(mesh, key.1, block);
+                }
+                Some(TaskEnd::Done(Built::Wire(wire))) => {
+                    self.renderer.add_wire(mesh, key.1, wire);
+                }
                 Some(TaskEnd::Panicked(error)) => {
                     tracing::error!(%error, "building a mesh block failed");
                     self.failed.insert(*key, Arc::downgrade(mesh));
@@ -129,6 +160,7 @@ impl Picture {
                 selected: false,
                 dimmed: false,
                 kind: extra.kind,
+                support: false,
             })
             .collect();
         // A mesh of one block is built here, so that a ghost that changes with the pointer does
@@ -144,36 +176,55 @@ impl Picture {
             .flat_map(|model| items(&model.look, 0))
             .chain(extras.iter().cloned())
             .collect();
-        let mut missing = self.renderer.missing_blocks(&wanted);
+        let blocks = self.renderer.missing_blocks(&wanted);
+        let wires = if scene.look == Look::Wire {
+            self.renderer.missing_wires(&wanted)
+        } else {
+            Vec::new()
+        };
+        let as_part = |part| move |(mesh, index)| (mesh, index, part);
+        let mut missing: Vec<(Arc<Mesh>, usize, Part)> = blocks
+            .into_iter()
+            .map(as_part(Part::Block))
+            .chain(wires.into_iter().map(as_part(Part::Wire)))
+            .collect();
         self.failed.retain(|_, mesh| mesh.strong_count() > 0);
-        missing.retain(|(mesh, index)| {
+        missing.retain(|(mesh, index, part)| {
             !self
                 .failed
-                .contains_key(&(Arc::as_ptr(mesh).addr(), *index))
+                .contains_key(&(Arc::as_ptr(mesh).addr(), *index, *part))
         });
-        let keys: HashSet<(usize, usize)> = missing
+        let keys: HashSet<Key> = missing
             .iter()
-            .map(|(mesh, index)| (Arc::as_ptr(mesh).addr(), *index))
+            .map(|(mesh, index, part)| (Arc::as_ptr(mesh).addr(), *index, *part))
             .collect();
         self.building.retain(|key, _| keys.contains(key));
-        for (mesh, index) in missing {
-            let key = (Arc::as_ptr(&mesh).addr(), index);
+        for (mesh, index, part) in missing {
+            let key = (Arc::as_ptr(&mesh).addr(), index, part);
             self.building.entry(key).or_insert_with(|| {
                 let held = Arc::clone(&mesh);
-                let task = pool.submit(Queue::Render, "view.block", move |_| {
-                    build_block(&held, index)
+                let name = match part {
+                    Part::Block => "view.block",
+                    Part::Wire => "view.wire",
+                };
+                let task = pool.submit(Queue::Render, name, move |_| match part {
+                    Part::Block => Built::Block(build_block(&held, index)),
+                    Part::Wire => Built::Wire(build_wire(&held, index)),
                 });
                 (mesh, task)
             });
         }
 
-        let mut behind = false;
+        // Edges still being built leave their blocks solid, so no model waits for them.
+        let mut behind = keys.iter().any(|(.., part)| *part == Part::Wire);
         self.ready
             .retain(|id, _| models.iter().any(|model| model.id == *id));
         for model in models {
             let complete = model.look.iter().all(|(mesh, _)| {
                 let address = Arc::as_ptr(mesh).addr();
-                !keys.iter().any(|(held, _)| *held == address)
+                !keys
+                    .iter()
+                    .any(|&(held, _, part)| held == address && part == Part::Block)
             });
             if complete {
                 self.ready.insert(model.id, (model.look.clone(), model.own));
@@ -218,10 +269,22 @@ impl Picture {
                 kind,
                 colour: lifted(SUPPORT_COLOUR),
                 dimmed: !model.current,
+                support: true,
                 ..item
             }));
         }
         drawn.extend(extras);
+        let colours = match &scene.colours {
+            Colours::Layers(wanted) => {
+                let same = self.layers.as_ref().filter(|held| {
+                    held.layer_mm == wanted.layer_mm && held.colours == wanted.colours
+                });
+                let table = Arc::clone(same.unwrap_or(wanted));
+                self.layers = Some(Arc::clone(&table));
+                Colours::Layers(table)
+            }
+            other => other.clone(),
+        };
         let view = self.renderer.draw(
             scene.camera,
             size,
@@ -231,6 +294,10 @@ impl Picture {
                 handles: scene.handles,
                 cut: scene.cut,
                 mark_outside: true,
+                look: scene.look,
+                light: scene.light,
+                colours,
+                wire_px: scene.wire_px,
             },
         );
         let mut egui = self.state.renderer.write();
@@ -258,7 +325,7 @@ impl Picture {
             .any(|(mesh, index)| {
                 !self
                     .failed
-                    .contains_key(&(Arc::as_ptr(mesh).addr(), *index))
+                    .contains_key(&(Arc::as_ptr(mesh).addr(), *index, Part::Block))
             });
         (texture, behind)
     }
@@ -298,5 +365,6 @@ fn items(parts: &[(Arc<Mesh>, DAffine3)], object: u32) -> impl Iterator<Item = S
         selected: false,
         dimmed: false,
         kind: ItemKind::Solid,
+        support: false,
     })
 }

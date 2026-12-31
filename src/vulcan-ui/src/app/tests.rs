@@ -333,7 +333,7 @@ fn outside_control_is_off_until_turned_on() {
     assert_eq!(starts.load(Ordering::SeqCst), 1);
     window
         .harness
-        .get_by_label("Remote control on at 127.0.0.1:47640");
+        .get_by_label("Outside control on at 127.0.0.1:47640");
 }
 
 #[test]
@@ -345,10 +345,7 @@ fn outside_control_that_was_turned_on_starts_again_with_the_program() {
     window.frames();
     window.harness.get_by_label("Outside control").click();
     window.frames();
-    window
-        .harness
-        .get_by_label("Let programs on this computer control Vulcan")
-        .click();
+    window.harness.get_by_label("Allow outside control").click();
     window.frames();
 
     window.restart(Some(server()));
@@ -394,7 +391,7 @@ fn settings_open_inside_a_small_window() {
     assert!(off.length() < 20.0, "{shown:?}");
 
     // The Keys page offers a key for each tool.
-    window.harness.get_by_label("Keys").click();
+    window.harness.get_by_label("Shortcuts").click();
     window.frames();
     window.harness.get_by_label("Tool: Move");
 }
@@ -945,7 +942,7 @@ fn closing_with_unsaved_profile_changes_asks_the_profiles_question() {
     window.frames();
 
     assert!(window.close());
-    window.harness.get_by_label("Throw changes away").click();
+    window.harness.get_by_label("Discard").click();
     window.harness.step();
     let output = window.harness.output().viewport_output.values();
     let asked_again = output

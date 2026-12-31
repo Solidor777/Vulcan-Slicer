@@ -275,6 +275,8 @@ impl CutView {
         CutPlane {
             normal: self.normal,
             at: self.at,
+            slab_mm: None,
+            ghost: false,
         }
     }
 

@@ -33,10 +33,7 @@ pub(crate) const TEXTS: [(&str, &str); 3] = [
         "Nothing was hollowed: no part is thicker than two walls.",
     ),
     (COARSER, "Wall measured in steps of {step} mm"),
-    (
-        NOT_CLOSED,
-        "This model is not closed, so it cannot be hollowed.",
-    ),
+    (NOT_CLOSED, "This model is not closed. Add a Repair step."),
 ];
 
 const NOTHING_HOLLOWED: &str = "ops.nothing_hollowed";
@@ -101,7 +98,7 @@ impl Hollow {
                 "Pattern inside",
                 patterns,
                 Value::Choice("none".to_owned()),
-                "What stands in the cavity.",
+                "A structure that stiffens the hollow; None leaves it empty.",
             ),
             made::def(
                 "cell",

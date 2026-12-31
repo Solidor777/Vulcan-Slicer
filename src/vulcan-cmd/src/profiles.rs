@@ -97,13 +97,13 @@ impl Mod for ProfileMod {
             ),
             (
                 "profile.copy_to",
-                "Copy to machine",
+                "Copy to printer",
                 copy_to,
                 vec![
                     kind_setting(None),
                     name_setting(None),
                     to(),
-                    line("machine", "Machine", None, "The machine the copy is for."),
+                    line("machine", "Printer", None, "The printer the copy is for."),
                     picking_plate_setting(),
                 ],
             ),
@@ -196,7 +196,7 @@ fn picking_plate_setting() -> ParamDef {
 
 fn kind_setting(default: Option<Value>) -> ParamDef {
     let options = [
-        ("machine", "Machine"),
+        ("machine", "Printer"),
         ("resin", "Resin"),
         ("support_type", "Support type"),
         ("support_rules", "Rule list"),
@@ -207,7 +207,7 @@ fn kind_setting(default: Option<Value>) -> ParamDef {
     })
     .to_vec();
     let ty = ParamType::Choice { options };
-    let help = "A machine, a resin, a support type or a rule list.";
+    let help = "A printer, a resin, a support type or a rule list.";
     setting("kind", "Kind", ty, default, help)
 }
 
@@ -444,7 +444,7 @@ fn copy_to(
     params: &ParamValues,
 ) -> Result<(), CommandError> {
     if kind_of(params) != Kind::Resin {
-        return Err(refusal("Only a resin is copied to a machine.".to_owned()));
+        return Err(refusal("Only a resin is copied to a printer.".to_owned()));
     }
     let to = new_name(params, "to")?;
     let mut saved = lock(library);
@@ -529,7 +529,7 @@ fn save_from_project(
         Kind::Resin => PlateProfile::Resin,
         Kind::SupportType | Kind::SupportRules => {
             return Err(refusal(
-                "A plate holds only a machine and a resin.".to_owned(),
+                "A plate holds only a printer and a resin.".to_owned(),
             ));
         }
     };
@@ -542,7 +542,7 @@ fn save_from_project(
     let profile = match held_as {
         PlateProfile::Machine => {
             let mut machine =
-                held.ok_or_else(|| refusal("The plate has no machine.".to_owned()))?;
+                held.ok_or_else(|| refusal("The plate has no printer.".to_owned()))?;
             machine.name = wanted.to_owned();
             machine
         }

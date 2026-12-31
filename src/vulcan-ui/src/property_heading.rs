@@ -3,6 +3,58 @@
 
 use vulcan_graph::{ParamDef, ParamGroup, ParamSchema};
 
+use crate::Strings;
+use crate::strings::define_texts;
+
+define_texts! {
+    pub(crate) enum MovementText {
+        Bottom => "movement.bottom_layers" = "Bottom layers",
+        Normal => "movement.normal_layers" = "Normal layers",
+    }
+}
+
+/// A setting of the movement as its row shows it under the heading of the layers it is for.
+pub(crate) struct MovementRow {
+    pub(crate) heading: MovementText,
+    /// The name without the word for the layers, which the heading says.
+    pub(crate) name: String,
+}
+
+/// The row of `def` when it is a movement of the bottom or the normal layers.
+pub(crate) fn movement_row(def: &ParamDef) -> Option<MovementRow> {
+    let (layers, rest) = def.name.as_str().split_once('_')?;
+    let heading = match layers {
+        "bottom" => MovementText::Bottom,
+        "normal" => MovementText::Normal,
+        _ => return None,
+    };
+    let moves = ["lift_", "return_", "rest_"];
+    if !moves.iter().any(|start| rest.starts_with(start)) {
+        return None;
+    }
+    let mut name = match def.label.strip_prefix("Bottom ") {
+        Some(name) => name.to_owned(),
+        None => def.label.clone(),
+    };
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    Some(MovementRow { heading, name })
+}
+
+/// The heading that goes over the row of `def`, when the row before it, under `last`, had
+/// another. `last` is left as the heading `def` is under.
+pub(crate) fn movement_heading<'a>(
+    strings: &'a Strings,
+    def: &ParamDef,
+    last: &mut Option<MovementText>,
+) -> Option<&'a str> {
+    let heading = movement_row(def).map(|row| row.heading);
+    let new = heading.filter(|_| heading != *last);
+    *last = heading;
+    new.map(|heading| strings.text(heading))
+}
+
 /// The groups of `schema` that hold at least one of `shown`, each with those of its settings,
 /// in the schema's order.
 pub(crate) fn rows_by_property<'a>(

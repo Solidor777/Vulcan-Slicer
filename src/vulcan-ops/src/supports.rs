@@ -436,7 +436,7 @@ fn warnings(set: &SupportSet) -> Vec<Message> {
 }
 
 /// A set with no supports in it, on `base`.
-pub(crate) fn empty_set(base: Base) -> SupportSet {
+pub fn empty_set(base: Base) -> SupportSet {
     SupportSet {
         base,
         passes: 0,
@@ -641,7 +641,7 @@ fn schema() -> KindSchema {
             "Raft thickness",
             [0.2, 5.0],
             1.0,
-            "How thick the raft is.",
+            "A thicker raft holds better and uses more resin.",
         ),
         options(
             "braces",
@@ -659,10 +659,10 @@ fn schema() -> KindSchema {
         ),
         def(
             "on_model",
-            "Supports on the model",
+            "On model",
             ParamType::Bool,
             Value::Bool(true),
-            "Whether a support may stand on the model.",
+            "Lets a support stand on the model. Off, supports start at the plate only.",
         ),
         length(
             "layer",

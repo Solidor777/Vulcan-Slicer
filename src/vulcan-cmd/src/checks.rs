@@ -1,29 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The layers of each supported or hollow model, drawn for the model alone and checked in the
-//! background for loose islands, suction cups and trapped resin, and what is wrong with the
-//! supports.
+//! The layers of each model that is not a tool, drawn for the model alone and checked in the
+//! background for loose islands, overhangs, suction cups and trapped resin, and what is wrong with
+//! the supports.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::mem::discriminant;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use glam::{DAffine3, DVec2, DVec3};
+use glam::{DAffine3, DMat3, DVec2, DVec3};
 use vulcan_geom::outlines::{CutPlan, PlateSpot, SolidToCut};
 use vulcan_geom::skin::Skin;
 use vulcan_geom::{Box3, placed_bounds};
 use vulcan_graph::eval::{Evaluator, MeshSource, ShapeKey, StepState, visible};
-use vulcan_graph::scene::{self, HOLES, MODEL, SUPPORTS};
-use vulcan_graph::{BodyRole, Document, KindId, ObjectId, Value, built_in_name as name, copies};
+use vulcan_graph::scene::{self, MODEL, SUPPORTS};
+use vulcan_graph::{Document, KindId, Object, ObjectId, Value, built_in_name as name, copies};
 use vulcan_io::MeshStore;
 use vulcan_profile::{MachineValues, Profile};
-use vulcan_resin::checks::{Climb, cure};
-use vulcan_resin::raster::{Edges, Rings, Screen, draw};
+use vulcan_resin::checks::{Beyond, Climb, Cured, Extent, cure};
+use vulcan_resin::raster::{Edges, LayerRuns, Rings, Screen, draw};
+use vulcan_resin::repair::{RepairSettings, Repaired, Repairer};
 use vulcan_support::NoStand;
 use vulcan_task::{Pool, Queue, Task, TaskContext, TaskEnd};
 
-use crate::engine::Engine;
-use crate::mesh_facts::Lookup;
+use crate::issues::{IssueKind, IssueList, IssueShape};
 use crate::problems::{self, title};
-use crate::slice::{Facts, mesh_of, skin_to_cut};
+use crate::slice::{failed_step, mesh_of, repairs, skin_to_cut};
 use crate::{Problem, plate};
 
 #[cfg(test)]
@@ -51,92 +54,104 @@ pub enum CheckState {
     /// The model's plate has no printer, whose screen the layers are drawn for: the findings are
     /// those of an earlier shape, or none.
     NoPrinter,
+    /// Neither a resin nor a Supports step gives the model a layer height, so its layers are not
+    /// drawn and there are no findings.
+    NoResin,
 }
 
-/// A piece of a layer that touches nothing below it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FoundIsland {
-    /// The layer it is on, counted from 0 at the plate.
-    pub layer: u32,
-    /// A place on the piece, halfway up its layer, in world millimetres.
-    pub at: DVec3,
-    /// Its cured area, square millimetres.
-    pub area_mm2: f64,
+/// One finding, with its places in the model's imported coordinates, which a move on the plate
+/// leaves as they are.
+#[derive(Debug)]
+pub(crate) struct Find {
+    pub(crate) kind: IssueKind,
+    /// The layers it is on, counted from 0 at the plate.
+    pub(crate) layers: Range<u32>,
+    /// The layer `at` lies on: where a cup pulls hardest, else the first it is on.
+    pub(crate) layer: u32,
+    /// A place of it, halfway up its layer.
+    pub(crate) at: DVec3,
+    /// A place inside a hollow on its first layer.
+    pub(crate) low: DVec3,
+    /// The same on its last layer.
+    pub(crate) high: DVec3,
+    /// The area of an island or an overhang, mm^2, the force of a cup, newtons, or the volume of
+    /// a pocket, mm^3.
+    pub(crate) amount: f64,
+    /// The empty layers between an island and cured pixels under it, where that few.
+    pub(crate) gap_layers: Option<u32>,
+    /// The empty layers that an island would be held without: none for another finding and where
+    /// leaving them out would not hold it.
+    pub(crate) over_empty: Option<Range<u32>>,
+    /// Its shape, on a model that stands as it was checked.
+    pub(crate) shape: IssueShape,
+    /// The box of the shape without its shift, for how it was last turned and scaled.
+    pub(crate) boxed: Mutex<Option<(DMat3, Box3)>>,
 }
 
-/// A hollow open to the film below and closed above, which pulls like a suction cup.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FoundCup {
-    /// The layer where it pulls hardest, counted from 0 at the plate.
-    pub layer: u32,
-    /// The middle of the hollow, halfway up that layer, in world millimetres.
-    pub at: DVec3,
-    /// A full vacuum over the hollow on that layer, newtons.
-    pub force_n: f64,
+impl Find {
+    /// The box around the shape as `to_world` stands it. The corners of the mesh are read only
+    /// when the model is turned or scaled anew, not when it is moved.
+    pub(crate) fn around(&self, to_world: DAffine3) -> Option<Box3> {
+        let turned = to_world.matrix3;
+        let mut boxed = self.boxed.lock().unwrap_or_else(PoisonError::into_inner);
+        let around = match *boxed {
+            Some((of, around)) if of == turned => around,
+            _ => {
+                let corners = self.shape.mesh.vertices.iter();
+                let around = Box3::of(corners.map(|corner| turned * corner.as_dvec3()))?;
+                *boxed = Some((turned, around));
+                around
+            }
+        };
+        Some(Box3 {
+            min: around.min + to_world.translation,
+            max: around.max + to_world.translation,
+        })
+    }
 }
 
-/// Resin closed in on every side, which cannot run out.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FoundPocket {
-    /// Its lowest layer, counted from 0 at the plate.
-    pub layer: u32,
-    /// A place inside it, halfway up that layer, in world millimetres.
-    pub at: DVec3,
-    /// The resin it holds, cubic millimetres.
-    pub volume_mm3: f64,
-}
-
-/// What the layers of one model hold.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ModelChecks {
-    /// Whether the findings are those of the model as it is.
-    pub state: CheckState,
-    /// Whether the model has supports: only then are islands looked for.
-    pub supported: bool,
-    /// The loose islands of a supported model, from the lowest layer up. While checking: those
-    /// found last.
-    pub islands: Vec<FoundIsland>,
-    /// The suction cups, however hard they pull. While checking: those found last.
-    pub cups: Vec<FoundCup>,
-    /// The pockets of trapped resin. While checking: those found last.
-    pub pockets: Vec<FoundPocket>,
-}
-
-/// The findings in the model's imported coordinates, which a move on the plate leaves as they are.
+/// What the layers of a model hold.
 #[derive(Debug, Default)]
-struct Findings {
-    islands: Vec<FoundIsland>,
-    cups: Vec<FoundCup>,
-    pockets: Vec<FoundPocket>,
+pub(crate) struct Findings {
+    pub(crate) finds: Vec<Find>,
+    /// For each layer from the plate up, whether it cures anything.
+    pub(crate) lit: Vec<bool>,
 }
 
 /// What the pixels of a check depend on.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct MadeFrom {
+pub(crate) struct MadeFrom {
     shape: ShapeKey,
-    layer_mm: f64,
+    /// How the model stands, as far as a level move leaves it: the lengths and angles of its
+    /// axes, how they rise and the height of its origin, each in millionths.
+    stands: [i64; 10],
+    pub(crate) layer_mm: f64,
     pixel_mm: [f64; 2],
-    /// Whether the model has supports: only then are islands looked for.
-    supported: bool,
+    /// The fixes that slicing makes to the layers, made before they are read.
+    repairs: RepairSettings,
 }
 
-/// One model that has supports or a hollow.
-struct Held {
+/// One model that is not a tool.
+pub(crate) struct Held {
     /// Whether it has supports.
-    supported: bool,
-    /// Whether it has a hollow, as far as was last known.
-    hollow: bool,
+    pub(crate) supported: bool,
     /// Whether its plate has no printer.
     no_printer: bool,
+    /// Whether neither a resin nor a Supports step gives it a layer height.
+    no_resin: bool,
+    /// Whether a step of it failed, so that it has no shape to check.
+    pub(crate) broken: bool,
+    /// The refresh in which `wanted` last changed: the later, the sooner it is checked.
+    since: u64,
     /// What its check is to be made from; none while it is not to be checked.
-    wanted: Option<MadeFrom>,
+    pub(crate) wanted: Option<MadeFrom>,
     /// What the last check that ended was made from.
     made_from: Option<MadeFrom>,
-    found: Arc<Findings>,
+    pub(crate) found: Arc<Findings>,
     /// Whether the last check that ended gave no findings.
     failed: bool,
-    /// The findings as they are handed out.
-    shown: Arc<ModelChecks>,
+    /// Whether the findings are those of the model as it is.
+    pub(crate) state: CheckState,
 }
 
 /// The one check under way.
@@ -155,26 +170,72 @@ pub(crate) struct Sources<'a> {
     pub(crate) meshes: &'a Arc<MeshStore>,
 }
 
-/// The checks of the supported and hollow models of the open project, one model checked after
-/// another.
+/// The checks of the models of the open project, one model checked after another.
 #[derive(Default)]
 pub(crate) struct Checks {
     models: BTreeMap<ObjectId, Held>,
     running: Option<Running>,
+    /// The issues of each plate asked for since something changed.
+    lists: Mutex<BTreeMap<ObjectId, Listed>>,
+    /// How many times the document or the results of the steps have been taken in.
+    refreshes: u64,
 }
 
-impl Engine {
-    /// What the layers of `model` hold; none for a tool and for a model without supports and
-    /// without a hollow.
-    pub fn checks(&self, model: ObjectId) -> Option<Arc<ModelChecks>> {
-        self.checks
-            .models
-            .get(&model)
-            .map(|held| Arc::clone(&held.shown))
+/// The issues of one plate, and the models whose checks its state speaks of.
+pub(crate) struct Listed {
+    pub(crate) list: Arc<IssueList>,
+    pub(crate) models: Vec<ObjectId>,
+}
+
+/// How the checks that stand as `states` stand together: under way while one is, with the mean of
+/// their shares, else short of a resin while one is.
+pub(crate) fn together(states: impl Iterator<Item = CheckState> + Clone) -> CheckState {
+    if states
+        .clone()
+        .any(|state| matches!(state, CheckState::Checking { .. }))
+    {
+        let mut count = 0.0_f32;
+        let done: f32 = states
+            .map(|state| {
+                count += 1.0;
+                match state {
+                    CheckState::Checking { progress } => progress,
+                    _ => 1.0,
+                }
+            })
+            .sum();
+        CheckState::Checking {
+            progress: done / count,
+        }
+    } else if states.clone().any(|state| state == CheckState::NoResin) {
+        CheckState::NoResin
+    } else if states.clone().any(|state| state == CheckState::Failed) {
+        CheckState::Failed
+    } else {
+        CheckState::Ready
     }
 }
 
+/// What has changed in how the checks stand.
+#[derive(Debug, Default)]
+struct Published {
+    /// A check stands otherwise or is further on.
+    any: bool,
+    /// A check stands otherwise, beyond how far it is.
+    kind: bool,
+}
+
 impl Checks {
+    /// Every model that is checked, by its id.
+    pub(crate) fn models(&self) -> impl Iterator<Item = (ObjectId, &Held)> {
+        self.models.iter().map(|(&model, held)| (model, held))
+    }
+
+    /// The issues listed since something changed, by their plates.
+    pub(crate) fn lists(&self) -> MutexGuard<'_, BTreeMap<ObjectId, Listed>> {
+        self.lists.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Forgets every model and stops the check under way.
     pub(crate) fn clear(&mut self) {
         *self = Checks::default();
@@ -182,12 +243,7 @@ impl Checks {
 
     /// Takes in a changed document or new results of steps: which models are to be checked and
     /// from what, stopping a check that no longer fits.
-    pub(crate) fn refresh(
-        &mut self,
-        sources: &Sources<'_>,
-        tools: &BTreeSet<ObjectId>,
-        facts: Facts<'_>,
-    ) {
+    pub(crate) fn refresh(&mut self, sources: &Sources<'_>, tools: &BTreeSet<ObjectId>) {
         let Sources {
             document,
             evaluator,
@@ -195,40 +251,44 @@ impl Checks {
         } = *sources;
         let kind = KindId::parse(MODEL).expect("a built-in kind id is valid");
         let mut before = std::mem::take(&mut self.models);
+        self.refreshes += 1;
         for model in document.objects_of_kind(&kind) {
             let id = model.id();
             if tools.contains(&id) {
                 continue;
             }
             let supported = !supports_steps(document, id).is_empty();
-            // None while that is still being worked out: then what was held stays.
-            let hollow = hollow(evaluator, id, facts);
-            let kept = hollow.is_none() && before.contains_key(&id);
-            if !(supported || hollow == Some(true) || kept) {
-                continue;
-            }
             let mut held = before.remove(&id).unwrap_or_else(|| Held {
                 supported,
-                hollow: false,
                 no_printer: false,
+                no_resin: false,
+                broken: false,
+                since: self.refreshes,
                 wanted: None,
                 made_from: None,
                 found: Arc::default(),
                 failed: false,
-                shown: Arc::new(ModelChecks {
-                    state: CheckState::Checking { progress: 0.0 },
-                    supported,
-                    islands: Vec::new(),
-                    cups: Vec::new(),
-                    pockets: Vec::new(),
-                }),
+                state: CheckState::Checking { progress: 0.0 },
             });
             held.supported = supported;
-            held.hollow = hollow.unwrap_or(held.hollow);
-            held.wanted = wanted(document, evaluator, id, supported);
+            // Once all work has ended, a step that still waits does so for a failed step of
+            // another model.
+            let stuck = visible(document, id)
+                && evaluator.is_settled()
+                && scene::steps_of(document, id).into_iter().any(|step| {
+                    matches!(evaluator.state(id, step).state, StepState::WaitingFor(_))
+                });
+            held.broken = stuck || failed_step(document, evaluator, id).is_some();
+            let wanted = wanted(document, evaluator, id).filter(|_| !held.broken);
+            if wanted != held.wanted {
+                held.since = self.refreshes;
+            }
+            held.wanted = wanted;
             held.no_printer = machine(document, id).is_none();
-            // Without a printer no finding holds, and the next one has every model checked anew.
-            if held.no_printer {
+            held.no_resin = !held.no_printer && checked_layer_mm(document, id).is_none();
+            // Without a printer, a layer height or a shape no finding holds, and the next ones
+            // have the model checked anew.
+            if held.no_printer || held.no_resin || held.broken {
                 held.found = Arc::default();
                 held.made_from = None;
                 held.failed = false;
@@ -243,11 +303,13 @@ impl Checks {
             self.running = None;
         }
         self.start(sources);
-        self.publish(evaluator);
+        self.publish();
+        self.lists().clear();
     }
 
     /// Takes in an ended check and starts the next. True when what is handed out has changed.
     pub(crate) fn poll(&mut self, sources: &Sources<'_>) -> bool {
+        let mut ended = false;
         if let Some(mut running) = self.running.take() {
             match running.task.try_take() {
                 None => self.running = Some(running),
@@ -262,14 +324,36 @@ impl Checks {
                         }
                     }
                     self.start(sources);
+                    ended = true;
                 }
             }
         }
-        self.publish(sources.evaluator)
+        let published = self.publish();
+        if ended || published.kind {
+            self.lists().clear();
+        } else if published.any {
+            self.restate();
+        }
+        ended || published.any
     }
 
-    /// Starts the check of the first model that is due and whose steps are ready, when none is
-    /// under way.
+    /// Writes how far the checks are into the issues listed, which are otherwise as they were.
+    fn restate(&mut self) {
+        let lists = self.lists.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for listed in lists.values_mut() {
+            let held = listed
+                .models
+                .iter()
+                .filter_map(|model| self.models.get(model));
+            let state = together(held.map(|held| held.state));
+            if listed.list.state != state {
+                Arc::make_mut(&mut listed.list).state = state;
+            }
+        }
+    }
+
+    /// Starts the check of the model changed last among those that are due, when none is under
+    /// way. While its steps are being worked out, the others wait with it.
     fn start(&mut self, sources: &Sources<'_>) {
         if self.running.is_some() {
             return;
@@ -280,11 +364,18 @@ impl Checks {
             pool,
             meshes,
         } = *sources;
-        for (&model, held) in &self.models {
-            let Some(made_from) = held.wanted.filter(|&wanted| held.made_from != Some(wanted))
-            else {
-                continue;
-            };
+        let mut due: Vec<(ObjectId, u64, MadeFrom)> = self
+            .models
+            .iter()
+            .filter_map(|(&model, held)| {
+                let wanted = held
+                    .wanted
+                    .filter(|&wanted| held.made_from != Some(wanted))?;
+                Some((model, held.since, wanted))
+            })
+            .collect();
+        due.sort_by_key(|&(_, since, _)| Reverse(since));
+        for (model, _, made_from) in due {
             let steps = scene::steps_of(document, model);
             let ready = steps.iter().all(|&step| {
                 matches!(
@@ -292,6 +383,9 @@ impl Checks {
                     StepState::Ready | StepState::Off
                 )
             });
+            if !ready && !evaluator.is_settled() {
+                return;
+            }
             // The own Place only says where the model stands on the plate.
             let own = copies::own_place(document, model).filter(|&own| moves(document, own));
             let last = steps.iter().rev().copied().find(|&step| Some(step) != own);
@@ -320,12 +414,16 @@ impl Checks {
         }
     }
 
-    /// Renews what is handed out where it differs: the findings where the model now stands.
-    fn publish(&mut self, evaluator: &Evaluator) -> bool {
-        let mut changed = false;
+    /// Renews how the check of each model stands.
+    fn publish(&mut self) -> Published {
+        let mut published = Published::default();
         for (&model, held) in &mut self.models {
             let state = if held.no_printer {
                 CheckState::NoPrinter
+            } else if held.no_resin {
+                CheckState::NoResin
+            } else if held.broken {
+                CheckState::Failed
             } else if held.wanted.is_some() && held.made_from == held.wanted {
                 if held.failed {
                     CheckState::Failed
@@ -338,92 +436,28 @@ impl Checks {
                     progress: running.map_or(0.0, |run| run.task.progress()),
                 }
             };
-            let to_world = evaluator.frames().end(model);
-            let now = ModelChecks {
-                state,
-                supported: held.supported,
-                islands: held
-                    .found
-                    .islands
-                    .iter()
-                    .filter(|_| held.supported)
-                    .map(|island| FoundIsland {
-                        at: to_world.transform_point3(island.at),
-                        ..island.clone()
-                    })
-                    .collect(),
-                cups: held
-                    .found
-                    .cups
-                    .iter()
-                    .map(|cup| FoundCup {
-                        at: to_world.transform_point3(cup.at),
-                        ..cup.clone()
-                    })
-                    .collect(),
-                pockets: held
-                    .found
-                    .pockets
-                    .iter()
-                    .map(|pocket| FoundPocket {
-                        at: to_world.transform_point3(pocket.at),
-                        ..pocket.clone()
-                    })
-                    .collect(),
-            };
-            if *held.shown != now {
-                held.shown = Arc::new(now);
-                changed = true;
-            }
+            published.any |= held.state != state;
+            published.kind |= discriminant(&held.state) != discriminant(&state);
+            held.state = state;
         }
-        changed
+        published
     }
 
-    /// What is wrong with the visible models that are checked: their islands, their cups over
-    /// the limit of the machine, their trapped resin and the spots their Supports steps could not
-    /// reach. A support type in use whose tip is too thin for the printer is named once.
+    /// What is wrong with the visible models: layers that could not be checked and the spots their
+    /// Supports steps could not reach. A support type in use whose tip is too thin for the printer
+    /// is named once.
     pub(crate) fn problems(&self, document: &Document, evaluator: &Evaluator) -> Vec<Problem> {
         let mut found = Vec::new();
         // Each thin type by its name and the smallest tip, with the first model it stands on.
         let mut thin = BTreeMap::new();
         for (&model, held) in &self.models {
-            let Some(object) = document.object(model).filter(|_| visible(document, model)) else {
+            let shown = visible(document, model);
+            let Some(object) = document.object(model).filter(|_| shown) else {
                 continue;
             };
-            let title = title(object);
-            if held.shown.state == CheckState::Failed {
-                found.push(problems::unchecked(model, &title));
-            }
-            if let Some(first) = held.shown.islands.first() {
-                let count = held.shown.islands.len();
-                found.push(problems::loose_spots(model, &title, count, first.at));
-            }
-            let limit_n = machine(document, model).and_then(|profile| {
-                match profile.values.get(&name("cup_limit")) {
-                    Some(&Value::Number { value, .. }) => Some(value),
-                    _ => None,
-                }
-            });
-            if let Some(limit_n) = limit_n {
-                for cup in held.shown.cups.iter().filter(|cup| cup.force_n > limit_n) {
-                    found.push(problems::cup_pulls(model, &title, cup.layer, cup.force_n));
-                }
-            }
-            let drilled = scene::steps_of(document, model).into_iter().any(|step| {
-                document.object(step).is_some_and(|step| {
-                    step.kind().to_string() == HOLES
-                        && step.value(&name("on")) != Some(&Value::Bool(false))
-                })
-            });
-            for pocket in &held.shown.pockets {
-                // A hollow that still holds resin needs one more hole.
-                let drill = !drilled || held.hollow;
-                found.push(problems::trapped(
-                    model,
-                    pocket.volume_mm3,
-                    pocket.at,
-                    drill,
-                ));
+            // A failed step is a problem of its own.
+            if held.state == CheckState::Failed && !held.broken {
+                found.push(problems::unchecked(model, &title(object)));
             }
             for step in supports_steps(document, model) {
                 unreached(evaluator, model, step, &mut found);
@@ -496,29 +530,6 @@ fn supports_steps(document: &Document, model: ObjectId) -> Vec<ObjectId> {
     steps
 }
 
-/// Whether `model` has a hollow: a cavity, a face on the wall of one, or a part with a shell that
-/// faces inwards inside it. None while that is not known.
-fn hollow(evaluator: &Evaluator, model: ObjectId, facts: Facts<'_>) -> Option<bool> {
-    let mut known = true;
-    for part in evaluator.parts(model, None).ok()? {
-        match part.role {
-            BodyRole::Cavity => return Some(true),
-            BodyRole::Support => continue,
-            BodyRole::Part | BodyRole::Infill => {}
-        }
-        match facts(&part.mesh) {
-            Lookup::Known(_, facts)
-                if facts.inside || (part.role == BodyRole::Part && facts.cavities > 0) =>
-            {
-                return Some(true);
-            }
-            Lookup::Known(..) | Lookup::Failed => {}
-            Lookup::Working => known = false,
-        }
-    }
-    known.then_some(false)
-}
-
 /// Whether the Place `step` moves what comes into it: it is neither off nor frozen.
 fn moves(document: &Document, step: ObjectId) -> bool {
     document.object(step).is_some_and(|step| {
@@ -535,39 +546,103 @@ fn machine(document: &Document, model: ObjectId) -> Option<Profile> {
     }
 }
 
+/// The pull of a suction cup that the printer `machine` is to stay under, newtons.
+pub(crate) fn cup_limit_n(machine: &Profile) -> Option<f64> {
+    match machine.values.get(&name("cup_limit")) {
+        Some(&Value::Number { value, .. }) => Some(value),
+        _ => None,
+    }
+}
+
+/// The height of the layers `model` is checked in, mm: that of its plate's resin, else that of its
+/// last Supports step; none while there is neither.
+fn checked_layer_mm(document: &Document, model: ObjectId) -> Option<f64> {
+    let &Value::Ref(Some(on)) = document.object(model)?.value(&name("plate"))? else {
+        return None;
+    };
+    let millimetres = |step: &Object, setting: &str| match step.value(&name(setting))? {
+        &Value::Number { value, .. } if value > 0.0 => Some(value),
+        _ => None,
+    };
+    plate::picked_resin(document, on)
+        .and_then(|_| millimetres(plate::slice_step(document, on)?, "layer_height"))
+        .or_else(|| {
+            let step = *supports_steps(document, model).last()?;
+            millimetres(document.object(step)?, "layer")
+        })
+}
+
 /// What the check of `model` is to be made from: none for a hidden model, one that can have no
 /// result and one on a plate without a machine.
-fn wanted(
-    document: &Document,
-    evaluator: &Evaluator,
-    model: ObjectId,
-    supported: bool,
-) -> Option<MadeFrom> {
+fn wanted(document: &Document, evaluator: &Evaluator, model: ObjectId) -> Option<MadeFrom> {
     if !visible(document, model) {
         return None;
     }
     let shape = evaluator.shape_key(model)?;
     let machine = MachineValues::of(&machine(document, model)?);
     let pixel_mm = [0, 1].map(|axis| machine.size_mm[axis] / f64::from(machine.pixels[axis]));
+    let layer_mm = checked_layer_mm(document, model)?;
     let &Value::Ref(Some(on)) = document.object(model)?.value(&name("plate"))? else {
         return None;
     };
-    let of_plate = plate::print_settings(document, on)
-        .map(|print| print.layer_mm)
-        .filter(|&layer_mm| layer_mm > 0.0);
-    let layer_mm = of_plate.or_else(|| {
-        let step = *supports_steps(document, model).last()?;
-        match document.object(step)?.value(&name("layer"))? {
-            &Value::Number { value, .. } => Some(value),
-            _ => None,
-        }
-    })?;
+    let repairs = repairs(plate::slice_step(document, on));
+    let frame = evaluator.frames().end(model);
+    let [x, y, z] = [
+        frame.matrix3.x_axis,
+        frame.matrix3.y_axis,
+        frame.matrix3.z_axis,
+    ];
+    let stands = [
+        x.dot(x),
+        y.dot(y),
+        z.dot(z),
+        x.dot(y),
+        y.dot(z),
+        z.dot(x),
+        x.z,
+        y.z,
+        z.z,
+        frame.translation.z,
+    ]
+    .map(|value| (value * 1e6).round() as i64);
     Some(MadeFrom {
         shape,
+        stands,
         layer_mm,
         pixel_mm,
-        supported,
+        repairs,
     })
+}
+
+/// What `work` makes of each of `items` on the workers, in their order; none when stopped.
+fn on_workers<T: Sync, R: Send>(
+    task: &TaskContext,
+    items: &[T],
+    work: impl Fn(&T) -> R + Sync,
+) -> Option<Vec<R>> {
+    let chunks = task
+        .map_chunks(items, 1, |_, chunk| {
+            chunk.iter().map(&work).collect::<Vec<_>>()
+        })
+        .ok()?;
+    Some(chunks.into_iter().flatten().collect())
+}
+
+/// Reads the next layers of a model, from the lowest up; none when stopped.
+fn read_on(climb: &mut Climb, cured: Vec<Cured>, layer_mm: f64, task: &TaskContext) -> Option<()> {
+    // What each layer reaches beyond the one under it, the first of them beyond the last one
+    // read.
+    let newest = climb.newest();
+    let numbers: Vec<usize> = (0..cured.len()).collect();
+    let beyond = on_workers(task, &numbers, |&number| {
+        let below = number.checked_sub(1).map(|under| &cured[under]);
+        Beyond::of(&cured[number], below.or(newest))
+    })?;
+    for (layer, beyond) in cured.into_iter().zip(beyond) {
+        task.check().ok()?;
+        climb.push(layer, beyond, layer_mm);
+    }
+    Some(())
 }
 
 /// Draws the layers of `parts`, each a mesh with its placement and skin, on a screen as large as their box,
@@ -584,7 +659,7 @@ fn check(
     let MadeFrom {
         layer_mm,
         pixel_mm,
-        supported,
+        repairs,
         ..
     } = made_from;
     let bodies = parts
@@ -639,65 +714,125 @@ fn check(
         })
         .collect();
     let plan = CutPlan::new(solids, &heights, task).ok()?;
-    let mut climb = Climb::new();
+    let mut climb = Climb::new(pixel_mm, layer_mm);
+    let drawn = |layer: u32| {
+        let cut = plan.outlines(layer as usize);
+        let rings = Rings {
+            points: &cut.points,
+            ring_ends: &cut.ring_ends,
+        };
+        draw(&[rings], &screen, &edges)
+    };
+    let cured = |runs: &LayerRuns| cure(runs, pixels, pixel_mm);
+    let mut repairer = (!repairs.is_off()).then(|| Repairer::new(repairs));
+    // Only joining and removing read the pieces of a layer.
+    let reads_pieces = repairs.speck_mm2 > 0.0 || repairs.join_layers > 0;
+    let mended = |ready: Vec<Repaired>| on_workers(task, &ready, |layer| cured(&layer.runs));
     let mut done = 0;
     for batch in layers.chunks(BATCH) {
-        let cured = task
-            .map_chunks(batch, 1, |_, chunk| {
-                chunk
-                    .iter()
-                    .map(|&layer| {
-                        let cut = plan.outlines(layer as usize);
-                        let rings = Rings {
-                            points: &cut.points,
-                            ring_ends: &cut.ring_ends,
-                        };
-                        cure(&draw(&[rings], &screen, &edges), pixels, pixel_mm)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .ok()?;
-        for layer in cured.into_iter().flatten() {
-            task.check().ok()?;
-            climb.push(layer, layer_mm);
-        }
+        let next = match &mut repairer {
+            None => on_workers(task, batch, |&layer| cured(&drawn(layer)))?,
+            Some(repairer) => {
+                let drawn = on_workers(task, batch, |&layer| {
+                    let runs = drawn(layer);
+                    let pieces = reads_pieces.then(|| cured(&runs));
+                    (runs, pieces)
+                })?;
+                let mut ready = Vec::new();
+                for (runs, pieces) in drawn {
+                    task.check().ok()?;
+                    vulcan_prof::scope!(crate::CMD, "checks.repair");
+                    ready.extend(repairer.push(runs, pieces));
+                }
+                mended(ready)?
+            }
+        };
+        read_on(&mut climb, next, layer_mm, task)?;
         done += batch.len();
         task.set_progress(done as f32 / layers.len() as f32);
+    }
+    if let Some(repairer) = repairer {
+        read_on(&mut climb, mended(repairer.finish())?, layer_mm, task)?;
     }
     let found = climb.finish();
     let place = |at_mm: [f64; 2], layer: u32| {
         let on_plate = DVec2::from_array(at_mm) - shift;
         to_imported.transform_point3(on_plate.extend(middle_mm(layer)))
     };
+    // An extent counts its cells from the top left corner of the screen.
+    let corner = DVec3::new(-shift.x, screen.size_mm[1] - shift.y, 0.0);
+    let cells_to_imported = to_imported * DAffine3::from_translation(corner);
+    let shape = |extent: Extent| IssueShape::new(extent, pixel_mm, layer_mm, cells_to_imported);
+    let mut finds = Vec::new();
+    for island in found.islands {
+        let at = place(island.at_mm, island.layers.start);
+        finds.push(Find {
+            kind: IssueKind::Island,
+            layer: island.layers.start,
+            layers: island.layers,
+            at,
+            low: at,
+            high: at,
+            amount: island.area_mm2,
+            gap_layers: island.gap_layers,
+            over_empty: island.over_empty,
+            shape: shape(island.extent),
+            boxed: Mutex::default(),
+        });
+        task.check().ok()?;
+    }
+    for overhang in found.overhangs {
+        let at = place(overhang.at_mm, overhang.layer);
+        finds.push(Find {
+            kind: IssueKind::Overhang,
+            layer: overhang.layer,
+            layers: overhang.layers,
+            at,
+            low: at,
+            high: at,
+            amount: overhang.area_mm2,
+            gap_layers: None,
+            over_empty: None,
+            shape: shape(overhang.extent),
+            boxed: Mutex::default(),
+        });
+        task.check().ok()?;
+    }
+    for cup in found.cups {
+        finds.push(Find {
+            kind: IssueKind::Cup,
+            layer: cup.layer,
+            at: place(cup.at_mm, cup.layer),
+            low: place(cup.low_mm, cup.layers.start),
+            high: place(cup.high_mm, cup.layers.end - 1),
+            layers: cup.layers,
+            amount: cup.force_n,
+            gap_layers: None,
+            over_empty: None,
+            shape: shape(cup.extent),
+            boxed: Mutex::default(),
+        });
+        task.check().ok()?;
+    }
+    for pocket in found.pockets {
+        finds.push(Find {
+            kind: IssueKind::Trap,
+            layer: pocket.layer,
+            at: place(pocket.at_mm, pocket.layer),
+            low: place(pocket.low_mm, pocket.layers.start),
+            high: place(pocket.high_mm, pocket.layers.end - 1),
+            layers: pocket.layers,
+            amount: pocket.volume_mm3,
+            gap_layers: None,
+            over_empty: None,
+            shape: shape(pocket.extent),
+            boxed: Mutex::default(),
+        });
+        task.check().ok()?;
+    }
     Some(Findings {
-        islands: found
-            .islands
-            .iter()
-            .filter(|_| supported)
-            .map(|island| FoundIsland {
-                layer: island.layer,
-                at: place(island.at_mm, island.layer),
-                area_mm2: island.area_mm2,
-            })
-            .collect(),
-        cups: found
-            .cups
-            .iter()
-            .map(|cup| FoundCup {
-                layer: cup.layer,
-                at: place(cup.at_mm, cup.layer),
-                force_n: cup.force_n,
-            })
-            .collect(),
-        pockets: found
-            .pockets
-            .iter()
-            .map(|pocket| FoundPocket {
-                layer: pocket.layer,
-                at: place(pocket.at_mm, pocket.layer),
-                volume_mm3: pocket.volume_mm3,
-            })
-            .collect(),
+        finds,
+        lit: found.lit,
     })
 }
 

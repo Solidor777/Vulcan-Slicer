@@ -127,9 +127,15 @@ pub fn drill(hole: &Hole, part: &Surface<'_>, walls: &Surface<'_>, size: DVec3) 
     let wall = |from| through_wall(walls, size, from, axis.into);
     let middle = wall(axis.at)?;
     let furthest = middle + DEEPER_WIDTHS * hole.width_mm;
+    // The next wall the drill would meet on its axis. A ray of the rim that comes out past it has
+    // run along the floor or the ceiling of the hollow, not through the wall of the hole.
+    let behind = middle + PAST_MM;
+    let across = first_hit(walls, size, axis.at + axis.into * behind, axis.into)
+        .map_or(f64::INFINITY, |(distance, _)| behind + distance);
     let depth = rim
         .iter()
         .filter_map(|&offset| wall(axis.at + offset))
+        .filter(|&hit| hit < across)
         .fold(middle, |depth, hit| depth.max(hit.min(furthest)))
         + PAST_MM;
 

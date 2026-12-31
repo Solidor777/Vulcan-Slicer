@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The panels of the Support workspace: the rules, the islands and the hand edits.
+//! The panels of the Support workspace: the rules and the hand edits.
 
 use std::sync::Arc;
 
-use vulcan_cmd::Session;
+use vulcan_cmd::{Issue, IssueKind, IssueList, Session};
 use vulcan_graph::eval::StepState;
 use vulcan_graph::scene::{self, EDIT_SUPPORTS, MODEL, SUPPORTS};
 use vulcan_graph::{ObjectId, Value, built_in_name};
@@ -15,13 +15,11 @@ use crate::{PanelView, UiMod, UiRegistrar, UiRegistryError};
 
 pub(crate) mod cards;
 mod edits;
-mod islands;
 mod rules;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use edits::edit_list;
-pub(crate) use islands::tab_title;
 pub(crate) use rules::{older_text, rule_cards, work_again_button};
 
 /// The model the panels are about: the selected one, else the one of the selected step.
@@ -53,10 +51,17 @@ pub(crate) fn supports_line(env: PanelEnv<'_>) -> Option<String> {
     (info.state == StepState::Ready).then_some(info.facts)
 }
 
-/// The ids of the panels.
-const PANELS: [&str; 3] = ["support.rules", "support.islands", "support.edits"];
+/// The islands of `model` in `list` that are not hidden.
+pub(crate) fn islands_of(list: &IssueList, model: ObjectId) -> impl Iterator<Item = &Issue> {
+    list.issues.iter().filter(move |issue| {
+        issue.kind == IssueKind::Island && issue.model == Some(model) && !issue.hidden
+    })
+}
 
-/// Draws the Rules, Islands and Hand edits panels.
+/// The ids of the panels.
+const PANELS: [&str; 2] = ["support.rules", "support.edits"];
+
+/// Draws the Rules and Hand edits panels.
 pub(crate) struct SupportUiMod;
 
 impl UiMod for SupportUiMod {
@@ -71,7 +76,6 @@ impl UiMod for SupportUiMod {
                 Arc::new(move || -> Box<dyn PanelView> {
                     match id {
                         "support.rules" => Box::new(rules::RulesView),
-                        "support.islands" => Box::new(islands::IslandsView),
                         _ => Box::new(edits::EditsView),
                     }
                 }),

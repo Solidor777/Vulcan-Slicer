@@ -18,7 +18,7 @@ use vulcan_cmd::{CommandDef, CommandId, Session};
 use vulcan_graph::{Document, ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Value};
 
 use crate::asks::Field;
-use crate::editors::{colour_picker, holds_focus, names_its_axes, show_field};
+use crate::editors::{colour_picker, holds_focus, names_its_axes, show_field, with_help};
 use crate::properties::slice_step;
 use crate::status::file_title;
 use crate::strings::define_texts;
@@ -249,13 +249,15 @@ pub(crate) fn edited(current: &FieldValue, edit: &ParamEdit) -> Value {
     }
 }
 
-/// Names the editor `response` of the parameter `def` after its visible label `label`, as a
-/// screen reader reads a row. The fields of a point or rotation keep their own axis
-/// names.
+/// Ties the editor `response` of the parameter `def` to its visible label `label`: names the
+/// editor after the label, as a screen reader reads a row, and shows the setting's help on
+/// hover over either. The fields of a point or rotation keep their own axis names.
 pub(crate) fn attach_label(response: &Response, label: &Response, name: &str, def: &ParamDef) {
     if !names_its_axes(&def.ty) {
         response.clone().labelled_by(label.id).accessible_name(name);
     }
+    with_help(response.clone(), &def.help);
+    with_help(label.clone(), &def.help);
 }
 
 /// Whether a parameter of type `ty` is drawn as a text-style field, the only kind that gives up

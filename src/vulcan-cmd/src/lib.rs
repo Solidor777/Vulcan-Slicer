@@ -6,6 +6,7 @@
 
 mod answers;
 mod attached;
+mod balance;
 mod camera;
 pub mod checks;
 mod command;
@@ -16,6 +17,7 @@ mod files;
 mod fixtures;
 pub mod ghosts;
 mod ids;
+mod issues;
 mod jobs;
 mod keymap;
 mod keys;
@@ -37,11 +39,13 @@ pub mod supports;
 
 vulcan_prof::group!(pub(crate) CMD, "cmd");
 
+pub use balance::Balance;
 pub use command::{
     CheckKind, CommandBody, CommandContext, CommandDef, CommandError, CommandStatus, EnabledFn,
     JobFn, RunFn,
 };
 pub use ids::{CommandId, PanelId};
+pub use issues::{Issue, IssueKind, IssueList, IssueShape, IssueSize};
 pub use jobs::{
     JobFinish, JobId, JobInfo, JobKind, JobPart, JobProgress, JobStart, JobState, JobWork, Jobs,
 };
@@ -51,7 +55,7 @@ pub use mesh_facts::MeshFacts;
 pub use panel::{DockSide, PanelDef};
 pub use registry::{MessageDef, Mod, Registrar, Registry, RegistryBuilder, RegistryError};
 pub use selection::Selection;
-pub use session::{Session, SupportSelection};
+pub use session::{IssueSort, IssueView, PeelValue, Session, SupportSelection};
 pub use shapes::{Fix, FixAct, Problem, SUPPORT_COLOUR, Shapes, model_colour};
 /// The names and values of a command's settings.
 pub use vulcan_graph::{ParamName, ParamValues, Value};
@@ -60,3 +64,7 @@ pub use vulcan_io::Format;
 /// Moves a file or a folder to the recycle bin.
 pub use vulcan_io::recycle;
 pub use vulcan_ops::paint_marks;
+/// What the layers of a slice weigh on the film, and how much they change from one to the next.
+pub use vulcan_resin::checks::{Changes, LayerFigure, RiskLevel, changes, risk_level};
+/// Whether a print file states how its printer moves.
+pub use vulcan_resin::print::states_movement;

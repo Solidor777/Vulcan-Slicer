@@ -7,7 +7,9 @@
 //! Chosen because it needs only the runs of one layer and of the layer under it.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
+use super::extent::{Cells, Extent};
 use super::pieces::{Cured, Roots, Span};
 
 /// What a full vacuum pulls on a square millimetre, newtons: one atmosphere.
@@ -28,6 +30,15 @@ pub struct Cup {
     pub force_n: f64,
     /// The resin the hollow holds, cubic millimetres.
     pub volume_mm3: f64,
+    /// The layers the hollow is on.
+    pub layers: Range<u32>,
+    /// The middle of a dark pixel inside the hollow on its first layer, millimetres from the
+    /// screen's lower left corner.
+    pub low_mm: [f64; 2],
+    /// The same on its last layer.
+    pub high_mm: [f64; 2],
+    /// The cells the hollow reaches into.
+    pub extent: Extent,
 }
 
 /// A run of a row's dark pixels between two lit ones, and the hole it is part of.
@@ -59,13 +70,22 @@ pub(super) struct Holes {
 
 /// Holes in each layer that air cannot reach from below: the plate under the first one,
 /// or a ceiling the model printed over them.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(super) struct Cups {
+    cells: Cells,
     below_holes: Vec<(bool, Option<u32>)>,
     traced: Vec<Cup>,
 }
 
 impl Cups {
+    pub(super) fn new(cells: Cells) -> Cups {
+        Cups {
+            cells,
+            below_holes: Vec::new(),
+            traced: Vec::new(),
+        }
+    }
+
     /// Reads the holes of layer `index`, `thickness_mm` thick, against the layer under it,
     /// or the plate where there is none.
     pub(super) fn push(
@@ -85,7 +105,13 @@ impl Cups {
         }
         let [pixel_x, pixel_y] = layer.pixel_mm();
         let pixel_mm2 = pixel_x * pixel_y;
-        for hole in holes.iter_mut().filter(|hole| !hole.vented) {
+        let inner = layer.holes().inner_pixels();
+        for (number, hole) in holes
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, hole)| !hole.vented)
+        {
+            let dark_mm = layer.pixel_centre(inner[number]);
             let area_mm2 = hole.pixels as f64 * pixel_mm2;
             let force_n = area_mm2 * VACUUM_N_PER_MM2;
             let at_mm = layer.lower_left([
@@ -98,14 +124,34 @@ impl Cups {
                     at_mm,
                     force_n: 0.0,
                     volume_mm3: 0.0,
+                    layers: index..index + 1,
+                    low_mm: dark_mm,
+                    high_mm: dark_mm,
+                    extent: Extent::new(self.cells),
                 });
                 (self.traced.len() - 1) as u32
             });
             let cup = &mut self.traced[id as usize];
             cup.volume_mm3 += area_mm2 * thickness_mm;
+            cup.layers.end = index + 1;
+            cup.high_mm = dark_mm;
             if force_n > cup.force_n {
                 (cup.layer, cup.force_n, cup.at_mm) = (index, force_n, at_mm);
             }
+        }
+        // The runs of each cup's holes, put into its cells at once.
+        let mut runs: Vec<(u32, (u32, u32, u32))> = gaps
+            .iter()
+            .filter_map(|gap| {
+                let hole = &holes[gap.hole as usize];
+                let cup = hole.cup.filter(|_| !hole.vented)?;
+                Some((cup, (gap.row, gap.x0, gap.x1)))
+            })
+            .collect();
+        runs.sort_by_key(|&(cup, _)| cup);
+        for of_one in runs.chunk_by(|a, b| a.0 == b.0) {
+            let cup = &mut self.traced[of_one[0].0 as usize];
+            cup.extent.add(index, of_one.iter().map(|&(_, run)| run));
         }
         self.below_holes = holes.iter().map(|hole| (hole.vented, hole.cup)).collect();
     }
@@ -177,6 +223,25 @@ impl Holes {
     /// How many holes there are; a gap's `hole` is below this.
     pub(super) fn count(&self) -> usize {
         self.holes.len()
+    }
+
+    /// For each hole, the pixel of it nearest its middle: column and row from the screen's top
+    /// left corner.
+    pub(super) fn inner_pixels(&self) -> Vec<[u32; 2]> {
+        let mut nearest = vec![(f64::INFINITY, [0; 2]); self.count()];
+        for gap in &self.gaps {
+            let (_, [middle_x, middle_y]) = self.middle(gap.hole);
+            let column = middle_x
+                .floor()
+                .clamp(f64::from(gap.x0), f64::from(gap.x1 - 1));
+            let [x, y] = [column + 0.5, f64::from(gap.row) + 0.5];
+            let distance = (x - middle_x).powi(2) + (y - middle_y).powi(2);
+            let best = &mut nearest[gap.hole as usize];
+            if distance < best.0 {
+                *best = (distance, [column as u32, gap.row]);
+            }
+        }
+        nearest.into_iter().map(|(_, pixel)| pixel).collect()
     }
 
     /// The pixels of `hole` and its middle, in pixels from the screen's top left corner. The

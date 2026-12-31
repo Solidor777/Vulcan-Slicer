@@ -122,6 +122,15 @@ pub struct ParamChange {
     pub gesture: Option<GestureId>,
 }
 
+/// Shows `help`, the help of a setting, as the hover text of `response`, which is its name or its
+/// field, also while the field is disabled. An empty help shows nothing.
+pub(crate) fn with_help(response: Response, help: &str) -> Response {
+    if help.is_empty() {
+        return response;
+    }
+    response.on_hover_text(help).on_disabled_hover_text(help)
+}
+
 /// Draws the editor for the parameter `def` and returns the change the user made this frame.
 ///
 /// The editor is chosen by the parameter's type. It shows `value` in the display units, shows a

@@ -10,7 +10,12 @@ use vulcan_graph::Editor;
 use vulcan_graph::project::ViewState;
 
 use super::*;
+use crate::fixtures::PanelBench;
 use crate::fixtures::say_registry;
+use crate::profiles::{OpenProfiles, ProfilesWindow};
+use crate::properties::PropertiesView;
+use vulcan_graph::scene::steps_of;
+use vulcan_profile::Kind;
 
 fn name(text: &str) -> ParamName {
     ParamName::new(text).unwrap()
@@ -108,4 +113,78 @@ fn a_saved_project_suggests_its_name_with_an_offered_ending() {
     let suggested = |ending: &str| suggested_name(&strings, &session, &[ending.to_owned()]);
     assert_eq!(suggested("stl"), "part.stl");
     assert_eq!(suggested("vulcan"), "part.vulcan");
+}
+
+/// Points at the name of a setting and then at its field, both called `name`, and finds `help`
+/// shown for each.
+fn hovers<State>(harness: &mut Harness<'_, State>, name: &str, help: &str) {
+    for part in ["name", "field"] {
+        harness.remove_cursor();
+        harness.run_ok();
+        assert!(
+            harness.query_by_label(help).is_none(),
+            "{help}: shown unasked"
+        );
+        // The name is a label, whose text is its value; the field is known by that name.
+        match part {
+            "name" => {
+                let label = harness.get_all_by_value(name).next();
+                label.expect("the setting has a name").hover();
+            }
+            _ => harness.get_by_label(name).hover(),
+        }
+        harness.run_ok();
+        assert!(
+            harness.query_by_label(help).is_some(),
+            "{name} {part}: {help}"
+        );
+        println!("{name}, {part}: {help}");
+    }
+}
+
+#[test]
+fn a_settings_help_shows_on_hover_in_the_panel_the_profiles_window_and_a_dialog() {
+    let mut panel = PanelBench::new(Box::new(PropertiesView));
+    let model = panel.import();
+    let step = steps_of(panel.engine().session().editor().document(), model)[1];
+    let selected = [
+        ("objects", Value::RefList(vec![model])),
+        ("step", Value::Ref(Some(step))),
+    ];
+    panel.run("select.set", &selected);
+    hovers(
+        &mut panel.harness,
+        "Scale X",
+        "Factor along the model's own X.",
+    );
+
+    let mut window = ProfilesWindow::default();
+    window.open(OpenProfiles::Show(Kind::Resin, "Grey".to_owned()));
+    let mut profiles = PanelBench::new(Box::new(window));
+    let kind = ("kind", Value::Choice("resin".to_owned()));
+    let grey = ("name", Value::Text("Grey".to_owned()));
+    profiles.run("profile.new", &[kind, grey]);
+    // The window was drawn before the resin was there.
+    profiles.harness.get_by_label("Grey").click();
+    profiles.harness.run();
+    let help = "Thinner layers look smoother and print slower.";
+    hovers(&mut profiles.harness, "Layer height", help);
+
+    let registry: Arc<Registry> = say_registry();
+    let session = Session::new(Arc::clone(&registry));
+    let strings = Strings::new(registry);
+    let prompt = ParamPrompt::new(&rename(), "Rename".to_owned());
+    let mut dialog = Harness::new_ui_state(
+        move |ui, prompt: &mut ParamPrompt| {
+            let env = PromptEnv {
+                strings: &strings,
+                dialogs: None,
+                session: &session,
+            };
+            prompt.show(ui.ctx(), &env);
+        },
+        prompt,
+    );
+    dialog.run();
+    hovers(&mut dialog, "Name", "The new name.");
 }

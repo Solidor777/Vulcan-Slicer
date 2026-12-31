@@ -674,6 +674,12 @@ pub(crate) fn input_unanswered(ctx: &egui::Context) {
     ctx.data_mut(|data| data.insert_temp(unanswered_mark(), true));
 }
 
+/// Whether [`input_unanswered`] was called since this was last asked.
+pub(crate) fn take_unanswered(ctx: &egui::Context) -> bool {
+    let mark = ctx.data_mut(|data| data.remove_temp::<bool>(unanswered_mark()));
+    mark.is_some()
+}
+
 impl Driver {
     /// A driver that serves the calls of `queue`.
     pub(crate) fn new(queue: ControlQueue) -> Driver {
@@ -772,8 +778,7 @@ impl Driver {
         if self.current.is_none() {
             self.start_next(ctx);
         }
-        let unanswered = ctx.data_mut(|data| data.remove_temp::<bool>(unanswered_mark()));
-        let unanswered = unanswered.is_some();
+        let unanswered = take_unanswered(ctx);
         self.advance(ctx, strings, unanswered);
         if self.current.is_none() && !self.waiting.is_empty() {
             self.start_next(ctx);

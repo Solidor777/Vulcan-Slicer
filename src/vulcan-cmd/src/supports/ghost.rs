@@ -52,6 +52,35 @@ pub struct CutAway {
     pub normal: DVec3,
     /// A point of the plane.
     pub at: DVec3,
+    /// Keeps only this much under the plane, in millimetres; `None` keeps the whole side.
+    pub slab_mm: Option<f64>,
+}
+
+impl CutAway {
+    /// How far the point `at` lies past the plane, and how far past the far side of the slab,
+    /// millimetres; above 0 where it is cut away. Without a slab the second is below 0 everywhere.
+    pub fn beyond(&self, at: DVec3) -> [f64; 2] {
+        let past = (at - self.at).dot(self.normal.normalize());
+        [past, self.slab_mm.map_or(-1.0, |slab| -past - slab)]
+    }
+
+    /// The stretch of the ray from `from` along `direction` that is kept, as distances in
+    /// lengths of `direction`; `None` when the ray passes through nothing that is kept.
+    pub fn kept(&self, from: DVec3, direction: DVec3) -> Option<(f64, f64)> {
+        let (start, next) = (self.beyond(from), self.beyond(from + direction));
+        let (mut enters, mut leaves) = (0.0_f64, f64::INFINITY);
+        for side in 0..2 {
+            let rate = next[side] - start[side];
+            if rate < 0.0 {
+                enters = enters.max(-start[side] / rate);
+            } else if rate > 0.0 {
+                leaves = leaves.min(-start[side] / rate);
+            } else if start[side] > 0.0 {
+                return None;
+            }
+        }
+        (enters <= leaves).then_some((enters, leaves))
+    }
 }
 
 /// What a ghost is asked for. The pointer is a ray in world coordinates, millimetres.
@@ -201,18 +230,16 @@ impl Shown {
         task: &TaskContext,
     ) -> Result<Option<(DVec3, Spot)>, Cancelled> {
         let direction = direction.normalize();
-        let beyond = |at: DVec3| cut.map_or(-1.0, |cut| (at - cut.at).dot(cut.normal));
-        // A ray that starts in what is cut away is followed from where it leaves it.
-        let into = cut.map_or(0.0, |cut| direction.dot(cut.normal));
-        let opened = beyond(from) > 0.0;
-        if opened && into >= 0.0 {
-            return Ok(None);
-        }
-        let from = if opened {
-            from + direction * (-beyond(from) / into)
-        } else {
-            from
+        let kept = match cut {
+            Some(cut) => cut.kept(from, direction),
+            None => Some((0.0, f64::INFINITY)),
         };
+        let Some((enters, leaves)) = kept else {
+            return Ok(None);
+        };
+        // A ray that starts in what is cut away is followed from where it leaves it.
+        let opened = enters > 0.0;
+        let from = from + direction * enters;
         let mut nearest: Option<(f64, DVec3, u32)> = None;
         for body in &bodies.bodies {
             let tree = self.surfaces.of(&body.mesh, task)?;
@@ -235,10 +262,10 @@ impl Shown {
                 nearest = Some((distance, normal.normalize_or_zero(), found.origin));
             }
         }
-        // Past the plane nothing is left. A surface met from behind just after the ray leaves
+        // Past what is kept nothing is left. A surface met from behind just after the ray leaves
         // what is cut away lies behind the face of the cut.
         let nearest = nearest.filter(|&(distance, normal, _)| {
-            beyond(from + direction * distance) <= 0.0 && !(opened && normal.dot(direction) > 0.0)
+            distance <= leaves - enters && !(opened && normal.dot(direction) > 0.0)
         });
         Ok(nearest.map(|(distance, normal, origin)| {
             let at = from + direction * distance;

@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use egui::epaint::Shape;
-use vulcan_cmd::JobState;
+use egui_kittest::kittest::Queryable;
+use vulcan_cmd::checks::CheckState;
 use vulcan_cmd::engine::Ran;
+use vulcan_cmd::slice::{LayerRepair, PixelRun, Run};
+use vulcan_cmd::{Issue, IssueKind, JobState, Mod};
 use vulcan_graph::scene::{PLATE, SLICE};
 use vulcan_graph::{KindId, ObjectId, Value};
 
 use super::*;
 use crate::fixtures::{PanelBench, scratch_dir};
+use crate::preview::PreviewUiMod;
 
 /// Runs a job command and waits for it.
 fn job(bench: &mut PanelBench, command: &str, settings: &[(&str, Value)]) {
@@ -32,9 +36,6 @@ fn first(bench: &PanelBench, kind: &str) -> ObjectId {
 /// The layer panel over a disc 20 mm across on a machine whose pixels are longer than wide, with
 /// the picture of one layer.
 fn disc() -> (PanelBench, Arc<SeenLayer>) {
-    let mut bench = PanelBench::new(Box::<LayerPanel>::default());
-    let folder = scratch_dir();
-    let path = folder.join("disc.stl");
     let rim = |at: u32| {
         let angle = f64::from(at) / 90.0 * std::f64::consts::TAU;
         [10.0 * angle.cos(), 10.0 * angle.sin()]
@@ -55,6 +56,15 @@ fn disc() -> (PanelBench, Arc<SeenLayer>) {
         face([[ax, ay, 0.0], [bx, by, 2.0], [ax, ay, 2.0]]);
     }
     text.push_str("endsolid disc\n");
+    on_saturn(&text, 5)
+}
+
+/// The layer panel over the ASCII STL `text` on a Saturn 3, with the picture of layer `layer`.
+fn on_saturn(text: &str, layer: u32) -> (PanelBench, Arc<SeenLayer>) {
+    let commands: Vec<Box<dyn Mod>> = vec![Box::new(PreviewUiMod)];
+    let mut bench = PanelBench::with_mods(Box::<LayerPanel>::default(), commands);
+    let folder = scratch_dir();
+    let path = folder.join("model.stl");
     std::fs::write(&path, text).unwrap();
     job(
         &mut bench,
@@ -91,7 +101,7 @@ fn disc() -> (PanelBench, Arc<SeenLayer>) {
     bench.wait_until("the layers are counted", |engine| {
         engine.slice(plate).layers > 0
     });
-    bench.harness.state_mut().engine_mut().look_at(plate, 5);
+    bench.harness.state_mut().engine_mut().look_at(plate, layer);
     bench.wait_until("the layer is drawn", |engine| {
         engine.seen_layer(plate).is_some()
     });
@@ -145,7 +155,7 @@ fn long_pixels_are_shown_as_long_as_they_are() {
         centre: middle(&seen),
     };
     let part = look.part([600.0, 600.0], tall, false);
-    let [columns, rows] = lit(&greys(&seen, part), 600);
+    let [columns, rows] = lit(&greys(&seen.runs, part), 600);
     let across = columns[1] - columns[0];
     let down = rows[1] - rows[0];
     assert!(
@@ -172,4 +182,229 @@ fn long_pixels_are_shown_as_long_as_they_are() {
             "axis {axis}"
         );
     }
+}
+
+/// The layer panel over a slab with a second slab floating beside it, which is an island on its
+/// lowest layer, with the picture of that layer, and the island.
+fn island() -> (PanelBench, Arc<SeenLayer>, Issue) {
+    let mut text = String::from("solid two\n");
+    for [x0, x1, z0, z1] in [[0.0, 10.0, 0.0, 2.0], [20.0, 26.0, 1.0, 2.0]] {
+        let corner = |at: usize| {
+            let x = if at & 1 == 0 { x0 } else { x1 };
+            let y = if at & 2 == 0 { 0.0 } else { 6.0 };
+            let z = if at & 4 == 0 { z0 } else { z1 };
+            format!("vertex {x} {y} {z}\n")
+        };
+        for [a, b, c, d] in [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ] {
+            for triangle in [[a, b, c], [a, c, d]] {
+                text.push_str("facet normal 0 0 0\nouter loop\n");
+                text.extend(triangle.map(corner));
+                text.push_str("endloop\nendfacet\n");
+            }
+        }
+    }
+    text.push_str("endsolid two\n");
+    // The floating slab starts 1 mm up, the 21st layer of 0.05 mm.
+    let (mut bench, seen) = on_saturn(&text, 20);
+    let plate = first(&bench, PLATE);
+    bench.wait_until("the layers are checked", |engine| {
+        let list = engine.issues(plate);
+        list.state == CheckState::Ready && !list.issues.is_empty()
+    });
+    let list = bench.engine().issues(plate);
+    let island = list
+        .issues
+        .iter()
+        .find(|issue| issue.kind == IssueKind::Island);
+    let island = island.expect("the floating slab is an island").clone();
+    (bench, seen, island)
+}
+
+/// A layer of 8 by 4 pixels in which the columns `lit` are cured, with what was removed from it.
+fn layer(lit: &[u32], removed: Vec<PixelRun>) -> Arc<SeenLayer> {
+    let grey = |at: u32| if lit.contains(&(at % 8)) { 255 } else { 0 };
+    let runs = (0..32).map(|at| Run {
+        length: 1,
+        grey: grey(at),
+    });
+    Arc::new(SeenLayer {
+        index: 5,
+        z_mm: 0.275,
+        area_mm2: 0.0,
+        runs: LayerRuns::from_runs(8, 4, runs),
+        repair: LayerRepair {
+            removed,
+            ..LayerRepair::default()
+        },
+        old: false,
+    })
+}
+
+/// All of `seen`, a dot to a pixel, compared as `compare` says with `near`.
+fn scene(seen: Arc<SeenLayer>, compare: Compare, near: Vec<(i32, Arc<SeenLayer>)>) -> Scene {
+    Scene {
+        seen,
+        near,
+        compare,
+        split: 4,
+        layers: 100,
+        issues: Arc::new(IssueList {
+            state: CheckState::Ready,
+            issues: Vec::new(),
+            unchecked: Vec::new(),
+        }),
+        chosen: None,
+        pixel_mm: [1.0; 2],
+        part: Part {
+            from: [0.0; 2],
+            zoom: 1.0,
+            tall: 1.0,
+            size: [8, 4],
+            mirrored: false,
+        },
+    }
+}
+
+#[test]
+fn a_pixel_only_in_the_layer_below_is_blue() {
+    let compare = Compare {
+        with: With::Below,
+        layers: 0,
+    };
+    let below = layer(&[1, 2], Vec::new());
+    let dots = scene(layer(&[2, 3], Vec::new()), compare, vec![(-1, below)]).colours();
+    let blue = Color32::from_rgb(70, 130, 255);
+    let (white, black) = (Color32::from_gray(255), Color32::from_gray(0));
+    assert_eq!(dots[..5], [black, blue, white, white, black]);
+}
+
+#[test]
+fn a_removed_pixel_is_red() {
+    let removed = PixelRun {
+        row: 1,
+        x0: 6,
+        x1: 7,
+        grey: 80,
+    };
+    let dots = scene(layer(&[1], vec![removed]), Compare::default(), Vec::new()).colours();
+    assert_eq!(dots[8 + 6], Color32::from_rgb(230, 60, 60));
+    assert_eq!(dots[8 + 5], Color32::from_gray(0));
+    assert_eq!(dots[6], Color32::from_gray(0));
+}
+
+#[test]
+fn the_split_follows_its_line() {
+    let compare = Compare {
+        with: With::Split,
+        layers: -1,
+    };
+    let near = vec![(-1, layer(&[1, 6], Vec::new()))];
+    let mut split = scene(layer(&[2, 5], Vec::new()), compare, near);
+    let lit = |scene: &Scene| -> Vec<usize> {
+        let dots = scene.colours();
+        (0..8)
+            .filter(|&x| dots[x] != Color32::from_gray(0))
+            .collect()
+    };
+    assert_eq!(lit(&split), [2, 6]);
+    split.split = 6;
+    assert_eq!(lit(&split), [2, 5, 6]);
+
+    // In the panel the other layer is drawn and the line goes where it is dragged.
+    let (mut bench, _) = disc();
+    let settings = [
+        ("with", Value::Choice("split".to_owned())),
+        ("layers", Value::Int(-1)),
+    ];
+    bench.run("preview.compare", &settings);
+    let plate = first(&bench, PLATE);
+    bench.wait_until("the layer below is drawn", |engine| {
+        engine.seen_near(plate, -1).is_some()
+    });
+    assert_eq!(bench.engine().seen_near(plate, -1).unwrap().index, 4);
+    let line = |bench: &PanelBench| bench.harness.get_by_label("Split line").rect().center();
+    let from = line(&bench);
+    bench.harness.drag_at(from);
+    bench.harness.run();
+    bench.harness.drop_at(from + egui::vec2(100.0, 0.0));
+    bench.harness.run();
+    let moved = line(&bench).x - from.x;
+    assert!((moved - 100.0).abs() < 1.0, "{moved}");
+}
+
+#[test]
+fn a_click_on_a_marked_pixel_chooses_the_issue() {
+    let (mut bench, seen, island) = island();
+    let [across, long] = [
+        218.88 / f64::from(seen.runs.width()),
+        122.88 / f64::from(seen.runs.height()),
+    ];
+    let middle_mm = (island.around.min + island.around.max) / 2.0;
+    let at = [
+        middle_mm.x / across,
+        f64::from(seen.runs.height()) - middle_mm.y / long,
+    ];
+    // The whole layer is fitted into the picture.
+    let rect = bench.harness.get_by_label("Layer picture").rect();
+    let layer = [seen.runs.width(), seen.runs.height()].map(f64::from);
+    let tall = long / across;
+    let zoom =
+        (f64::from(rect.width()) / layer[0]).min(f64::from(rect.height()) / (layer[1] * tall));
+    let off = egui::vec2(
+        ((at[0] - layer[0] / 2.0) * zoom) as f32,
+        ((at[1] - layer[1] / 2.0) * zoom * tall) as f32,
+    );
+    let whole = build_area(&bench)[0];
+    assert_eq!(bench.engine().session().issue(), None);
+    let position = rect.center() + off;
+    bench.harness.hover_at(position);
+    bench.harness.drag_at(position);
+    bench.harness.drop_at(position);
+    bench.harness.run();
+    assert_eq!(bench.engine().session().issue(), Some(island.key.as_str()));
+    // The picture has moved to it.
+    let near = build_area(&bench)[0];
+    assert!(near > 5.0 * whole, "{whole} to {near}");
+}
+
+#[test]
+fn an_issue_is_marked_on_a_mirrored_screen_too() {
+    let (bench, seen, island) = island();
+    let issues = bench.engine().issues(first(&bench, PLATE));
+    let pixel_mm = [
+        218.88 / f64::from(seen.runs.width()),
+        122.88 / f64::from(seen.runs.height()),
+    ];
+    let marks = Marks {
+        issues: &issues,
+        chosen: None,
+        pixel_mm,
+    };
+    // A dot to each pixel of the box round the island, on the Saturn 3's mirrored screen.
+    let corners = marks.box_px(&island, seen.runs.height());
+    let size = [0, 1].map(|axis| (corners[1][axis] - corners[0][axis]).round() as u32);
+    let part = Part {
+        from: corners[0].map(f64::round),
+        zoom: 1.0,
+        tall: 1.0,
+        size,
+        mirrored: true,
+    };
+    let grey = greys(&seen.runs, part);
+    let mut dots: Vec<Color32> = grey.iter().map(|&grey| Color32::from_gray(grey)).collect();
+    marks.colour(&mut dots, &grey, &seen, part);
+    let marked = dots.iter().filter(|dot| dot.r() > dot.b()).count();
+    assert!(marked * 10 > dots.len() * 9, "{marked} of {}", dots.len());
+    let inside = corners[0].map(|corner| corner + 5.0);
+    assert_eq!(
+        marks.at(&seen, inside, true).map(|issue| &issue.key),
+        Some(&island.key)
+    );
 }

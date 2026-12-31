@@ -27,7 +27,9 @@ use super::scene::Model;
 use super::view::plate_point;
 use super::{SupportTool, command_id, name};
 use crate::PanelContext;
-use crate::support::{RePlace, ask_re_place, asked_re_place, pointed_rule, shown_model};
+use crate::support::{
+    RePlace, ask_re_place, asked_re_place, islands_of, pointed_rule, shown_model,
+};
 
 mod fins;
 mod kept;
@@ -77,6 +79,15 @@ pub(super) struct Sight {
     pub(super) cut: Option<CutPlane>,
 }
 
+/// What the cross-section `cut` of the picture takes away from the pointer.
+pub(super) fn cut_away(cut: CutPlane) -> CutAway {
+    CutAway {
+        normal: cut.normal,
+        at: cut.at,
+        slab_mm: cut.slab_mm,
+    }
+}
+
 /// A ray of the pointer: where it starts and which way it goes, of length 1.
 #[derive(Clone, Copy)]
 struct Ray {
@@ -102,16 +113,20 @@ impl Sight {
         }
     }
 
+    /// How far the world point `at` lies past each side of what the cross-section keeps; above
+    /// 0 where it takes away.
+    fn sides(&self, at: DVec3) -> [f64; 2] {
+        self.cut_away().map_or([-1.0; 2], |cut| cut.beyond(at))
+    }
+
     /// How far the world point `at` lies into what the cross-section takes away; above 0 there.
     fn beyond(&self, at: DVec3) -> f64 {
-        self.cut.map_or(-1.0, |cut| (at - cut.at).dot(cut.normal))
+        let [past, under] = self.sides(at);
+        past.max(under)
     }
 
     fn cut_away(&self) -> Option<CutAway> {
-        self.cut.map(|cut| CutAway {
-            normal: cut.normal,
-            at: cut.at,
-        })
+        self.cut.map(cut_away)
     }
 
     /// The length that `SLACK_PT` points span at the depth of `at`, in millimetres.
@@ -199,7 +214,7 @@ fn under<'a>(sight: &Sight, models: &'a [Model], ray: Ray, front: Option<&Hit>) 
         };
         let beyond = |at: Vec3| {
             let at = held.supports.placement.transform_point3(at.as_dvec3());
-            sight.beyond(at) as f32
+            sight.sides(at).map(|past| past as f32)
         };
         let grabbed = pick::grabbed(&held.supports.set, from, direction, slack, beyond)?;
         Some(Met {
@@ -1144,16 +1159,14 @@ pub(super) fn mark_islands(painter: &Painter, cx: &PanelContext<'_>, sight: Sigh
     let Some(model) = shown_model(cx.session()) else {
         return;
     };
-    let Some(checks) = cx.checks(model) else {
-        return;
-    };
-    let current = cx.session().island();
-    for (index, island) in checks.islands.iter().enumerate() {
+    let list = cx.issues();
+    let current = cx.session().issue();
+    for island in islands_of(&list, model) {
         let Some(at) = sight.camera.project(island.at, sight.viewport()) else {
             continue;
         };
         let at = sight.rect.min + egui::vec2(at.x as f32, at.y as f32);
-        let radius = if current == Some((model, index)) {
+        let radius = if current == Some(island.key.as_str()) {
             CURRENT_ISLAND_PT
         } else {
             ISLAND_PT

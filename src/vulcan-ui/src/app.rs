@@ -53,6 +53,7 @@ use crate::recovery_ui::{
     recent_to_json, show_dialog,
 };
 use crate::settings_file::{SETTINGS_VERSION, SettingsFile, SettingsLoad};
+use crate::shape::fills::chosen_fill;
 use crate::shell_mod::{self, Bus, WindowRequest};
 use crate::shell_ui_mod::ShellUiMod;
 use crate::shortcuts::{plain, press_of, take_escape_claim};
@@ -95,25 +96,21 @@ define_texts! {
         CloseAnyway => "shell.close_anyway" = "Close anyway",
         PickerOpen => "shell.picker_open" = "Close the open file window first.",
         SelectHint => "shell.select_hint" = "Click a model to select it.",
-        PickOtherHint => "shell.pick_other_hint" = "Click the other model. Esc: cancel.",
-        HandleHint => "shell.handle_hint" = "Drag a handle. Ctrl: snap. Esc: cancel.",
+        PickOtherHint => "shell.pick_other_hint" = "Click the other model (Esc cancels)",
+        HandleHint => "shell.handle_hint" = "Drag a handle; Ctrl snaps, Esc cancels",
         FaceHint => "shell.face_hint" = "Click a flat area to put it on the plate.",
-        CutHint => "shell.cut_hint" = "Click a flat face or drag a handle. Ctrl: snap. Esc: cancel.",
-        AttachHint => "shell.attach_hint"
-            = "Click the model to move, then where it goes. Drag the mark to adjust. Esc: cancel.",
-        DrainHoleHint => "shell.drain_hole_hint"
-            = "Click to add or choose a hole. Drag it to move it. Delete: remove. Esc: cancel.",
-        PaintHint => "shell.paint_hint"
-            = "Drag to paint. Shift: erase. [ and ]: brush size. Esc: cancel.",
-        SelectSupportHint => "shell.select_support_hint"
-            = "Click a support to select it. Drag its tip or foot to move it.",
+        CutHint => "shell.cut_hint" = "Click a face or drag; Ctrl snaps",
+        AttachHint => "shell.attach_hint" = "Click the model, then its new place",
+        DrainHoleHint => "shell.drain_hole_hint" = "Click to add or choose a hole",
+        PaintHint => "shell.paint_hint" = "Drag to paint; Shift erases",
+        SelectSupportHint => "shell.select_support_hint" = "Click a support; drag its ends",
         AddSupportHint => "shell.add_support_hint" = "Click the model to add a support there.",
-        BraceHint => "shell.brace_hint" = "Click two supports to brace them. Esc: stop.",
+        BraceHint => "shell.brace_hint" = "Click two supports to brace",
         ClearTitle => "shell.clear_title" = "Clear history",
         /// Placeholders: `size`.
         ClearAsk => "shell.clear_ask" = "This removes every earlier state for good and frees {size} of disk space. The project stays as it is now.",
         /// Placeholders: `address`.
-        RemoteOn => "shell.remote_on" = "Remote control on at {address}",
+        RemoteOn => "shell.remote_on" = "Outside control on at {address}",
         PreviewHint => "shell.preview_hint" = "Page Up/Down: layer. X: cross-section.",
         /// Placeholders: `address`.
         RemoteCaller => "shell.remote_caller" = "A program is connected at {address}",
@@ -320,6 +317,8 @@ pub struct ShellApp {
     view: View3dUiMod,
     /// The picked drain hole, as this frame found it, which Delete takes out.
     picked_hole: Option<HoleRef>,
+    /// The fill chosen in the list of a step, by its step and number, which Delete takes out.
+    chosen_fill: Option<(ObjectId, u32)>,
     /// The files the window starts with, until the first frame has taken them.
     start_files: Vec<PathBuf>,
     /// The settings of a save of a print file and the number of hand edits it would leave out,
@@ -437,6 +436,7 @@ impl ShellApp {
             profiles: ProfilesWindow::default(),
             prompt: None,
             picked_hole: None,
+            chosen_fill: None,
             picking: None,
             failed_save: None,
             quitting: false,
@@ -698,6 +698,7 @@ impl ShellApp {
             PanelEffect::AskSkin(model) => {
                 self.core.engine.skinned(model);
             }
+            PanelEffect::LookNear(plate, offsets) => self.core.engine.look_near(plate, &offsets),
         }
     }
 
@@ -798,6 +799,19 @@ impl ShellApp {
         let resin_for = picks.then(|| self.resin_for.take()).flatten();
         if command.to_string() == CMD_CLEAR_HISTORY {
             self.clearing = Some(self.core.engine.clearable_bytes());
+            return;
+        }
+        // Delete takes the chosen fill, not the step that holds it.
+        if command.to_string() == "object.delete"
+            && given.is_empty()
+            && let Some((step, item)) = self.chosen_fill
+        {
+            let settings = ParamValues::from([
+                (built_in_name("step"), Value::Ref(Some(step))),
+                (built_in_name("setting"), Value::Text("fills".to_owned())),
+                (built_in_name("item"), Value::Int(item.into())),
+            ]);
+            self.run(shell_mod::command_id("step.remove_item"), settings, None);
             return;
         }
         let asked = given.is_empty().then(|| {
@@ -1021,6 +1035,7 @@ impl ShellApp {
     fn dispatch_shortcuts(&mut self, ctx: &egui::Context) {
         let escape_claimed = take_escape_claim(ctx);
         self.picked_hole = keep_picked_hole(ctx, self.core.engine.session());
+        self.chosen_fill = chosen_fill(ctx, self.core.engine.session());
         if self.keys_blocked() || ctx.text_edit_focused() {
             return;
         }
@@ -1786,10 +1801,11 @@ fn default_slots() -> [Slots; 4] {
     if cfg!(feature = "profile") {
         bottom.push(panel("profiler.main"));
     }
+    let with_issues = [vec![panel("lists.issues")], bottom.clone()].concat();
     let prepare = Slots {
         left: Vec::new(),
         centre: vec![panel(VIEW_PANEL)],
-        bottom: bottom.clone(),
+        bottom: with_issues.clone(),
         right: vec![
             vec![panel("lists.objects"), panel("lists.history")],
             vec![panel("lists.steps")],
@@ -1798,7 +1814,7 @@ fn default_slots() -> [Slots; 4] {
         shares: [0.0, 0.74, 0.26],
     };
     let mut support_bottom = vec![
-        panel("support.islands"),
+        panel("lists.issues"),
         panel("support.edits"),
         panel("lists.problems"),
     ];
@@ -1815,10 +1831,12 @@ fn default_slots() -> [Slots; 4] {
         ]],
         shares: [0.0, 0.74, 0.26],
     };
+    let mut with_peel = with_issues;
+    with_peel.insert(1, panel("preview.peel"));
     let preview = Slots {
         left: vec![vec![panel("preview.layer")]],
         centre: vec![panel(VIEW_PANEL)],
-        bottom: bottom.clone(),
+        bottom: with_peel,
         right: vec![
             vec![panel("preview.settings")],
             vec![panel("preview.summary")],

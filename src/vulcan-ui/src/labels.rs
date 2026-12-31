@@ -10,6 +10,7 @@ use egui::emath::round_to_decimals;
 use vulcan_cmd::{Action, CommandDef, CommandId, PanelId, Platform, Registry, Session};
 use vulcan_graph::{Object, ParamType, Unit, Value, built_in_name};
 
+use crate::asks::opens_question;
 use crate::units::{DECIMALS, to_display};
 use crate::{Strings, Text};
 
@@ -59,11 +60,26 @@ pub(crate) fn placement_text(strings: &Strings, step: &Object) -> String {
     parts.join(", ")
 }
 
+/// The name of the command `def` as an entry that runs it shows it: `plain_text`, with "…" when
+/// the command opens a question.
+pub(crate) fn command_text(
+    strings: &Strings,
+    registry: &Registry,
+    toggles: &BTreeMap<CommandId, PanelId>,
+    def: &CommandDef,
+) -> String {
+    let mut text = plain_text(strings, registry, toggles, def);
+    if opens_question(&def.id) {
+        text.push('…');
+    }
+    text
+}
+
 /// The name of the command `def`.
 ///
 /// A command that `toggles` pairs with a panel shows or hides that panel, and is named after
 /// the panel. Any other command has its own label.
-pub(crate) fn command_text(
+fn plain_text(
     strings: &Strings,
     registry: &Registry,
     toggles: &BTreeMap<CommandId, PanelId>,
@@ -88,7 +104,7 @@ pub(crate) fn command_name(
     command: &CommandId,
 ) -> String {
     match registry.command(command) {
-        Some(def) => command_text(strings, registry, toggles, def),
+        Some(def) => plain_text(strings, registry, toggles, def),
         None => command.to_string(),
     }
 }

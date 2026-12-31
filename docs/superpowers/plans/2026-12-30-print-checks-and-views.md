@@ -33,6 +33,39 @@ Every brief carries these.
 
 **In every task the last two steps are:** (1) the tests and clippy of each crate it changed, as above; pass means `test result: ok` with 0 failed and no warning; (2) the report `temp/m5b/briefs/task-<n>-report.md`: what works, output of the first run, readings, doubts. They are not repeated below.
 
+**Names in the window.** These stand where the design or a task uses another word:
+
+| In the text | Shown as | Hover text |
+|---|---|---|
+| Attach (remedy) | Close gap | Fills the layers down to the part below. |
+| Join gaps | Close gaps | Fills gaps of up to this many layers, 2 at most; 0 closes none. Moving parts may fuse. |
+| Repair (group of the slice) | Layer fixes | |
+| Remove (remedy) | Remove speck | Sets "Remove specks" just above this size. |
+| Remove specks | Remove specks | Leaves out loose specks up to this size; 0 keeps all. |
+| Skip, Skip empty | Skip empty | Leaves empty layers out of the file; what is above moves down. |
+| Drop | Drop to plate | Lowers the floating model onto the plate. |
+| Fill (remedy) | Fill | Turns this hollow into solid resin. |
+| Fill (step) | Fill hollow | |
+| Vent | Vent | Adds a hole that lets air in. |
+| Drain | Drain | Adds a hole that lets resin out. A trap needs a second one for air. |
+| Move in | Move inside | Moves the model just inside the screen. |
+| Scale | Scale to fit | Shrinks the model until it fits. |
+| Support | Support | Adds one support under this spot. |
+| Touching bounds, print height, empty layers | Bounds, Height, Empty layers | |
+| (x) | Hide | Hides this issue; "Show all" brings it back. |
+| Shift (figure) | Centre shift | How far the middle of the layer moves. |
+| Risk | Risk | Sudden changes of area and centre, compared within this print. |
+| Colours: Peel | Pull | |
+| Colours: Zones, Contact | Exposure zones, Plate contact | |
+| Box with sizes | Size box | A box round the model with its sizes. |
+| Balance | Balance | Shows where the weight falls; red means it may need a wider foot. |
+| Light: Camera | Headlight | Lit from where you look. |
+| Menu View (layer picture) | Display | |
+| Outlines: Bounds, Middles | Outline box, Centres | |
+| Edges, Distance | Edge view, Distance map | |
+
+The program says "printer", never "machine", in every text a person reads.
+
 ## Review Focus
 
 1. **A layer file with all repairs off differs from today's.** Pinned by `repairs_off_leave_the_layer_file_as_it_was` (Task 9).
@@ -251,12 +284,12 @@ impl Engine { pub fn issues(&self, plate: ObjectId) -> Arc<IssueList> } // by lo
 | Command | Settings |
 |---|---|
 | `shape.vent` ("Vent") | `model`, `at` (Point3, world, inside the hollow), `up` (Bool, start false: try up in place of down), `width` (mm, start 3) |
-| `shape.fill` ("Fill hollow") | `model`, `at` (Point3, world, inside the hollow), `height` (mm, start 0) |
+| `shape.fill_hollow` ("Fill hollow") | `model`, `at` (Point3, world, inside the hollow), `height` (mm, start 0) |
 | `support.place_under` ("Support") | `model`, `at` (list of Point3, world), `type` (Text, start empty: the type of the model's last support rule or hand edit, else "Medium") |
 | `object.move_in` ("Move in"), `object.scale_to_fit` ("Scale to fit") | `objects` |
 
 - [ ] `shape.vent`: rays from `at` down (or up) and in 16 level directions, one hole width above the floor (below the ceiling for `up`). The wall is from the first face hit to where the ray leaves the model. Drop ways whose outer end is less than 1 mm above the plate. Put a drain hole of `width` at the outer end of the thinnest wall left. None: refuse with "No way out was found."
-- [ ] `shape.fill`: the place on the wall straight below `at` is the spot. Add to the last live Fill step before the supports, or add one, as `add_hole` does.
+- [ ] `shape.fill_hollow`: the place on the wall straight below `at` is the spot. Add to the last live Fill step before the supports, or add one, as `add_hole` does.
 - [ ] `support.place_under`: for each point, the nearest place on the underside of the model within 1 mm is the spot. Try all in one job and record those that stand in one entry. If some do not: "{lost} of {of} have no room for a support." If none does, refuse with it.
 - [ ] `object.move_in`: the shortest level move that puts the placed box inside the screen with 5 pixels to spare; refuse with "Too large to move in." where none does. `object.scale_to_fit`: the largest even factor up to 1 with which width, depth and height fit with that margin; the lowest point keeps its height; then as `move_in`.
 - [ ] Tests: `a_vent_does_not_end_on_the_plate` (a cup on the plate, floor 2 mm, walls 4 mm: the hole goes through a wall, its outer end at least 1 mm above the plate); `a_raised_cup_is_vented_through_its_floor` (the same 5 mm up); `filling_twice_keeps_one_step` (two hollows: one Fill step, two items); `supports_under_two_spots_are_one_undo`; `a_model_over_the_edge_moves_in_and_a_tall_one_shrinks` (3 mm over: moved by 3 mm and the margin; 20 % too tall: factor 1/1.2 within 0.1 %).

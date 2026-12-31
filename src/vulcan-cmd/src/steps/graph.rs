@@ -20,7 +20,7 @@ use crate::{
 };
 
 const TEXTS: [(&str, &str); 7] = [
-    ("graph.history_start", "Start of the project"),
+    ("graph.history_start", "Start"),
     (
         "graph.steps_only",
         "Only steps can be wired. Use Set parent for models and groups.",

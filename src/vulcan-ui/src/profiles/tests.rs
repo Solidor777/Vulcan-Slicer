@@ -137,7 +137,7 @@ fn closing_with_changes_offers_three_named_ways() {
     bench.harness.get_by_label("Close window").click();
     bench.harness.run();
 
-    for button in ["Save to Grey", "Throw changes away", "Keep editing"] {
+    for button in ["Save to Grey", "Discard", "Keep editing"] {
         assert!(bench.harness.query_by_label(button).is_some(), "{button}");
     }
 }
@@ -147,7 +147,7 @@ fn a_machine_is_found_by_part_of_its_name() {
     let mut bench = PanelBench::new(Box::new(Bar));
     bench
         .harness
-        .get_by_role_and_label(Role::ComboBox, "Machine")
+        .get_by_role_and_label(Role::ComboBox, "Printer")
         .click();
     bench.harness.run();
     bench.harness.event(egui::Event::Text("satu 3".to_owned()));
@@ -195,7 +195,7 @@ fn the_bar_counts_what_a_file_leaves_out() {
     let count = "2 resin settings are not in .px6s files";
     bench.harness.get_by_label(count).hover();
     bench.harness.run();
-    let hint = "Bottom rest before lift, Normal rest after lift";
+    let hint = "Bottom pre-lift rest, Normal post-lift rest";
     bench.harness.get_by_label(hint);
 }
 

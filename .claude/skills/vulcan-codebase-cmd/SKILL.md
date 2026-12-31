@@ -16,12 +16,13 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 | `vulcan-cmd/src/session.rs` | `Session`: project, selection, shown steps, view state, keymap |
 | `vulcan-cmd/src/engine.rs` | `Engine`: session, evaluator, jobs, autosave; the built-in mods |
 | `vulcan-cmd/src/jobs.rs` | `Jobs`, `JobStart`, `JobWork`, `JobKind`, `JobFinish` |
-| `vulcan-cmd/src/{objects,steps,files.rs,files,camera.rs}` | History, selection, object (move, lay, drop, copy, arrange, attach), step, graph, file (import, export) and camera commands |
+| `vulcan-cmd/src/{objects,steps,files.rs,files,camera.rs}` | History, selection, object (move, lay, drop, copy, arrange, attach, and in `objects/fit.rs` `object.move_in` and `object.scale_to_fit`), step, graph, file (import, export) and camera commands |
 | `vulcan-cmd/src/slice.rs`, `slice/` | The slice of each plate: `SliceInfo`, `Refusal`, `look_at`, `slice.run`, `slice.save`, `PlatePictures` |
-| `vulcan-cmd/src/supports.rs`, `supports/` | `support.` commands: `rules` (add, rule lists and types to and from profiles), `hand` (place, move, remove, brace, islands, and `support.place_fin`, `support.move_fin`), `ghost` (the support or fin a click would make), `read` (`read_supports`, `find_spot`) |
-| `vulcan-cmd/src/shape.rs`, `shape/` | `ShapeMod`: `shape.join`, `subtract`, `intersect`, `set_tool`, `print_too`, `cut`, `set_cut`, `lay_on_cut`, `add_hole`, `set_plug`, `paint`, `fill`, `clear_paint`, and `confirm_place` (a moved place is written where it is found) |
+| `vulcan-cmd/src/supports.rs`, `supports/` | `support.` commands: `rules` (add, rule lists and types to and from profiles), `hand` (place, move, remove, brace, and `support.place_fin`, `support.move_fin`), `ghost` (the support or fin a click would make), `read` (`read_supports`, `find_spot`), `under` (`support.place_under`) |
+| `vulcan-cmd/src/shape.rs`, `shape/` | `ShapeMod`: `shape.join`, `subtract`, `intersect`, `set_tool`, `print_too`, `cut`, `set_cut`, `lay_on_cut`, `add_hole`, `set_plug`, `paint`, `fill`, `clear_paint`, `vent` (a drain or vent hole), `fill_hollow`, and `confirm_place` (a moved place is written where it is found) |
 | `vulcan-cmd/src/ghosts.rs`, `skinned.rs`, `attached.rs` | The drain hole and attach ghosts and `Engine::tools`; the meshes with their skin that the view draws; how the places of attachments fared |
-| `vulcan-cmd/src/checks.rs` | `ModelChecks`: each supported or hollow model drawn alone and checked in the background for islands, cups and trapped resin; `CheckState` |
+| `vulcan-cmd/src/checks.rs` | Each model drawn alone and checked in the background for islands, overhangs, cups and trapped resin; `CheckState` |
+| `vulcan-cmd/src/issues.rs`, `issues/` | `Engine::issues`: the `IssueList` of a plate with each issue's buttons; `issue.next`, `previous`, `go_to`, `hide`, `show_all`; `issues/fixes.rs` the buttons; `read_issues` over control |
 | `vulcan-cmd/src/plate.rs`, `profiles.rs` | The machine and resin of a plate (`print_settings`, `plate.` commands), `profile.` commands |
 | `vulcan-cmd/src/shapes.rs`, `mesh_facts.rs`, `problems.rs` | `Shapes`, `Problem`, `Fix`, `FixAct`; `MeshFacts` (hull, open edges, inward shells); problem texts and buttons |
 | `vulcan-cmd/src/control`, `answers.rs` | `ControlRequest`, `ControlAnswer`, their JSON form, the server trait; `Engine::answer` |
@@ -43,8 +44,19 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 - Holes are items of the Drain holes step, changed by the `step.*_item` commands too. The plugs of a step are one model beside the part, made with the first plug and deleted with the last (`Plugs`): a new way to change that list goes through it.
 - A **tool** is a model that a Boolean which is on cuts with (`scene::tools`). It is not printed: slicing, the checks and arranging leave it out, and export writes it only when it is named or selected. A cut changes only when the person moves the cutter, changes it, or changes the Boolean step. A Boolean places its cutter as seen from the first model that holds the step, so a command that moves models, or changes which model is first, takes `Cutters::of` ahead of its edit and ends the edit with `Cutters::keep` (`objects/cutters.rs`): move, turn, scale, lay, drop, arrange, `object.set`, attaching, delete, Make separate and the step commands do; `edit_keeping` does both for a plain edit. A scale of the part takes the cutter's point of it along and leaves the cutter's size. Where a cutter that moved along cuts another part differently, the person is told. Make separate gives the model a linked copy of a cutter it shared, and a copy of a part with its cutter shares both.
 - Work that follows the pointer or the picture runs one at a time, and only the newest ask waits (`Latest`): the hole ghost, the skinned meshes. The last answer stays meanwhile.
-- Problems lists trapped resin (`FoundPocket`, where offered with a button that adds a hole) and places that moved or were lost, from the steps' `StepOutput::places` and from attachments.
+- Problems lists places that moved or were lost, from the steps' `StepOutput::places` and from attachments, one line per model with issues (its button is `issue.go_to`), and "Checking for issues." while a check runs. A test that reads the exact list on a plate with a resin waits for the checks first.
 - `Engine::skinned` gives none for a body until its mesh is made; export makes its own, with its own face limit.
+
+## Issues
+
+- What prints is one rule, `beside_plate` in `slice/input.rs`, for the slice and the list: a model beside the plate has no issues and hides no gap.
+- A model with a failed step is not checked; `IssueList::unchecked` names it and the plate is ready without it.
+- With "Skip empty" on, empty layers are not listed, and `Issue::layer` counts as the print does; `Issue::layers` counts from the plate.
+- A key names kind, model and place (a model against the edge: its place on the plate, so a hidden one returns once moved); a repeated key is numbered from `:2`.
+- While a model is checked anew, its findings in the layers have no buttons. The model changed last is checked first.
+- `support.place_under` on a model without supports that stands on the plate adds a Supports step with no lift.
+- A model over the edge of the build volume has its "sticks out" line in Problems; its Bounds and Height are not counted again.
+- The cached list is rebuilt when the checks or the project change; a progress step only writes the new state into it (`restate`).
 
 ## Fins and print files
 
@@ -60,7 +72,7 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 - Items of a list (rules, support types, hand edits) are changed by the `step.*_item` commands. A new list needs no commands of its own.
 - A hand edit is tried on a worker on the supports as they are (`try_edit`) before it is recorded, so one that cannot be done is refused with its reason and leaves no history entry.
 - A shortcut can be limited to a workspace or a panel (`KeyLimit`): B and Delete act on supports in the Support workspace only.
-- A check that failed is `CheckState::Failed` and says so; it never reads as "no islands". Without a printer it is `CheckState::NoPrinter`.
+- A check that failed is `CheckState::Failed` and says so; it never reads as "no issues". Without a printer it is `CheckState::NoPrinter`, without a resin `CheckState::NoResin`.
 - A mod registers ids only in its own namespace (the part before the dot), for kinds, commands, panels and messages alike.
 - Every command or kind with settings must have them grouped (`ParamSchema::with_groups` or `grouped_as_options`), else registration fails with `UngroupedParams`.
 - A command's id is also a message key and its label the English, so no message may share it. Labels are also history labels.

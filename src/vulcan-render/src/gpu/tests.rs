@@ -42,6 +42,10 @@ fn scene<'a>(items: &'a [SceneItem], plate: DVec3, handles: &'a GizmoDrawing) ->
         handles,
         cut: None,
         mark_outside: false,
+        look: Look::Solid,
+        light: Light::Camera,
+        colours: Colours::Own,
+        wire_px: 1.0,
     }
 }
 
@@ -75,6 +79,7 @@ fn item(mesh: &Arc<Mesh>, placement: DAffine3) -> SceneItem {
         selected: false,
         dimmed: false,
         kind: ItemKind::Solid,
+        support: false,
     }
 }
 
@@ -116,6 +121,7 @@ fn a_cube_is_drawn_and_found_at_three_pixels() {
         selected: false,
         dimmed: false,
         kind: ItemKind::Solid,
+        support: false,
     }];
     for (mesh, index) in renderer.missing_blocks(&items) {
         let block = build_block(&mesh, index);
@@ -248,6 +254,8 @@ fn a_cut_hollow_box_shows_a_flat_cap_and_an_open_middle() {
             cut: Some(CutPlane {
                 normal: DVec3::Z,
                 at: DVec3::ZERO,
+                slab_mm: None,
+                ghost: false,
             }),
             ..scene(&items, DVec3::ZERO, &handles)
         };
@@ -343,4 +351,267 @@ fn a_mesh_out_of_view_goes_when_memory_is_short() {
     fill(&mut renderer, &items);
     renderer.draw(&looking_at(0), [SIDE, SIDE], &all);
     assert_eq!(held(&renderer), [true, false, true]);
+}
+
+#[test]
+fn glass_shows_what_is_behind() {
+    let (device, queue) = fixtures::device();
+    let mesh = Arc::new(cube());
+    let slab = |z: f64, share: f64, colour: [f32; 3]| {
+        let placement = DAffine3::from_translation(dvec3(0.0, 0.0, z))
+            * DAffine3::from_scale(dvec3(share, share, 0.3));
+        SceneItem {
+            colour,
+            ..item(&mesh, placement)
+        }
+    };
+    let items = [slab(0.0, 1.0, [0.5; 3]), slab(-40.0, 0.6, [1.0, 0.0, 0.0])];
+    let handles = GizmoDrawing::default();
+    let middle = |look| {
+        let shown = Scene {
+            look,
+            ..scene(&items, DVec3::ZERO, &handles)
+        };
+        let pixels = picture(&device, &queue, &top(), [SIDE, SIDE], &shown);
+        pixel(&pixels, 100, 100).map(i32::from)
+    };
+    let [r, g, _] = middle(Look::Xray);
+    assert!(r > g + 20, "x-ray: {r} {g}");
+    let [r, g, _] = middle(Look::Solid);
+    assert!((r - g).abs() <= 2, "solid: {r} {g}");
+}
+
+#[test]
+fn a_finding_shows_through_a_wall() {
+    let (device, queue) = fixtures::device();
+    let mesh = Arc::new(cube());
+    let wall = SceneItem {
+        colour: [0.5; 3],
+        ..item(&mesh, DAffine3::IDENTITY)
+    };
+    let finding = SceneItem {
+        colour: [1.0, 1.0, 0.0],
+        kind: ItemKind::Finding,
+        ..item(&mesh, DAffine3::from_scale(DVec3::splat(0.2)))
+    };
+    let handles = GizmoDrawing::default();
+    let middle = |items: &[SceneItem], look| {
+        let shown = Scene {
+            look,
+            ..scene(items, DVec3::ZERO, &handles)
+        };
+        let pixels = picture(&device, &queue, &top(), [SIDE, SIDE], &shown);
+        pixel(&pixels, 100, 100)
+    };
+    for look in [Look::Solid, Look::Xray] {
+        let without = middle(std::slice::from_ref(&wall), look);
+        let with = middle(&[wall.clone(), finding.clone()], look);
+        let differs = without.iter().zip(with).any(|(a, b)| a.abs_diff(b) > 20);
+        assert!(differs, "{look:?}: {without:?} {with:?}");
+    }
+}
+
+/// The middle of a side of the cube resting on z = 0, seen from the front.
+fn front() -> Camera {
+    Camera {
+        eye: dvec3(0.0, -500.0, 50.0),
+        target: dvec3(0.0, 0.0, 50.0),
+        up: DVec3::Z,
+        ..top()
+    }
+}
+
+/// The cube straight from below.
+fn below() -> Camera {
+    Camera {
+        eye: dvec3(0.0, 0.0, -500.0),
+        ..top()
+    }
+}
+
+/// The colour of one pixel of `shown` seen by `camera`.
+fn drawn(camera: &Camera, shown: &Scene<'_>, x: u32, y: u32) -> [u8; 3] {
+    let (device, queue) = fixtures::device();
+    pixel(&picture(&device, &queue, camera, [SIDE, SIDE], shown), x, y)
+}
+
+#[test]
+fn a_layer_has_the_colour_of_its_height() {
+    let mesh = Arc::new(cube());
+    let items = [item(
+        &mesh,
+        DAffine3::from_translation(dvec3(0.0, 0.0, 50.0)),
+    )];
+    let handles = GizmoDrawing::default();
+    // Layers of 10 mm, each with its own red; the third from the plate has none.
+    let colours = (0..10)
+        .map(|layer| [layer * 20, 0, 200, if layer == 2 { 0 } else { 255 }])
+        .collect();
+    let shown = Scene {
+        colours: Colours::Layers(Arc::new(LayerColours {
+            layer_mm: 10.0,
+            colours,
+        })),
+        ..scene(&items, DVec3::ZERO, &handles)
+    };
+    // 74.5 mm up, in the eighth layer, and 24.5 mm up, in the third.
+    assert_eq!(drawn(&front(), &shown, 100, 75), [140, 0, 200]);
+    assert_eq!(drawn(&front(), &shown, 100, 125), [51, 153, 102]);
+}
+
+#[test]
+fn a_flat_underside_is_red_and_a_wall_is_not() {
+    let mesh = Arc::new(cube());
+    let handles = GizmoDrawing::default();
+    // Mirrored, the triangles wind the other way round on the screen.
+    for mirror in [1.0, -1.0] {
+        let placement = DAffine3::from_translation(dvec3(0.0, 0.0, 60.0))
+            * DAffine3::from_scale(dvec3(mirror, 1.0, 1.0));
+        let items = [item(&mesh, placement)];
+        let shown = Scene {
+            colours: Colours::Overhang,
+            ..scene(&items, DVec3::ZERO, &handles)
+        };
+        assert_eq!(drawn(&below(), &shown, 100, 75), [245, 30, 0]);
+        assert_eq!(drawn(&front(), &shown, 100, 75), [51, 153, 102]);
+    }
+}
+
+#[test]
+fn supports_and_the_face_on_the_plate_are_no_overhang() {
+    let mesh = Arc::new(cube());
+    let handles = GizmoDrawing::default();
+    let resting = item(&mesh, DAffine3::from_translation(dvec3(0.0, 0.0, 50.0)));
+    let support = SceneItem {
+        support: true,
+        ..item(&mesh, DAffine3::from_translation(dvec3(0.0, 0.0, 60.0)))
+    };
+    for items in [[resting], [support]] {
+        let shown = Scene {
+            colours: Colours::Overhang,
+            ..scene(&items, DVec3::ZERO, &handles)
+        };
+        assert_eq!(drawn(&below(), &shown, 100, 75), [51, 153, 102]);
+    }
+}
+
+#[test]
+fn a_level_face_on_a_border_has_the_colour_of_its_own_layer() {
+    let mesh = Arc::new(cube());
+    let handles = GizmoDrawing::default();
+    // Layers of 10 mm, each with its own red.
+    let colours = Colours::Layers(Arc::new(LayerColours {
+        layer_mm: 10.0,
+        colours: (0..13).map(|layer| [layer * 20, 0, 200, 255]).collect(),
+    }));
+    // A top at 100 mm belongs to the layer that ends there, a bottom at 20 mm to the one that
+    // starts there.
+    for (camera, z, red) in [(top(), 50.0, 180), (below(), 70.0, 40)] {
+        let items = [item(&mesh, DAffine3::from_translation(dvec3(0.0, 0.0, z)))];
+        let shown = Scene {
+            colours: colours.clone(),
+            light: Light::Flat,
+            ..scene(&items, DVec3::ZERO, &handles)
+        };
+        assert_eq!(drawn(&camera, &shown, 100, 75), [red, 0, 200]);
+    }
+}
+
+#[test]
+fn a_wireframe_shows_the_background_inside_a_triangle() {
+    let mesh = Arc::new(cube());
+    let items = [item(&mesh, DAffine3::IDENTITY)];
+    let handles = GizmoDrawing::default();
+    let shown = Scene {
+        look: Look::Wire,
+        ..scene(&items, DVec3::ZERO, &handles)
+    };
+    let background = BACKGROUND.map(|c| (c * 255.0).round() as u8);
+    assert_eq!(drawn(&top(), &shown, 100, 75), background);
+    // The left side of the top face lies between two pixels, which each take a part of it.
+    let rim = drawn(&top(), &shown, 50, 75);
+    assert!(rim[1] > background[1] && rim[1] < 153, "{rim:?}");
+    let wide = Scene {
+        wire_px: 2.0,
+        ..shown
+    };
+    assert_eq!(drawn(&top(), &wide, 50, 75), [51, 153, 102]);
+}
+
+#[test]
+fn drawing_builds_no_wireframe() {
+    let (device, queue) = fixtures::device();
+    let mut renderer = ViewRenderer::new(&device, &queue, MESH_MEMORY_BYTES);
+    let mesh = Arc::new(cube());
+    let items = [item(&mesh, DAffine3::IDENTITY)];
+    let handles = GizmoDrawing::default();
+    fill(&mut renderer, &items);
+    let shown = |look| Scene {
+        look,
+        ..scene(&items, DVec3::ZERO, &handles)
+    };
+    let middle = |renderer: &mut ViewRenderer, look| {
+        let view = renderer.draw(&top(), [SIDE, SIDE], &shown(look)).clone();
+        pixel(&read_back(&device, &queue, &view), 100, 75)
+    };
+    let held = |renderer: &ViewRenderer| renderer.meshes[&Arc::as_ptr(&mesh).addr()].bytes();
+    let solid = held(&renderer);
+    // Until its corners are added the block shows solid.
+    assert_eq!(middle(&mut renderer, Look::Wire), [51, 153, 102]);
+    assert_eq!(held(&renderer), solid);
+    for (mesh, index) in renderer.missing_wires(&items) {
+        renderer.add_wire(&mesh, index, build_wire(&mesh, index));
+    }
+    assert_ne!(middle(&mut renderer, Look::Wire), [51, 153, 102]);
+    assert!(held(&renderer) > solid);
+    // Another look gives the memory back.
+    middle(&mut renderer, Look::Solid);
+    assert_eq!(held(&renderer), solid);
+}
+
+#[test]
+fn a_slab_hides_what_lies_below_it() {
+    let mesh = Arc::new(cube());
+    let items = [item(
+        &mesh,
+        DAffine3::from_translation(dvec3(0.0, 0.0, 50.0)),
+    )];
+    let handles = GizmoDrawing::default();
+    // What is kept lies between 40 and 50 mm up.
+    let shown = Scene {
+        cut: Some(CutPlane {
+            normal: DVec3::Z,
+            at: dvec3(0.0, 0.0, 50.0),
+            slab_mm: Some(10.0),
+            ghost: false,
+        }),
+        ..scene(&items, DVec3::ZERO, &handles)
+    };
+    let background = BACKGROUND.map(|c| (c * 255.0).round() as u8);
+    // 24.5 mm up from the front; from below, the face of the slab's underside.
+    assert_eq!(drawn(&front(), &shown, 100, 125), background);
+    assert_eq!(drawn(&below(), &shown, 100, 75), [204, 204, 153]);
+}
+
+#[test]
+fn the_cut_part_is_faint() {
+    let mesh = Arc::new(cube());
+    let items = [item(&mesh, DAffine3::IDENTITY)];
+    let handles = GizmoDrawing::default();
+    let shown = Scene {
+        cut: Some(CutPlane {
+            normal: DVec3::Z,
+            at: DVec3::ZERO,
+            slab_mm: None,
+            ghost: true,
+        }),
+        ..scene(&items, DVec3::ZERO, &handles)
+    };
+    // The top of the cube at 0.12 over the face of the cut.
+    let seen = drawn(&top(), &shown, 100, 75);
+    let expected: [u8; 3] = [186, 198, 147];
+    assert!(
+        seen.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
+        "{seen:?}"
+    );
 }

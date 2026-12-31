@@ -5,6 +5,7 @@ use vulcan_geom::Mesh;
 use vulcan_task::Cancelled;
 
 pub mod distance;
+pub mod fill;
 pub mod holes;
 pub mod hollow;
 pub mod infill;

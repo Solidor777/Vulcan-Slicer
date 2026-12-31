@@ -368,15 +368,17 @@ impl Served {
         self.call("read_history", json!({})).await
     }
 
-    /// The islands, cups and pockets of `model`, once its layers are checked.
-    async fn checks(&self, model: u64) -> Value {
+    /// The issues of one kind on `model`, once the layers of the plate are checked.
+    async fn issues(&self, model: u64, kind: &str) -> Vec<Value> {
         let deadline = Instant::now() + Duration::from_secs(300);
         loop {
-            let checks = self.call("read_checks", json!({ "model": model })).await;
-            if checks["state"] == "ready" {
-                return checks;
+            let found = self.call("read_issues", json!({})).await;
+            if found["state"] == "ready" {
+                let all = found["issues"].as_array().unwrap().iter();
+                let wanted = |issue: &&Value| issue["model"] == model && issue["kind"] == kind;
+                return all.filter(wanted).cloned().collect();
             }
-            assert!(Instant::now() < deadline, "{checks}");
+            assert!(Instant::now() < deadline, "{found}");
         }
     }
 
@@ -584,8 +586,7 @@ async fn the_whole_session_runs_over_mcp() {
         ruled["supports"].as_u64().map(|n| n + 1)
     );
     assert_eq!(after["edits"][0]["state"], "held", "{after}");
-    let checks = served.checks(5).await;
-    assert_eq!(checks["islands"], json!([]), "{checks}");
+    assert_eq!(served.issues(5, "island").await, Vec::<Value>::new());
 
     // With nothing unsaved, closing keeps nothing and says nothing.
     served
@@ -655,22 +656,14 @@ async fn hollow_drill_and_save() {
 
     let hollow = json!({ "model": { "ref": cube }, "kind": { "text": "step.hollow" } });
     served.run("step.add", hollow).await;
-    assert_eq!(
-        served.checks(cube).await["pockets"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(served.issues(cube, "trap").await.len(), 1);
     let problems = served.project().await["problems"].to_string();
-    assert!(problems.contains("Resin stays inside"), "{problems}");
+    assert!(problems.contains("cube: 1 issue."), "{problems}");
 
     let side = spot([0.0, 5.0, 5.0], [-1.0, 0.0, 0.0]);
     let hole = json!({ "model": { "ref": cube }, "spot": side });
     served.run("shape.add_hole", hole).await;
-    assert_eq!(served.checks(cube).await["pockets"], json!([]));
-    let problems = served.project().await["problems"].to_string();
-    assert!(!problems.contains("Resin stays inside"), "{problems}");
+    assert_eq!(served.issues(cube, "trap").await, Vec::<Value>::new());
 
     served.run("slice.run", json!({})).await;
     let hollowed = resin_ml(served.call("read_slice", json!({})).await);
@@ -749,9 +742,8 @@ async fn fins_hold_a_ledge_and_the_file_is_saved_for_an_elegoo() {
     let drawn = |fin: &&Value| !fin["made_by"]["edit"].is_null();
     assert_eq!(fins.iter().filter(drawn).count(), 1, "{held}");
     assert!(fins.iter().all(|fin| fin["tines"] == 0), "{held}");
-    let checks = served.checks(model).await;
-    assert_eq!(checks["islands"], json!([]), "{checks}");
-    assert_eq!(checks["pockets"], json!([]), "{checks}");
+    assert_eq!(served.issues(model, "island").await, Vec::<Value>::new());
+    assert_eq!(served.issues(model, "trap").await, Vec::<Value>::new());
 
     served.run("slice.run", json!({})).await;
     let slice = served.call("read_slice", json!({})).await;

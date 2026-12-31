@@ -4,13 +4,15 @@
 
 mod combine;
 mod cut;
+mod fill;
 mod holes;
 mod paint;
 mod places;
 #[cfg(test)]
 mod tests;
+mod vent;
 
-pub(crate) use holes::Plugs;
+pub(crate) use holes::{Plugs, step_after_hollow};
 
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::{self, HOLES, MODEL, SKIN};
@@ -214,6 +216,8 @@ impl Mod for ShapeMod {
             item(SKIN, "paint", "stroke"),
             item(SKIN, "paint", "fill"),
         )?;
+        fill::register(registrar)?;
+        vent::register(registrar)?;
         places::register(registrar)
     }
 }

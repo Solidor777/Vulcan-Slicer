@@ -47,7 +47,10 @@ pub fn default_memory_limit() -> Option<u64> {
 pub const TEXTS: [(&str, &str); 6] = [
     (CRASHED, "This step stopped unexpectedly."),
     (NO_RESULT, "This step has no result yet."),
-    (INPUT_MISSING, "This step needs an input."),
+    (
+        INPUT_MISSING,
+        "This step has no input. Connect one in the Graph.",
+    ),
     (
         KEPT_UNREADABLE,
         "The kept result of this step cannot be read.",

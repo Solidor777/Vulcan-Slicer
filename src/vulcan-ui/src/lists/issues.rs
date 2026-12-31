@@ -1,0 +1,549 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The Issues panel: all that can spoil the print of the plate, one row each.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use vulcan_cmd::checks::CheckState;
+use vulcan_cmd::{Issue, IssueKind, IssueList, IssueSize, IssueSort};
+use vulcan_graph::{Message, ObjectId, Value};
+
+use super::problems::fix_button;
+use super::{glyph, icon_text, run, text_of};
+use crate::editors::with_help;
+use crate::panel_context::{PanelEnv, plate_of, scrolled_rows};
+use crate::profiles::ask_printer;
+use crate::strings::define_texts;
+use crate::theme;
+use crate::{PanelContext, PanelView, Strings};
+
+#[cfg(test)]
+mod tests;
+
+define_texts! {
+    pub(crate) enum IssueText {
+        Island => "issues.island" = "Island",
+        Overhang => "issues.overhang" = "Overhang",
+        Trap => "issues.trap" = "Resin trap",
+        Cup => "issues.cup" = "Suction cup",
+        Bounds => "issues.bounds" = "Bounds",
+        Height => "issues.height" = "Height",
+        Empty => "issues.empty" = "Empty layers",
+        IslandHelp => "issues.island_help"
+            = "A piece with nothing under it. It floats off or sticks to the film.",
+        OverhangHelp => "issues.overhang_help"
+            = "A part that reaches too far past the layer below and can sag or tear.",
+        TrapHelp => "issues.trap_help" = "Liquid resin shut inside the part.",
+        CupHelp => "issues.cup_help"
+            = "An open hollow that grips the film each time the plate lifts.",
+        BoundsHelp => "issues.bounds_help"
+            = "The model is against the edge of the screen, where detail is cut off.",
+        HeightHelp => "issues.height_help" = "Layers above the height your printer reaches.",
+        EmptyHelp => "issues.empty_help" = "Layers with nothing to cure.",
+        SupportHelp => "issues.support_help" = "Adds one support under this spot.",
+        RemoveSpeckHelp => "issues.remove_speck_help"
+            = "Sets \"Remove specks\" just above this size.",
+        CloseGapHelp => "issues.close_gap_help" = "Fills the layers down to the part below.",
+        VentHelp => "issues.vent_help" = "Adds a hole that lets air in.",
+        FillHelp => "issues.fill_help" = "Turns this hollow into solid resin.",
+        DrainHelp => "issues.drain_help"
+            = "Adds a hole that lets resin out. A trap needs a second one for air.",
+        MoveInHelp => "issues.move_in_help" = "Moves the model just inside the screen.",
+        ArrangeHelp => "issues.arrange_help" = "Places all models apart on the plate.",
+        ScaleHelp => "issues.scale_help" = "Shrinks the model until it fits.",
+        SkipEmptyHelp => "issues.skip_empty_help"
+            = "Leaves empty layers out of the file; what is above moves down.",
+        DropHelp => "issues.drop_help" = "Lowers the floating model onto the plate.",
+        Estimate => "issues.estimate" = "An estimate, not calibrated for your printer.",
+        /// Placeholder: `layer`.
+        Layer => "issues.layer" = "Layer {layer}",
+        /// Placeholders: `first`, `last`.
+        Layers => "issues.layers" = "Layers {first}-{last}",
+        None => "issues.none_of" = "-",
+        Previous => "issues.previous" = "Previous issue",
+        Next => "issues.next" = "Next issue",
+        /// Placeholders: `at`, `count`.
+        Position => "issues.position" = "{at} / {count}",
+        /// Placeholder: `kind`.
+        KindOf => "issues.kind_of" = "Kind: {kind}",
+        All => "issues.all" = "All",
+        /// Placeholder: `order`.
+        SortBy => "issues.sort_by" = "Sort: {order}",
+        ByLayer => "issues.by_layer" = "Layer",
+        BySize => "issues.by_size" = "Size",
+        ByKind => "issues.by_kind" = "Kind",
+        /// Placeholder: `count`.
+        Hidden => "issues.hidden" = "{count} hidden",
+        ShowAll => "issues.show_all" = "Show all",
+        ShowAllHelp => "issues.show_all_help" = "Brings back every hidden issue.",
+        KindHelp => "issues.kind_help"
+            = "Shows only one kind of issue. Previous and next go through what is shown.",
+        SortHelp => "issues.sort_help"
+            = "The order of the list, which previous and next follow.",
+        StrongHelp => "issues.strong_help"
+            = "Pulls harder than your printer allows and can tear the print. An estimate, not calibrated.",
+        /// Placeholder: `size`.
+        StrongName => "issues.strong_name" = "{size}, over the limit",
+        /// Placeholders: `action`, `row`.
+        ButtonName => "issues.button_name" = "{action}: {row}",
+        SupportAll => "issues.support_all" = "Support all",
+        SupportAllHelp => "issues.support_all_help"
+            = "Adds a support under each issue in this list.",
+        Hide => "issues.hide" = "Hide",
+        HideHelp => "issues.hide_help" = "Hides this issue; \"Show all\" brings it back.",
+        /// Placeholder: `percent`.
+        Checking => "issues.checking" = "Checking, {percent} %.",
+        /// Placeholder: `name`.
+        Unchecked => "issues.unchecked" = "{name}: a step failed, not checked.",
+        NoPrinter => "issues.no_printer" = "Choose a printer.",
+        ChoosePrinter => "issues.choose_printer" = "Choose printer",
+        ChoosePrinterHelp => "issues.choose_printer_help"
+            = "The checks need to know your printer. Opens the list of printers.",
+        /// Placeholders: `name`, `count`.
+        Title => "issues.title" = "{name} ({count})",
+    }
+}
+
+/// How often the share of the layers checked is read again.
+const REFRESH: Duration = Duration::from_millis(100);
+
+/// The widths of the columns of a row: kind, model, layers and size, points.
+const COLUMNS: [f32; 4] = [90.0, 110.0, 110.0, 70.0];
+
+fn order_name(sort: IssueSort) -> IssueText {
+    match sort {
+        IssueSort::Layer => IssueText::ByLayer,
+        IssueSort::Size => IssueText::BySize,
+        IssueSort::Kind => IssueText::ByKind,
+    }
+}
+
+/// The name of a kind of issue.
+pub(crate) fn kind_name(kind: IssueKind) -> IssueText {
+    match kind {
+        IssueKind::Island => IssueText::Island,
+        IssueKind::Overhang => IssueText::Overhang,
+        IssueKind::Trap => IssueText::Trap,
+        IssueKind::Cup => IssueText::Cup,
+        IssueKind::Bounds => IssueText::Bounds,
+        IssueKind::Height => IssueText::Height,
+        IssueKind::Empty => IssueText::Empty,
+    }
+}
+
+fn kind_help(kind: IssueKind) -> IssueText {
+    match kind {
+        IssueKind::Island => IssueText::IslandHelp,
+        IssueKind::Overhang => IssueText::OverhangHelp,
+        IssueKind::Trap => IssueText::TrapHelp,
+        IssueKind::Cup => IssueText::CupHelp,
+        IssueKind::Bounds => IssueText::BoundsHelp,
+        IssueKind::Height => IssueText::HeightHelp,
+        IssueKind::Empty => IssueText::EmptyHelp,
+    }
+}
+
+/// What the button with the label of the message key `key` does.
+fn button_help(key: &str) -> IssueText {
+    match key {
+        "issue.support" => IssueText::SupportHelp,
+        "issue.remove_speck" => IssueText::RemoveSpeckHelp,
+        "issue.close_gap" => IssueText::CloseGapHelp,
+        "issue.vent" => IssueText::VentHelp,
+        "issue.fill" => IssueText::FillHelp,
+        "issue.drain" => IssueText::DrainHelp,
+        "issue.move_in" => IssueText::MoveInHelp,
+        "issue.scale" => IssueText::ScaleHelp,
+        "issue.skip_empty" => IssueText::SkipEmptyHelp,
+        "issue.drop" => IssueText::DropHelp,
+        // The one button of an issue that is not the issues' own.
+        _ => IssueText::ArrangeHelp,
+    }
+}
+
+/// How large an issue is, with its unit.
+pub(crate) fn size_text(size: &IssueSize) -> String {
+    let decimals = |value: f64, whole_from: f64| {
+        if value >= whole_from {
+            format!("{value:.0}")
+        } else if value < 0.1 {
+            format!("{value:.2}")
+        } else {
+            format!("{value:.1}")
+        }
+    };
+    match *size {
+        IssueSize::AreaMm2(area) => format!("{} mm²", decimals(area, 10.0)),
+        IssueSize::VolumeMm3(volume) if volume >= 100.0 => format!("{:.1} ml", volume / 1000.0),
+        IssueSize::VolumeMm3(volume) => format!("{} mm³", decimals(volume, 10.0)),
+        IssueSize::ForceN(force) => format!("{} N", decimals(force, 10.0)),
+        IssueSize::LengthMm(length) => format!("{} mm", decimals(length, 10.0)),
+        IssueSize::Layers(layers) => layers.to_string(),
+    }
+}
+
+/// Draws the buttons that mend `issue`, each with what it does on hover and named after its
+/// action and the `row` it belongs to.
+fn issue_buttons(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, issue: &Issue, row: &str) {
+    for fix in &issue.fixes {
+        let strings = cx.strings();
+        let help = strings.text(button_help(&fix.label.key().to_string()));
+        let action = strings.message(&fix.label);
+        let name = button_name(strings, &action, row);
+        fix_button(ui, cx, fix)
+            .on_hover_text(help)
+            .accessible_name(name);
+    }
+}
+
+fn button_name(strings: &Strings, action: &str, row: &str) -> String {
+    strings.format(IssueText::ButtonName, &[("action", action), ("row", row)])
+}
+
+/// The title of the panel's tab: `name`, with the number of issues that are not hidden when
+/// there are any.
+pub(crate) fn tab_title(env: PanelEnv<'_>, name: &str) -> String {
+    let list = env.engine.issues(plate_of(env.session()));
+    match list.issues.iter().filter(|issue| !issue.hidden).count() {
+        0 => name.to_owned(),
+        count => {
+            let count = count.to_string();
+            let args = [("name", name), ("count", count.as_str())];
+            env.strings.format(IssueText::Title, &args)
+        }
+    }
+}
+
+/// The Issues panel.
+#[derive(Default)]
+pub(crate) struct IssuesPanel {
+    /// The key of the issue that was chosen when the panel was drawn last.
+    seen: Option<String>,
+}
+
+impl PanelView for IssuesPanel {
+    fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+        theme::panel(ui, |ui| self.issues(ui, cx));
+    }
+}
+
+impl IssuesPanel {
+    fn issues(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+        let strings = cx.strings();
+        let list = cx.issues();
+        match list.state {
+            CheckState::NoPrinter => {
+                ui.label(strings.text(IssueText::NoPrinter));
+                if ui
+                    .button(strings.text(IssueText::ChoosePrinter))
+                    .on_hover_text(strings.text(IssueText::ChoosePrinterHelp))
+                    .clicked()
+                {
+                    ask_printer(ui.ctx());
+                }
+                return;
+            }
+            CheckState::Checking { progress } => {
+                let percent = format!("{:.0}", (progress * 100.0).floor());
+                ui.label(strings.format(IssueText::Checking, &[("percent", &percent)]));
+                ui.ctx().request_repaint_after(REFRESH);
+            }
+            CheckState::NoResin => {
+                ui.label(message(strings, "slice.no_resin"));
+            }
+            CheckState::Failed => {
+                ui.label(message(strings, "issue.check_failed"));
+            }
+            CheckState::Ready => {}
+        }
+        let document = cx.session().editor().document();
+        for &model in &list.unchecked {
+            let args = [("name", text_of(document, model, "name"))];
+            ui.label(strings.format(IssueText::Unchecked, &args));
+        }
+        let chosen = cx.session().issue();
+        let rows = list.rows(cx.session().issue_view());
+        if !list.issues.is_empty() {
+            head(ui, cx, &list, &rows);
+        }
+        if rows.is_empty() {
+            if list.state == CheckState::Ready && list.unchecked.is_empty() {
+                ui.label(message(strings, "issue.none"));
+            }
+            return;
+        }
+        if cx.has_panel_focus()
+            && !cx.keys_blocked()
+            && !ui.ctx().text_edit_focused()
+            && !egui::Popup::is_any_open(ui.ctx())
+        {
+            let (up, down) = ui.input_mut(|input| {
+                let mut pressed = |key| input.consume_key(egui::Modifiers::NONE, key);
+                (pressed(egui::Key::ArrowUp), pressed(egui::Key::ArrowDown))
+            });
+            if up || down {
+                go_on(cx, down);
+            }
+        }
+        // A choice made elsewhere, by a key or a click in a view, is brought into sight.
+        let moved = chosen != self.seen.as_deref();
+        self.seen = chosen.map(str::to_owned);
+        let at = rows
+            .iter()
+            .position(|issue| Some(issue.key.as_str()) == chosen);
+        let scroll = at.filter(|_| moved);
+        scrolled_rows(ui, |ui| {
+            let height = ui.spacing().interact_size.y;
+            let step = height + ui.spacing().item_spacing.y;
+            let top = ui.cursor().top();
+            let clip = ui.clip_rect();
+            let index = |y: f32| ((y - top) / step).max(0.0);
+            let first = (index(clip.top()).floor() as usize).min(rows.len());
+            let last = (index(clip.bottom()).ceil() as usize).clamp(first, rows.len());
+            if let Some(at) = scroll {
+                let y = top + at as f32 * step;
+                let x = ui.cursor().left();
+                let row = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(1.0, height));
+                ui.scroll_to_rect(row, None);
+            }
+            ui.add_space(first as f32 * step);
+            for (number, issue) in rows.iter().enumerate().take(last).skip(first) {
+                let is_chosen = Some(issue.key.as_str()) == chosen;
+                ui.push_id(number, |ui| row(ui, cx, issue, is_chosen));
+            }
+            ui.add_space((rows.len() - last) as f32 * step);
+        });
+    }
+}
+
+/// The arrows, the place in the list, the kind, the order, the hidden ones and Support all.
+fn head(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, list: &IssueList, rows: &[&Issue]) {
+    let strings = cx.strings();
+    let chosen = cx.session().issue();
+    let view = cx.session().issue_view();
+    ui.horizontal_wrapped(|ui| {
+        let arrow = |ui: &mut egui::Ui, icon, name: IssueText| {
+            let name = strings.text(name);
+            ui.add_enabled(!rows.is_empty(), egui::Button::new(icon_text(icon)))
+                .on_hover_text(name)
+                .accessible_name(name)
+                .clicked()
+        };
+        if arrow(ui, glyph::CHEVRON_LEFT, IssueText::Previous) {
+            go_on(cx, false);
+        }
+        let at = rows
+            .iter()
+            .position(|issue| Some(issue.key.as_str()) == chosen);
+        let at = at.map_or_else(
+            || strings.text(IssueText::None).to_owned(),
+            |at| (at + 1).to_string(),
+        );
+        let count = rows.len().to_string();
+        let args = [("at", at.as_str()), ("count", count.as_str())];
+        ui.label(strings.format(IssueText::Position, &args));
+        if arrow(ui, glyph::CHEVRON_RIGHT, IssueText::Next) {
+            go_on(cx, true);
+        }
+        let kind_text =
+            |kind: Option<IssueKind>| strings.text(kind.map_or(IssueText::All, kind_name));
+        let shown = [("kind", kind_text(view.kind))];
+        let name = strings.format(IssueText::KindOf, &shown);
+        let mut kind = view.kind;
+        let response = egui::ComboBox::from_id_salt("issues.kind")
+            .selected_text(&name)
+            .show_ui(ui, |ui| {
+                for choice in std::iter::once(None).chain(IssueKind::ALL.map(Some)) {
+                    ui.selectable_value(&mut kind, choice, kind_text(choice));
+                }
+            })
+            .response;
+        with_help(response, strings.text(IssueText::KindHelp)).accessible_name(name);
+        if kind != view.kind {
+            let choice = kind.map_or("all", IssueKind::choice_id);
+            run(
+                cx,
+                "issue.show_kind",
+                &[("kind", Value::Choice(choice.to_owned()))],
+            );
+        }
+        let shown = [("order", strings.text(order_name(view.sort)))];
+        let name = strings.format(IssueText::SortBy, &shown);
+        let mut sort = view.sort;
+        let response = egui::ComboBox::from_id_salt("issues.order")
+            .selected_text(&name)
+            .show_ui(ui, |ui| {
+                for choice in IssueSort::ALL {
+                    ui.selectable_value(&mut sort, choice, strings.text(order_name(choice)));
+                }
+            })
+            .response;
+        with_help(response, strings.text(IssueText::SortHelp)).accessible_name(name);
+        if sort != view.sort {
+            let choice = sort.choice_id().to_owned();
+            run(cx, "issue.sort", &[("order", Value::Choice(choice))]);
+        }
+        let hidden = list.issues.iter().filter(|issue| issue.hidden).count();
+        if hidden > 0 {
+            let count = hidden.to_string();
+            ui.weak(strings.format(IssueText::Hidden, &[("count", &count)]));
+            if ui
+                .button(strings.text(IssueText::ShowAll))
+                .on_hover_text(strings.text(IssueText::ShowAllHelp))
+                .clicked()
+            {
+                run(cx, "issue.show_all", &[]);
+            }
+        }
+        if matches!(view.kind, Some(IssueKind::Island | IssueKind::Overhang))
+            && rows.iter().any(|issue| !issue.fixes.is_empty())
+            && ui
+                .button(strings.text(IssueText::SupportAll))
+                .on_hover_text(strings.text(IssueText::SupportAllHelp))
+                .clicked()
+        {
+            support_all(cx, rows);
+        }
+    });
+}
+
+fn message(strings: &Strings, key: &str) -> String {
+    strings.message(&Message::parse(key).expect("a built-in message key is valid"))
+}
+
+fn go_to(cx: &mut PanelContext<'_>, issue: &Issue) {
+    run(
+        cx,
+        "issue.go_to",
+        &[("key", Value::Text(issue.key.clone()))],
+    );
+}
+
+/// Goes to the row after, or before, the chosen one, as the keys do.
+fn go_on(cx: &mut PanelContext<'_>, forward: bool) {
+    let command = if forward {
+        "issue.next"
+    } else {
+        "issue.previous"
+    };
+    run(cx, command, &[]);
+}
+
+/// One support under each issue of `rows`, in one run for each model.
+fn support_all(cx: &mut PanelContext<'_>, rows: &[&Issue]) {
+    let mut places: BTreeMap<ObjectId, Vec<Value>> = BTreeMap::new();
+    for issue in rows {
+        // An issue without buttons is of a shape that is being checked anew.
+        if let Some(model) = issue.model.filter(|_| !issue.fixes.is_empty()) {
+            places
+                .entry(model)
+                .or_default()
+                .push(Value::Point3(issue.at));
+        }
+    }
+    for (model, at) in places {
+        let settings = [("model", Value::Ref(Some(model))), ("at", Value::List(at))];
+        run(cx, "support.place_under", &settings);
+    }
+}
+
+/// Draws the row of `issue`. A click beside its buttons goes to it.
+fn row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, issue: &Issue, chosen: bool) {
+    let strings = cx.strings();
+    let document = cx.session().editor().document();
+    let kind = strings.text(kind_name(issue.kind));
+    let model = issue.model.map_or_else(
+        || strings.text(IssueText::None).to_owned(),
+        |model| text_of(document, model, "name").to_owned(),
+    );
+    // Layers are counted from 1 for a person.
+    let layers = match &issue.layers {
+        None => strings.text(IssueText::None).to_owned(),
+        Some(layers) if layers.len() == 1 => {
+            let layer = (layers.start + 1).to_string();
+            strings.format(IssueText::Layer, &[("layer", &layer)])
+        }
+        Some(layers) => {
+            let first = (layers.start + 1).to_string();
+            let args = [("first", first.as_str()), ("last", &layers.end.to_string())];
+            strings.format(IssueText::Layers, &args)
+        }
+    };
+    let size = size_text(&issue.size);
+    let height = ui.spacing().interact_size.y;
+    let area = egui::vec2(ui.available_width(), height);
+    // Taken before the buttons are drawn, so that they lie over it and keep their own clicks.
+    let rect = egui::Rect::from_min_size(ui.cursor().min, area);
+    let response = ui.interact(rect, ui.scope_id().with("row"), egui::Sense::click());
+    let size_name = if issue.strong {
+        strings.format(IssueText::StrongName, &[("size", &size)])
+    } else {
+        size.clone()
+    };
+    let name = format!("{kind}, {model}, {layers}, {size_name}");
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, chosen, &name));
+    if chosen || response.hovered() {
+        let visuals = ui.visuals();
+        let fill = if chosen {
+            visuals.selection.bg_fill
+        } else {
+            visuals.widgets.hovered.weak_bg_fill
+        };
+        ui.painter().rect_filled(rect, 2.0, fill);
+    }
+    if response.has_focus() {
+        let stroke = ui.visuals().selection.stroke;
+        ui.painter()
+            .rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+    }
+    if response.clicked() {
+        go_to(cx, issue);
+    }
+    let side = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(area, side, |ui| {
+        ui.set_min_height(height);
+        ui.style_mut().interaction.selectable_labels = false;
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        let [red, green, blue] = issue.kind.colour().map(|part| (part * 255.0).round() as u8);
+        let colour = egui::Color32::from_rgb(red, green, blue);
+        ui.painter().circle_filled(dot.center(), 4.0, colour);
+        let estimate = matches!(issue.size, IssueSize::ForceN(_));
+        let size_help = if issue.strong {
+            Some(IssueText::StrongHelp)
+        } else {
+            estimate.then_some(IssueText::Estimate)
+        };
+        let cells = [
+            (kind, Some(strings.text(kind_help(issue.kind)))),
+            (model.as_str(), None),
+            (layers.as_str(), None),
+            (size.as_str(), size_help.map(|help| strings.text(help))),
+        ];
+        for (column, ((text, help), width)) in cells.into_iter().zip(COLUMNS).enumerate() {
+            ui.allocate_ui_with_layout(egui::vec2(width, height), side, |ui| {
+                ui.set_min_width(width);
+                let mut text = egui::RichText::new(text);
+                if issue.strong && column == 3 {
+                    let colour = ui.visuals().warn_fg_color;
+                    ui.label(icon_text(glyph::WARNING).color(colour));
+                    text = text.strong().color(colour);
+                }
+                let label = ui.add(egui::Label::new(text).truncate());
+                if let Some(help) = help {
+                    label.on_hover_text(help);
+                }
+            });
+        }
+        issue_buttons(ui, cx, issue, &name);
+        let hide = button_name(strings, strings.text(IssueText::Hide), &name);
+        if ui
+            .button(icon_text(glyph::XMARK))
+            .on_hover_text(strings.text(IssueText::HideHelp))
+            .accessible_name(hide)
+            .clicked()
+        {
+            run(cx, "issue.hide", &[("key", Value::Text(issue.key.clone()))]);
+        }
+    });
+}

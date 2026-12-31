@@ -8,6 +8,7 @@ use vulcan_graph::step::StepTypes;
 mod boolean;
 mod cut;
 pub mod edit_supports;
+mod fill;
 mod holes;
 mod hollow;
 mod import;
@@ -33,6 +34,7 @@ pub const TEXTS: &[&[(&str, &str)]] = &[
     &made::TEXTS,
     &hollow::TEXTS,
     &holes::TEXTS,
+    &fill::TEXTS,
     &boolean::TEXTS,
     &cut::TEXTS,
     &repair::TEXTS,
@@ -47,6 +49,7 @@ pub fn register(types: &mut StepTypes) {
     types.add(Arc::new(repair::Repair::new()));
     types.add(Arc::new(hollow::Hollow::new()));
     types.add(Arc::new(holes::Holes::new()));
+    types.add(Arc::new(fill::FillStep::new()));
     types.add(Arc::new(boolean::Boolean::new()));
     types.add(Arc::new(cut::Cut::new()));
     types.add(Arc::new(other_piece::OtherPiece::new()));

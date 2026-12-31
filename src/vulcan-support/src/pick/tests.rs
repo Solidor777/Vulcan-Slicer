@@ -81,7 +81,14 @@ fn picking_takes_the_nearer_of_two_trunks() {
     // The nearer one comes second, so that the order of the trees does not pick it.
     let set = set_of(vec![trunk(0, 10.0), trunk(1, 0.0)], Vec::new());
 
-    let hit = grab(&set, Vec3::new(0.0, -50.0, 9.0), Vec3::Y, |_| 0.2, |_| -1.0).expect("a hit");
+    let hit = grab(
+        &set,
+        Vec3::new(0.0, -50.0, 9.0),
+        Vec3::Y,
+        |_| 0.2,
+        |_| [-1.0; 2],
+    )
+    .expect("a hit");
 
     assert_eq!((hit.tree, hit.part), (1, Part::Trunk));
 }
@@ -118,7 +125,7 @@ fn a_ray_takes_the_end_or_the_middle_of_a_fin() {
     let set = set_of(vec![trunk(0, -5.0)], vec![fin()]);
     let part = |x: f32| {
         let from = Vec3::new(x, -50.0, 5.0);
-        match grabbed(&set, from, Vec3::Y, |_| 0.2, |_| -1.0) {
+        match grabbed(&set, from, Vec3::Y, |_| 0.2, |_| [-1.0; 2]) {
             Some(Grabbed::Fin { part, .. }) => Some(part),
             Some(Grabbed::Support(_)) | None => None,
         }
@@ -128,6 +135,21 @@ fn a_ray_takes_the_end_or_the_middle_of_a_fin() {
     assert_eq!(part(4.0), Some(FinPart::Middle));
     // The trunk stands in front of the fin there.
     let from = Vec3::new(0.0, -50.0, 5.0);
-    let met = grabbed(&set, from, Vec3::Y, |_| 0.2, |_| -1.0);
+    let met = grabbed(&set, from, Vec3::Y, |_| 0.2, |_| [-1.0; 2]);
     assert!(matches!(met, Some(Grabbed::Support(grab)) if grab.part == Part::Trunk));
+}
+
+#[test]
+fn a_slab_leaves_only_what_lies_in_it_to_take() {
+    let set = set_of(vec![trunk(0, 0.0)], Vec::new());
+    // The view keeps what lies between 8 and 12 mm up, so the trunk's two ends are cut away.
+    let slab = |at: Vec3| [at.z - 12.0, 8.0 - at.z];
+    let met = |z: f32| {
+        let from = Vec3::new(0.0, -50.0, z);
+        grab(&set, from, Vec3::Y, |_| 0.2, slab).is_some()
+    };
+
+    assert!(met(10.0));
+    assert!(!met(4.0));
+    assert!(!met(16.0));
 }

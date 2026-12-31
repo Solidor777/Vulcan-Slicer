@@ -9,6 +9,7 @@ mod box3;
 mod buckets;
 mod faces;
 pub mod hull;
+pub mod mass;
 mod mesh;
 pub mod outlines;
 pub mod paint;

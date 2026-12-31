@@ -10,7 +10,9 @@ use eframe::egui_wgpu::wgpu;
 use glam::{DAffine3, DVec3};
 use vulcan_cmd::slice::PlatePictures;
 use vulcan_geom::{Box3, Mesh};
-use vulcan_render::{Camera, GizmoDrawing, ItemKind, Scene, SceneItem, navigate, picture};
+use vulcan_render::{
+    Camera, Colours, GizmoDrawing, ItemKind, Light, Look, Scene, SceneItem, navigate, picture,
+};
 
 /// Draws the preview pictures of print files on a graphics device of its own, opened when the
 /// first picture is asked for. It needs no window.
@@ -40,6 +42,7 @@ impl PlatePictures for ViewPictures {
                 selected: false,
                 dimmed: false,
                 kind: ItemKind::Solid,
+                support: false,
             })
             .collect();
         let mut around = Box3 {
@@ -65,6 +68,10 @@ impl PlatePictures for ViewPictures {
             handles: &GizmoDrawing::default(),
             cut: None,
             mark_outside: false,
+            look: Look::Solid,
+            light: Light::Camera,
+            colours: Colours::Own,
+            wire_px: 1.0,
         };
         Some(picture(device, queue, &camera, size, &scene))
     }

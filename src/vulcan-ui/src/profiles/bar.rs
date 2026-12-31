@@ -25,6 +25,15 @@ pub(crate) enum BarAsk {
     Say(String),
 }
 
+/// Where the window keeps that the list of printers is to open.
+const ASK_PRINTER: &str = "profiles.ask_printer";
+
+/// Asks the bar to open its list of printers.
+pub(crate) fn ask_printer(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(Id::unique(ASK_PRINTER), true));
+    ctx.request_repaint();
+}
+
 /// Draws the bar and returns what it asks of the window.
 pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk> {
     let document = cx.session().editor().document();
@@ -185,7 +194,7 @@ fn picker(
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .height(LIST_HEIGHT * 2.0);
     }
-    drop_down
+    let response = drop_down
         .show_ui(ui, |ui| {
             let mut choice = |ui: &mut Ui, profile: &String| {
                 let selected = picked == Some(profile.as_str());
@@ -237,6 +246,12 @@ fn picker(
         .response
         .labelled_by(label.id)
         .accessible_name(name);
+    let asked = held == PlateProfile::Machine
+        && ui.data_mut(|data| data.remove_temp::<bool>(Id::unique(ASK_PRINTER))) == Some(true);
+    if asked {
+        // A drop-down keeps its open list under this id.
+        egui::Popup::open_id(ui.ctx(), response.id.with("popup"));
+    }
     if let Some(profile) = chosen.or(listed) {
         let settings = vec![
             ("plate", Value::Ref(Some(plate))),

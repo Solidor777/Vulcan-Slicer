@@ -11,6 +11,7 @@ use vulcan_graph::{
 
 use crate::PanelContext;
 use crate::asks::has_other_model;
+use crate::editors::with_help;
 use crate::graph::name_of;
 use crate::lists::{kind_is, model_of};
 use crate::shell_mod::{CMD_WORKSPACE, command_id};
@@ -18,6 +19,7 @@ use crate::strings::define_texts;
 use crate::support::cards;
 use crate::view3d::NO_OTHER_MODEL;
 
+pub(crate) mod fills;
 pub(crate) mod holes;
 pub(crate) mod paint;
 #[cfg(test)]
@@ -38,7 +40,9 @@ define_texts! {
         NoPlugs => "shape_panel.no_plugs"
             = "Empty: the Drain holes step of {name}, or every plug in it, is switched off.",
         NewSeed => "shape_panel.new_seed" = "New seed",
-        LayOnCut => "shape_panel.lay_on_cut" = "Lay on the cut",
+        LayOnCut => "shape_panel.lay_on_cut" = "Lay on cut",
+        LayOnCutHelp => "shape_panel.lay_on_cut_help"
+            = "Turns the half so the cut face rests on the plate.",
         MovePlane => "shape_panel.move_plane" = "Move the plane",
     }
 }
@@ -244,7 +248,10 @@ pub(crate) fn cut_buttons(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: Ob
     let session = cx.session();
     let strings = cx.strings();
     ui.horizontal_wrapped(|ui| {
-        if ui.button(strings.text(ShapeText::LayOnCut)).clicked()
+        if ui
+            .button(strings.text(ShapeText::LayOnCut))
+            .on_hover_text(strings.text(ShapeText::LayOnCutHelp))
+            .clicked()
             && let Some(model) = owner(session, step)
         {
             let settings = vec![("model", Value::Ref(Some(model)))];
@@ -322,7 +329,7 @@ fn attachment(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
             continue;
         }
         ui.horizontal(|ui| {
-            ui.label(&def.label);
+            with_help(ui.label(&def.label), &def.help);
             if let Some((value, gesture)) = cards::field(ui, strings, def, item, &def.label) {
                 let settings = values(vec![
                     ("model", Value::Ref(Some(model))),

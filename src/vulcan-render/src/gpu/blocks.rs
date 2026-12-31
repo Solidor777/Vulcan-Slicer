@@ -28,12 +28,17 @@ pub fn block_count(mesh: &Mesh) -> usize {
     mesh.faces.len().div_ceil(BLOCK_TRIANGLES)
 }
 
+/// The triangles of block `index` of `mesh`, which must be below [`block_count`].
+pub(super) fn faces(mesh: &Mesh, index: usize) -> &[[u32; 3]] {
+    let first = index * BLOCK_TRIANGLES;
+    &mesh.faces[first..mesh.faces.len().min(first + BLOCK_TRIANGLES)]
+}
+
 /// Builds block `index` of `mesh`, which must be below [`block_count`]. It takes long enough
 /// for a large mesh to belong on a worker.
 pub fn build_block(mesh: &Mesh, index: usize) -> MeshBlock {
     vulcan_prof::scope!(super::RENDER, "render.build_block");
-    let first = index * BLOCK_TRIANGLES;
-    let faces = &mesh.faces[first..mesh.faces.len().min(first + BLOCK_TRIANGLES)];
+    let faces = faces(mesh, index);
     let mut local = HashMap::new();
     let mut corners = Vec::new();
     let mut points = Vec::new();

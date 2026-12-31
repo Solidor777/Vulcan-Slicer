@@ -28,15 +28,14 @@ define_texts! {
         /// Placeholder: `percent`.
         Working => "support.working" = "{percent}%",
         Stop => "support.stop" = "Stop",
-        RunAgain => "support.run_again" = "Run again",
+        Update => "support.update" = "Update",
+        UpdateHelp => "support.update_help" = "Works the step out again with this version.",
         Older => "support.older" = "Made by an older version.",
-        WorkAgain => "support.work_again" = "Work it out again",
         RuleList => "support.rule_list" = "Rule list",
-        Unnamed => "support.unnamed_list" = "Rules",
         /// Placeholder: `name`.
         Changed => "support.list_changed" = "{name}, changed",
-        SaveAs => "support.save_as" = "Save as",
-        Profiles => "support.profiles" = "Profiles",
+        SaveAs => "support.save_as" = "Save as…",
+        Profiles => "support.profiles" = "Profiles…",
         Name => "support.list_name" = "Name",
         Save => "support.save" = "Save",
         Cancel => "support.cancel" = "Cancel",
@@ -225,14 +224,15 @@ pub(super) fn progress(
             ui.ctx().request_repaint_after(REFRESH);
         }
         StepState::Failed(why)
-            if why == stopped && ui.button(strings.text(RulesText::RunAgain)).clicked() =>
+            if why == stopped && ui.button(strings.text(RulesText::Update)).clicked() =>
         {
             run(cx, "step.run_again", target(), None);
         }
         _ => {}
     }
     if info.older_version {
-        ui.label(older_text(strings));
+        ui.label(older_text(strings))
+            .on_hover_text(strings.text(RulesText::UpdateHelp));
         work_again_button(ui, cx, step);
     }
 }
@@ -244,7 +244,12 @@ pub(crate) fn older_text(strings: &Strings) -> &str {
 
 /// The button that has such a step worked out by this version.
 pub(crate) fn work_again_button(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId) {
-    if ui.button(cx.strings().text(RulesText::WorkAgain)).clicked() {
+    let strings = cx.strings();
+    let button = ui.button(strings.text(RulesText::Update));
+    if button
+        .on_hover_text(strings.text(RulesText::UpdateHelp))
+        .clicked()
+    {
         let target = vec![("step", Value::Ref(Some(step)))];
         run(cx, "step.update", target, None);
     }
@@ -275,7 +280,7 @@ fn list_menu(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId, namin
         (names, changed)
     };
     let shown = if list.is_empty() {
-        strings.text(RulesText::Unnamed).to_owned()
+        strings.text(RulesText::RuleList).to_owned()
     } else if changed {
         strings.format(RulesText::Changed, &[("name", list)])
     } else {

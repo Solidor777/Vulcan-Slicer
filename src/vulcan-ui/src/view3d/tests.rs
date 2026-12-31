@@ -3,28 +3,35 @@ use std::f64::consts::FRAC_PI_2;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::mpsc;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use eframe::egui::mutex::RwLock;
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Shape};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Shape, Ui};
 use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions, WgpuConfiguration};
 use egui_kittest::kittest::{NodeT, Queryable};
-use glam::{DQuat, DVec2, DVec3};
+use glam::{DAffine3, DQuat, DVec2, DVec3, Vec3};
 use vulcan_cmd::engine::Engine;
 use vulcan_cmd::supports::ghost::GhostAsk;
-use vulcan_cmd::{Mod, Value};
+use vulcan_cmd::{Action, KeyChord, Mod, Value};
+use vulcan_geom::Mesh;
+use vulcan_geom::surface::SurfaceCache;
 use vulcan_graph::{KindId, ObjectId, Unit, built_in_name, scene};
-use vulcan_render::Camera;
-use vulcan_task::Queue;
+use vulcan_render::{Camera, CutPlane, LayerColours, Look};
+use vulcan_task::{Pool, PoolConfig, Queue, TaskEnd};
 
+use super::holes::{Target, cast};
+use super::look::layer_colours;
 use super::view::{View3dView, plate_point};
 use super::{Tool, View3dUiMod, lock};
-use crate::ThemeChoice;
-use crate::fixtures::PanelBench;
+use crate::control::take_unanswered;
+use crate::fixtures::{CUP, PanelBench};
+use crate::lists::issues::IssuesPanel;
+use crate::panel_context::plate_of;
 use crate::support::{RePlace, ask_re_place};
 use crate::theme::apply_theme;
+use crate::{PanelContext, PanelView, ThemeChoice};
 
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = pin!(future);
@@ -116,32 +123,10 @@ fn a_click_on_a_flat_area_lays_the_model_on_it() {
 fn view_of_layers() -> (PanelBench, View3dUiMod) {
     let (mut bench, ui_mod) = view_with_commands();
     bench.import();
-    let text = |text: &str| Value::Text(text.to_owned());
-    let resin = [
-        ("kind", Value::Choice("resin".to_owned())),
-        ("name", text("My grey")),
-    ];
-    bench.run("profile.new", &resin);
-    let first = |bench: &PanelBench, kind: &str| {
-        let kind = KindId::parse(kind).unwrap();
-        let document = bench.engine().session().editor().document();
-        document.objects_of_kind(&kind).next().unwrap().id()
-    };
-    let plate = Value::Ref(Some(first(&bench, scene::PLATE)));
-    bench.run(
-        "plate.set_resin",
-        &[("plate", plate), ("name", text("My grey"))],
-    );
-    let step = Value::Ref(Some(first(&bench, scene::SLICE)));
-    let height = [
-        ("step", step),
-        ("name", text("layer_height")),
-        ("value", Value::mm(0.05)),
-    ];
-    bench.run("step.set", &height);
+    bench.pick_resin();
     ui_mod.set_in_preview(true);
     // The number of layers follows from the hull, which a worker works out beside the steps.
-    let plate = first(&bench, scene::PLATE);
+    let plate = bench.first_of(scene::PLATE);
     bench.wait_until("the layers are counted", |engine| {
         engine.slice(plate).layers > 0
     });
@@ -359,7 +344,7 @@ fn dragging_a_turn_number_turns_several_models_about_the_centre_they_had() {
     let high = all.iter().copied().reduce(DVec3::max).unwrap();
     let centre = (low + high) / 2.0;
 
-    let start = bench.harness.get_by_label("Turn Z").rect().center();
+    let start = bench.harness.get_by_label("Rotate Z").rect().center();
     bench.harness.drag_at(start);
     bench.harness.step();
     for along in [30.0, 60.0, 90.0] {
@@ -369,7 +354,7 @@ fn dragging_a_turn_number_turns_several_models_about_the_centre_they_had() {
         bench.harness.step();
     }
     bench.harness.step();
-    let shown = fields(&bench, "Turn")[2].expect("a number field");
+    let shown = fields(&bench, "Rotate")[2].expect("a number field");
     assert!(shown > 10.0, "{shown}");
     let turn = DQuat::from_rotation_z(shown.to_radians());
     for (after, before) in points(&bench).as_flattened().iter().zip(all) {
@@ -449,7 +434,7 @@ fn the_turn_numbers_of_an_earlier_step_are_about_the_axes_on_screen() {
     let (model, _) = turned_by_a_later_step(&mut bench, first);
     lock(&ui_mod.shared).tool = Tool::Turn;
     bench.harness.run();
-    let shown = |bench: &PanelBench| fields(bench, "Turn").map(|field| field.expect("a number"));
+    let shown = |bench: &PanelBench| fields(bench, "Rotate").map(|field| field.expect("a number"));
     let [x, y, z] = shown(&bench);
     assert!(
         x.abs() < 1e-6 && (y - 20.0).abs() < 1e-6 && z.abs() < 1e-6,
@@ -458,7 +443,7 @@ fn the_turn_numbers_of_an_earlier_step_are_about_the_axes_on_screen() {
     let linear = |bench: &PanelBench| bench.engine().evaluator().frames().end(model).matrix3;
     let before = linear(&bench);
 
-    let start = bench.harness.get_by_label("Turn Y").rect().center();
+    let start = bench.harness.get_by_label("Rotate Y").rect().center();
     bench.harness.drag_at(start);
     bench.harness.step();
     for along in [30.0, 60.0] {
@@ -486,7 +471,7 @@ fn a_large_turn_of_an_earlier_step_reads_as_one_number() {
     turned_by_a_later_step(&mut bench, DVec3::new(140.0_f64.to_radians(), 0.0, 0.0));
     lock(&ui_mod.shared).tool = Tool::Turn;
     bench.harness.run();
-    let [x, y, z] = fields(&bench, "Turn").map(|field| field.expect("a number"));
+    let [x, y, z] = fields(&bench, "Rotate").map(|field| field.expect("a number"));
     assert!(
         x.abs() < 1e-6 && (y - 140.0).abs() < 1e-6 && z.abs() < 1e-6,
         "{x} {y} {z}"
@@ -504,7 +489,7 @@ fn a_frozen_later_step_leaves_the_turn_numbers_of_the_step_itself() {
     lock(&ui_mod.shared).tool = Tool::Turn;
     bench.harness.run();
     // The frozen step keeps the model where it is, so nothing turns the axes on screen.
-    let x = fields(&bench, "Turn")[0].expect("a number");
+    let x = fields(&bench, "Rotate")[0].expect("a number");
     assert!((x - 20.0).abs() < 1e-6, "{x}");
 }
 
@@ -783,10 +768,17 @@ fn click(bench: &mut PanelBench, at: Pos2) {
     bench.harness.step();
 }
 
-/// Draws long enough for a pick to be answered and a ghost to be worked out.
+/// Draws long enough for a ghost to be worked out, and until each click has had its effect.
 fn settle(bench: &mut PanelBench) {
-    for _ in 0..40 {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let mut frames = 0;
+    let mut unanswered = true;
+    while frames < 40 || unanswered {
+        assert!(Instant::now() < deadline, "a click was never answered");
+        take_unanswered(&bench.harness.ctx);
         bench.harness.step();
+        unanswered = take_unanswered(&bench.harness.ctx);
+        frames += 1;
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -1625,4 +1617,289 @@ fn a_box_takes_fins_and_supports() {
         (1, 1),
         "{chosen:?}"
     );
+}
+
+#[test]
+fn shift_x_switches_glass_on_and_off() {
+    let (mut bench, ui_mod) = view_with_commands();
+    let chord = KeyChord::parse("Shift+X").unwrap();
+    let keymap = bench.engine().session().keymap();
+    let action = keymap.lookup(&chord, None, Some("prepare")).cloned();
+    let Some(Action::Command(command)) = action else {
+        panic!("Shift+X runs a command");
+    };
+    for look in [Look::Xray, Look::Solid] {
+        bench.run(&command.to_string(), &[]);
+        assert_eq!(lock(&ui_mod.shared).look(), look);
+    }
+}
+
+#[test]
+fn each_workspace_keeps_its_look() {
+    let (mut bench, ui_mod) = view_with_commands();
+    let held = |ui_mod: &View3dUiMod| {
+        let shared = lock(&ui_mod.shared);
+        (shared.look(), shared.show().issues)
+    };
+    let choose = |bench: &mut PanelBench, look: &str| {
+        bench.run("view.look", &[("look", Value::Choice(look.to_owned()))]);
+    };
+    assert_eq!(held(&ui_mod), (Look::Solid, false));
+    choose(&mut bench, "wire");
+
+    ui_mod.set_in_support(true);
+    assert_eq!(held(&ui_mod), (Look::Solid, true));
+    choose(&mut bench, "xray");
+
+    ui_mod.set_in_support(false);
+    ui_mod.set_in_preview(true);
+    assert_eq!(held(&ui_mod), (Look::Solid, true));
+
+    ui_mod.set_in_preview(false);
+    assert_eq!(held(&ui_mod), (Look::Wire, false));
+    ui_mod.set_in_support(true);
+    assert_eq!(held(&ui_mod), (Look::Xray, true));
+}
+
+/// A panel that asks for the colours by layer of the first plate and keeps the answer.
+struct LayerProbe {
+    ui_mod: View3dUiMod,
+    table: Arc<Mutex<Option<Arc<LayerColours>>>>,
+}
+
+impl PanelView for LayerProbe {
+    fn ui(&mut self, _: &mut Ui, cx: &mut PanelContext<'_>) {
+        let kind = KindId::parse(scene::PLATE).unwrap();
+        let document = cx.session().editor().document();
+        let plate = document.objects_of_kind(&kind).next().unwrap().id();
+        *lock(&self.table) = layer_colours(&lock(&self.ui_mod.shared), cx, plate);
+    }
+}
+
+#[test]
+fn zones_follow_the_resin() {
+    let ui_mod = View3dUiMod::default();
+    let table = Arc::default();
+    let probe = LayerProbe {
+        ui_mod: ui_mod.clone(),
+        table: Arc::clone(&table),
+    };
+    let mods: Vec<Box<dyn Mod>> = vec![Box::new(ui_mod)];
+    let mut bench = PanelBench::with_mods(Box::new(probe), mods);
+    bench.pick_resin();
+    let step = Value::Ref(Some(bench.first_of(scene::SLICE)));
+    for (setting, layers) in [("bottom_layers", 5), ("transition_layers", 3)] {
+        let values = [
+            ("step", step.clone()),
+            ("name", Value::Text(setting.to_owned())),
+            ("value", Value::Int(layers)),
+        ];
+        bench.run("step.set", &values);
+    }
+    bench.run(
+        "view.colours",
+        &[("colours", Value::Choice("zones".to_owned()))],
+    );
+
+    let table = lock(&table).clone().expect("zones have colours");
+    let bottom = [90, 140, 255, 255];
+    let transition = [150, 200, 255, 255];
+    assert_eq!(table.colours[..5], [bottom; 5]);
+    assert_eq!(table.colours[5..8], [transition; 3]);
+    assert_eq!(table.colours[8][3], 0);
+    assert_eq!(table.layer_mm, 0.05);
+}
+
+#[test]
+fn a_tool_ray_passes_what_the_slab_hides() {
+    // Level sheets 10, 20 and 30 mm up.
+    let corners = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)];
+    let vertices = [10.0, 20.0, 30.0]
+        .iter()
+        .flat_map(|&z| corners.map(|(x, y)| Vec3::new(x, y, z)))
+        .collect();
+    let faces = [0, 4, 8]
+        .iter()
+        .flat_map(|&at| [[at, at + 1, at + 2], [at, at + 2, at + 3]])
+        .collect();
+    let targets = vec![Target {
+        model: ObjectId::from_raw(1).unwrap(),
+        mesh: Arc::new(Mesh::new(vertices, faces)),
+        placement: DAffine3::IDENTITY,
+    }];
+    // The view keeps what lies between 15 and 25 mm up.
+    let slab = CutPlane {
+        normal: DVec3::Z,
+        at: DVec3::new(0.0, 0.0, 25.0),
+        slab_mm: Some(10.0),
+        ghost: false,
+    };
+    let task = Pool::new(PoolConfig::default()).submit(Queue::LivePreview, "cast", move |task| {
+        let surfaces = SurfaceCache::default();
+        let up = (DVec3::new(0.0, 0.0, -100.0), DVec3::Z);
+        cast(&targets, up, Some(slab), &surfaces, task).map(|met| met.at.z)
+    });
+    let TaskEnd::Done(Some(height)) = task.wait() else {
+        panic!("the ray met nothing");
+    };
+    assert!((height - 20.0).abs() < 1e-3, "{height}");
+}
+
+/// The fills of the first Fill hollow step of the project.
+struct FillList;
+
+impl PanelView for FillList {
+    fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+        let kind = KindId::parse(scene::FILL).unwrap();
+        let document = cx.session().editor().document();
+        let step = document.objects_of_kind(&kind).next().map(|step| step.id());
+        if let Some(step) = step {
+            crate::shape::fills::list(ui, cx, step);
+        }
+    }
+}
+
+/// A menu button of the bar, its hover text, and its entries with theirs.
+type Menu = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+/// Points at the control named `name` and finds `help` shown beside it.
+fn hover_shows(bench: &mut PanelBench, name: &str, help: &str) {
+    bench.harness.get_by_label(name).hover();
+    bench.draw();
+    assert!(
+        bench.harness.query_by_label(help).is_some(),
+        "{name}: {help}"
+    );
+}
+
+#[test]
+fn every_control_added_for_looks_and_issues_says_what_it_does() {
+    let choice = |name: &str| Value::Choice(name.to_owned());
+
+    let (mut bench, _ui_mod) = view_with_commands();
+    bench.import();
+    bench.run("view.section", &[]);
+    bench.run("view.section", &[("slab", choice("on"))]);
+    for (name, help) in [
+        ("Flip", "Keeps the other side of the cut."),
+        ("Slab", "Shows only a slice of the models at the cut."),
+        ("Thickness", "How thick the slice is."),
+    ] {
+        hover_shows(&mut bench, name, help);
+    }
+    let menus: [Menu; 3] = [
+        (
+            "Look",
+            "How the models are drawn.",
+            &[
+                ("Solid", "Shaded surfaces that hide what is behind them."),
+                (
+                    "X-ray",
+                    "See-through surfaces, so that what is inside shows. Shift+X switches it.",
+                ),
+                ("Wireframe", "Only the edges of the triangles."),
+            ],
+        ),
+        (
+            "Colours",
+            "What colours the models.",
+            &[
+                ("Model", "Each model in its own colour."),
+                (
+                    "Overhang",
+                    "Faces that look down: yellow within 60 degrees of flat, red within 45.",
+                ),
+                (
+                    "Exposure zones",
+                    "Blue marks the bottom layers, light blue the transition layers. \
+                     Needs a printer and a resin.",
+                ),
+                (
+                    "Plate contact",
+                    "Orange marks what the first layer cures. Needs a printer and a resin.",
+                ),
+            ],
+        ),
+        (
+            "Show",
+            "What shows besides the models, and the light on them.",
+            &[
+                ("Issues", "Shows the issues on the models."),
+                ("Light", "Where the light comes from."),
+                ("Headlight", "Lit from where you look."),
+                (
+                    "Studio",
+                    "Lit from the upper left front and weakly from behind.",
+                ),
+                ("Flat", "No shading: every face shows its colour as it is."),
+            ],
+        ),
+    ];
+    for (menu, help, entries) in menus {
+        hover_shows(&mut bench, menu, help);
+        bench.harness.get_by_label(menu).click();
+        bench.draw();
+        for &(name, help) in entries {
+            hover_shows(&mut bench, name, help);
+        }
+        bench.harness.key_press(egui::Key::Escape);
+        bench.draw();
+    }
+
+    let mut bench = PanelBench::new(Box::<IssuesPanel>::default());
+    bench.pick_resin();
+    bench.import_boxes(&CUP);
+    bench.wait_until("the model is checked", |engine| {
+        !engine.issues(plate_of(engine.session())).issues.is_empty()
+    });
+    bench.run("issue.next", &[]);
+    let key = bench.engine().session().issue().unwrap().to_owned();
+    bench.run("issue.hide", &[("key", Value::Text(key))]);
+    for (name, help) in [
+        (
+            "Kind: All",
+            "Shows only one kind of issue. Previous and next go through what is shown.",
+        ),
+        (
+            "Sort: Layer",
+            "The order of the list, which previous and next follow.",
+        ),
+        ("Show all", "Brings back every hidden issue."),
+    ] {
+        hover_shows(&mut bench, name, help);
+    }
+
+    let mut bench = PanelBench::without_printer(Box::<IssuesPanel>::default());
+    let help = "The checks need to know your printer. Opens the list of printers.";
+    hover_shows(&mut bench, "Choose printer", help);
+
+    let mut bench = PanelBench::new(Box::new(FillList));
+    // A box with a closed hollow, whose walls face inwards.
+    let model = bench.import_boxes(&[
+        [[0.0, 0.0, 0.0], [20.0, 20.0, 20.0]],
+        [[18.0, 2.0, 2.0], [2.0, 18.0, 18.0]],
+    ]);
+    let middle = bench.engine().world_box(model).unwrap().centre();
+    let fill = [
+        ("model", Value::Ref(Some(model))),
+        ("at", Value::Point3(middle)),
+        ("height", Value::mm(4.0)),
+    ];
+    bench.run("shape.fill_hollow", &fill);
+    bench.wait_until("the hollow is filled", |engine| {
+        let kind = KindId::parse(scene::FILL).unwrap();
+        let document = engine.session().editor().document();
+        engine.is_settled() && document.objects_of_kind(&kind).next().is_some()
+    });
+    for (name, help) in [
+        ("Fill 1", "Chooses this fill, which Delete then takes out."),
+        ("Fill 1 on", "Switches this fill on or off."),
+        ("Remove fill 1", "Takes this fill out of the step."),
+    ] {
+        hover_shows(&mut bench, name, help);
+    }
 }

@@ -32,10 +32,7 @@ mod tests;
 pub(crate) const TEXTS: [(&str, &str); 3] = [
     (MEETS_NONE, "Hole {hole} meets no cavity."),
     (NO_PLUG, "No plug could be made for hole {hole}."),
-    (
-        NOT_CLOSED,
-        "This model is not closed, so no holes can be drilled into it.",
-    ),
+    (NOT_CLOSED, "This model is not closed. Add a Repair step."),
 ];
 
 const MEETS_NONE: &str = "ops.hole_meets_no_cavity";
@@ -92,14 +89,14 @@ fn holes_setting() -> ParamDef {
             "Width",
             width,
             Value::mm(WIDTH_MM),
-            "How wide the hole is.",
+            "Wider holes drain faster.",
         ),
         made::def(
             "round",
             "Round",
             ParamType::Bool,
             Value::Bool(true),
-            "Whether the hole is round.",
+            "Off makes a hole with flat sides.",
         ),
         made::def(
             "sides",

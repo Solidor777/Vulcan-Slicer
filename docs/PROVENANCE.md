@@ -272,7 +272,7 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-io/src/package.rs` | Encrust, `crates/core-mesh-io/src/three_mf/package.rs`, commit `47b062e`, changed | AGPL-3.0-only |
 | `src/vulcan-resin/src/checks.rs` | Encrust, `crates/core-analysis/src/stack.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-resin/src/checks/pieces.rs` | Encrust, `crates/core-analysis/src/layer.rs`, 47b062e8, changed | AGPL-3.0-only |
-| `src/vulcan-resin/src/checks/contact.rs` | Encrust, `crates/core-analysis/src/contact.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-resin/src/checks/contact.rs` | Encrust, `crates/core-analysis/src/contact.rs`, 47b062e8, changed; UVtools, `UVtools.Core/Managers/IssueManager.cs` and `UVtools.Core/Layers/LayerIssueConfiguration.cs` (the numbers of the island rule), `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
 | `src/vulcan-resin/src/checks/cups.rs` | Encrust, `crates/core-analysis/src/cups.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-resin/src/checks/pull.rs` | Encrust, `crates/core-analysis/src/pull.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/tree.rs` | Encrust, `crates/core-supports/src/tree.rs`, `Landing` from `column.rs`, `PadCut` from `pad.rs`, 47b062e8, changed | AGPL-3.0-only |
@@ -332,6 +332,13 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-resin/src/print/ctb.rs` | UVtools, `UVtools.Core/FileFormats/ChituboxFile.cs` and `UVtools.Core/Operations/OperationCalculator.cs` (`LightOffDelayC`), `56aa4622a3b6d5f413853ac95762675ca30e4290`, translated | AGPL-3.0-only |
 | `src/vulcan-resin/src/print/ctb/code.rs` | UVtools, `UVtools.Core/FileFormats/CtbRleCodec.cs`, `ChituboxFile.cs` (`LayerRleCryptBuffer`) and `FileFormat.cs` (`XorKeystream`, `EncodeChituImageRGB15Rle`), `56aa4622a3b6d5f413853ac95762675ca30e4290`, translated and changed (a lit grey is written with at least the lowest lit code) | AGPL-3.0-only |
 | `src/vulcan-resin/src/print/sl1.rs` | UVtools, `UVtools.Core/FileFormats/SL1File.cs`, `56aa4622a3b6d5f413853ac95762675ca30e4290`; PrusaSlicer, `src/slic3r-shared/src/Slic3r/Biz/ResultExport/SLA/SL1.cpp` and `Format/SL1.cpp`, `SLA/RasterBase.hpp`, `SLA/AGGRaster.hpp` under `src/libslic3r/src/libslic3r/`, `e45e1e9d`, translated | AGPL-3.0-only |
+| `src/vulcan-cmd/src/issues.rs` | UVtools, `UVtools.UI/Controls/LayerModel3DView.cs` and `MainWindow.Layer3DPreview.cs` (colours of the kinds, the 5 pixels to the screen's edge), `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
+| `src/vulcan-render/src/gpu/mesh.wgsl` | UVtools, `UVtools.UI/Controls/LayerModel3DView.cs`, `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
+| `src/vulcan-render/src/gpu/xray.rs` | UVtools, `UVtools.UI/Controls/LayerModel3DView.cs`, `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
+| `src/vulcan-resin/src/checks/figures.rs` | UVtools, `UVtools.Core/Layers/LayerMechanicalAnalysis.cs`, `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
+| `src/vulcan-resin/src/checks/overhangs.rs` | UVtools, `UVtools.Core/Managers/IssueManager.cs` and `UVtools.Core/Layers/LayerIssueConfiguration.cs` (the rule of overhangs), `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
+| `src/vulcan-resin/src/repair.rs` | UVtools, `UVtools.Core/Operations/OperationRepairLayers.cs` (attaching and removing islands, removing empty layers), `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
+| `src/vulcan-ui/src/preview/peel.rs` | UVtools, `UVtools.UI/Controls/LayerAreaPeelCurveControl.cs` (the marks of a fast and a short lift) and `UVtools.UI/Controls/LayerModel3DView.cs` (the shares and colours of the five levels), `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
 | `src/vulcan-support/src/mesher.rs` | Encrust, `crates/core-supports/src/mesher.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/mesher/tube.rs` | Encrust, `crates/core-supports/src/mesher/tube.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/mesher/foot.rs` | Encrust, `crates/core-supports/src/mesher/foot.rs`, 47b062e8, changed | AGPL-3.0-only |

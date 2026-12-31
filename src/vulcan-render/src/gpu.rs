@@ -2,14 +2,16 @@
 //! Drawing the 3D view into its own picture with 4x edge smoothing, and finding the objects under
 //! its pixels.
 //!
-//! Meshes are drawn flat-shaded from blocks the caller builds on workers. The picture is redrawn
-//! only when what it shows changes. Picking reads a second, hidden picture of object numbers and
-//! depths, drawn when a pick is first asked for after a redraw.
+//! Meshes are drawn flat-shaded from blocks the caller builds on workers, solid, as glass or as
+//! edges ([`Look`]). The picture is redrawn only when what it shows changes. Picking reads a second,
+//! hidden picture of object numbers and depths, drawn when a pick is first asked for after a
+//! redraw.
 //!
 //! The meshes on the graphics card are kept up to a limit of memory. Those in view always stay;
 //! the others go, the least recently drawn first, once all together pass the limit.
 
 mod blocks;
+mod colours;
 mod cut;
 #[cfg(test)]
 pub(crate) mod fixtures;
@@ -17,11 +19,13 @@ mod overlay;
 mod pick;
 #[cfg(test)]
 mod tests;
+mod wire;
+mod xray;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
-use glam::{DAffine3, DMat4, DVec3, UVec2};
+use glam::{DAffine3, DMat4, DVec3, DVec4, UVec2};
 use vulcan_geom::view::Projection;
 use vulcan_geom::{Box3, Mesh};
 use wgpu::util::DeviceExt;
@@ -32,13 +36,18 @@ use crate::screen::ScreenRect;
 use crate::{Camera, GizmoDrawing};
 
 pub use blocks::{MeshBlock, block_count, build_block};
+pub use colours::{Colours, LayerColours};
 pub use cut::CutPlane;
 pub use pick::PickHit;
+pub use wire::{WireBlock, build_wire};
 
 use blocks::GpuBlock;
+use colours::LayerTable;
 use cut::Cap;
 use overlay::Overlay;
 use pick::Readback;
+use wire::Wire;
+use xray::Xray;
 
 vulcan_prof::group!(RENDER, "render");
 
@@ -65,20 +74,51 @@ const BACKGROUND: [f32; 3] = [0.16, 0.17, 0.19];
 /// The colour of a selected object.
 const SELECTED_COLOUR: [f32; 3] = [0.95, 0.65, 0.20];
 
-/// The bytes of the view uniform: the matrix, then five vectors of four floats.
-const UNIFORM_SIZE: u64 = 144;
+/// The bytes of the view uniform: the matrix, then seven vectors of four floats.
+const UNIFORM_SIZE: u64 = 176;
 
 /// The graphics memory, in bytes, the meshes of a view may fill before those out of view go.
 pub const MESH_MEMORY_BYTES: u64 = 1 << 30;
 
 /// The bytes of one instance: the placement as 4 x 3 floats, the colour as 4 x u8, the object
-/// number plus 1 as u32.
-const INSTANCE_STRIDE: u64 = 56;
+/// number plus 1 as u32 and the flags below as u32.
+const INSTANCE_STRIDE: u64 = 60;
+
+/// The flags of an instance.
+const HOLDS_SUPPORTS: u32 = 1;
+const IS_SELECTED: u32 = 2;
+const IS_DIMMED: u32 = 4;
 
 /// The attributes of an instance.
-const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
-    1 => Float32x3, 2 => Float32x3, 3 => Float32x3, 4 => Float32x3, 5 => Unorm8x4, 6 => Uint32
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    1 => Float32x3, 2 => Float32x3, 3 => Float32x3, 4 => Float32x3, 5 => Unorm8x4, 6 => Uint32,
+    7 => Uint32
 ];
+
+/// How the solid objects of a picture are drawn. What a pick answers is that of the solid look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    /// Opaque, each surface hiding what lies behind it.
+    #[default]
+    Solid,
+    /// Glass: every surface is see-through, so that what is inside shows.
+    Xray,
+    /// The edges of the triangles, [`Scene::wire_px`] wide, and nothing between them. A block
+    /// whose edges are not yet added is drawn solid.
+    Wire,
+}
+
+/// Where the light on the meshes comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Light {
+    /// From the camera.
+    #[default]
+    Camera,
+    /// From the upper left front, and weakly from behind, wherever the camera is.
+    Studio,
+    /// No shading: every face shows its colour as it is.
+    Flat,
+}
 
 /// How an item is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,6 +134,9 @@ pub enum ItemKind {
     /// An object drawn half see-through, such as one that only shapes another. It is picked, and
     /// a cut opens it without a face.
     Faint,
+    /// A mesh that shows where something was found. It is drawn in full where nothing hides it
+    /// and faint through what does. A pick leaves it out.
+    Finding,
 }
 
 /// The share of its colour a dimmed item keeps.
@@ -119,6 +162,8 @@ pub struct SceneItem {
     pub dimmed: bool,
     /// How it is drawn.
     pub kind: ItemKind,
+    /// Holds supports, which x-ray draws denser than models.
+    pub support: bool,
 }
 
 impl SceneItem {
@@ -135,11 +180,12 @@ impl SceneItem {
         self.colour == other.colour
             && self.selected == other.selected
             && self.dimmed == other.dimmed
+            && self.support == other.support
     }
 }
 
 /// What one picture shows.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Scene<'a> {
     /// The objects.
     pub items: &'a [SceneItem],
@@ -152,6 +198,14 @@ pub struct Scene<'a> {
     pub cut: Option<CutPlane>,
     /// Draws what lies outside the build volume in red with stripes.
     pub mark_outside: bool,
+    /// How the solid objects are drawn.
+    pub look: Look,
+    /// Where the light comes from.
+    pub light: Light,
+    /// What colours the solid objects.
+    pub colours: Colours,
+    /// The width of the lines of [`Look::Wire`], in pixels of the picture.
+    pub wire_px: f32,
 }
 
 /// The blocks of one mesh that are on the graphics card.
@@ -160,6 +214,9 @@ struct MeshBuffers {
     mesh: Weak<Mesh>,
     /// Each block, once added.
     blocks: Vec<Option<GpuBlock>>,
+    /// For each block, the corners of its triangles one after another, once added; given back by
+    /// the first redraw of another look.
+    wire: Vec<Option<wgpu::Buffer>>,
     /// The number of the redraw that last had the mesh in view; 0 for never.
     drawn_at: u64,
     /// The mesh's box, in its own coordinates, while its blocks are gone for lack of memory.
@@ -183,6 +240,7 @@ impl MeshBuffers {
             .iter()
             .flatten()
             .map(|block| block.corners.size() + block.triangles.size())
+            .chain(self.wire.iter().flatten().map(wgpu::Buffer::size))
             .sum()
     }
 }
@@ -196,6 +254,10 @@ struct Drawn {
     handles: GizmoDrawing,
     cut: Option<CutPlane>,
     mark_outside: bool,
+    look: Look,
+    light: Light,
+    colours: Colours,
+    wire_px: f32,
 }
 
 /// The textures of one picture size.
@@ -274,6 +336,18 @@ pub struct ViewRenderer {
     marking_pipeline: wgpu::RenderPipeline,
     /// Blends the blocks of ghosts into the picture.
     ghost_pipeline: wgpu::RenderPipeline,
+    /// Draws the blocks of findings where nothing hides them.
+    finding_pipeline: wgpu::RenderPipeline,
+    /// Blends the blocks of findings faint over what hides them.
+    hidden_pipeline: wgpu::RenderPipeline,
+    /// Draws the solids of the x-ray look.
+    xray: Xray,
+    /// Draws the solids of the wireframe look.
+    edges: Wire,
+    /// Blends what a cut takes away faint into the picture.
+    cut_part_pipeline: wgpu::RenderPipeline,
+    /// The colours of the layers.
+    layers: LayerTable,
     /// Draws mesh blocks into the picture of object numbers and depths.
     pick_pipeline: wgpu::RenderPipeline,
     /// The plate grid and the handles.
@@ -286,6 +360,8 @@ pub struct ViewRenderer {
     redraws: u64,
     /// The view uniform of all pipelines.
     uniform: wgpu::Buffer,
+    bind_layout: wgpu::BindGroupLayout,
+    /// The view uniform and the layer colours.
     bind_group: wgpu::BindGroup,
     /// The meshes on the graphics card, by address.
     meshes: HashMap<usize, MeshBuffers>,
@@ -301,6 +377,12 @@ pub struct ViewRenderer {
     ghosts: Vec<(GpuBlock, u32)>,
     /// Those of faint objects.
     faint: Vec<(GpuBlock, u32)>,
+    /// Those of findings.
+    findings: Vec<(GpuBlock, u32)>,
+    /// The corners of the blocks of solids whose edges show, each with its instance.
+    wire: Vec<(wgpu::Buffer, u32)>,
+    /// The blocks of solids of the wireframe look whose corners are not yet added.
+    unwired: Vec<(GpuBlock, u32)>,
     /// One instance per scene item of the picture.
     instances: Option<wgpu::Buffer>,
     /// Whether the picture of object numbers matches the drawn one.
@@ -357,7 +439,7 @@ fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureVie
 }
 
 /// `scene` seen by `camera`, drawn once: `size` dots of red, green, blue and opacity, row by row
-/// from the top. It builds the blocks of the meshes itself and waits for the graphics card, so it
+/// from the top. It builds what the meshes need itself and waits for the graphics card, so it
 /// belongs on a worker.
 pub fn picture(
     device: &wgpu::Device,
@@ -370,12 +452,17 @@ pub fn picture(
     for (mesh, index) in renderer.missing_blocks(scene.items) {
         renderer.add_block(&mesh, index, build_block(&mesh, index));
     }
+    if scene.look == Look::Wire {
+        for (mesh, index) in renderer.missing_wires(scene.items) {
+            renderer.add_wire(&mesh, index, build_wire(&mesh, index));
+        }
+    }
     let view = renderer.draw(camera, size, scene);
     read_back(device, queue, view)
 }
 
 /// The instance bytes of `item`.
-fn push_instance(bytes: &mut Vec<u8>, item: &SceneItem) {
+fn push_instance(bytes: &mut Vec<u8>, item: &SceneItem, look: Look) {
     let placement = item.placement;
     for column in [
         placement.matrix3.x_axis,
@@ -396,19 +483,37 @@ fn push_instance(bytes: &mut Vec<u8>, item: &SceneItem) {
     let [r, g, b] = base.map(|c| (c * share * 255.0).round() as u8);
     let opacity = match item.kind {
         ItemKind::Ghost | ItemKind::Faint => GHOST_OPACITY,
-        ItemKind::Solid | ItemKind::Marking => 255,
+        ItemKind::Solid if look == Look::Xray => xray::opacity(item.support),
+        ItemKind::Solid | ItemKind::Marking | ItemKind::Finding => 255,
     };
     bytes.extend_from_slice(&[r, g, b, opacity]);
     bytes.extend_from_slice(&(item.object + 1).to_ne_bytes());
+    let flags = [
+        (item.support, HOLDS_SUPPORTS),
+        (item.selected, IS_SELECTED),
+        (item.dimmed, IS_DIMMED),
+    ];
+    let flags: u32 = flags
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, flag)| flag)
+        .sum();
+    bytes.extend_from_slice(&flags.to_ne_bytes());
+}
+
+/// The eye of `camera` as the shaders take it: its position and 1, or for an orthographic view the
+/// direction to it and 0.
+fn toward_eye(camera: &Camera) -> DVec4 {
+    match camera.projection {
+        Projection::Perspective { .. } => camera.eye.extend(1.0),
+        Projection::Orthographic { .. } => (-camera.axes().0).extend(0.0),
+    }
 }
 
 /// The view uniform of `camera`, whose clip matrix is `to_clip`.
 fn uniform_bytes(camera: &Camera, to_clip: &DMat4, drawn: &Drawn) -> Vec<u8> {
     let forward = camera.axes().0;
-    let toward_eye = match camera.projection {
-        Projection::Perspective { .. } => camera.eye.extend(1.0),
-        Projection::Orthographic { .. } => (-forward).extend(0.0),
-    };
+    let toward_eye = toward_eye(camera);
     let mut values = to_clip.as_mat4().to_cols_array().to_vec();
     values.extend(toward_eye.as_vec4().to_array());
     values.extend(camera.eye.extend(0.0).as_vec4().to_array());
@@ -416,12 +521,129 @@ fn uniform_bytes(camera: &Camera, to_clip: &DMat4, drawn: &Drawn) -> Vec<u8> {
     let mark = if drawn.mark_outside { 1.0 } else { 0.0 };
     values.extend(drawn.plate.extend(mark).as_vec4().to_array());
     // Without a cut, no point is beyond a plane of no direction.
-    let plane = drawn.cut.map_or(Default::default(), |cut| {
-        let normal = cut.normal.normalize();
-        normal.extend(normal.dot(cut.at))
-    });
+    let planes = drawn.cut.map(|cut| cut.planes(toward_eye));
+    let plane = planes
+        .as_ref()
+        .map_or(DVec4::ZERO, |p| p.normal.extend(p.upper));
     values.extend(plane.as_vec4().to_array());
+    let (mode, layer_mm, count) = match &drawn.colours {
+        Colours::Own => (0.0, 0.0, 0),
+        Colours::Overhang => (1.0, 0.0, 0),
+        Colours::Layers(layers) => (2.0, layers.layer_mm, layers.colours.len()),
+    };
+    values.extend([
+        drawn.light as u8 as f32,
+        mode,
+        layer_mm as f32,
+        count as f32,
+    ]);
+    let (lower, under) = planes.map_or((f32::MIN, false), |p| (p.lower as f32, p.under));
+    values.extend([
+        lower,
+        f32::from(u8::from(under)),
+        drawn.wire_px,
+        DIMMED_SHARE,
+    ]);
     values.into_iter().flat_map(f32::to_ne_bytes).collect()
+}
+
+/// One pipeline that draws mesh blocks.
+#[derive(Clone, Copy)]
+struct MeshPipeline {
+    label: &'static str,
+    /// The vertex shader's name.
+    vertex: &'static str,
+    /// The fragment shader's name.
+    fragment: &'static str,
+    /// The format of the picture drawn into.
+    format: wgpu::TextureFormat,
+    /// The samples per pixel of that picture.
+    samples: u32,
+    depth_compare: wgpu::CompareFunction,
+    depth_write: bool,
+    blend: Option<wgpu::BlendState>,
+    write_mask: wgpu::ColorWrites,
+}
+
+impl MeshPipeline {
+    /// Builds the pipeline from the module of the mesh shaders, with `layout`, which holds the
+    /// view uniform.
+    fn build(
+        self,
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        module: &wgpu::ShaderModule,
+    ) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(self.label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some(self.vertex),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 12,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: INSTANCE_STRIDE,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &INSTANCE_ATTRIBUTES,
+                    }),
+                ],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(self.fragment),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: self.format,
+                    blend: self.blend,
+                    write_mask: self.write_mask,
+                })],
+            }),
+            // Meshes may be open or turned inside out, so both sides are drawn.
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(self.depth_write),
+                depth_compare: Some(self.depth_compare),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: self.samples,
+                ..wgpu::MultisampleState::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
+
+/// The bind group of the view uniform and the layer colours.
+fn bind_view(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform: &wgpu::Buffer,
+    layers: &LayerTable,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("view group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&layers.view),
+            },
+        ],
+    })
 }
 
 /// Draws `blocks` with `pipeline` into `pass`, whose bind group 0 holds the view uniform.
@@ -490,16 +712,28 @@ impl ViewRenderer {
         let module = device.create_shader_module(wgpu::include_wgsl!("gpu/mesh.wgsl"));
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("view layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(UNIFORM_SIZE),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(UNIFORM_SIZE),
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("view pipeline layout"),
@@ -507,82 +741,62 @@ impl ViewRenderer {
             immediate_size: 0,
         });
         let make = |label, fragment, format: wgpu::TextureFormat, samples, kind| {
-            // A marking has the depth of the face it lies on, and a ghost hides nothing.
+            // A marking has the depth of the face it lies on, and so may a finding. A ghost hides
+            // nothing.
             let (depth_compare, depth_write, blend) = match kind {
                 ItemKind::Solid => (wgpu::CompareFunction::Less, true, None),
-                ItemKind::Marking => (wgpu::CompareFunction::LessEqual, true, None),
+                ItemKind::Marking | ItemKind::Finding => {
+                    (wgpu::CompareFunction::LessEqual, true, None)
+                }
                 ItemKind::Ghost | ItemKind::Faint => (
                     wgpu::CompareFunction::Less,
                     false,
                     Some(wgpu::BlendState::ALPHA_BLENDING),
                 ),
             };
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("mesh_vs"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: 12,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                        }),
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: INSTANCE_STRIDE,
-                            step_mode: wgpu::VertexStepMode::Instance,
-                            attributes: &INSTANCE_ATTRIBUTES,
-                        }),
-                    ],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(fragment),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                // Meshes may be open or turned inside out, so both sides are drawn.
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(depth_compare),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: samples,
-                    ..wgpu::MultisampleState::default()
-                },
-                multiview_mask: None,
-                cache: None,
-            })
+            MeshPipeline {
+                label,
+                vertex: "mesh_vs",
+                fragment,
+                format,
+                samples,
+                depth_compare,
+                depth_write,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            }
+            .build(device, &layout, &module)
+        };
+        let hidden = MeshPipeline {
+            label: "view hidden findings",
+            vertex: "mesh_vs",
+            fragment: "hidden_fs",
+            format: COLOUR_FORMAT,
+            samples: SAMPLES,
+            depth_compare: wgpu::CompareFunction::Always,
+            depth_write: false,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        };
+        let cut_part = MeshPipeline {
+            label: "view cut part",
+            fragment: "cut_part_fs",
+            depth_compare: wgpu::CompareFunction::Less,
+            ..hidden
         };
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("view uniform"),
             contents: &[0u8; UNIFORM_SIZE as usize],
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("view uniform group"),
-            layout: &bind_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
-        });
+        let layers = LayerTable::new(device, queue);
+        let bind_group = bind_view(device, &bind_layout, &uniform, &layers);
         ViewRenderer {
             device: device.clone(),
             queue: queue.clone(),
             shade_pipeline: make(
                 "view meshes",
-                "shade_fs",
+                "solid_fs",
                 COLOUR_FORMAT,
                 SAMPLES,
                 ItemKind::Solid,
@@ -601,12 +815,25 @@ impl ViewRenderer {
                 SAMPLES,
                 ItemKind::Ghost,
             ),
+            finding_pipeline: make(
+                "view findings",
+                "marking_fs",
+                COLOUR_FORMAT,
+                SAMPLES,
+                ItemKind::Finding,
+            ),
+            hidden_pipeline: hidden.build(device, &layout, &module),
+            xray: Xray::new(device, &layout, &module),
+            edges: Wire::new(device, &layout, &module, hidden),
+            cut_part_pipeline: cut_part.build(device, &layout, &module),
             pick_pipeline: make("view pick", "pick_fs", pick::FORMAT, 1, ItemKind::Solid),
             overlay: Overlay::new(device, &layout, COLOUR_FORMAT, DEPTH_FORMAT, SAMPLES),
             cap: Cap::new(device, &bind_layout, &layout, &module),
             memory_bytes,
             redraws: 0,
+            layers,
             uniform,
+            bind_layout,
             bind_group,
             meshes: HashMap::new(),
             targets: None,
@@ -615,6 +842,9 @@ impl ViewRenderer {
             markings: Vec::new(),
             ghosts: Vec::new(),
             faint: Vec::new(),
+            findings: Vec::new(),
+            wire: Vec::new(),
+            unwired: Vec::new(),
             instances: None,
             pick_fresh: false,
             pick: None,
@@ -654,11 +884,45 @@ impl ViewRenderer {
             .or_insert_with(|| MeshBuffers {
                 mesh: Arc::downgrade(mesh),
                 blocks: vec![None; block_count(mesh)],
+                wire: vec![None; block_count(mesh)],
                 drawn_at: 0,
                 gone: None,
             });
         held.blocks[index] = Some(GpuBlock::new(&self.device, &block));
         self.drawn = None;
+    }
+
+    /// The blocks of the solid objects of `items` that are on the graphics card without the
+    /// corners [`Look::Wire`] draws them from, each once.
+    pub fn missing_wires(&self, items: &[SceneItem]) -> Vec<(Arc<Mesh>, usize)> {
+        let mut seen = HashSet::new();
+        let mut missing = Vec::new();
+        let solids = items.iter().filter(|item| item.kind == ItemKind::Solid);
+        for mesh in solids.filter_map(|item| item.mesh.upgrade()) {
+            let address = Arc::as_ptr(&mesh).addr();
+            if !seen.insert(address) {
+                continue;
+            }
+            let Some(held) = self.meshes.get(&address) else {
+                continue;
+            };
+            for (index, (block, wire)) in held.blocks.iter().zip(&held.wire).enumerate() {
+                if block.is_some() && wire.is_none() {
+                    missing.push((Arc::clone(&mesh), index));
+                }
+            }
+        }
+        missing
+    }
+
+    /// Puts `wire`, built as the corners of block `index` of `mesh`, on the graphics card. The
+    /// block itself must have been added.
+    pub fn add_wire(&mut self, mesh: &Arc<Mesh>, index: usize, wire: WireBlock) {
+        vulcan_prof::scope!(RENDER, "render.add_wire");
+        if let Some(held) = self.meshes.get_mut(&Arc::as_ptr(mesh).addr()) {
+            held.wire[index] = Some(wire::upload(&self.device, &wire));
+            self.drawn = None;
+        }
     }
 
     /// The picture, `size` pixels, of `scene` seen by `camera`: its objects, cut open where
@@ -677,6 +941,10 @@ impl ViewRenderer {
             handles,
             cut,
             mark_outside,
+            look,
+            light,
+            ref colours,
+            wire_px,
         } = *scene;
         let size = UVec2::from(size).max(UVec2::ONE);
         let held = self.meshes.len();
@@ -694,10 +962,15 @@ impl ViewRenderer {
                 drawn.plate == plate
                     && drawn.mark_outside == mark_outside
                     && drawn.handles == *handles
+                    && drawn.look == look
+                    && drawn.light == light
+                    && drawn.colours == *colours
+                    && drawn.wire_px == wire_px
                     && drawn.items.iter().zip(items).all(|(a, b)| a.same_look(b))
             });
         if !unchanged {
-            // Colours, the marking, the plate and the handles are not in the picture of object numbers.
+            // Colours, the look, the light, the marking, the plate and the handles are not in the
+            // picture of object numbers.
             self.pick_fresh &= same_shapes;
             self.redraw(Drawn {
                 camera: *camera,
@@ -707,6 +980,10 @@ impl ViewRenderer {
                 handles: handles.clone(),
                 cut,
                 mark_outside,
+                look,
+                light,
+                colours: colours.clone(),
+                wire_px,
             });
         }
         &self.targets.as_ref().expect("set by the first draw").colour
@@ -729,18 +1006,30 @@ impl ViewRenderer {
             0,
             &uniform_bytes(&drawn.camera, &to_clip, &drawn),
         );
+        if self.layers.hold(&self.device, &self.queue, &drawn.colours) {
+            self.bind_group =
+                bind_view(&self.device, &self.bind_layout, &self.uniform, &self.layers);
+        }
         self.overlay
             .prepare(&self.device, drawn.plate, &drawn.handles);
         self.blocks.clear();
         self.markings.clear();
         self.ghosts.clear();
         self.faint.clear();
+        self.findings.clear();
+        self.wire.clear();
+        self.unwired.clear();
+        if drawn.look != Look::Wire {
+            for held in self.meshes.values_mut() {
+                held.wire.fill(None);
+            }
+        }
         self.redraws += 1;
         // The box around the objects, in world millimetres.
         let mut around: Option<Box3> = None;
         let mut instances = Vec::new();
         for (instance, item) in drawn.items.iter().enumerate() {
-            push_instance(&mut instances, item);
+            push_instance(&mut instances, item, drawn.look);
             let Some(held) = self.meshes.get_mut(&item.mesh.as_ptr().addr()) else {
                 continue;
             };
@@ -757,11 +1046,21 @@ impl ViewRenderer {
                 ItemKind::Marking => &mut self.markings,
                 ItemKind::Ghost => &mut self.ghosts,
                 ItemKind::Faint => &mut self.faint,
+                ItemKind::Finding => &mut self.findings,
             };
-            for block in held.blocks.iter().flatten() {
+            for (index, block) in held.blocks.iter().enumerate() {
+                let Some(block) = block else {
+                    continue;
+                };
                 if blocks::in_view(&block.bounds, &to_clip) {
                     list.push((block.clone(), instance as u32));
                     held.drawn_at = self.redraws;
+                    if drawn.look == Look::Wire && item.kind == ItemKind::Solid {
+                        match &held.wire[index] {
+                            Some(corners) => self.wire.push((corners.clone(), instance as u32)),
+                            None => self.unwired.push((block.clone(), instance as u32)),
+                        }
+                    }
                 }
             }
             if let Some(bounds) = held.bounds() {
@@ -775,8 +1074,9 @@ impl ViewRenderer {
         }
         self.free_memory();
         let cap = drawn.cut.zip(around);
-        if let Some((plane, around)) = cap {
-            self.cap.prepare(&self.queue, &plane, around);
+        if let Some((cut, around)) = cap {
+            let face = cut.planes(toward_eye(&drawn.camera)).face;
+            self.cap.prepare(&self.queue, &face, around);
         }
         self.instances = (!instances.is_empty()).then(|| {
             self.device
@@ -820,20 +1120,44 @@ impl ViewRenderer {
                 .as_ref()
                 .map(|timer| timer.scope(&mut pass, &VIEW_PASS));
             pass.set_bind_group(0, &self.bind_group, &[]);
-            paint_blocks(
-                &mut pass,
-                &self.shade_pipeline,
-                self.instances.as_ref(),
-                &self.blocks,
-            );
+            match drawn.look {
+                Look::Solid => paint_blocks(
+                    &mut pass,
+                    &self.shade_pipeline,
+                    self.instances.as_ref(),
+                    &self.blocks,
+                ),
+                Look::Xray => {
+                    self.xray
+                        .paint_glass(&mut pass, self.instances.as_ref(), &self.blocks);
+                }
+                Look::Wire => {
+                    paint_blocks(
+                        &mut pass,
+                        &self.shade_pipeline,
+                        self.instances.as_ref(),
+                        &self.unwired,
+                    );
+                    self.edges
+                        .paint(&mut pass, self.instances.as_ref(), &self.wire);
+                }
+            }
             paint_blocks(
                 &mut pass,
                 &self.marking_pipeline,
                 self.instances.as_ref(),
                 &self.markings,
             );
+            if drawn.look == Look::Xray {
+                self.xray
+                    .paint_depth(&mut pass, self.instances.as_ref(), &self.blocks);
+            }
             if cap.is_some() {
                 self.cap.paint(&mut pass, &targets.sum_group);
+            }
+            // Faint first, so that the full colour lies over it where nothing hides the finding.
+            for pipeline in [&self.hidden_pipeline, &self.finding_pipeline] {
+                paint_blocks(&mut pass, pipeline, self.instances.as_ref(), &self.findings);
             }
             self.overlay.paint(&mut pass);
             // The overlay binds its own groups, and a ghost lies over the grid it hides in part.
@@ -850,6 +1174,16 @@ impl ViewRenderer {
                 self.instances.as_ref(),
                 &self.faint,
             );
+            if drawn.cut.is_some_and(|cut| cut.ghost) {
+                for blocks in [&self.blocks, &self.faint] {
+                    paint_blocks(
+                        &mut pass,
+                        &self.cut_part_pipeline,
+                        self.instances.as_ref(),
+                        blocks,
+                    );
+                }
+            }
             #[cfg(feature = "profile")]
             if let Some(scope) = scope {
                 scope.end(&mut pass);
@@ -883,6 +1217,7 @@ impl ViewRenderer {
             held -= mesh.bytes();
             mesh.gone = mesh.bounds();
             mesh.blocks.fill(None);
+            mesh.wire.fill(None);
         }
     }
 

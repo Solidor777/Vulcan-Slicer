@@ -7,7 +7,8 @@ use std::sync::Arc;
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::{self, PLATE, SLICE};
 use vulcan_graph::{
-    Document, Message, Object, ObjectId, ParamName, ParamValues, QualifiedName, Transaction, Value,
+    Document, KindId, Message, Object, ObjectId, ParamName, ParamValues, QualifiedName,
+    Transaction, Value,
 };
 use vulcan_profile::{Field, Group, Kind, MachineValues, Profile, photon_p1_max};
 use vulcan_resin::print::{
@@ -36,6 +37,13 @@ const TEXTS: [(&str, &str); 3] = [
     (DROPPED, "{count} changes to {resin} were dropped."),
     (INCOMPLETE, "{machine} has no {setting}."),
 ];
+
+/// The first plate of the project.
+pub fn first_plate(document: &Document) -> ObjectId {
+    let kind = KindId::parse(PLATE).expect("a built-in kind id is valid");
+    let plate = document.objects_of_kind(&kind).next();
+    plate.expect("a project has a plate").id()
+}
 
 /// The resin picked for `plate`, with the values it had when picked. None when none is.
 pub fn picked_resin(document: &Document, plate: ObjectId) -> Option<Profile> {
@@ -109,6 +117,16 @@ pub fn left_out_of(machine: &Profile, resin: &Profile) -> Vec<ParamName> {
     let value = |setting: &str| resin.values.get(&name(setting));
     settings_of(machine, resin.name.clone(), value)
         .map_or_else(Vec::new, |settings| names_left_out(&settings))
+}
+
+/// The grey, of 255, that the files of `machine` raise the faintest grey of `resin` to, as it is
+/// saved; none when they hold it as it is.
+pub fn raised_grey(machine: &Profile, resin: &Profile) -> Option<u8> {
+    let value = |setting: &str| resin.values.get(&name(setting));
+    let settings = settings_of(machine, resin.name.clone(), value)?;
+    let narrowed = narrowed(&settings);
+    let raised = narrowed.left_out.contains(&LeftOut::FaintestGrey);
+    raised.then_some(narrowed.settings.edges.faintest_grey)
 }
 
 /// The settings of `resin` that have to be filled in for `machine` and are not. Those of the
@@ -410,7 +428,7 @@ impl Mod for PlateMod {
     fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
         register_messages(registrar, &TEXTS)?;
         for (id, label, kind) in [
-            ("plate.set_machine", "Set machine", PlateProfile::Machine),
+            ("plate.set_machine", "Set printer", PlateProfile::Machine),
             ("plate.set_resin", "Set resin", PlateProfile::Resin),
         ] {
             let library = Arc::clone(&self.library);

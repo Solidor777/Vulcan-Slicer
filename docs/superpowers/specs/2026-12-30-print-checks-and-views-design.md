@@ -256,3 +256,7 @@ Rules, numbers and colours are translated; drawing is written anew, since UVtool
 - **Code quality, re-use, modularity.** One finder, one issue record, one table of kinds and colours, one function that draws remedy buttons. The Islands panel and its marks are replaced, not kept beside the new ones. Fill uses the booleans and places that exist, Vent the drain holes, Scale and Move in the placing commands. Doubt: the checks and the slice both draw layers. Joining them would make the checks wait for a slice.
 - **Use.** Trouble, place and remedy stand in one row. The same issue looks the same in four views. Names are one to three words; explanations are on hover. No new window. Doubt: with everything on, the 3D view is full. That is why all but Issues start off.
 - **Long term.** Remedies are steps, so a changed model keeps its mending. All numbers follow the machine and the resin. A new check needs one entry in the table of kinds. The Fill step and the colour table serve FDM later too.
+
+## Names
+
+Some names above clash with tools and steps that exist (Attach, Join, Repair) or are longer than they need. The names a person sees, with their hover texts, stand in the plan under "Names in the window"; they are the ones to build.

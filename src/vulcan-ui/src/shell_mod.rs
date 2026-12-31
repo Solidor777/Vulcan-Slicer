@@ -49,6 +49,7 @@ const TOGGLES: &[(&str, &str, &str)] = &[
     ("lists.objects", "layout.toggle_objects", "Objects"),
     ("lists.history", "layout.toggle_history", "History"),
     ("lists.steps", "layout.toggle_steps", "Steps"),
+    ("lists.issues", "layout.toggle_issues", "Issues"),
     ("lists.problems", "layout.toggle_problems", "Problems"),
     ("lists.tasks", "layout.toggle_tasks", "Tasks"),
     (PANEL_PROPERTIES, "layout.toggle_properties", "Settings"),
@@ -59,8 +60,8 @@ const TOGGLES: &[(&str, &str, &str)] = &[
         "Slice settings",
     ),
     ("preview.summary", "layout.toggle_summary", "Summary"),
+    ("preview.peel", "layout.toggle_peel", "Peel"),
     ("support.rules", "layout.toggle_rules", "Rules"),
-    ("support.islands", "layout.toggle_islands", "Islands"),
     ("support.edits", "layout.toggle_edits", "Hand edits"),
     #[cfg(feature = "profile")]
     ("profiler.main", "layout.toggle_profiler", "Profiler"),
@@ -197,7 +198,7 @@ impl Mod for LayoutMod {
         ))?;
         for (panel, command, name) in TOGGLES {
             let toggle = WindowRequest::Toggle(panel_id(panel));
-            let label = format!("Show or hide {name}");
+            let label = format!("Toggle {name}");
             registrar.command(request(&self.0, command, &label, toggle))?;
         }
         Ok(())
@@ -226,13 +227,13 @@ impl Mod for AppMod {
         registrar.command(request(
             &self.0,
             CMD_SETTINGS,
-            "Settings",
+            "Preferences",
             WindowRequest::Settings,
         ))?;
         registrar.command(request(
             &self.0,
             CMD_PROFILES,
-            "Profiles...",
+            "Profiles…",
             WindowRequest::Profiles,
         ))?;
         let quit = request(&self.0, CMD_QUIT, "Quit", WindowRequest::Quit);

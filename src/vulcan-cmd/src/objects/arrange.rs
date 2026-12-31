@@ -128,7 +128,7 @@ pub(crate) fn arrange_command() -> CommandDef {
         ),
         setting(
             "turns",
-            "Turn models",
+            "Rotate models",
             ParamType::Bool,
             Some(Value::Bool(true)),
             "Allow quarter turns about the vertical.",

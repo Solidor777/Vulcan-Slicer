@@ -2,15 +2,15 @@
 //! The list of the drain holes of a step, and which hole of it is selected.
 
 use vulcan_cmd::Problem;
-use vulcan_graph::{GestureId, Item, ObjectId, Value, built_in_name};
+use vulcan_graph::{GestureId, Item, ObjectId, ParamDef, Value, built_in_name};
 
 use super::{item_defs, owner, run, turn_on, values};
-use crate::PanelContext;
-use crate::editors::take_cancelled_gestures;
+use crate::editors::{take_cancelled_gestures, with_help};
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
 use crate::support::cards;
 use crate::view3d::{HoleRef, pick_hole, picked_hole};
+use crate::{PanelContext, Strings};
 
 define_texts! {
     enum HoleText {
@@ -22,7 +22,7 @@ define_texts! {
     }
 }
 
-/// Whether `problem` is about the hole with the number `number`.
+/// Whether `problem` is about the item with the number `number`.
 fn is_about(problem: &Problem, number: u32) -> bool {
     ["number", "hole"].into_iter().any(|arg| {
         problem.text.args().get(&built_in_name(arg)) == Some(&Value::Int(i64::from(number)))
@@ -44,15 +44,30 @@ pub(crate) fn list(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId)
         ui.weak(strings.text(HoleText::NoHoles));
         return;
     }
+    let defs = item_defs(session, object, "holes", "hole");
+    let picked = picked_hole(ui.ctx(), session).filter(|hole| hole.step == step);
+    rows(ui, cx, step, items, |ui, cx, item| {
+        row(ui, cx, step, item, defs, picked)
+    });
+}
+
+/// Draws each of the `items` of the list of `step` with `row` and, under it, what is wrong with
+/// it. A drag that was cancelled in a row is taken back.
+pub(super) fn rows(
+    ui: &mut egui::Ui,
+    cx: &mut PanelContext<'_>,
+    step: ObjectId,
+    items: &[Item],
+    mut row: impl FnMut(&mut egui::Ui, &mut PanelContext<'_>, &Item),
+) {
+    let strings = cx.strings();
     let problems: Vec<Problem> = cx
         .problems()
         .into_iter()
         .filter(|problem| problem.step == Some(step))
         .collect();
-    let defs = item_defs(session, object, "holes", "hole");
-    let picked = picked_hole(ui.ctx(), session).filter(|hole| hole.step == step);
     for item in items {
-        ui.push_id(item.number, |ui| row(ui, cx, step, item, defs, picked));
+        ui.push_id(item.number, |ui| row(ui, cx, item));
         let colour = ui.visuals().warn_fg_color;
         for problem in problems
             .iter()
@@ -66,13 +81,38 @@ pub(crate) fn list(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId)
     }
 }
 
+/// Draws the name and the field of each setting of `item` that `defs` lists, but its place and
+/// those `left_out` names. The field of a setting is named by `name` from the setting's label.
+/// Returns what was changed, as setting, value and the drag it belongs to.
+pub(super) fn setting_fields<'a>(
+    ui: &mut egui::Ui,
+    strings: &Strings,
+    defs: &'a [ParamDef],
+    item: &Item,
+    left_out: impl Fn(&str) -> bool,
+    name: impl Fn(&str) -> String,
+) -> Vec<(&'a str, Value, Option<GestureId>)> {
+    let mut changes = Vec::new();
+    for def in defs {
+        let setting = def.name.as_str();
+        if setting == "spot" || left_out(setting) {
+            continue;
+        }
+        with_help(ui.label(&def.label), &def.help);
+        if let Some((value, gesture)) = cards::field(ui, strings, def, item, &name(&def.label)) {
+            changes.push((setting, value, gesture));
+        }
+    }
+    changes
+}
+
 /// Draws one hole: its number, width, shape and plug.
 fn row(
     ui: &mut egui::Ui,
     cx: &mut PanelContext<'_>,
     step: ObjectId,
     item: &Item,
-    defs: &[vulcan_graph::ParamDef],
+    defs: &[ParamDef],
     picked: Option<HoleRef>,
 ) {
     let session = cx.session();
@@ -90,17 +130,13 @@ fn row(
             turn_on(cx, "prepare", "drain_hole");
         }
         let round = item.values.get(&built_in_name("round")) == Some(&Value::Bool(true));
-        for def in defs {
-            let setting = def.name.as_str();
-            if setting == "spot" || (setting == "sides" && round) {
-                continue;
-            }
-            let args = [("setting", def.label.as_str()), ("number", &number)];
-            let name = strings.format(HoleText::Setting, &args);
-            ui.label(&def.label);
-            if let Some((value, gesture)) = cards::field(ui, strings, def, item, &name) {
-                write(cx, step, item.number, setting, value, gesture);
-            }
+        let name = |setting: &str| {
+            let args = [("setting", setting), ("number", number.as_str())];
+            strings.format(HoleText::Setting, &args)
+        };
+        let unused = |setting: &str| setting == "sides" && round;
+        for (setting, value, gesture) in setting_fields(ui, strings, defs, item, unused, name) {
+            write(cx, step, item.number, setting, value, gesture);
         }
     });
 }

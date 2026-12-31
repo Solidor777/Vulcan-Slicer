@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The panels of the Preview workspace: the layer picture, the Slice settings and the summary.
+//! The panels of the Preview workspace: the layer picture, the Slice settings, the summary and
+//! the Peel graph.
 
 mod layer;
+mod peel;
 mod summary;
 
 use std::sync::Arc;
 
 use vulcan_cmd::engine::Engine;
 use vulcan_cmd::slice::SliceState;
-use vulcan_cmd::{DockSide, Mod, PanelDef, PanelId, Registrar, RegistryError};
-use vulcan_graph::ObjectId;
+use vulcan_cmd::{
+    CommandDef, DockSide, Mod, PanelDef, PanelId, PeelValue, Registrar, RegistryError,
+};
+use vulcan_graph::{
+    ChoiceOption, ObjectId, ParamDef, ParamSchema, ParamType, Value, built_in_name,
+};
 
 use crate::panel_context::scrolled_rows;
 use crate::properties::{object_fields, slice_step};
+use crate::shell_mod::command_id;
 use crate::theme;
 use crate::{PanelContext, PanelView, UiMod, UiRegistrar, UiRegistryError};
 
@@ -81,7 +88,7 @@ type Panel = (
     fn() -> Box<dyn PanelView>,
 );
 
-const PANELS: [Panel; 3] = [
+const PANELS: [Panel; 4] = [
     ("preview.layer", "Layer", DockSide::Left, || {
         Box::<layer::LayerPanel>::default()
     }),
@@ -94,7 +101,53 @@ const PANELS: [Panel; 3] = [
     ("preview.summary", "Summary", DockSide::Right, || {
         Box::new(summary::SummaryPanel)
     }),
+    ("preview.peel", "Peel", DockSide::Bottom, || {
+        Box::<peel::PeelPanel>::default()
+    }),
 ];
+
+/// Registers `preview.peel_shows`, which chooses what the Peel graph draws.
+fn register_peel_shows(registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+    let options = PeelValue::ALL.map(|value| {
+        let label = match value {
+            PeelValue::Pull => "Pull",
+            PeelValue::Area => "Area",
+            PeelValue::Growth => "Area change",
+            PeelValue::Shift => "Centre shift",
+            PeelValue::Risk => "Risk",
+        };
+        ChoiceOption {
+            id: value.choice_id().to_owned(),
+            label: label.to_owned(),
+        }
+    });
+    let value = ParamDef {
+        name: built_in_name("value"),
+        label: "Show".to_owned(),
+        help: "What the graph draws.".to_owned(),
+        ty: ParamType::Choice {
+            options: options.to_vec(),
+        },
+        default: None,
+    };
+    let params = ParamSchema::new(vec![value])
+        .expect("the settings are valid")
+        .grouped_as_options();
+    let id = command_id("preview.peel_shows");
+    let command = CommandDef::new(id, "Peel graph", |context, params| {
+        let chosen = match params.get(&built_in_name("value")) {
+            Some(Value::Choice(id)) => PeelValue::ALL
+                .into_iter()
+                .find(|value| value.choice_id() == id),
+            _ => None,
+        };
+        if let Some(value) = chosen {
+            context.session().choose_peel_value(value);
+        }
+        Ok(())
+    });
+    registrar.command(command.with_params(params).internal())
+}
 
 fn panel_id(id: &str) -> PanelId {
     PanelId::parse(id).expect("a built-in panel id is valid")
@@ -111,6 +164,7 @@ impl Mod for PreviewUiMod {
     }
 
     fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+        layer::register(registrar)?;
         for (id, label, default_dock, _) in PANELS {
             registrar.panel(PanelDef {
                 id: panel_id(id),
@@ -118,7 +172,7 @@ impl Mod for PreviewUiMod {
                 default_dock,
             })?;
         }
-        Ok(())
+        register_peel_shows(registrar)
     }
 }
 

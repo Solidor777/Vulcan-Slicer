@@ -22,18 +22,18 @@ mod tests;
 
 define_texts! {
     pub(crate) enum PrefsText {
-        Title => "prefs.title" = "Settings",
+        Title => "prefs.title" = "Preferences",
         Appearance => "prefs.appearance" = "Appearance",
-        Keyboard => "prefs.keyboard" = "Keys",
+        Keyboard => "prefs.keyboard" = "Shortcuts",
         Memory => "prefs.memory" = "Memory",
         RemoteControl => "prefs.remote" = "Outside control",
-        ThemeSystem => "prefs.theme.system" = "Same as the system",
+        ThemeSystem => "prefs.theme.system" = "System",
         ThemeLight => "prefs.theme.light" = "Light",
         ThemeDark => "prefs.theme.dark" = "Dark",
         Filter => "prefs.filter" = "Filter commands",
         /// Placeholders: `command`, `option`.
         ChoiceName => "prefs.choice_name" = "{command}: {option}",
-        ResetShortcuts => "prefs.reset_shortcuts" = "Reset all keys",
+        ResetShortcuts => "prefs.reset_shortcuts" = "Reset all shortcuts",
         Conflict => "prefs.conflict" = "{chord} is the default of {kept} and of {dropped}. {kept} has it.",
         PressKeys => "prefs.press_keys" = "Press the new keys, or Escape to cancel.",
         KeyReserved => "prefs.key_reserved" = "Enter and Tab work the controls and cannot be shortcuts.",
@@ -45,17 +45,20 @@ define_texts! {
         ShortcutLimited => "prefs.shortcut_limited" = "{chord} in {place}",
         AddShortcut => "prefs.add_shortcut" = "Add a key for {action}",
         AddShortcutFace => "prefs.add_shortcut_face" = "Add",
-        LimitMemory => "prefs.limit_memory" = "Set a memory limit",
+        LimitMemory => "prefs.limit_memory" = "Limit memory",
+        LimitMemoryHelp => "prefs.limit_memory_help"
+            = "Most memory for stored step results. Without a limit, a quarter of this computer's memory.",
         MemoryLimit => "prefs.memory_limit" = "Memory limit (GiB)",
-        MemoryNote => "prefs.memory_note" = "Stored step results stay under this. Without a limit they use up to a quarter of this computer's memory. A change applies at the next start.",
-        RemoteAllow => "prefs.remote_allow" = "Let programs on this computer control Vulcan",
+        MemoryNote => "prefs.memory_note" = "Applies at the next start.",
+        RemoteAllow => "prefs.remote_allow" = "Allow outside control",
+        RemoteAllowHelp => "prefs.remote_allow_help" = "Programs on this computer can control Vulcan.",
         NoPort => "prefs.no_port" = "No port from {first} to {last} is free.",
         RemoteFailed => "prefs.remote_failed" = "Outside control could not start: {reason}",
         Address => "prefs.address" = "Address",
         CopyAddress => "prefs.copy_address" = "Copy address",
-        AccessKey => "prefs.access_key" = "Key",
+        AccessKey => "prefs.access_key" = "Access key",
         CopyKey => "prefs.copy_key" = "Copy",
-        NewKey => "prefs.new_key" = "New key",
+        NewKey => "prefs.new_key" = "New access key",
         RemoteNote => "prefs.remote_note" = "A program that has the key can do everything you can do here.",
     }
 }
@@ -516,7 +519,8 @@ fn appearance(ui: &mut egui::Ui, strings: &Strings, theme: ThemeChoice, answer: 
 /// The memory page: whether a limit is set, and the limit in whole GiB.
 fn memory(ui: &mut egui::Ui, strings: &Strings, limit: Option<u64>, answer: &mut PrefsAnswer) {
     let mut set = limit.is_some();
-    ui.checkbox(&mut set, strings.text(PrefsText::LimitMemory));
+    ui.checkbox(&mut set, strings.text(PrefsText::LimitMemory))
+        .on_hover_text(strings.text(PrefsText::LimitMemoryHelp));
     if set != limit.is_some() {
         let first = set.then_some(FIRST_LIMIT_GIB * GIB);
         answer.changes.push(PrefsChange::MemoryLimit(first));
@@ -550,7 +554,8 @@ fn remote_control(
 ) {
     let stored = view.preferences;
     let mut on = stored.on;
-    ui.checkbox(&mut on, strings.text(PrefsText::RemoteAllow));
+    ui.checkbox(&mut on, strings.text(PrefsText::RemoteAllow))
+        .on_hover_text(strings.text(PrefsText::RemoteAllowHelp));
     if on != stored.on {
         answer.changes.push(PrefsChange::RemoteOn(on));
     }

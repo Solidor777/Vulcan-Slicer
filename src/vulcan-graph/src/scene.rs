@@ -40,6 +40,8 @@ pub const EDIT_SUPPORTS: &str = "step.edit_supports";
 pub const HOLLOW: &str = "step.hollow";
 /// The kind of the step that drills drain holes.
 pub const HOLES: &str = "step.holes";
+/// The kind of the step that fills hollows of a model.
+pub const FILL: &str = "step.fill";
 /// The kind of the step that joins, subtracts or intersects another model.
 pub const BOOLEAN: &str = "step.boolean";
 /// The kind of the step that cuts a model at a plane.
@@ -56,7 +58,7 @@ pub const SKIN: &str = "step.skin";
 pub const HAND_LIFT_MM: f64 = 5.0;
 
 /// The kinds of step that change the shape of a model, which all go before the supports.
-const SHAPE_KINDS: [&str; 7] = [HOLLOW, HOLES, BOOLEAN, CUT, OTHER_PIECE, REPAIR, SKIN];
+const SHAPE_KINDS: [&str; 8] = [HOLLOW, HOLES, FILL, BOOLEAN, CUT, OTHER_PIECE, REPAIR, SKIN];
 
 /// The English text of each message of this module, by key. `{name}` stands for an argument.
 pub const TEXTS: [(&str, &str); 7] = [
@@ -92,6 +94,9 @@ const OTHER_HALF: &str = "graph.other_half";
 
 /// The most characters of the text of a profile file that a plate holds.
 const PROFILE_CHARS: usize = 1 << 20;
+
+/// The most characters of the key of an issue that a plate holds.
+const KEY_CHARS: usize = 100;
 
 pub(crate) use crate::built_in_name as param;
 
@@ -175,12 +180,12 @@ fn attach_def() -> ParamDef {
         spot("there", "Place on the parent", "The place on the parent."),
         number(
             "turn",
-            "Turn",
+            "Rotate",
             Unit::Radian,
             f64::MIN,
             f64::MAX,
             Value::rad(0.0),
-            "The turn about the line through the two places.",
+            "The rotation about the line through the two places.",
         ),
         number(
             "distance",
@@ -268,10 +273,10 @@ pub fn add_scene_kinds(catalog: &mut Catalog) -> Result<(), CatalogError> {
         point("move", "Move", DVec3::ZERO, "How far the group is moved."),
         def(
             "turn",
-            "Turn",
+            "Rotate",
             ParamType::Rotation,
             Some(Value::Rotation(DVec3::ZERO)),
-            "Turns about X, then Y, then Z.",
+            "Rotates about X, then Y, then Z.",
         ),
         def(
             "scale",
@@ -305,18 +310,32 @@ pub fn add_scene_kinds(catalog: &mut Catalog) -> Result<(), CatalogError> {
             "size",
             "Size",
             DVec3::new(200.0, 200.0, 200.0),
-            "Width, depth and height of the build space.",
+            "Width, depth and height of the build volume.",
         ),
         link_def("last", "Last step", &[], "The end of its steps."),
         profile(
             "machine",
-            "Machine",
-            "The text of the machine's profile file.",
+            "Printer",
+            "The text of the printer's profile file.",
         ),
         profile(
             "resin",
             "Resin",
             "The text of the resin's profile file as picked; empty when none is.",
+        ),
+        def(
+            "hidden",
+            "Hidden issues",
+            ParamType::List {
+                item: Box::new(ParamType::Text {
+                    multiline: false,
+                    max_chars: KEY_CHARS,
+                }),
+                min_len: 0,
+                max_len: usize::MAX,
+            },
+            Some(Value::List(Vec::new())),
+            "The keys of the issues that are hidden.",
         ),
     ];
 
@@ -473,9 +492,11 @@ pub fn shape_end(document: &Document, model: ObjectId) -> Option<ObjectId> {
 }
 
 /// The step of `model` whose result `step`, a step that reads that model, takes: its
-/// [`shape_end`]. A Boolean that subtracts takes the shape as it is before the Hollow and Drain holes
-/// steps at the end of it, so that the whole room the model takes is cut and its drain holes leave
-/// nothing standing. Steps that are off and Places between them do not end the way back.
+/// [`shape_end`]. A Boolean that subtracts takes the shape as it is before the Hollow and Drain
+/// holes steps at the end of it, so that the whole room the model takes is cut and its drain holes
+/// leave nothing standing. A Fill hollow step that comes after one of those Hollow steps is passed
+/// over with them, whichever hollow it fills. Steps that are off and Places between them do not end
+/// the way back.
 pub fn read_end(document: &Document, step: ObjectId, model: ObjectId) -> Option<ObjectId> {
     let end = shape_end(document, model)?;
     let subtracts = is_kind(document, step, BOOLEAN)
@@ -486,21 +507,26 @@ pub fn read_end(document: &Document, step: ObjectId, model: ObjectId) -> Option<
     if !subtracts {
         return Some(end);
     }
-    let passed_over = |id: ObjectId| {
-        [HOLLOW, HOLES, PLACE]
-            .iter()
-            .any(|&name| is_kind(document, id, name))
-            || document
-                .object(id)
-                .is_some_and(|step| step.value(&param("on")) == Some(&Value::Bool(false)))
-    };
+    // Whether a Hollow step was passed over since the last step that stays.
+    let mut hollowed = false;
+    let mut last = None;
     let steps = steps_of(document, model);
-    let shape = steps.iter().take_while(|&&id| id != end).chain([&end]);
-    shape
-        .copied()
-        .filter(|&id| !passed_over(id))
-        .last()
-        .or(Some(end))
+    for &id in steps.iter().take_while(|&&id| id != end).chain([&end]) {
+        let off = document
+            .object(id)
+            .is_some_and(|step| step.value(&param("on")) == Some(&Value::Bool(false)));
+        let hollow = !off && is_kind(document, id, HOLLOW);
+        hollowed |= hollow;
+        let passed = off
+            || hollow
+            || is_kind(document, id, HOLES)
+            || is_kind(document, id, PLACE)
+            || (hollowed && is_kind(document, id, FILL));
+        if !passed {
+            (last, hollowed) = (Some(id), false);
+        }
+    }
+    last.or(Some(end))
 }
 
 fn is_kind(document: &Document, id: ObjectId, name: &str) -> bool {

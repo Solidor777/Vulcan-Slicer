@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use egui::Ui;
 use vulcan_cmd::plate::{missing, tried};
-use vulcan_graph::{ParamName, ParamType, ParamValues, Value, built_in_name};
+use vulcan_graph::{ParamDef, ParamName, ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Field, Group, Kind, Profile, fields};
 
 use super::ProfileText;
@@ -14,6 +14,7 @@ use crate::editors::{Suffix, show_field_with, show_number_blank_at_zero};
 use crate::icons::{ICON_FAMILY, Icon};
 use crate::invoke::{attach_label, edited};
 use crate::properties::default_text;
+use crate::property_heading::{movement_heading, movement_row};
 use crate::units::suffix;
 use crate::{EditorEnv, FieldValue, Strings};
 
@@ -65,6 +66,8 @@ pub(super) struct Marks {
     /// The ending of those files, without the point.
     pub(super) ending: String,
     pub(super) settings: Vec<ParamName>,
+    /// The grey that the faintest grey, one of `settings`, is raised to.
+    pub(super) raised: Option<u8>,
 }
 
 /// Draws the rows of `saved` under `edits` and takes the person's changes into `edits`. A resin's
@@ -86,7 +89,7 @@ pub(super) fn rows(
     let column = fields(saved.kind)
         .iter()
         .map(|field| {
-            let label = field.def.label.clone();
+            let label = shown_name(&field.def);
             let colour = egui::Color32::PLACEHOLDER;
             let text = ui.painter().layout_no_wrap(label, font.clone(), colour);
             text.size().x
@@ -97,6 +100,7 @@ pub(super) fn rows(
     let versioned = draft.values.get(&built_in_name("file_type"))
         == Some(&Value::Choice("anycubic".to_owned()));
     let mut group = None;
+    let mut layers = None;
     for field in fields(saved.kind) {
         let name = &field.def.name;
         // The window's heading names the machine a resin is for.
@@ -114,6 +118,9 @@ pub(super) fn rows(
                 ui.weak(strings.text(group_text(group)));
             }
         }
+        if let Some(heading) = movement_heading(strings, &field.def, &mut layers) {
+            ui.weak(heading);
+        }
         let state = State {
             needed: missing.iter().any(|missing| missing.def.name == *name),
             off: off_without_tines(&draft.values, name),
@@ -122,6 +129,11 @@ pub(super) fn rows(
         row(ui, strings, field, column, (saved, &draft), &state, edits);
     }
     footer(ui, strings, group, &draft);
+}
+
+/// The name of a setting as its row writes it.
+fn shown_name(def: &ParamDef) -> String {
+    movement_row(def).map_or_else(|| def.label.clone(), |row| row.name)
 }
 
 /// The line under the settings of `group` that says what has not been tried yet.
@@ -184,7 +196,7 @@ fn row(
     let args = [("name", label_text)];
     let changed = value != before;
     ui.horizontal(|ui| {
-        let mut text = egui::RichText::new(label_text);
+        let mut text = egui::RichText::new(shown_name(def));
         if changed {
             text = text.strong();
         }
@@ -223,9 +235,22 @@ fn row(
             edits.values.insert(def.name.clone(), value);
         }
         if let Some(marks) = state.left_out {
-            let hint = strings.format(ProfileText::NotInEnding, &[("ending", &marks.ending)]);
-            ui.weak(strings.text(ProfileText::NotInFile))
-                .on_hover_text(hint);
+            let raised = marks
+                .raised
+                .filter(|_| def.name.as_str() == "faintest_grey");
+            let (mark, hint) = match raised {
+                Some(grey) => {
+                    let value = grey.to_string();
+                    let hint = strings.format(ProfileText::RaisedHint, &[("value", &value)]);
+                    (ProfileText::Raised, hint)
+                }
+                None => {
+                    let args = [("ending", marks.ending.as_str())];
+                    let hint = strings.format(ProfileText::NotInEnding, &args);
+                    (ProfileText::NotInFile, hint)
+                }
+            };
+            ui.weak(strings.text(mark)).on_hover_text(hint);
         }
         if state.needed {
             ui.colored_label(

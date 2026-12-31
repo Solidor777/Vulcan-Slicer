@@ -258,6 +258,11 @@ fn import_solid(bench: &mut Bench) {
     std::fs::write(&path, text).unwrap();
     let paths = Value::List(vec![Value::Path(path)]);
     finish(bench, "file.import", &[("paths", paths)]);
+    // The model has no box until its shape is worked out.
+    while !bench.engine.is_settled() {
+        bench.engine.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

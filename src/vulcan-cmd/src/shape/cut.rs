@@ -233,7 +233,7 @@ pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryErro
     registrar.command(command("shape.set_cut", "Move the cut", set_cut, moving).internal())?;
     registrar.command(command(
         "shape.lay_on_cut",
-        "Lay on the cut",
+        "Lay on cut",
         lay_on_cut,
         vec![model_setting()],
     ))

@@ -4,6 +4,7 @@
 use vulcan_cmd::{Fix, FixAct};
 use vulcan_graph::{Value, built_in_name, scene};
 
+use super::issues::IssueText;
 use super::{ListText, glyph, icon_text, model_of, run, select, text_of};
 use crate::panel_context::scrolled_rows;
 use crate::properties::fill_in;
@@ -13,6 +14,9 @@ use crate::{PanelContext, PanelView};
 
 #[cfg(test)]
 mod tests;
+
+/// The key of the problem of a pull over the printer's limit, whose force is an estimate.
+const PEEL: &str = "problem.peel";
 
 /// The command a fix turns the camera with.
 const CMD_GO_TO: &str = "camera.go_to";
@@ -68,7 +72,10 @@ fn problems(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
             );
             ui.horizontal(|ui| {
                 ui.label(icon_text(glyph::FAILED).color(ui.visuals().error_fg_color));
-                ui.label(line);
+                let label = ui.label(line);
+                if problem.text.key().to_string() == PEEL {
+                    label.on_hover_text(cx.strings().text(IssueText::Estimate));
+                }
                 // A fix that leads to the trouble takes the place of the panel's own button.
                 let leads = problem
                     .fixes
@@ -103,10 +110,15 @@ fn problems(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
     });
 }
 
-/// Draws the button of `fix` and does what it says when it is pressed.
-pub(crate) fn fix_button(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, fix: &Fix) {
-    if !ui.button(cx.strings().message(&fix.label)).clicked() {
-        return;
+/// Draws the button of `fix`, does what it says when it is pressed, and returns the button.
+pub(crate) fn fix_button(
+    ui: &mut egui::Ui,
+    cx: &mut PanelContext<'_>,
+    fix: &Fix,
+) -> egui::Response {
+    let response = ui.button(cx.strings().message(&fix.label));
+    if !response.clicked() {
+        return response;
     }
     match &fix.act {
         FixAct::Run { command, params } => cx.run_command(command.clone(), params.clone(), None),
@@ -126,4 +138,5 @@ pub(crate) fn fix_button(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, fix: &Fix
             run(cx, "view.layer", &[("layer", Value::Int((*layer).into()))]);
         }
     }
+    response
 }

@@ -96,7 +96,7 @@ impl Engine {
             ControlRequest::ReadHistory => Ok(self.history_list()),
             ControlRequest::ReadResult { model, step } => self.result_info(model, step),
             ControlRequest::ReadProfiles => Ok(self.profile_list()),
-            ControlRequest::ReadSlice { plate } => self.slice_answer(plate),
+            ControlRequest::ReadSlice { plate, figures } => self.slice_answer(plate, figures),
             ControlRequest::ReadLayer {
                 plate,
                 layer,
@@ -110,10 +110,7 @@ impl Engine {
                 }
                 Err(error) => Err(error),
             },
-            ControlRequest::ReadChecks { model } => self
-                .checks(model)
-                .map(|checks| ControlAnswer::Checks((*checks).clone()))
-                .ok_or_else(|| refused(format!("The model {model} has no supports to check."))),
+            ControlRequest::ReadIssues { plate } => self.issues_answer(plate),
             ControlRequest::FindSpot {
                 model,
                 from,
@@ -299,8 +296,11 @@ impl Engine {
         .ok_or_else(|| refused("There is no such plate.".to_owned()))
     }
 
-    fn slice_answer(&self, plate: Option<ObjectId>) -> ControlReply {
-        let info = self.slice(self.plate_named(plate)?);
+    fn slice_answer(&self, plate: Option<ObjectId>, figures: bool) -> ControlReply {
+        let mut info = self.slice(self.plate_named(plate)?);
+        if !figures {
+            info.figures = Default::default();
+        }
         let state = match &info.state {
             SliceState::Stopped { why } => why.as_ref(),
             SliceState::OutOfDate { why } => Some(why),
@@ -313,6 +313,18 @@ impl Engine {
         });
         let texts = self.texts(state.into_iter().chain(refusals));
         Ok(ControlAnswer::Slice(Box::new(info), texts))
+    }
+
+    /// The issues of a plate, with the words of their buttons.
+    fn issues_answer(&self, plate: Option<ObjectId>) -> ControlReply {
+        let list = self.issues(self.plate_named(plate)?);
+        let fixes = list.issues.iter().flat_map(|issue| &issue.fixes);
+        let texts = self.texts(fixes.map(|fix| &fix.label));
+        Ok(ControlAnswer::Issues(
+            list,
+            texts,
+            self.session().issue_view(),
+        ))
     }
 
     /// Starts to draw the picture of a layer for a call.

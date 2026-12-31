@@ -5,12 +5,13 @@ use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::{self, SLICE};
 use vulcan_graph::step::{Carries, InputDef, InputFrom, StepType, Work};
 use vulcan_graph::{
-    Catalog, Document, KindId, KindSchema, ParamGroup, ParamSchema, ParamValues, QualifiedName,
-    Value,
+    Catalog, Document, KindId, KindSchema, ParamDef, ParamGroup, ParamName, ParamSchema, ParamType,
+    ParamValues, QualifiedName, Unit, Value,
 };
 use vulcan_profile::{Group, Kind, MachineValues, Profile, fields};
 
-/// The Slice step. A command runs it; its settings are the resin values in use.
+/// The Slice step. A command runs it; its settings are the resin values in use and the fixes made
+/// to the layers, which are no part of a resin.
 pub(crate) struct Slice {
     schema: KindSchema,
     inputs: [InputDef; 1],
@@ -19,7 +20,7 @@ pub(crate) struct Slice {
 impl Slice {
     pub(crate) fn new() -> Slice {
         let resin = fields(Kind::Resin);
-        let groups = [
+        let mut groups = [
             (Group::Exposure, "resin.exposure", "Exposure"),
             (Group::Movement, "resin.movement", "Movement"),
             (Group::AntiAliasing, "resin.anti_aliasing", "Anti-aliasing"),
@@ -34,9 +35,17 @@ impl Slice {
                 .filter(|field| field.group.unwrap_or(Group::Resin) == group)
                 .map(|field| field.def.name.clone())
                 .collect(),
+        })
+        .to_vec();
+        let fixes = layer_fixes();
+        groups.push(ParamGroup {
+            id: QualifiedName::parse("slice.repair").expect("a built-in group id is valid"),
+            label: "Layer fixes".to_owned(),
+            params: fixes.iter().map(|def| def.name.clone()).collect(),
         });
-        let params = ParamSchema::new(resin.iter().map(|field| field.def.clone()).collect())
-            .and_then(|params| params.with_groups(groups.to_vec()))
+        let defs = resin.iter().map(|field| field.def.clone()).chain(fixes);
+        let params = ParamSchema::new(defs.collect())
+            .and_then(|params| params.with_groups(groups))
             .expect("the Slice schema is valid");
         Slice {
             schema: KindSchema {
@@ -53,6 +62,50 @@ impl Slice {
             }],
         }
     }
+}
+
+/// The settings of the fixes that slicing makes to the layers.
+fn layer_fixes() -> [ParamDef; 3] {
+    let setting = |name: &str, label: &str, ty, default, help: &str| ParamDef {
+        name: ParamName::new(name).expect("a built-in setting name is valid"),
+        label: label.to_owned(),
+        ty,
+        default: Some(default),
+        help: help.to_owned(),
+    };
+    let area = ParamType::Number {
+        unit: Unit::SquareMillimetre,
+        min: 0.0,
+        max: 1.0,
+    };
+    let none = Value::Number {
+        value: 0.0,
+        unit: Unit::SquareMillimetre,
+    };
+    [
+        setting(
+            "remove_specks",
+            "Remove specks",
+            area,
+            none,
+            "Leaves out loose specks up to this size; 0 keeps all.",
+        ),
+        setting(
+            "join_gaps",
+            "Close gaps",
+            ParamType::Int { min: 0, max: 2 },
+            Value::Int(0),
+            "Fills gaps of up to this many layers, 2 at most; 0 closes none. Moving parts may \
+             fuse.",
+        ),
+        setting(
+            "skip_empty",
+            "Skip empty",
+            ParamType::Bool,
+            Value::Bool(false),
+            "Leaves empty layers out of the file; what is above moves down.",
+        ),
+    ]
 }
 
 impl StepType for Slice {

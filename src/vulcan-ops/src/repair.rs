@@ -26,11 +26,11 @@ use crate::made;
 pub(crate) const TEXTS: [(&str, &str); 3] = [
     (
         STILL_OPEN,
-        "Could not close this model: {count} open edges are left. The model was not changed.",
+        "{count} edges stay open, so nothing changed. Try Rebuild.",
     ),
     (
         STILL_OPEN_ONE,
-        "Could not close this model: 1 open edge is left. The model was not changed.",
+        "1 edge stays open, so nothing changed. Try Rebuild.",
     ),
     (
         NOTHING_INSIDE,

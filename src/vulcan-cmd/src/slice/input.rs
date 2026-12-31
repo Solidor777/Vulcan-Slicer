@@ -12,19 +12,20 @@ use vulcan_geom::{Box3, Mesh, MeshHash};
 use vulcan_graph::eval::{Evaluator, MeshSource, ShapeKey, StepState, visible};
 use vulcan_graph::scene::{self, MODEL};
 use vulcan_graph::{
-    BodyPart, BodyRole, Document, KindId, Message, ObjectId, ParamName, Value,
+    BodyPart, BodyRole, Document, KindId, Message, Object, ObjectId, ParamName, Value,
     built_in_name as name,
 };
 use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_profile::MachineValues;
 use vulcan_resin::print::{FileKind, PrintSettings, narrowed};
 use vulcan_resin::raster::{Edges, Screen};
+use vulcan_resin::repair::RepairSettings;
 use vulcan_task::{Cancelled, TaskContext};
 
 use super::{
     ADDED, ANTI_ALIASING, BROKEN, BUSY, CHANGED, FILL_IN, HIDDEN, LAYER_HEIGHT, LAYER_RANGE,
     MACHINE, MISSING, MOVED, NO_LAYER_HEIGHT, NO_MACHINE, NO_RESIN, NOTHING, OUTSIDE, REMOVED,
-    RESIN, Refusal, SHOW, TOOL, UNREADABLE,
+    REPAIRS, RESIN, Refusal, SHOW, TOOL, UNREADABLE,
 };
 use crate::mesh_facts::Lookup;
 use crate::problems::{ARRANGE, Side, Stray, button, message, named, run_on, title};
@@ -80,6 +81,29 @@ pub(crate) fn mesh_of(source: &MeshSource, meshes: &MeshStore) -> Result<Arc<Mes
     }
 }
 
+/// The first step of `model` that has no result because it failed or is of an unknown kind.
+pub(crate) fn failed_step(
+    document: &Document,
+    evaluator: &Evaluator,
+    model: ObjectId,
+) -> Option<ObjectId> {
+    scene::steps_of(document, model).into_iter().find(|&step| {
+        matches!(
+            evaluator.state(model, step).state,
+            StepState::Failed(_) | StepState::Unknown
+        )
+    })
+}
+
+/// Whether a model with the box `bounds` stands wholly beside the plate of the build volume of
+/// `volume` millimetres. Such a model does not print.
+pub(crate) fn beside_plate(bounds: Box3, volume: DVec3) -> bool {
+    bounds.max.x <= 0.0
+        || bounds.max.y <= 0.0
+        || bounds.min.x >= volume.x
+        || bounds.min.y >= volume.y
+}
+
 /// Everything the layers of a slice depend on.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct SliceKey {
@@ -87,7 +111,25 @@ pub(super) struct SliceKey {
     cut: Option<Cut>,
     /// The kind of print file the layers are coded for; none where `cut` is.
     file: Option<FileKind>,
+    /// The fixes made to the drawn layers.
+    pub(super) repairs: RepairSettings,
     models: Vec<ModelKey>,
+}
+
+/// The fixes that the Slice step `step` makes to the layers; none without the step.
+pub(crate) fn repairs(step: Option<&Object>) -> RepairSettings {
+    let value = |setting: &str| step?.value(&name(setting));
+    RepairSettings {
+        speck_mm2: match value("remove_specks") {
+            Some(&Value::Number { value, .. }) => value,
+            _ => 0.0,
+        },
+        join_layers: match value("join_gaps") {
+            Some(&Value::Int(layers)) => layers as u32,
+            _ => 0,
+        },
+        skip_empty: value("skip_empty") == Some(&Value::Bool(true)),
+    }
 }
 
 /// The settings the pixels depend on.
@@ -279,6 +321,7 @@ pub(super) fn read(
             smooth_between_layers: print.smooth_between_layers,
         }),
         file: print.as_ref().map(|print| print.file.clone()),
+        repairs: repairs(plate::slice_step(document, plate)),
         models: found.keys.clone(),
     };
     let incomplete = incomplete(document, plate);
@@ -335,12 +378,7 @@ fn find(
             _ => String::new(),
         };
         let title = title(model);
-        let failed = scene::steps_of(document, id).into_iter().find(|&step| {
-            matches!(
-                evaluator.state(id, step).state,
-                StepState::Failed(_) | StepState::Unknown
-            )
-        });
+        let failed = failed_step(document, evaluator, id);
         let parts = match failed {
             Some(_) => None,
             None => evaluator.parts(id, None).ok(),
@@ -394,11 +432,7 @@ fn find(
             found.unplaced.insert(id);
         }
         if let (Some(bounds), Some(volume)) = (bounds, volume) {
-            let beside = bounds.max.x <= 0.0
-                || bounds.max.y <= 0.0
-                || bounds.min.x >= volume.x
-                || bounds.min.y >= volume.y;
-            if beside {
+            if beside_plate(bounds, volume) {
                 found.beside.insert(id);
                 found.strays.push((id, title, Stray::Beside));
                 continue;
@@ -455,7 +489,7 @@ fn find(
 
 /// How a model on the plate with the box `bounds` reaches out of the build volume of `volume`
 /// millimetres: below the plate, and over the side it reaches furthest over.
-fn strays(bounds: Box3, volume: DVec3) -> [Option<Stray>; 2] {
+pub(crate) fn strays(bounds: Box3, volume: DVec3) -> [Option<Stray>; 2] {
     let below = (-bounds.min.z > SLACK_MM).then_some(Stray::Below(-bounds.min.z));
     let past = [
         (Side::Left, -bounds.min.x),
@@ -654,6 +688,9 @@ pub(super) fn difference(
         }
         (None, None) => {}
         _ => return Some(message(RESIN)),
+    }
+    if key.repairs != now.key.repairs {
+        return Some(message(REPAIRS));
     }
     for old in &key.models {
         let id = old.model;

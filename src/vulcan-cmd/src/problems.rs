@@ -36,15 +36,13 @@ const GO_TO: &str = "problem.go_to";
 const LOST_SUPPORT: &str = "problem.lost_support";
 const LOST_SUPPORTS: &str = "problem.lost_supports";
 const REMOVE: &str = "problem.remove";
-const LOOSE_SPOT: &str = "problem.loose_spot";
-const LOOSE_SPOTS: &str = "problem.loose_spots";
-const CUP: &str = "problem.cup";
+const ISSUE: &str = "problem.issue";
+const ISSUES: &str = "problem.issues";
+const CHECKING: &str = "problem.checking";
 const UNCHECKED: &str = "problem.unchecked";
 const REPAIR: &str = "problem.repair";
 const REBUILD: &str = "problem.rebuild";
-const TRAPPED: &str = "problem.trapped";
 const THIN_TIP: &str = "problem.thin_tip";
-const ADD_HOLE: &str = "problem.add_hole";
 const HOLE_MOVED: &str = "problem.hole_moved";
 const STROKE_MOVED: &str = "problem.stroke_moved";
 const FILL_MOVED: &str = "problem.fill_moved";
@@ -60,7 +58,7 @@ pub(crate) const ARRANGE: &str = "problem.arrange";
 const DROP: &str = "problem.drop";
 const SHOW: &str = "problem.show";
 
-const TEXTS: [(&str, &str); 42] = [
+const TEXTS: [(&str, &str); 40] = [
     (HOLE_MOVED, "Hole {number} moved by {distance} mm."),
     (STROKE_MOVED, "Stroke {number} moved by {distance} mm."),
     (FILL_MOVED, "Fill {number} moved by {distance} mm."),
@@ -78,8 +76,6 @@ const TEXTS: [(&str, &str); 42] = [
     ),
     (CONFIRM, "Confirm"),
     (REPLACE, "Re-place"),
-    (TRAPPED, "Resin stays inside: {amount} has no way out."),
-    (ADD_HOLE, "Add a hole"),
     (
         THIN_TIP,
         "Support type {name}: the smallest tip that prints here is {tip} mm.",
@@ -96,26 +92,20 @@ const TEXTS: [(&str, &str); 42] = [
     (BESIDE, "{name} is beside the plate."),
     (WRONG_WAY, "{name} has a surface that faces the wrong way."),
     (OTHER_MACHINE, "{resin} is made for {machine}."),
-    (COPY_HERE, "Copy to this machine"),
+    (COPY_HERE, "Copy to this printer"),
     (GAP, "{name}: 1 gap closed, layers {first}-{last}."),
     (GAPS, "{name}: {count} gaps closed, layers {first}-{last}."),
     (
         PEEL,
-        "Layer {layer} pulls with about {force} N, over the limit of {limit} N. Not calibrated for your printer.",
+        "Layer {layer} pulls with about {force} N, over the limit of {limit} N.",
     ),
-    (LOOSE_SPOT, "{name}: 1 spot has nothing under it."),
     (
         UNCHECKED,
         "{name}: its layers could not be checked for islands and cups.",
     ),
-    (
-        LOOSE_SPOTS,
-        "{name}: {count} spots have nothing under them.",
-    ),
-    (
-        CUP,
-        "{name}: a hollow closed at layer {layer} pulls with about {force} N. Not calibrated for your printer.",
-    ),
+    (ISSUE, "{name}: 1 issue."),
+    (ISSUES, "{name}: {count} issues."),
+    (CHECKING, "Checking for issues."),
     (GO_TO, "Go to"),
     (LOST_SUPPORT, "{name}: 1 support lost its place."),
     (LOST_SUPPORTS, "{name}: {count} supports lost their place."),
@@ -256,30 +246,6 @@ pub(crate) fn is_not_closed(why: &Message) -> bool {
     // The message about the model that a step cuts with says nothing about this mesh.
     key.starts_with("ops.still_open")
         || (key.ends_with("_not_closed") && key != "ops.cutter_not_closed")
-}
-
-/// The problem of a model with resin shut in at `at`, in world millimetres, which holds
-/// `volume_mm3` cubic millimetres; `drill` offers to add a drain hole.
-pub(crate) fn trapped(model: ObjectId, volume_mm3: f64, at: DVec3, drill: bool) -> Problem {
-    let amount = if volume_mm3 < 100.0 {
-        format!("{volume_mm3:.0} mm3")
-    } else {
-        format!("{:.1} ml", volume_mm3 / 1000.0)
-    };
-    let add_hole = || {
-        let tool = Value::Choice("drain_hole".to_owned());
-        let params = ParamValues::from([(name("tool"), tool)]);
-        run(ADD_HOLE, "view.tool", params)
-    };
-    Problem {
-        text: message(TRAPPED).with_arg(name("amount"), Value::Text(amount)),
-        model: Some(model),
-        step: None,
-        fixes: [go_to(at)]
-            .into_iter()
-            .chain(drill.then(add_hole))
-            .collect(),
-    }
 }
 
 /// The problem of the support type `type_name`, used on `model`, whose tip is thinner than the
@@ -536,14 +502,25 @@ fn go_to(at: DVec3) -> Fix {
     run(GO_TO, "camera.go_to", params)
 }
 
-/// The problem of a model with `count` pieces of layers that nothing holds, the first at `at`.
-pub(crate) fn loose_spots(model: ObjectId, name_of: &str, count: usize, at: DVec3) -> Problem {
-    let key = if count == 1 { LOOSE_SPOT } else { LOOSE_SPOTS };
+/// The problem of a model with `count` issues, the first of which has the key `first`.
+pub(crate) fn has_issues(model: ObjectId, name_of: &str, count: usize, first: &str) -> Problem {
+    let key = if count == 1 { ISSUE } else { ISSUES };
+    let params = ParamValues::from([(name("key"), Value::Text(first.to_owned()))]);
     Problem {
         text: named(key, name_of).with_arg(name("count"), Value::Int(count as i64)),
         model: Some(model),
         step: None,
-        fixes: vec![go_to(at)],
+        fixes: vec![run(GO_TO, "issue.go_to", params)],
+    }
+}
+
+/// The problem that layers are still being checked, so that the list may lack some.
+pub(crate) fn checking() -> Problem {
+    Problem {
+        text: message(CHECKING),
+        model: None,
+        step: None,
+        fixes: Vec::new(),
     }
 }
 
@@ -551,21 +528,6 @@ pub(crate) fn loose_spots(model: ObjectId, name_of: &str, count: usize, at: DVec
 pub(crate) fn unchecked(model: ObjectId, name_of: &str) -> Problem {
     Problem {
         text: named(UNCHECKED, name_of),
-        model: Some(model),
-        step: None,
-        fixes: Vec::new(),
-    }
-}
-
-/// The problem of a model with a suction cup that pulls with `force_n` newtons on layer `layer`,
-/// counted from 0.
-pub(crate) fn cup_pulls(model: ObjectId, name_of: &str, layer: u32, force_n: f64) -> Problem {
-    // Layers are counted from 1 for a person.
-    let text = named(CUP, name_of)
-        .with_arg(name("layer"), Value::Int(i64::from(layer) + 1))
-        .with_arg(name("force"), Value::Text(format!("{force_n:.0}")));
-    Problem {
-        text,
         model: Some(model),
         step: None,
         fixes: Vec::new(),

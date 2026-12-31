@@ -6,8 +6,11 @@
 //! plane lies inside a body, so it is drawn there, at its own depth: cavities stay open and
 //! overlapping bodies join. Source: the winding number along the ray, filled where positive, the
 //! rule by which slicers fill a layer (Vatti, "A Generic Solution to Polygon Clipping").
+//!
+//! A slab has a second face. A camera sees at most one of the two, so only that one is counted
+//! and drawn.
 
-use glam::DVec3;
+use glam::{DVec3, DVec4};
 use vulcan_geom::Box3;
 
 use super::{COLOUR_FORMAT, DEPTH_FORMAT, INSTANCE_ATTRIBUTES, INSTANCE_STRIDE, SAMPLES};
@@ -21,13 +24,57 @@ const CORNER_STRIDE: u64 = 12;
 /// The corners of the face's two triangles.
 const CORNERS: u32 = 6;
 
-/// A plane that cuts the objects open. It keeps the side against the normal.
+/// A plane that cuts the objects open. It keeps the side against the normal, all of it or a
+/// slab.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CutPlane {
     /// Points to the side that is cut away; need not be a unit vector.
     pub normal: DVec3,
     /// A point of the plane, in millimetres.
     pub at: DVec3,
+    /// Keeps only this much under the plane, in millimetres; `None` keeps the whole side.
+    pub slab_mm: Option<f64>,
+    /// Draws what is cut away faintly.
+    pub ghost: bool,
+}
+
+/// The planes of a cut as a picture seen one way needs them.
+pub(super) struct Planes {
+    /// The unit normal.
+    pub normal: DVec3,
+    /// What the normal's product with a kept point is at most.
+    pub upper: f64,
+    /// What it is at least: far below everything without a slab.
+    pub lower: f64,
+    /// Whether the face to fill is the one at `lower`.
+    pub under: bool,
+    /// The plane of the face to fill.
+    pub face: CutPlane,
+}
+
+impl CutPlane {
+    /// The planes, for a camera whose eye is `toward_eye`: the eye's position and 1, or the
+    /// direction to it and 0.
+    pub(super) fn planes(&self, toward_eye: DVec4) -> Planes {
+        let normal = self.normal.normalize();
+        let upper = normal.dot(self.at);
+        let lower = self
+            .slab_mm
+            .map_or(f64::from(f32::MIN), |slab| upper - slab);
+        let under =
+            self.slab_mm.is_some() && normal.dot(toward_eye.truncate()) < lower * toward_eye.w;
+        let at = match self.slab_mm {
+            Some(slab) if under => self.at - normal * slab,
+            _ => self.at,
+        };
+        Planes {
+            normal,
+            upper,
+            lower,
+            under,
+            face: CutPlane { at, ..*self },
+        }
+    }
 }
 
 /// The pipelines and the face of a cut.

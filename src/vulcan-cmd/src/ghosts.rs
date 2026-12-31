@@ -20,6 +20,7 @@ use vulcan_task::{Cancelled, Queue, Task, TaskContext, TaskEnd};
 
 use crate::engine::Engine;
 use crate::objects::least_turn;
+use crate::shape::step_after_hollow;
 use crate::slice::mesh_of;
 
 #[cfg(test)]
@@ -216,18 +217,16 @@ impl Engine {
         self.holes.latest.run(task);
     }
 
-    /// What a new drain hole of `model` is drilled into: what comes into its last Drain holes step
-    /// before the supports, or what the last step before the supports gives.
+    /// What a new drain hole of `model` is drilled into: what comes into the Drain holes step that
+    /// takes it, or, where a new step is to be added, what the last step before the supports
+    /// gives.
     fn walls(&self, model: ObjectId) -> Option<Walls> {
         let document = self.session().editor().document();
         let end = scene::shape_end(document, model)?;
         let steps = scene::steps_of(document, model);
         let last = steps.iter().position(|&step| step == end)?;
-        let drilling = steps[..=last].iter().rposition(|&step| {
-            document
-                .object(step)
-                .is_some_and(|step| step.kind().to_string() == HOLES)
-        });
+        let drilling = step_after_hollow(document, model, HOLES)
+            .and_then(|step| steps.iter().position(|&id| id == step));
         // The step a new hole goes into, or would be added before.
         let next = drilling.unwrap_or(last + 1);
         let from = *steps.get(next.checked_sub(1)?)?;

@@ -1,34 +1,46 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Cutting, drawing and packing the layers of a plate: all of them as a job, or one to look at.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use vulcan_geom::outlines::{CutPlan, Outlines};
 use vulcan_graph::{ObjectId, ParamValues};
-use vulcan_resin::checks::cure;
+use vulcan_resin::checks::{Cured, LayerFigure, cure};
 use vulcan_resin::print::{LayerFile, PackedLayer, PrintError, pack};
 use vulcan_resin::raster::{LayerRuns, Rings, draw};
+use vulcan_resin::repair::{LayerRepair, Repaired, Repairer, apply};
 use vulcan_task::{Cancelled, Queue, TaskContext};
 
 use super::input::{Prepared, Unplanned};
 use super::{
-    LayerGaps, LayerPath, Made, NOTHING, Running, SeenLayer, SharedSlices, lock, plate_in,
+    LayerGaps, LayerPath, Made, NOTHING, RepairSum, Running, SeenLayer, SharedSlices, lock,
+    plate_in,
 };
 use crate::command::plain;
 use crate::problems::message;
 use crate::{CommandError, JobFinish, JobKind, JobWork};
 
+/// How many layers are drawn on the workers before the fixes read them in order; it bounds the
+/// drawn layers held at once.
+const BATCH: usize = 64;
+
 /// What drawing a layer to look at gives: the plate it was drawn from and the picture.
 pub(super) type Looked = Result<(Arc<Prepared>, SeenLayer), Unplanned>;
 
-/// Draws layer `layer` of `prepared`.
-pub(super) fn look(prepared: Arc<Prepared>, layer: u32, task: &TaskContext) -> Looked {
+/// Draws layer `layer` of `prepared`, changed as `repair` says.
+pub(super) fn look(
+    prepared: Arc<Prepared>,
+    layer: u32,
+    repair: LayerRepair,
+    task: &TaskContext,
+) -> Looked {
     let plan = prepared.plan(task)?;
     task.check()?;
     let (runs, _) = drawn(&prepared, &plan, layer);
+    let runs = apply(&runs, &repair);
     let [across, along] = pixel_mm(&prepared);
     let pixel_mm2 = across * along;
     let seen = SeenLayer {
@@ -36,6 +48,7 @@ pub(super) fn look(prepared: Arc<Prepared>, layer: u32, task: &TaskContext) -> L
         z_mm: (f64::from(layer) + 0.5) * prepared.layer_mm,
         area_mm2: runs.area_px() * pixel_mm2,
         runs,
+        repair,
         old: false,
     };
     Ok((prepared, seen))
@@ -127,10 +140,10 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
 
 /// One layer as a worker hands it to the file.
 struct Drawn {
-    packed: PackedLayer,
+    /// None for a layer that is left out of the file.
+    packed: Option<PackedLayer>,
     gaps: BTreeMap<ObjectId, usize>,
-    /// What the whole layer pulls on the film, newtons.
-    pull_n: f64,
+    figure: LayerFigure,
 }
 
 /// The file of layers as it grows: layers go in from the bottom, early ones wait.
@@ -140,8 +153,8 @@ struct Writer {
     next: u32,
     fault: Option<PrintError>,
     gaps: BTreeMap<ObjectId, LayerGaps>,
-    /// The pull of each layer written, newtons.
-    pulls_n: Vec<f64>,
+    /// The figure of each layer taken in.
+    figures: Vec<LayerFigure>,
 }
 
 impl Writer {
@@ -151,8 +164,8 @@ impl Writer {
         while self.fault.is_none()
             && let Some(drawn) = self.waiting.remove(&self.next)
         {
-            self.fault = self.file.add(drawn.packed).err();
-            self.pulls_n.push(drawn.pull_n);
+            self.fault = drawn.packed.and_then(|packed| self.file.add(packed).err());
+            self.figures.push(drawn.figure);
             for (model, count) in drawn.gaps {
                 let held = self.gaps.entry(model).or_insert(LayerGaps {
                     model,
@@ -164,6 +177,155 @@ impl Writer {
             }
             self.next += 1;
         }
+    }
+}
+
+/// What `runs`, a layer of `prepared`, cures.
+fn measure(prepared: &Prepared, runs: &LayerRuns) -> Cured {
+    cure(runs, prepared.screen.pixels, pixel_mm(prepared))
+}
+
+fn figure(prepared: &Prepared, runs: &LayerRuns) -> LayerFigure {
+    vulcan_prof::scope!(crate::CMD, "slice.measure");
+    measure(prepared, runs).figure()
+}
+
+fn packed(prepared: &Prepared, index: u32, runs: &LayerRuns) -> PackedLayer {
+    vulcan_prof::scope!(crate::CMD, "slice.pack");
+    pack(index, runs, &prepared.screen, &prepared.file)
+}
+
+/// Draws every layer and writes it, each on the worker that drew it.
+fn write_as_drawn(
+    prepared: &Prepared,
+    plan: &CutPlan,
+    writer: &Mutex<Writer>,
+    done: &AtomicU32,
+    task: &TaskContext,
+) -> Result<(), Cancelled> {
+    let layers: Vec<u32> = (0..prepared.layers).collect();
+    task.map_chunks(&layers, 1, |_, chunk| {
+        let writing = || writer.lock().unwrap_or_else(PoisonError::into_inner);
+        for &layer in chunk {
+            if writing().fault.is_some() {
+                return;
+            }
+            let (runs, gaps) = drawn(prepared, plan, layer);
+            let figure = figure(prepared, &runs);
+            let packed = Some(packed(prepared, layer, &runs));
+            let mut writer = writing();
+            let drawn = Drawn {
+                packed,
+                gaps,
+                figure,
+            };
+            writer.take(layer, drawn);
+            done.store(writer.next, Ordering::Relaxed);
+            task.set_progress(writer.next as f32 / prepared.layers as f32);
+        }
+    })?;
+    Ok(())
+}
+
+/// Draws the layers in batches, mends them in order from the bottom and writes what is left of
+/// them. Gives what was changed, by layer.
+fn write_repaired(
+    prepared: &Prepared,
+    plan: &CutPlan,
+    writer: &Mutex<Writer>,
+    done: &AtomicU32,
+    task: &TaskContext,
+) -> Result<BTreeMap<u32, LayerRepair>, Cancelled> {
+    let settings = prepared.key.repairs;
+    // Only joining and removing read the pieces of a layer.
+    let reads_pieces = settings.speck_mm2 > 0.0 || settings.join_layers > 0;
+    let mut repairer = Repairer::new(settings);
+    let mut repairs = BTreeMap::new();
+    // The closed gaps of the layers the repairer holds, from the lowest up.
+    let mut held_gaps = VecDeque::new();
+    // The number in the file of the next layer that is written.
+    let mut index = 0;
+    let mut write = |ready: Vec<Repaired>,
+                     held_gaps: &mut VecDeque<BTreeMap<ObjectId, usize>>|
+     -> Result<(), Cancelled> {
+        let numbered: Vec<(Option<u32>, Repaired)> = ready
+            .into_iter()
+            .map(|layer| {
+                let number = (!layer.repair.skipped).then_some(index);
+                index += u32::from(number.is_some());
+                (number, layer)
+            })
+            .collect();
+        let made: Vec<(LayerFigure, Option<PackedLayer>)> = task
+            .map_chunks(&numbered, 1, |_, chunk| {
+                let made = chunk.iter().map(|(number, layer)| {
+                    let packed = number.map(|number| packed(prepared, number, &layer.runs));
+                    (figure(prepared, &layer.runs), packed)
+                });
+                made.collect::<Vec<_>>()
+            })?
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+        for ((_, layer), (figure, packed)) in numbered.into_iter().zip(made) {
+            let gaps = held_gaps.pop_front().unwrap_or_default();
+            let drawn = Drawn {
+                packed,
+                gaps,
+                figure,
+            };
+            writer.take(layer.layer, drawn);
+            if layer.repair != LayerRepair::default() {
+                repairs.insert(layer.layer, layer.repair);
+            }
+        }
+        done.store(writer.next, Ordering::Relaxed);
+        task.set_progress(writer.next as f32 / prepared.layers as f32);
+        Ok(())
+    };
+    let layers: Vec<u32> = (0..prepared.layers).collect();
+    for batch in layers.chunks(BATCH) {
+        if writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .fault
+            .is_some()
+        {
+            break;
+        }
+        let cured: Vec<_> = task
+            .map_chunks(batch, 1, |_, chunk| {
+                let cured = chunk.iter().map(|&layer| {
+                    let (runs, gaps) = drawn(prepared, plan, layer);
+                    let pieces = reads_pieces.then(|| measure(prepared, &runs));
+                    (runs, pieces, gaps)
+                });
+                cured.collect::<Vec<_>>()
+            })?
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut ready = Vec::new();
+        for (runs, pieces, gaps) in cured {
+            task.check()?;
+            held_gaps.push_back(gaps);
+            vulcan_prof::scope!(crate::CMD, "slice.repair");
+            ready.extend(repairer.push(runs, pieces));
+        }
+        write(ready, &mut held_gaps)?;
+    }
+    write(repairer.finish(), &mut held_gaps)?;
+    Ok(repairs)
+}
+
+/// What the changes `repairs`, by layer, add up to.
+fn sum(repairs: &BTreeMap<u32, LayerRepair>) -> RepairSum {
+    RepairSum {
+        specks: repairs.values().map(|repair| repair.specks).sum(),
+        joins: repairs.values().map(|repair| repair.joins).sum(),
+        skipped: repairs.values().filter(|repair| repair.skipped).count() as u32,
+        first: repairs.keys().next().copied(),
     }
 }
 
@@ -194,36 +356,14 @@ fn slice(
         next: 0,
         fault: None,
         gaps: BTreeMap::new(),
-        pulls_n: Vec::new(),
+        figures: Vec::new(),
     });
-    let layers: Vec<u32> = (0..prepared.layers).collect();
-    task.map_chunks(&layers, 1, |_, chunk| {
-        let writing = || writer.lock().unwrap_or_else(PoisonError::into_inner);
-        for &layer in chunk {
-            if writing().fault.is_some() {
-                return;
-            }
-            let (runs, gaps) = drawn(&prepared, &plan, layer);
-            let pull_n = {
-                vulcan_prof::scope!(crate::CMD, "slice.measure");
-                cure(&runs, prepared.screen.pixels, pixel_mm(&prepared)).pull_n()
-            };
-            let packed = {
-                vulcan_prof::scope!(crate::CMD, "slice.pack");
-                pack(layer, &runs, &prepared.screen, &prepared.file)
-            };
-            let mut writer = writing();
-            let drawn = Drawn {
-                packed,
-                gaps,
-                pull_n,
-            };
-            writer.take(layer, drawn);
-            done.store(writer.next, Ordering::Relaxed);
-            task.set_progress(writer.next as f32 / prepared.layers as f32);
-        }
-    })
-    .map_err(stopped)?;
+    let repairs = if prepared.key.repairs.is_off() {
+        write_as_drawn(&prepared, &plan, &writer, done, task).map_err(stopped)?;
+        BTreeMap::new()
+    } else {
+        write_repaired(&prepared, &plan, &writer, done, task).map_err(stopped)?
+    };
     let writer = writer.into_inner().unwrap_or_else(PoisonError::into_inner);
     if let Some(fault) = writer.fault {
         return Err(failed(fault));
@@ -231,7 +371,9 @@ fn slice(
     Ok(Made {
         layers: writer.file.finish().map_err(failed)?,
         gaps: writer.gaps.into_values().collect(),
-        pulls_n: writer.pulls_n,
+        figures: Arc::new(writer.figures),
+        repaired: sum(&repairs),
+        repairs,
         prepared,
         _file: guard,
     })

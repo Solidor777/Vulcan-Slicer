@@ -23,7 +23,7 @@ use vulcan_task::{Queue, Task, TaskContext, TaskEnd};
 use super::bars::View3dText;
 use super::picture::Extra;
 use super::scene::Model;
-use super::supports::Sight;
+use super::supports::{Sight, cut_away};
 use super::{command_id, name};
 use crate::control::input_unanswered;
 use crate::editors::take_cancelled_gestures;
@@ -197,7 +197,7 @@ impl Caster {
             let surfaces = Arc::clone(&self.surfaces);
             let task = cx
                 .pool()
-                .submit(Queue::LivePreview, "view.pointer_cast", move |task| {
+                .submit(Queue::Interface, "view.pointer_cast", move |task| {
                     cast(&targets, (ray.origin, ray.dir), aim.cut, &surfaces, task)
                 });
             self.casting = Some((aim, task));
@@ -374,6 +374,7 @@ pub(super) fn cast(
     surfaces: &SurfaceCache,
     task: &TaskContext,
 ) -> Option<Met> {
+    let cut = cut.map(cut_away);
     let mut nearest: Option<(f64, Met)> = None;
     for target in targets {
         let tree = surfaces.of(&target.mesh, task).ok()?;
@@ -382,7 +383,7 @@ pub(super) fn cast(
         let mut start = back.transform_point3(from);
         while let Some(hit) = tree.first_hit(&target.mesh, start, toward, f64::from(f32::MAX)) {
             let at = target.placement.transform_point3(hit.at);
-            if cut.is_some_and(|cut| (at - cut.at).dot(cut.normal) > 0.0) {
+            if cut.is_some_and(|cut| cut.beyond(at).iter().any(|&past| past > 0.0)) {
                 // Past this face by more than the rounding of the mesh's numbers.
                 start = hit.at + toward * 1e-3;
                 continue;

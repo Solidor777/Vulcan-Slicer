@@ -9,7 +9,7 @@ use vulcan_geom::Mesh;
 use vulcan_graph::eval::{MeshSource, StepState};
 use vulcan_graph::project::{LoadWarning, Snapshot, save};
 use vulcan_graph::scene::{GROUP, IMPORT, MODEL, PLACE};
-use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
+use vulcan_graph::{GestureId, KindId, ObjectId, ParamName, ParamValues, Value, built_in_name};
 use vulcan_io::{MeshStore, WriteModel, write_models, write_stl};
 use vulcan_task::{PoolConfig, Queue};
 
@@ -90,6 +90,16 @@ fn start(engine: &mut Engine, command: &str, setting: &str, value: Value) -> Job
 fn import(engine: &mut Engine, paths: &[PathBuf]) -> JobId {
     let paths = paths.iter().cloned().map(Value::Path).collect();
     start(engine, "file.import", "paths", Value::List(paths))
+}
+
+/// Pumps until the result of a job is held.
+fn hold(engine: &mut Engine) {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while !engine.jobs.holds_results() {
+        engine.pump();
+        assert!(Instant::now() < deadline, "the job did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Pumps until the job has ended.
@@ -328,6 +338,36 @@ fn of_two_projects_opened_in_a_row_the_second_opens() {
     for job in jobs {
         finish(&mut engine, job);
     }
+
+    assert_eq!(engine.session().path(), Some(paths[1].as_path()));
+    assert_eq!(state(&engine, jobs[0]), JobState::Cancelled);
+    assert_eq!(state(&engine, jobs[1]), JobState::Done);
+    engine.close().unwrap();
+}
+
+#[test]
+fn a_held_open_gives_way_to_a_newer_one() {
+    let folder = Folder::new("open-held");
+    let mut engine = folder.engine();
+    let paths = ["first.vulcan", "second.vulcan"].map(|name| folder.0.join(name));
+    for path in &paths {
+        let job = start(
+            &mut engine,
+            "file.save_as",
+            "path",
+            Value::Path(path.clone()),
+        );
+        finish(&mut engine, job);
+    }
+
+    engine.hold_results(true);
+    let jobs = paths.clone().map(|path| {
+        let job = start(&mut engine, "file.open", "path", Value::Path(path));
+        hold(&mut engine);
+        job
+    });
+    engine.hold_results(false);
+    engine.pump();
 
     assert_eq!(engine.session().path(), Some(paths[1].as_path()));
     assert_eq!(state(&engine, jobs[0]), JobState::Cancelled);
@@ -830,4 +870,45 @@ fn a_mesh_that_was_dropped_needs_no_new_facts() {
     drop(mesh);
     let found = engine.facts.of(&engine.pool, &MeshSource::Stored(hash));
     assert!(found.facts().is_some());
+}
+
+#[test]
+fn an_import_that_ends_during_a_drag_leaves_one_entry() {
+    let folder = Folder::new("held-import");
+    let mut engine = folder.engine();
+    let (first, second) = (folder.0.join("a.stl"), folder.0.join("b.stl"));
+    solid(&first);
+    solid(&second);
+    let id = import(&mut engine, &[first]);
+    finish(&mut engine, id);
+    let kind = KindId::parse(MODEL).unwrap();
+    let document = engine.session().editor().document();
+    let model = document.objects_of_kind(&kind).next().unwrap().id();
+    let before = engine.session().editor().history().entries().count();
+    let gesture = GestureId::fresh();
+    let drag = |engine: &mut Engine, x: f64| {
+        let settings = ParamValues::from([
+            (built_in_name("objects"), Value::RefList(vec![model])),
+            (built_in_name("by"), Value::Point3(DVec3::new(x, 0.0, 0.0))),
+        ]);
+        engine
+            .run(&cmd("object.move"), &settings, Some(gesture))
+            .unwrap();
+    };
+
+    drag(&mut engine, 1.0);
+    engine.hold_results(true);
+    let id = import(&mut engine, &[second]);
+    hold(&mut engine);
+    assert_eq!(state(&engine, id), JobState::Running);
+    assert_eq!(models(&engine), 1);
+    drag(&mut engine, 2.0);
+    engine.hold_results(false);
+    engine.pump();
+    assert_eq!(state(&engine, id), JobState::Done);
+
+    assert_eq!(models(&engine), 2);
+    let entries = engine.session().editor().history().entries().count() - before;
+    assert_eq!(entries, 2);
+    engine.close().unwrap();
 }

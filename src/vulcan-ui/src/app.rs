@@ -9,13 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use eframe::egui_wgpu::RenderState;
 use vulcan_cmd::control::server::{RemoteServer, RemoteServerError};
-use vulcan_cmd::control::{ControlHandle, PendingCall, control_channel};
+use vulcan_cmd::control::{ControlHandle, PendingCall, ThemesInfo, control_channel};
 use vulcan_cmd::engine::{Engine, EngineConfig, EngineError, Ran};
 use vulcan_cmd::{
     Action, CommandError, CommandId, JobId, JobState, Key, Keymap, Mod, PanelId, Platform,
@@ -35,9 +35,10 @@ use crate::dock::{Dock, LAYOUTS_FILE, Slots};
 use crate::frame_pacer::{FRAME_INTERVAL, FramePacer};
 use crate::gpu::{self, GpuHealth};
 use crate::icons::install_fonts;
+use crate::import_unit::{UnitAnswer, UnitAsk};
 use crate::invoke::{
     FileDialogs, PICK_POLL, ParamPrompt, PendingPick, PickInFlight, PromptAnswer, PromptEnv,
-    add_save_extensions, offer_machine_ending, start_pick,
+    add_save_extensions, file_kinds, offer_machine_ending, start_pick,
 };
 use crate::labels;
 use crate::menu::{MenuBar, choice_effect, open_recent_effect};
@@ -47,7 +48,7 @@ use crate::pictures::ViewPictures;
 use crate::prefs::{self, KeymapOverrides, PREFERENCES_FILE, PREFERENCES_TAG, Preferences};
 use crate::prefs_window::{PrefsChange, PrefsWindow, RemoteView};
 use crate::preview::{Follow, PreviewUiMod};
-use crate::profiles::{BarAsk, ProfilesWindow, plate_bar};
+use crate::profiles::{BarAsk, OpenProfiles, ProfilesWindow, plate_bar};
 use crate::recovery_ui::{
     DialogAnswer, Offer, RECENT_FILE, RECENT_TAG, RecentFiles, RecoveryDialog, recent_from_json,
     recent_to_json, show_dialog,
@@ -60,11 +61,11 @@ use crate::shortcuts::{plain, press_of, take_escape_claim};
 use crate::status::{self, file_title};
 use crate::strings::define_texts;
 use crate::support::{SupportUiMod, supports_line};
-use crate::theme::apply_theme;
+use crate::theme::{CMD_CHOOSE, SharedThemes, ThemeMod, Themes, apply_theme, lock, themes_info};
 use crate::view3d::{HoleRef, keep_picked_hole};
 use crate::{
-    GraphUiMod, ListsUiMod, PanelContext, Strings, Text, UiMod, UiRegistry, UiRegistryError,
-    View3dUiMod,
+    GraphUiMod, ListsUiMod, PanelContext, Strings, Text, ThemeChoice, UiMod, UiRegistry,
+    UiRegistryError, View3dUiMod,
 };
 
 #[cfg(test)]
@@ -132,6 +133,7 @@ const CMD_RECOVER: &str = "file.recover";
 const CMD_SAVE: &str = "file.save";
 const CMD_SAVE_AS: &str = "file.save_as";
 const CMD_IMPORT: &str = "file.import";
+const CMD_REPLACE_FILE: &str = "step.replace_file";
 const CMD_EXPORT: &str = "file.export";
 const CMD_TOOL: &str = "view.tool";
 const CMD_CLEAR_HISTORY: &str = "history.clear";
@@ -288,6 +290,8 @@ pub struct ShellApp {
     dock: Dock,
     bus: Bus,
     preferences_file: SettingsFile,
+    /// The themes, which the theme commands share.
+    themes: SharedThemes,
     recent_file: SettingsFile,
     /// The project's file in the last frame, which tells an open or a save.
     seen_path: Option<PathBuf>,
@@ -297,6 +301,12 @@ pub struct ShellApp {
     profiles: ProfilesWindow,
     prompt: Option<ParamPrompt>,
     picking: Option<Picking>,
+    /// The question which unit model files are in, while it is open.
+    unit_ask: Option<UnitAsk>,
+    /// The imports the person started that the view has yet to frame.
+    framing: Vec<JobId>,
+    /// The names of what was just copied, which the system's clipboard has yet to get.
+    copied: Option<String>,
     /// Whether Quit was chosen and the window has not been asked to close yet.
     quitting: bool,
     recovery: Option<RecoveryDialog>,
@@ -306,7 +316,7 @@ pub struct ShellApp {
     opening: Option<(JobId, CommandId, ParamValues)>,
     /// Asks for the picture of the layer the Preview workspace looks at.
     follow: Follow,
-    /// The plate that gets the resin of the import the bar asked for.
+    /// The plate that gets the resin of the import the bar or the Profiles window asked for.
     resin_for: Option<ObjectId>,
     /// The status bar's message.
     message: Option<String>,
@@ -355,6 +365,10 @@ impl ShellApp {
         let mut mods: Vec<Box<dyn Mod>> = vec![Box::new(ListsUiMod), Box::new(view.clone())];
         mods.push(Box::new(PreviewUiMod));
         mods.extend(shell_mod::window_mods(&bus));
+        let mut themes = Themes::load(&config.dirs.config, preferences.own_base);
+        themes.choose(preferences.theme.clone());
+        let themes = Arc::new(Mutex::new(themes));
+        mods.push(Box::new(ThemeMod(Arc::clone(&themes))));
         #[cfg(feature = "profile")]
         mods.push(Box::new(crate::ProfilerUiMod));
         mods.extend(config.mods);
@@ -390,6 +404,10 @@ impl ShellApp {
         let (dock, mut messages) = Dock::load(layouts, default_slots(), &strings);
         if unusable {
             let path = preferences_file.path().display().to_string();
+            messages.push(strings.format(ShellText::SettingsUnusable, &[("path", &path)]));
+        }
+        for path in lock(&themes).unusable() {
+            let path = path.display().to_string();
             messages.push(strings.format(ShellText::SettingsUnusable, &[("path", &path)]));
         }
         let mut recent_file = SettingsFile::new(
@@ -430,6 +448,7 @@ impl ShellApp {
             dock,
             bus,
             preferences_file,
+            themes,
             recent_file,
             seen_path: None,
             palette: None,
@@ -439,6 +458,9 @@ impl ShellApp {
             picked_hole: None,
             chosen_fill: None,
             picking: None,
+            unit_ask: None,
+            framing: Vec::new(),
+            copied: None,
             failed_save: None,
             quitting: false,
             recovery,
@@ -473,7 +495,11 @@ impl ShellApp {
         if self.set_up_at.is_none() {
             self.set_up_at = Some(ctx.cumulative_pass_nr());
             install_fonts(ctx);
-            apply_theme(ctx, self.core.preferences.theme);
+            let mut themes = lock(&self.themes);
+            // The look set up here is the one chosen at the start.
+            themes.take_change();
+            apply_theme(ctx, &self.core.preferences.theme, &themes);
+            drop(themes);
             let waker = ctx.clone();
             self.core.engine.set_waker(move || waker.request_repaint());
             self.driver.attach(ctx);
@@ -493,6 +519,7 @@ impl ShellApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.tell_ended_jobs();
+        self.frame_imports(ctx);
         self.note_project_file();
         self.keep_control_awake(ctx);
     }
@@ -517,7 +544,11 @@ impl ShellApp {
         for effect in effects {
             self.apply(effect);
         }
-        self.take_requests();
+        // The toolkit sends a paste only while the system's clipboard holds text.
+        if let Some(text) = self.copied.take() {
+            ctx.copy_text(text);
+        }
+        self.take_requests(&ctx);
         self.keep_re_place(&ctx);
         self.view.keep_brush(self.dock.workspace());
         let preview = self.dock.workspace() == Workspace::Preview;
@@ -651,14 +682,15 @@ impl ShellApp {
                 rest.push((call.request, call.on_reply));
             }
         }
-        self.take_requests();
+        self.take_requests(ctx);
         let mut service = std::mem::take(&mut self.service);
         service.serve(ctx, self, rest);
         self.service = service;
     }
 
     /// Carries out what the window's own commands asked for.
-    fn take_requests(&mut self) {
+    fn take_requests(&mut self, ctx: &egui::Context) {
+        self.follow_themes(ctx);
         for request in self.bus.take() {
             match request {
                 WindowRequest::Show(workspace) => self.dock.show_workspace(workspace),
@@ -673,6 +705,30 @@ impl ShellApp {
                 WindowRequest::Quit => self.quitting = true,
             }
         }
+    }
+
+    /// Puts a change of the themes into effect, and keeps the choice in the preferences.
+    fn follow_themes(&mut self, ctx: &egui::Context) {
+        let mut themes = lock(&self.themes);
+        if !themes.take_change() {
+            return;
+        }
+        let chosen = themes.chosen().clone();
+        let base = themes.fallback();
+        apply_theme(ctx, &chosen, &themes);
+        drop(themes);
+        let preferences = &mut self.core.preferences;
+        if preferences.theme != chosen || preferences.own_base != base {
+            preferences.theme = chosen;
+            preferences.own_base = base;
+            save_settings(&self.preferences_file, prefs::to_json(preferences));
+        }
+        ctx.request_repaint();
+    }
+
+    /// The themes with their colours, for `read_themes`.
+    pub(crate) fn read_themes(&self) -> ThemesInfo {
+        themes_info(&lock(&self.themes))
     }
 
     fn apply(&mut self, effect: PanelEffect) {
@@ -700,6 +756,10 @@ impl ShellApp {
                 self.core.engine.skinned(model);
             }
             PanelEffect::LookNear(plate, offsets) => self.core.engine.look_near(plate, &offsets),
+            PanelEffect::Reveal(workspace, panel) => {
+                self.dock.show_workspace(workspace);
+                self.dock.reveal(&panel);
+            }
         }
     }
 
@@ -740,9 +800,15 @@ impl ShellApp {
                 let said = self.core.engine.session().said().iter();
                 let said: Vec<String> = said.map(|said| strings.message(said)).collect();
                 self.message = (!said.is_empty()).then(|| said.join(" "));
+                if ["clipboard.copy", "clipboard.cut"].contains(&command.to_string().as_str()) {
+                    self.copied = self.core.engine.session().clip_text();
+                }
             }
             Ok(Ran::Job(job)) => {
                 self.message = None;
+                if command.to_string() == CMD_IMPORT {
+                    self.framing.push(job);
+                }
                 if command.to_string() == CMD_SLICE {
                     self.dock.show_workspace(Workspace::Preview);
                 }
@@ -796,7 +862,7 @@ impl ShellApp {
             return;
         }
         let title = def.label.clone();
-        // Only the import that follows the bar's entry gives its resin to the plate.
+        // Only an import that the bar or the Profiles window asks for gives its resin to the plate.
         let resin_for = picks.then(|| self.resin_for.take()).flatten();
         if command.to_string() == CMD_CLEAR_HISTORY {
             self.clearing = Some(self.core.engine.clearable_bytes());
@@ -844,7 +910,8 @@ impl ShellApp {
         if command.to_string() == CMD_IMPORT
             && let Some(dialogs) = &self.dialogs
         {
-            let pick = dialogs.pick_open_many(&title, &self.model_extensions());
+            let kinds = file_kinds(&self.core.strings, &self.model_extensions());
+            let pick = dialogs.pick_open_many(&title, &kinds);
             self.picking = Some(Picking::Many(pick));
             return;
         }
@@ -928,6 +995,15 @@ impl ShellApp {
                     offer_machine_ending(&mut def, session.editor().document());
                     add_save_extensions(&def.params, &mut params);
                 }
+                if one.command.to_string() == CMD_REPLACE_FILE {
+                    let paths = params.values().filter_map(|value| match value {
+                        Value::Path(path) => Some(path.clone()),
+                        _ => None,
+                    });
+                    let paths = paths.collect();
+                    self.run_with_unit(one.command, params, paths);
+                    return;
+                }
                 let before = self.resin_names();
                 self.run(one.command, params, None);
                 let mut after = self.resin_names().into_iter();
@@ -936,9 +1012,12 @@ impl ShellApp {
                 {
                     let settings = ParamValues::from([
                         (built_in_name("plate"), Value::Ref(Some(plate))),
-                        (built_in_name("name"), Value::Text(new)),
+                        (built_in_name("name"), Value::Text(new.clone())),
                     ]);
                     self.run(shell_mod::command_id("plate.set_resin"), settings, None);
+                    if self.profiles.is_open() {
+                        self.profiles.open(OpenProfiles::Show(Kind::Resin, new));
+                    }
                 }
             }
             Poll::Ready(None) => self.resin_for = None,
@@ -954,9 +1033,51 @@ impl ShellApp {
 
     fn import(&mut self, paths: Vec<PathBuf>) {
         let command = CommandId::parse(CMD_IMPORT).expect("a built-in command id is valid");
+        // Files that arrive while the question is open join those it is about.
+        let asked = self.unit_ask.take_if(|ask| ask.command == command);
+        let mut all = asked.map_or_else(Vec::new, |ask| ask.paths);
+        all.extend(paths);
         let name = ParamName::new("paths").expect("a built-in name is valid");
-        let paths = Value::List(paths.into_iter().map(Value::Path).collect());
-        self.run(command, ParamValues::from([(name, paths)]), None);
+        let listed = Value::List(all.iter().cloned().map(Value::Path).collect());
+        self.run_with_unit(command, ParamValues::from([(name, listed)]), all);
+    }
+
+    /// Runs `command`, which reads the model files `paths`, after asking for their unit when one
+    /// of them states none.
+    fn run_with_unit(&mut self, command: CommandId, params: ParamValues, paths: Vec<PathBuf>) {
+        match UnitAsk::new(command, params, paths) {
+            Ok(ask) => self.unit_ask = Some(ask),
+            Err((command, params)) => self.run(command, params, None),
+        }
+    }
+
+    /// Has the view frame what an import brought in, once its shapes are worked out.
+    fn frame_imports(&mut self, ctx: &egui::Context) {
+        if self.framing.is_empty() {
+            return;
+        }
+        let settled = self.core.engine.is_settled();
+        let jobs = self.core.engine.jobs();
+        let mut came_in = false;
+        self.framing.retain(|&id| {
+            let job = jobs.iter().find(|job| job.id == id);
+            match job.map(|job| &job.state) {
+                Some(JobState::Running) => true,
+                Some(JobState::Done) => {
+                    came_in |= settled;
+                    !settled
+                }
+                _ => false,
+            }
+        });
+        if came_in {
+            // Run past `run`, so that what the import said stays in the status bar.
+            let frame = shell_mod::command_id("view.frame");
+            match self.core.engine.run(&frame, &ParamValues::new(), None) {
+                Ok(_) => ctx.request_repaint(),
+                Err(error) => tracing::warn!(%error, "the view could not frame the import"),
+            }
+        }
     }
 
     /// The file endings that the import command reads, as its setting lists them.
@@ -1023,6 +1144,7 @@ impl ShellApp {
     /// Whether something that lies over the Profiles window takes the keys.
     fn keys_blocked_above_profiles(&self) -> bool {
         self.prompt.is_some()
+            || self.unit_ask.is_some()
             || self.palette.is_some()
             || self.closing.is_some()
             || self.offers_recovery()
@@ -1192,7 +1314,9 @@ impl ShellApp {
         let env = self.core.env(true);
         let view = shell_mod::panel_id(VIEW_PANEL);
         let mut cx = PanelContext::new(env, &view, PaneFocus::default(), effects);
-        self.profiles.show(ctx, &mut cx, escape_closes);
+        if let Some(plate) = self.profiles.show(ctx, &mut cx, escape_closes) {
+            self.resin_for = Some(plate);
+        }
         if let Some(mut prompt) = self.prompt.take() {
             let session = self.core.engine.session();
             let env = PromptEnv {
@@ -1220,7 +1344,19 @@ impl ShellApp {
                     PaletteAction::Command(command) => {
                         PanelEffect::Invoke(command, ParamValues::new())
                     }
+                    PaletteAction::With(command, params) => PanelEffect::Invoke(command, params),
                     PaletteAction::Recent(path) => open_recent_effect(&path),
+                }),
+            }
+        }
+        if let Some(mut ask) = self.unit_ask.take() {
+            match ask.show(ctx, &self.core.strings) {
+                UnitAnswer::Open => self.unit_ask = Some(ask),
+                UnitAnswer::Cancel => {}
+                UnitAnswer::Run(command, params) => effects.push(PanelEffect::Run {
+                    command,
+                    params,
+                    gesture: None,
                 }),
             }
         }
@@ -1342,17 +1478,27 @@ impl ShellApp {
             error: remote.error.as_ref(),
         });
         let env = self.core.env(true);
-        let answer = window.show(ctx, env, &self.core.preferences, remote, escape_closes);
-        let changed = !answer.changes.is_empty();
+        let themes = lock(&self.themes);
+        let answer = window.show(
+            ctx,
+            env,
+            &self.core.preferences,
+            &themes,
+            remote,
+            escape_closes,
+        );
+        drop(themes);
+        let before = self.core.preferences.clone();
         for change in answer.changes {
             self.apply_preference(ctx, change);
         }
-        if changed {
+        if self.core.preferences != before {
             save_settings(
                 &self.preferences_file,
                 prefs::to_json(&self.core.preferences),
             );
         }
+        self.follow_themes(ctx);
         if !answer.close {
             self.settings = Some(window);
         }
@@ -1361,9 +1507,22 @@ impl ShellApp {
     fn apply_preference(&mut self, ctx: &egui::Context, change: PrefsChange) {
         match change {
             PrefsChange::Theme(theme) => {
-                self.core.preferences.theme = theme;
-                apply_theme(ctx, theme);
+                let name = match theme {
+                    ThemeChoice::System => "System".to_owned(),
+                    ThemeChoice::Light => "Light".to_owned(),
+                    ThemeChoice::Dark => "Dark".to_owned(),
+                    ThemeChoice::Own(name) => name,
+                };
+                let settings = ParamValues::from([(built_in_name("name"), Value::Text(name))]);
+                self.run(shell_mod::command_id(CMD_CHOOSE), settings, None);
             }
+            PrefsChange::Run { command, params } => {
+                self.run(shell_mod::command_id(command), params, None);
+            }
+            PrefsChange::Ask { command, params } => {
+                self.invoke_with(&shell_mod::command_id(command), params);
+            }
+            PrefsChange::Preview(theme) => lock(&self.themes).preview(&theme),
             // The engine takes the limit when it starts.
             PrefsChange::MemoryLimit(limit) => self.core.preferences.memory_limit_bytes = limit,
             PrefsChange::Bind { chord, action } => self.change_keymap(|keymap, _| {
@@ -1503,7 +1662,8 @@ impl ShellApp {
                     &extensions,
                 );
                 let title = self.core.strings.text(ShellText::Save);
-                let pick = dialogs.pick_save(title, &extensions, &suggested);
+                let kinds = file_kinds(&self.core.strings, &extensions);
+                let pick = dialogs.pick_save(title, &kinds, &suggested);
                 self.closing = Some(Closing::Picking(pick, then));
             }
             Err(error) => self.message = Some(self.core.strings.message(&error.message())),
@@ -1800,7 +1960,7 @@ fn save_settings(file: &SettingsFile, body: serde_json::Map<String, serde_json::
 /// The default layout of each workspace.
 fn default_slots() -> [Slots; 4] {
     let panel = |id: &str| PanelId::parse(id).expect("a built-in panel id is valid");
-    let mut bottom = vec![panel("lists.problems"), panel("lists.tasks")];
+    let mut bottom = vec![panel("lists.tasks")];
     if cfg!(feature = "profile") {
         bottom.push(panel("profiler.main"));
     }
@@ -1816,11 +1976,7 @@ fn default_slots() -> [Slots; 4] {
         ],
         shares: [0.0, 0.74, 0.26],
     };
-    let mut support_bottom = vec![
-        panel("lists.issues"),
-        panel("support.edits"),
-        panel("lists.problems"),
-    ];
+    let mut support_bottom = vec![panel("lists.issues"), panel("support.edits")];
     if cfg!(feature = "profile") {
         support_bottom.push(panel("profiler.main"));
     }

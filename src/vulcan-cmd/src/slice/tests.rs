@@ -12,10 +12,10 @@ use vulcan_geom::weld::join_equal_corners;
 use vulcan_graph::scene::EDIT_SUPPORTS;
 use vulcan_graph::scene::{self, MODEL, PLATE, SLICE};
 use vulcan_graph::{
-    BodyRole, KindId, Message, ObjectId, ParamName, ParamValues, Value, built_in_name as name,
+    BodyRole, KindId, Message, ObjectId, ParamName, ParamValues, Unit, Value, built_in_name as name,
 };
 use vulcan_io::{read_stl, write_stl};
-use vulcan_profile::{Kind, Profile};
+use vulcan_profile::{Kind, Library, Profile, photon_p1_max, start_values};
 use vulcan_resin::print::{LayerFile, PrintFile, pack};
 use vulcan_resin::raster::{Edges, LayerRuns, Rings, Screen, draw};
 use vulcan_resin::repair::LayerRepair;
@@ -26,6 +26,7 @@ use crate::checks::CheckState;
 use crate::engine::{Engine, EngineConfig, Ran};
 use crate::fixtures::{cmd, pick_printer};
 use crate::mesh_facts::Lookup;
+use crate::plate::missing;
 use crate::{CommandError, FixAct, Issue, IssueKind, IssueSize, JobId, JobState, Problem};
 
 /// A folder for one test, moved to the recycle bin at the end.
@@ -1272,4 +1273,72 @@ fn a_column_cured_in_every_layer_is_white() {
     let shares: BTreeSet<u8> = all.share.iter().copied().collect();
     // Dark beside the boxes, four tenths under the low one and white under the high one.
     assert_eq!(shares, BTreeSet::from([0, 102, 255]));
+}
+
+#[test]
+fn a_resin_from_start_values_can_be_sliced() {
+    let folder = Folder::new("start-values");
+    for machine in Library::open(&folder.0).all(Kind::Machine) {
+        let left = missing(Some(machine), &start_values(machine));
+        assert!(left.is_empty(), "{} lacks {left:?}", machine.name);
+    }
+    let mut plate = Plate::new(&folder, 2, &start_values(&photon_p1_max()));
+    plate.slice();
+    assert_eq!(plate.info().cannot_save, None);
+}
+
+#[test]
+fn all_missing_values_are_named_at_once() {
+    let folder = Folder::new("all-missing");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    let step = first(&plate.engine, SLICE);
+    for (setting, unit) in [
+        ("exposure", Unit::Second),
+        ("bottom_exposure", Unit::Second),
+        ("normal_lift_1", Unit::Millimetre),
+    ] {
+        plate.set_step(step, setting, Value::Number { value: 0.0, unit });
+    }
+    plate.slice();
+    let refusal = plate.info().cannot_save.unwrap();
+    assert_eq!(
+        plate.text(&refusal.why),
+        "My grey has no exposure, bottom exposure, lift."
+    );
+    let setting = ParamName::new("exposure").unwrap();
+    assert_eq!(refusal.fix.unwrap().act, FixAct::FillIn { setting });
+}
+
+#[test]
+fn a_price_shows_only_for_a_priced_resin() {
+    let folder = Folder::new("price");
+    // 50 by 50 by 100 mm, on whole millimetres of a plate with pixels of 1 mm: 250 ml.
+    let block = (Vec3::ZERO, Vec3::new(50.0, 50.0, 100.0));
+    let mut plate = Plate::holding(&folder, 2, &resin(""), &[block]);
+    plate.set_machine(&[("size", Value::Point3(DVec3::new(200.0, 200.0, 200.0)))]);
+    let low = plate.engine.world_box(plate.model).unwrap().min;
+    plate.move_box(75.0 - low.x);
+    let place = scene::steps_of(plate.engine.session().editor().document(), plate.model)[1];
+    let document = plate.engine.session().editor().document();
+    let Some(&Value::Point3(at)) = document.object(place).unwrap().value(&name("move")) else {
+        panic!("the box has no place");
+    };
+    plate.set_step(place, "move", Value::Point3(at + DVec3::Y * (75.0 - low.y)));
+    let step = first(&plate.engine, SLICE);
+    let layer = Value::Number {
+        value: 0.125,
+        unit: Unit::Millimetre,
+    };
+    plate.set_step(step, "layer_height", layer);
+    let price = |value| Value::Number {
+        value,
+        unit: Unit::MoneyPerLitre,
+    };
+    plate.set_step(step, "price", price(40.0));
+    plate.settle();
+    plate.slice();
+    assert_eq!(plate.info().numbers.unwrap().price, Some(10.0));
+
+    plate.set_step(step, "price", price(0.0));
+    assert_eq!(plate.info().numbers.unwrap().price, None);
 }

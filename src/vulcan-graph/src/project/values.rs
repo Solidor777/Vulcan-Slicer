@@ -73,6 +73,7 @@ pub fn value_to_json(value: &Value) -> Json {
                 Unit::GramPerMillilitre => "g_per_ml",
                 Unit::Newton => "n",
                 Unit::SquareMillimetre => "mm2",
+                Unit::MoneyPerLitre => "money_per_l",
             };
             json!({ key: value })
         }
@@ -131,6 +132,10 @@ pub fn value_from_json(json: &Json) -> Option<Value> {
         "mm2" => Value::Number {
             value: inner.as_f64()?,
             unit: Unit::SquareMillimetre,
+        },
+        "money_per_l" => Value::Number {
+            value: inner.as_f64()?,
+            unit: Unit::MoneyPerLitre,
         },
         "text" => Value::Text(inner.as_str()?.to_owned()),
         "choice" => Value::Choice(inner.as_str()?.to_owned()),

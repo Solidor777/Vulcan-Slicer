@@ -8,7 +8,7 @@ use vulcan_graph::scene::{SUPPORTS, steps_of};
 use vulcan_graph::{ObjectId, Value};
 
 use super::IssuesPanel;
-use crate::fixtures::{CUP, PanelBench};
+use crate::fixtures::{CUP, PanelBench, scratch_dir};
 use crate::lists::is_kind;
 use crate::panel_context::plate_of;
 
@@ -146,4 +146,88 @@ fn a_cup_that_pulls_too_hard_is_marked_in_its_row() {
     let help = "Pulls harder than your printer allows and can tear the print. \
                 An estimate, not calibrated.";
     bench.harness.get_by_label(help);
+}
+
+#[test]
+fn without_a_resin_the_list_offers_to_choose_one() {
+    let mut bench = PanelBench::new(Box::<IssuesPanel>::default());
+    bench.import();
+    bench.draw();
+    bench.harness.get_by_label("Choose a resin first.");
+    bench.harness.get_by_label("Choose resin");
+}
+
+#[test]
+fn a_step_that_failed_stands_in_the_issue_list_with_its_fix() {
+    let folder = scratch_dir();
+    let path = folder.join("open.stl");
+    // A tetrahedron that lacks one face.
+    let corners = [[0, 0, 0], [10, 0, 0], [0, 10, 0], [0, 0, 10]];
+    let mut text = String::from("solid t\n");
+    for triangle in [[0, 2, 1], [0, 1, 3], [0, 3, 2]] {
+        text.push_str("facet normal 0 0 0\nouter loop\n");
+        for [x, y, z] in triangle.map(|corner: usize| corners[corner]) {
+            text.push_str(&format!("vertex {x} {y} {z}\n"));
+        }
+        text.push_str("endloop\nendfacet\n");
+    }
+    text.push_str("endsolid t\n");
+    std::fs::write(&path, text).unwrap();
+    let mut bench = PanelBench::new(Box::<IssuesPanel>::default());
+    let paths = Value::List(vec![Value::Path(path)]);
+    bench.run("file.import", &[("paths", paths)]);
+    bench.wait_until("the model is in", |engine| {
+        let document = engine.session().editor().document();
+        document
+            .objects()
+            .any(|object| is_kind(document, object.id(), "scene.model"))
+    });
+    let model = bench.first_of("scene.model");
+    let settings = [
+        ("model", Value::Ref(Some(model))),
+        ("kind", Value::Text("step.repair".to_owned())),
+    ];
+    bench.run("step.add", &settings);
+    let step = bench.first_of("step.repair");
+    let settings = [
+        ("step", Value::Ref(Some(step))),
+        ("name", Value::Text("fill_holes".to_owned())),
+        ("value", Value::Bool(false)),
+    ];
+    bench.run("step.set", &settings);
+    bench.wait_until("the step failed", |engine| {
+        engine.is_settled()
+            && engine
+                .problems()
+                .iter()
+                .any(|found| found.step == Some(step))
+    });
+
+    let row = bench
+        .harness
+        .get_by_label_contains("3 edges stay open")
+        .rect();
+    let fix = bench.harness.get_by_label("Rebuild").rect();
+    assert!(fix.y_range().contains(row.center().y), "{fix:?} {row:?}");
+}
+
+#[test]
+fn the_small_overhangs_open_from_their_row() {
+    // A wall with a narrow ledge.
+    let wall = [[0.0, 0.0, 0.0], [20.0, 2.0, 16.0]];
+    let ledge = [[2.0, 1.5, 8.0], [2.4, 4.5, 10.0]];
+    let mut bench = PanelBench::new(Box::<IssuesPanel>::default());
+    bench.pick_resin();
+    bench.import_boxes(&[wall, ledge]);
+    bench.wait_until("the model is checked", |engine| {
+        let list = engine.issues(plate_of(engine.session()));
+        list.state == CheckState::Ready && !list.issues.is_empty()
+    });
+    bench.harness.get_by_label("1 small overhang");
+
+    bench.harness.get_by_label("Show: 1 small overhang").click();
+    bench.draw();
+
+    assert!(bench.harness.query_by_label("1 small overhang").is_none());
+    bench.harness.get_by_label("Overhang");
 }

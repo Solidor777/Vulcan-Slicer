@@ -5,9 +5,9 @@ use crate::{Menu, MenuSection};
 
 /// Making and opening a project.
 pub const FILE_DOCUMENT: MenuSection = MenuSection::new("file.document");
-/// Saving.
+/// Saving and exporting the project.
 pub const FILE_SAVE: MenuSection = MenuSection::new("file.save");
-/// Importing and exporting models.
+/// Saving the print file.
 pub const FILE_EXCHANGE: MenuSection = MenuSection::new("file.exchange");
 /// What else mods add to File.
 pub const FILE_MORE: MenuSection = MenuSection::new("file.more");
@@ -15,7 +15,7 @@ pub const FILE_MORE: MenuSection = MenuSection::new("file.more");
 pub const FILE_QUIT: MenuSection = MenuSection::new("file.quit");
 /// Undo and redo.
 pub const EDIT_HISTORY: MenuSection = MenuSection::new("edit.history");
-/// Deleting.
+/// Cutting, copying, pasting and deleting.
 pub const EDIT_DELETE: MenuSection = MenuSection::new("edit.delete");
 /// Selecting.
 pub const EDIT_SELECT: MenuSection = MenuSection::new("edit.select");
@@ -25,8 +25,12 @@ pub const EDIT_MORE: MenuSection = MenuSection::new("edit.more");
 pub const EDIT_PREFERENCES: MenuSection = MenuSection::new("edit.preferences");
 /// Naming and grouping.
 pub const OBJECT_GROUP: MenuSection = MenuSection::new("object.group");
-/// Moving, turning and scaling.
+/// Placing models on the plate.
 pub const OBJECT_TRANSFORM: MenuSection = MenuSection::new("object.transform");
+/// Changing the shape of a model.
+pub const OBJECT_SHAPE: MenuSection = MenuSection::new("object.shape");
+/// Supporting and repairing a model.
+pub const OBJECT_SUPPORT: MenuSection = MenuSection::new("object.support");
 /// What else mods add to Object.
 pub const OBJECT_MORE: MenuSection = MenuSection::new("object.more");
 /// Adding and removing steps.
@@ -51,7 +55,7 @@ pub const HELP_PALETTE: MenuSection = MenuSection::new("help.palette");
 pub const HELP_MORE: MenuSection = MenuSection::new("help.more");
 
 /// Every section a command can be placed into.
-pub(crate) const PLACEABLE: [MenuSection; 23] = [
+pub(crate) const PLACEABLE: [MenuSection; 25] = [
     FILE_DOCUMENT,
     FILE_SAVE,
     FILE_EXCHANGE,
@@ -64,6 +68,8 @@ pub(crate) const PLACEABLE: [MenuSection; 23] = [
     EDIT_PREFERENCES,
     OBJECT_GROUP,
     OBJECT_TRANSFORM,
+    OBJECT_SHAPE,
+    OBJECT_SUPPORT,
     OBJECT_MORE,
     STEP_ADD,
     STEP_ARRANGE,

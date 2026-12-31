@@ -17,6 +17,7 @@ use vulcan_graph::{Catalog, ChoiceOption, GestureId, Object, ParamDef, ParamType
 
 use crate::arithmetic::{evaluate, evaluate_whole};
 use crate::shortcuts::claim_escape;
+use crate::theme::{self, Role};
 use crate::units::{DECIMALS, display_number, from_display, suffix, to_display};
 use crate::{Strings, Text};
 
@@ -699,7 +700,7 @@ fn drag_number(
 }
 
 /// The drag speed of a number of `unit` in that unit, per pixel: 0.1 mm, 0.5 degree, 1% for a
-/// factor, 0.05 s, 0.1 mm/s, 1 °C or 0.01 g/ml.
+/// factor, 0.05 s, 0.1 mm/s, 1 °C, 0.01 g/ml or 0.1 of a price.
 fn number_speed(unit: Unit) -> f64 {
     match unit {
         Unit::Millimetre => 0.1,
@@ -709,7 +710,7 @@ fn number_speed(unit: Unit) -> f64 {
         Unit::MillimetrePerSecond => 0.1,
         Unit::Celsius => 1.0,
         Unit::GramPerMillilitre => 0.01,
-        Unit::Newton | Unit::SquareMillimetre => 0.1,
+        Unit::Newton | Unit::SquareMillimetre | Unit::MoneyPerLitre => 0.1,
     }
 }
 
@@ -970,7 +971,7 @@ fn colour_editor(
         _ => None,
     };
     let current = text.and_then(|text| Color32::from_hex(text).ok());
-    let mut colour = current.unwrap_or(Color32::GRAY);
+    let mut colour = current.unwrap_or_else(|| theme::colour(ui.ctx(), Role::WeakText));
     ui.horizontal(|ui| {
         let response = color_edit_button_srgba(ui, &mut colour, Alpha::Opaque);
         let word = match text {
@@ -1010,7 +1011,8 @@ pub(crate) fn colour_picker(
         FieldValue::Single(Value::Text(text)) => text.as_str(),
         _ => "",
     };
-    let mut colour = Color32::from_hex(text).unwrap_or(Color32::GRAY);
+    let none = theme::colour(ui.ctx(), Role::WeakText);
+    let mut colour = Color32::from_hex(text).unwrap_or(none);
     ui.vertical(|ui| {
         let automatic = env.strings.text(Text::FieldAutomatic);
         let none = ui.radio(text.is_empty(), automatic);

@@ -8,8 +8,8 @@ use vulcan_graph::scene::{
 };
 use vulcan_graph::step::StepTypes;
 use vulcan_graph::{
-    Catalog, KindId, KindSchema, ObjectId, ParamType, ParamValues, QualifiedName, Transaction,
-    Value,
+    Catalog, Document, KindId, KindSchema, ObjectId, ParamType, ParamValues, QualifiedName,
+    Transaction, Value,
 };
 
 use super::{
@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// The settings all steps share, which `step.set` leaves to the commands made for them.
-const SHARED: [&str; 13] = [
+const SHARED: [&str; 15] = [
     "label",
     "colour",
     "on",
@@ -42,6 +42,8 @@ const SHARED: [&str; 13] = [
     "kept_roles",
     "kept_skins",
     "kept_spare",
+    "kept_facts",
+    "kept_time",
 ];
 
 const TEXTS: [(&str, &str); 12] = [
@@ -204,6 +206,18 @@ fn commands() -> Vec<CommandDef> {
                 def("on", "On", ParamType::Bool, None, "Whether it runs."),
             ]))
             .internal(),
+        command("step.template", "Template step", template)
+            .with_params(schema(vec![
+                step(),
+                def(
+                    "on",
+                    "On",
+                    ParamType::Bool,
+                    None,
+                    "Whether it is a template.",
+                ),
+            ]))
+            .internal(),
         key_command("step.toggle", "Toggle step", "B", toggle),
         command("step.freeze", "Freeze step", freeze)
             .with_params(schema(vec![step()]))
@@ -327,7 +341,6 @@ fn store(
 fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
     let session = context.session();
     let model = model_of_params(session, params)?;
-    let chain = scene::steps_of(session.editor().document(), model);
     let catalog = session.editor().catalog();
     let kind = vulcan_graph::KindId::parse(text_of(params, "kind"))
         .ok()
@@ -336,21 +349,48 @@ fn add(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Com
         .ok_or_else(|| refused("step.kind"))?;
     let id = kind.id.clone();
 
-    // A pivot starts at the model's centre: the reference point of its first step, the Import, is
-    // the middle of the imported mesh's box.
     let mut values = ParamValues::new();
-    let centre = chain
-        .first()
-        .and_then(|&import| session.editor().document().object(import))
-        .and_then(|import| import.value(&name("reference_point")));
-    if let Some(centre) = centre
+    if let Some(centre) = import_middle(session.editor().document(), model)
         && kind.params.get(&name("pivot")).is_some()
     {
-        values.insert(name("pivot"), centre.clone());
+        values.insert(name("pivot"), centre);
     }
 
     let after = reference(params, "after");
     add_step(context, model, &id, values, after, |_, _| Ok(()))
+}
+
+/// Where the pivot of a new step of `model` starts: at the model's centre, which the reference
+/// point of its first step, the Import, holds as the middle of the imported mesh's box.
+pub(crate) fn import_middle(document: &Document, model: ObjectId) -> Option<Value> {
+    let import = *scene::steps_of(document, model).first()?;
+    let import = document.object(import)?;
+    import.value(&name("reference_point")).cloned()
+}
+
+/// The step that new steps of the kinds `kinds` follow in the chain of `model` when none is
+/// named: the shown step `shown`, else the end. A step goes before the supports, so that they are
+/// worked out on its result, unless it is itself one of the two support steps.
+pub(crate) fn default_after<'a>(
+    document: &Document,
+    model: ObjectId,
+    kinds: impl IntoIterator<Item = &'a KindId>,
+    shown: Option<ObjectId>,
+) -> Option<ObjectId> {
+    let is_support = |kind: &KindId| [SUPPORTS, EDIT_SUPPORTS].contains(&kind.to_string().as_str());
+    let others: Vec<&KindId> = kinds.into_iter().filter(|kind| !is_support(kind)).collect();
+    let wanted = shown.or_else(|| {
+        let before = before_supports(document, model).filter(|_| !others.is_empty());
+        let chain = before.unwrap_or_else(|| scene::steps_of(document, model));
+        chain.last().copied()
+    });
+    // A step that changes the shape cannot stand behind a support step, on or off.
+    let refused = |kind: &&KindId| scene::check_add_step(document, kind, wanted).is_err();
+    if others.iter().any(refused) {
+        scene::shape_end(document, model)
+    } else {
+        wanted
+    }
 }
 
 /// Puts a new step of the kind `kind` with the settings `values` into the chain of `model`, after
@@ -369,20 +409,7 @@ pub(crate) fn add_step(
     let document = session.editor().document();
     let chain = scene::steps_of(document, model);
     let shown = session.shown().get(&model).copied();
-    let support_step = [SUPPORTS, EDIT_SUPPORTS].contains(&kind.to_string().as_str());
-    let after = after.or_else(|| {
-        let end = || {
-            let before = before_supports(document, model).filter(|_| !support_step);
-            before.as_ref().unwrap_or(&chain).last().copied()
-        };
-        let wanted = shown.or_else(end);
-        // A step that changes the shape cannot stand behind a support step, on or off.
-        if !support_step && scene::check_add_step(document, kind, wanted).is_err() {
-            scene::shape_end(document, model)
-        } else {
-            wanted
-        }
-    });
+    let after = after.or_else(|| default_after(document, model, [kind], shown));
     if after.is_some_and(|after| !chain.contains(&after)) {
         return Err(refused("step.not_in_model"));
     }
@@ -602,6 +629,18 @@ fn set_on(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), 
     let step = target(context, params)?;
     let on = params.get(&name("on")) == Some(&Value::Bool(true));
     switch(context, step, on)
+}
+
+fn template(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let step = target(context, params)?;
+    let mut view = context.session().view_state().clone();
+    if params.get(&name("on")) == Some(&Value::Bool(true)) {
+        view.templates.insert(step);
+    } else {
+        view.templates.remove(&step);
+    }
+    context.set_view_state(view);
+    Ok(())
 }
 
 fn toggle(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {

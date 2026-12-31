@@ -7,6 +7,7 @@ use super::json::{PREFERENCES_FILE, PREFERENCES_TAG, from_json, to_json};
 use super::*;
 use crate::fixtures::{say_registry, scratch_dir};
 use crate::settings_file::{SETTINGS_VERSION, SettingsFile, SettingsLoad};
+use crate::theme::{Base, Role, Themes, apply_theme, colour, stock};
 use crate::{DragGesture, PointerButton, WheelAction};
 
 /// The chord `text`.
@@ -39,7 +40,8 @@ fn preferences_save_to_their_file_and_load_back() {
         held_key: Some(Key::Space),
     };
     let preferences = Preferences {
-        theme: ThemeChoice::Dark,
+        theme: ThemeChoice::Own("Night".into()),
+        own_base: Base::Light,
         keymap: KeymapOverrides {
             bound: vec![(chord("Mod+K"), say("soft"))],
             unbound: vec![(chord("Mod+S"), command("say.word"))],
@@ -64,6 +66,20 @@ fn preferences_save_to_their_file_and_load_back() {
         file.load(from_json),
         SettingsLoad::Loaded(ref loaded) if *loaded == preferences
     ));
+}
+
+/// Preferences that name a theme whose file is gone load, and show the stock theme it started
+/// from.
+#[test]
+fn a_lost_theme_falls_back_to_its_base() {
+    let mut body = to_json(&Preferences::default());
+    body.insert("theme".to_owned(), serde_json::json!("light"));
+    body.insert("own_theme".to_owned(), serde_json::json!("Gone"));
+    let preferences = from_json(&body).unwrap();
+    let themes = Themes::load(&scratch_dir(), preferences.own_base);
+    let ctx = egui::Context::default();
+    apply_theme(&ctx, &preferences.theme, &themes);
+    assert_eq!(colour(&ctx, Role::Panel), stock(Base::Light, Role::Panel));
 }
 
 /// The body of the default preferences has the documented fields and values.

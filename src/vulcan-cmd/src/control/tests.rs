@@ -89,6 +89,7 @@ fn examples() -> Vec<(&'static str, Json)> {
         ("read_history", json!({})),
         ("read_result", json!({ "model": 1 })),
         ("read_profiles", json!({})),
+        ("read_themes", json!({})),
         ("read_slice", json!({})),
         ("read_layer", json!({ "layer": 0 })),
         ("measure_layer", json!({ "layer": 0, "from": [1.0, 2.0] })),
@@ -888,6 +889,7 @@ fn every_answer_writes_the_json_a_caller_reads() {
                 status: "s".into(),
                 shown: [(oid(5), oid(6))].into(),
                 tools: [oid(5)].into(),
+                templates: [oid(6)].into(),
                 attached: [(oid(5), oid(6))].into(),
                 crashed: vec![CrashedProject {
                     id: "slot-1".into(),
@@ -908,6 +910,7 @@ fn every_answer_writes_the_json_a_caller_reads() {
                 "selection": [id.raw()],
                 "status": "s",
                 "shown": [{ "model": 5, "step": 6 }],
+                "templates": [6],
                 "crashed": [{ "id": "slot-1", "project": "b", "time_ms": 7 }],
                 "problems": [{
                     "text": { "key": "geo.wrong", "args": { "size": { "mm": 2.0 } } },

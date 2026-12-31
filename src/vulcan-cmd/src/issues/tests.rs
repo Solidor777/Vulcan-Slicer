@@ -15,6 +15,7 @@ use vulcan_profile::{Kind, Library, Profile};
 use vulcan_task::PoolConfig;
 
 use super::*;
+use crate::Problem;
 use crate::control::PendingCall;
 use crate::control::json::request_from_json;
 use crate::engine::EngineConfig;
@@ -397,69 +398,6 @@ fn next_goes_round_and_skips_hidden_ones() {
 }
 
 #[test]
-fn problems_counts_only_what_supports_do_not_mend() {
-    let mut plate = Plate::new("counted", &[&BLOCKS[..3]]);
-    let model = plate.models[0];
-    let bounds = plate.engine.world_box(model).unwrap();
-    let by = Value::Point3(DVec3::new(-bounds.min.x, 0.0, 0.0));
-    plate.run(
-        "object.move",
-        [("objects", Value::RefList(vec![model])), ("by", by)],
-    );
-    let said = |plate: &mut Plate| {
-        plate.issues();
-        let registry = plate.engine.session().registry();
-        let problems = plate.engine.problems();
-        let texts = problems.iter().map(|problem| registry.text(&problem.text));
-        texts.collect::<Vec<_>>()
-    };
-    let key = |plate: &mut Plate, kind| of_kind(&plate.issues(), kind).key.clone();
-
-    // The island is left to the supports the model does not have yet.
-    assert_eq!(said(&mut plate), ["model0: 1 issue."]);
-    let problems = plate.engine.problems();
-    let [show] = &problems[0].fixes[..] else {
-        panic!("{problems:?}");
-    };
-    let FixAct::Run { command, params } = show.act.clone() else {
-        panic!("{show:?}");
-    };
-    plate.engine.run(&command, &params, None).unwrap();
-    let edge = key(&mut plate, IssueKind::Bounds);
-    assert_eq!(plate.engine.session().issue(), Some(edge.as_str()));
-
-    plate.run(
-        "step.add",
-        [
-            ("model", Value::Ref(Some(model))),
-            ("kind", Value::Text("step.supports".to_owned())),
-        ],
-    );
-    let document = plate.engine.session().editor().document();
-    let step = *scene::steps_of(document, model).last().unwrap();
-    for (setting, value) in [
-        ("lift", Value::mm(0.0)),
-        ("rules", Value::Items(Vec::new())),
-    ] {
-        plate.run(
-            "step.set",
-            [
-                ("step", Value::Ref(Some(step))),
-                ("name", Value::Text(setting.to_owned())),
-                ("value", value),
-            ],
-        );
-    }
-    assert_eq!(said(&mut plate), ["model0: 2 issues."]);
-
-    let island = key(&mut plate, IssueKind::Island);
-    plate.run("issue.hide", [("key", Value::Text(island))]);
-    assert_eq!(said(&mut plate), ["model0: 1 issue."]);
-    plate.run("issue.hide", [("key", Value::Text(edge))]);
-    assert_eq!(said(&mut plate), [""; 0]);
-}
-
-#[test]
 fn read_issues_gives_kind_place_and_fixes() {
     let mut plate = Plate::new("read", &[&BLOCKS[..3]]);
     let island = plate.issues().issues[0].clone();
@@ -500,7 +438,14 @@ fn without_a_resin_the_list_says_so_and_still_checks_the_room() {
 /// Presses the button `word` of `issue`.
 fn press(plate: &mut Plate, issue: &Issue, word: &str) {
     let at = words(plate, issue).iter().position(|known| known == word);
-    let fix = &issue.fixes[at.unwrap_or_else(|| panic!("no {word} on {issue:?}"))];
+    press_fix(
+        plate,
+        &issue.fixes[at.unwrap_or_else(|| panic!("no {word} on {issue:?}"))],
+    );
+}
+
+/// Presses the button `fix`.
+fn press_fix(plate: &mut Plate, fix: &Fix) {
     let FixAct::Run { command, params } = &fix.act else {
         panic!("{fix:?}");
     };
@@ -732,4 +677,212 @@ fn a_hidden_bounds_issue_returns_once_the_model_moves() {
     move_by(&mut plate, model, DVec3::X * -2.0);
 
     assert_eq!(hidden(&plate.issues()), [false]);
+}
+
+/// The words of the problems of `rows`, each with those of its buttons.
+fn problem_rows(plate: &Plate, rows: &[ListRow]) -> Vec<(String, Vec<String>)> {
+    let registry = plate.engine.session().registry();
+    let words = |problem: &Problem| {
+        let buttons = problem.fixes.iter().map(|fix| registry.text(&fix.label));
+        (registry.text(&problem.text), buttons.collect())
+    };
+    rows.iter()
+        .filter_map(|row| match row {
+            ListRow::Problem(problem) => Some(words(problem)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn problems_stand_before_issues_and_strong_ones_before_weak() {
+    // A bowl that pulls like a suction cup, beside a block that floats lower than its hollow.
+    let bowl = [
+        [[0.0, 0.0, 0.0], [30.0, 30.0, 2.0]],
+        [[0.0, 0.0, 2.0], [2.0, 30.0, 8.0]],
+        [[28.0, 0.0, 2.0], [30.0, 30.0, 8.0]],
+        [[2.0, 0.0, 2.0], [28.0, 2.0, 8.0]],
+        [[2.0, 28.0, 2.0], [28.0, 30.0, 8.0]],
+        [[30.0, 0.0, 0.0], [32.0, 2.0, 0.5]],
+        [[32.0, 0.0, 1.0], [34.0, 2.0, 1.5]],
+    ];
+    let cube = [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]];
+    let mut plate = Plate::new("order", &[&bowl, &[cube]]);
+    // A cube with one side missing.
+    let mut open = Mesh::default();
+    add_box(&mut open, cube[0], cube[1]);
+    open.faces.truncate(10);
+    let file = plate._folder.0.join("open.stl");
+    write_stl(&file, &[(open.into(), DAffine3::IDENTITY)], &mut |_| true).unwrap();
+    let paths = Value::List(vec![Value::Path(file)]);
+    plate.run("file.import", [("paths", paths)]);
+    let cube = plate.models[1];
+    let bounds = plate.engine.world_box(cube).unwrap();
+    move_by(&mut plate, cube, DVec3::X * (-bounds.min.x - 5.0));
+    plate.issues();
+    plate.pump_until(|engine| engine.problems().len() == 2);
+
+    let rows = plate.engine.list_rows(plate.plate);
+
+    let said: Vec<String> = problem_rows(&plate, &rows)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "model1 sticks out 5.0 mm on the left.",
+            "open is not closed: 4 open edges.",
+        ]
+    );
+    assert!(matches!(rows[1], ListRow::Problem(_)), "{rows:?}");
+    let issues: Vec<&Issue> = rows
+        .iter()
+        .filter_map(|row| match row {
+            ListRow::Issue(issue) => Some(issue),
+            _ => None,
+        })
+        .collect();
+    assert!(issues[0].strong, "{issues:?}");
+    assert!(issues[1..].iter().all(|issue| !issue.strong), "{issues:?}");
+    // By layers alone the block would stand first.
+    assert!(issues[1].layer < issues[0].layer, "{issues:?}");
+}
+
+#[test]
+fn small_overhangs_are_one_row() {
+    // A wall with four ledges, three of them narrow.
+    let wall = [[0.0, 0.0, 0.0], [20.0, 2.0, 16.0]];
+    let small = |x: f32| [[x, 1.5, 8.0], [x + 0.4, 4.5, 10.0]];
+    let big = [[14.0, 1.5, 8.0], [16.0, 6.0, 10.0]];
+    let ledges = [wall, small(2.0), small(6.0), small(10.0), big];
+    let mut plate = Plate::new("small", &[&ledges]);
+    plate.issues();
+
+    let rows = plate.engine.list_rows(plate.plate);
+
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let [ListRow::Issue(large), ListRow::Small(folded)] = &rows[..] else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(folded.len(), 3);
+    for _ in 0..2 {
+        plate.run("issue.next", []);
+        assert_eq!(plate.engine.session().issue(), Some(large.key.as_str()));
+    }
+    plate.run("issue.show_small", [("on", Value::Bool(true))]);
+    assert_eq!(plate.engine.list_rows(plate.plate).len(), 4);
+}
+
+#[test]
+fn a_model_half_off_the_plate_can_be_moved_inside() {
+    let cube = [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]];
+    let mut plate = Plate::new("half-off", &[&[cube]]);
+    let model = plate.models[0];
+    let bounds = plate.engine.world_box(model).unwrap();
+    move_by(&mut plate, model, DVec3::X * (-bounds.min.x - 5.0));
+    plate.issues();
+
+    let rows = plate.engine.list_rows(plate.plate);
+
+    // The problem tells what the issue of the bounds would.
+    let [ListRow::Problem(problem)] = &rows[..] else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(problem_rows(&plate, &rows)[0].1, ["Move inside", "Arrange"]);
+    press_fix(&mut plate, &problem.fixes[0]);
+    plate.issues();
+    assert_eq!(plate.engine.list_rows(plate.plate), []);
+}
+
+#[test]
+fn with_only_small_overhangs_left_next_says_so() {
+    // A wall with a narrow ledge.
+    let wall = [[0.0, 0.0, 0.0], [20.0, 2.0, 16.0]];
+    let ledge = [[2.0, 1.5, 8.0], [2.4, 4.5, 10.0]];
+    let mut plate = Plate::new("small-only", &[&[wall, ledge]]);
+    plate.issues();
+
+    let said = refusal(&mut plate, "issue.next");
+
+    assert_eq!(said, "Only small overhangs are left.");
+}
+
+#[test]
+fn a_model_too_tall_for_the_printer_can_still_be_scaled_to_fit() {
+    // The printer is 300 mm high.
+    let tower = [[0.0, 0.0, 0.0], [10.0, 10.0, 301.0]];
+    let mut plate = Plate::without_resin("too-tall", &[&[tower]]);
+    plate.pump_until(|engine| engine.is_settled());
+
+    let rows = plate.engine.list_rows(plate.plate);
+
+    let [ListRow::Problem(problem)] = &rows[..] else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(problem_rows(&plate, &rows)[0].1, ["Scale to fit"]);
+    press_fix(&mut plate, &problem.fixes[0]);
+    plate.pump_until(|engine| engine.is_settled());
+    assert_eq!(plate.engine.list_rows(plate.plate), []);
+}
+
+#[test]
+fn read_issues_gives_the_rows_of_the_list_as_it_is_shown() {
+    // A bowl that pulls like a suction cup with a floating block beside it, and a wall with a
+    // narrow ledge.
+    let bowl = [
+        [[0.0, 0.0, 0.0], [30.0, 30.0, 2.0]],
+        [[0.0, 0.0, 2.0], [2.0, 30.0, 8.0]],
+        [[28.0, 0.0, 2.0], [30.0, 30.0, 8.0]],
+        [[2.0, 0.0, 2.0], [28.0, 2.0, 8.0]],
+        [[2.0, 28.0, 2.0], [28.0, 30.0, 8.0]],
+        [[30.0, 0.0, 0.0], [32.0, 2.0, 0.5]],
+        [[32.0, 0.0, 1.0], [34.0, 2.0, 1.5]],
+    ];
+    let wall = [[0.0, 0.0, 0.0], [20.0, 2.0, 16.0]];
+    let ledge = [[2.0, 1.5, 8.0], [2.4, 4.5, 10.0]];
+    let mut plate = Plate::new("read-rows", &[&bowl, &[wall, ledge]]);
+    plate.issues();
+
+    let answer = read(&mut plate, "read_issues", json!({}));
+
+    let issues = answer["issues"].as_array().unwrap();
+    let of = |key: &Json| issues.iter().find(|issue| issue["key"] == *key).unwrap();
+    let rows = answer["rows"].as_array().unwrap();
+    let (small, single) = rows.split_last().unwrap();
+    assert_eq!(of(&single[0]["issue"])["strong"], json!(true), "{rows:?}");
+    assert_eq!(of(&single[1]["issue"])["strong"], json!(false), "{rows:?}");
+    assert_eq!(small["small"].as_array().unwrap().len(), 1, "{rows:?}");
+    assert_eq!(of(&small["small"][0])["kind"], json!("overhang"));
+    assert_eq!(answer["show_small"], json!(false));
+    for row in &single[..2] {
+        plate.run("issue.next", []);
+        assert_eq!(json!(plate.engine.session().issue()), row["issue"]);
+    }
+    plate.run("issue.show_small", [("on", Value::Bool(true))]);
+    let opened = read(&mut plate, "read_issues", json!({}));
+    assert_eq!(opened["show_small"], json!(true));
+    let rows = opened["rows"].as_array().unwrap();
+    assert!(rows.iter().all(|row| row["issue"].is_string()), "{rows:?}");
+}
+
+#[test]
+fn a_closed_issue_is_no_longer_chosen() {
+    let mut plate = Plate::new("close", &[&BLOCKS]);
+    let model = plate.models[0];
+    plate.issues();
+    plate.run("issue.next", []);
+
+    plate.run("issue.close", []);
+
+    assert_eq!(plate.engine.session().issue(), None);
+    // A model chosen in its stead closes it too.
+    plate.run("issue.next", []);
+    plate.run("select.set", [("objects", Value::RefList(vec![model]))]);
+    assert_eq!(plate.engine.session().issue(), None);
+    // So does its going, when no other takes its place.
+    plate.run("issue.next", []);
+    plate.run("object.delete", [("objects", Value::RefList(vec![model]))]);
+    plate.engine.pump();
+    assert_eq!(plate.engine.session().issue(), None);
 }

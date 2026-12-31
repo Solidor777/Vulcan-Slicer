@@ -14,7 +14,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{Context, Response};
 use glam::DVec3;
 use vulcan_cmd::plate::file_ending;
-use vulcan_cmd::{CommandDef, CommandId, Session};
+use vulcan_cmd::{CommandDef, CommandId, Format, Session};
 use vulcan_graph::{Document, ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Value};
 
 use crate::asks::Field;
@@ -33,6 +33,23 @@ define_texts! {
         Cancel => "prompt.cancel" = "Cancel",
         Browse => "prompt.browse" = "Browse",
         Missing => "prompt.missing" = "{param} is needed.",
+    }
+}
+
+define_texts! {
+    pub(crate) enum KindText {
+        Models => "kind.models" = "3D models",
+        Stl => "kind.stl" = "STL",
+        Obj => "kind.obj" = "OBJ",
+        Ply => "kind.ply" = "PLY",
+        ThreeMf => "kind.three_mf" = "3MF",
+        Amf => "kind.amf" = "AMF",
+        Fbx => "kind.fbx" = "FBX",
+        Project => "kind.project" = "Vulcan project",
+        Print => "kind.print" = "Print file",
+        Profile => "kind.profile" = "Profile file",
+        Picture => "kind.picture" = "PNG picture",
+        Text => "kind.text" = "Text file",
     }
 }
 
@@ -109,6 +126,57 @@ impl<T> PickReply<T> {
     }
 }
 
+/// One kind of file a picker offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileKind {
+    /// The name a person reads, without endings.
+    pub name: String,
+    /// The file endings of the kind, without the dot.
+    pub extensions: Vec<String>,
+}
+
+/// The kinds a picker offers for files with `extensions`: for model files all of them together
+/// and then each format alone, else the one kind the endings name. None for no endings.
+pub(crate) fn file_kinds(strings: &Strings, extensions: &[String]) -> Vec<FileKind> {
+    let kind = |text: KindText, extensions: Vec<String>| FileKind {
+        name: strings.text(text).to_owned(),
+        extensions,
+    };
+    let offers = |ending: &str| extensions.iter().any(|extension| extension == ending);
+    let mut models = Format::ALL.iter().flat_map(|format| format.extensions());
+    if models.all(|ending| offers(ending)) {
+        let alone = Format::ALL.map(|format| {
+            let text = match format {
+                Format::Stl => KindText::Stl,
+                Format::Obj => KindText::Obj,
+                Format::Ply => KindText::Ply,
+                Format::ThreeMf => KindText::ThreeMf,
+                Format::Amf => KindText::Amf,
+                Format::Fbx => KindText::Fbx,
+            };
+            let endings = format.extensions().iter();
+            kind(text, endings.map(|&ending| ending.to_owned()).collect())
+        });
+        let all = kind(KindText::Models, extensions.to_vec());
+        return std::iter::once(all).chain(alone).collect();
+    }
+    if extensions.is_empty() {
+        return Vec::new();
+    }
+    let text = if offers("vulcan") {
+        KindText::Project
+    } else if offers("json") {
+        KindText::Profile
+    } else if offers("png") {
+        KindText::Picture
+    } else if offers("txt") {
+        KindText::Text
+    } else {
+        KindText::Print
+    };
+    vec![kind(text, extensions.to_vec())]
+}
+
 /// The system file pickers.
 ///
 /// The shell calls a provider when the only parameter a command lacks is a file path, and when
@@ -117,15 +185,15 @@ impl<T> PickReply<T> {
 /// answer is `None` when the user cancelled.
 pub trait FileDialogs {
     /// Starts asking the user for an existing file to read. `title` names the command, and
-    /// `extensions` are the file extensions to offer, without the dot; none offers every file.
-    fn pick_open(&self, title: &str, extensions: &[String]) -> PendingPick;
+    /// `kinds` are the kinds of file to offer, the first chosen; none offers every file.
+    fn pick_open(&self, title: &str, kinds: &[FileKind]) -> PendingPick;
 
     /// Starts asking the user for existing files to read, any number of them.
-    fn pick_open_many(&self, title: &str, extensions: &[String]) -> PendingPick<Vec<PathBuf>>;
+    fn pick_open_many(&self, title: &str, kinds: &[FileKind]) -> PendingPick<Vec<PathBuf>>;
 
     /// Starts asking the user for a file to write. `suggested_name` is the file name the picker
     /// starts with.
-    fn pick_save(&self, title: &str, extensions: &[String], suggested_name: &str) -> PendingPick;
+    fn pick_save(&self, title: &str, kinds: &[FileKind], suggested_name: &str) -> PendingPick;
 }
 
 /// Starts the picker a path parameter of type `ty` asks for, or `None` when `ty` is not a path.
@@ -140,15 +208,16 @@ pub(crate) fn start_pick(
     let ParamType::FilePath { save, extensions } = ty else {
         return None;
     };
+    let kinds = file_kinds(strings, extensions);
     Some(if *save {
         // What is exported under a name of its own is offered under that name.
         let suggested = match (named, extensions.first()) {
             (Some(named), Some(first)) => format!("{named}.{first}"),
             _ => suggested_name(strings, session, extensions),
         };
-        dialogs.pick_save(title, extensions, &suggested)
+        dialogs.pick_save(title, &kinds, &suggested)
     } else {
-        dialogs.pick_open(title, extensions)
+        dialogs.pick_open(title, &kinds)
     })
 }
 

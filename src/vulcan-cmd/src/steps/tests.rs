@@ -414,7 +414,7 @@ fn a_fold_stays_in_one_piece_and_goes_with_its_last_step() {
 
     // A fold of one step goes when the step moves into another fold.
     let (mut session, model, [_, first]) = self::session();
-    let [second, third] = [(); 2].map(|()| add_last(&mut session, model));
+    let [extra, second, third] = [(); 3].map(|()| add_last(&mut session, model));
     let fold = |session: &mut Session, steps: Vec<ObjectId>, title: &str| {
         let folded = [
             ("steps", Value::RefList(steps)),
@@ -422,8 +422,13 @@ fn a_fold_stays_in_one_piece_and_goes_with_its_last_step() {
         ];
         run(session, "graph.fold", &folded);
     };
-    fold(&mut session, vec![first], "One");
+    fold(&mut session, vec![first, extra], "One");
     fold(&mut session, vec![second, third], "Two");
+    run(
+        &mut session,
+        "step.remove",
+        &[("step", Value::Ref(Some(extra)))],
+    );
     let one = fold_of(&session, first);
     let between = [("step", Value::Ref(Some(first))), ("to", Value::Int(3))];
     run(&mut session, "step.move", &between);
@@ -468,6 +473,29 @@ fn a_fold_stays_in_one_piece_and_goes_with_its_last_step() {
     assert_eq!(chain, [import, first, y, z, third, fourth]);
     for step in [third, fourth] {
         assert_eq!(fold_of(&session, step), Some(Value::Ref(None)));
+    }
+}
+
+#[test]
+fn fold_says_why_it_cannot_run() {
+    let (mut session, model, [import, place]) = session();
+    let second = add_last(&mut session, model);
+    let meshes = Arc::new(MeshStore::new(
+        std::env::temp_dir().join("vulcan-steps-test"),
+    ));
+    for marked in [vec![], vec![place], vec![import, second]] {
+        let settings = ParamValues::from([
+            (name("steps"), Value::RefList(marked)),
+            (name("name"), Value::Text(String::new())),
+        ]);
+        let refused = session.run(&cmd("graph.fold"), &settings, None, &NoShapes, &meshes);
+        let Err(CommandError::Disabled { reason, .. }) = refused else {
+            panic!("fold ran without neighbouring steps");
+        };
+        assert_eq!(
+            session.registry().text(&reason),
+            "Mark steps next to each other first."
+        );
     }
 }
 
@@ -549,8 +577,11 @@ impl Repairing {
     }
 
     fn settle(&mut self) {
-        self.evaluator
-            .update(self.session.editor().document(), &BTreeMap::new());
+        self.evaluator.update(
+            self.session.editor().document(),
+            &BTreeMap::new(),
+            &std::collections::BTreeSet::new(),
+        );
         while !self.evaluator.is_settled() {
             self.evaluator.pump();
             std::thread::sleep(Duration::from_millis(1));

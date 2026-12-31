@@ -11,8 +11,12 @@ use glam::{DAffine3, DVec3};
 use vulcan_cmd::slice::PlatePictures;
 use vulcan_geom::{Box3, Mesh};
 use vulcan_render::{
-    Camera, Colours, GizmoDrawing, ItemKind, Light, Look, Scene, SceneItem, navigate, picture,
+    Camera, Colours, GizmoDrawing, ItemKind, Light, Look, Palette, Scene, SceneItem, navigate,
+    picture,
 };
+
+#[cfg(test)]
+mod tests;
 
 /// Draws the preview pictures of print files on a graphics device of its own, opened when the
 /// first picture is asked for. It needs no window.
@@ -72,6 +76,7 @@ impl PlatePictures for ViewPictures {
             light: Light::Camera,
             colours: Colours::Own,
             wire_px: 1.0,
+            palette: Palette::PRINT,
         };
         Some(picture(device, queue, &camera, size, &scene))
     }

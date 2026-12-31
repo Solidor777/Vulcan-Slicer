@@ -20,6 +20,8 @@ use occupied::{Occupied, all_clear};
 #[cfg(test)]
 mod tests;
 
+vulcan_prof::group!(ARRANGE, "arrange");
+
 /// What the person chooses about arranging.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArrangeSettings {
@@ -44,7 +46,7 @@ impl Default for ArrangeSettings {
 /// Where one item goes: first the turn, then the shift. Height is not touched.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moved {
-    /// Which of the items given to [`arrange`] this is.
+    /// Which of the items given to [`arrange`] this is; 0 for every copy of [`fill`].
     pub index: usize,
     /// Quarter turns counter-clockwise about the vertical through `about`.
     pub quarter_turns: u8,
@@ -88,6 +90,120 @@ pub fn arrange(
     }
     moved.sort_by_key(|one| one.index);
     Ok(moved)
+}
+
+/// The places of copies of `item` on a plate `plate_mm` wide and deep with its corner at the
+/// origin: as many as find room, at most `most`. What stands as `standing` stays where it is.
+pub fn fill(
+    standing: &[Footprint],
+    item: &Footprint,
+    plate_mm: DVec2,
+    settings: &ArrangeSettings,
+    most: usize,
+    task: &TaskContext,
+) -> Result<Vec<Moved>, Cancelled> {
+    vulcan_prof::scope!(ARRANGE, "fill");
+    let by = |packing, settings: &ArrangeSettings| {
+        fill_by(standing, item, plate_mm, settings, packing, most, task)
+    };
+    // As in [`best_packing`]: the packing that fits more, tried again flush with the edge.
+    let by_pile = by(Packing::Pile, settings)?;
+    let by_rows = by(Packing::Rows, settings)?;
+    let (best, packing) = if by_rows.len() > by_pile.len() {
+        (by_rows, Packing::Rows)
+    } else {
+        (by_pile, Packing::Pile)
+    };
+    if best.len() < most && settings.edge_mm > 0.0 {
+        let flush = ArrangeSettings {
+            edge_mm: 0.0,
+            ..*settings
+        };
+        let placed = by(packing, &flush)?;
+        if placed.len() > best.len() {
+            return Ok(placed);
+        }
+    }
+    Ok(best)
+}
+
+/// Lays copies of `item` round `standing` until none fits or `most` are laid.
+fn fill_by(
+    standing: &[Footprint],
+    item: &Footprint,
+    plate_mm: DVec2,
+    settings: &ArrangeSettings,
+    packing: Packing,
+    most: usize,
+    task: &TaskContext,
+) -> Result<Vec<Moved>, Cancelled> {
+    let Some((edge, inner)) = inside_edge(plate_mm, settings) else {
+        return Ok(Vec::new());
+    };
+    let gap = gap_cells(settings);
+    let mut plate = Occupied::empty(inner.0 + 2 * gap, inner.1 + 2 * gap);
+    let mut pile = (0, 0);
+    for one in standing {
+        task.check()?;
+        // A piece that stands between two cells takes both; rounding alone does not.
+        let at = one.corner_mm / CELL_MM - DVec2::splat(edge as f64);
+        let (low, high) = ((at + SLACK).floor(), (at - SLACK).ceil());
+        for y in [low.y, high.y] {
+            for x in [low.x, high.x] {
+                plate.paint(one, gap, x as isize, y as isize);
+            }
+        }
+        let end = high.max(DVec2::ZERO);
+        pile = (
+            pile.0.max((end.x as usize + one.mask.width()).min(inner.0)),
+            pile.1
+                .max((end.y as usize + one.mask.height()).min(inner.1)),
+        );
+    }
+    let mut placed = Vec::new();
+    while placed.len() < most {
+        let room = Room {
+            inner,
+            gap,
+            pile,
+            packing,
+            turns: settings.turns,
+        };
+        let Some((part, turned, (x, y))) = fit(item, &plate, &room, task)? else {
+            break;
+        };
+        plate.paint(&part, gap, x.cast_signed(), y.cast_signed());
+        pile = (
+            pile.0.max(x + part.mask.width()),
+            pile.1.max(y + part.mask.height()),
+        );
+        let corner = DVec2::new((x + edge) as f64, (y + edge) as f64) * CELL_MM;
+        placed.push(Moved {
+            index: 0,
+            quarter_turns: u8::from(turned),
+            about: item.middle_mm(),
+            shift: corner - part.corner_mm,
+            beside: false,
+        });
+    }
+    Ok(placed)
+}
+
+/// How far a corner may miss a cell by and still count as on it, in cells.
+const SLACK: f64 = 1e-6;
+
+/// The cells of the edge of the plate, and those of the plate inside it, or `None` where nothing
+/// is left inside.
+fn inside_edge(plate_mm: DVec2, settings: &ArrangeSettings) -> Option<(usize, Cells)> {
+    let edge = (settings.edge_mm / CELL_MM).ceil().max(0.0) as usize;
+    let width = (plate_mm.x / CELL_MM).floor() as usize;
+    let height = (plate_mm.y / CELL_MM).floor() as usize;
+    (width > 2 * edge && height > 2 * edge).then(|| (edge, (width - 2 * edge, height - 2 * edge)))
+}
+
+/// The gap, in cells.
+fn gap_cells(settings: &ArrangeSettings) -> usize {
+    (settings.gap_mm / CELL_MM).ceil().max(0.0) as usize
 }
 
 /// The plate as one packing left it.
@@ -154,18 +270,14 @@ fn pack(
     packing: Packing,
     task: &TaskContext,
 ) -> Result<Packed, Cancelled> {
-    let edge = (settings.edge_mm / CELL_MM).ceil().max(0.0) as usize;
-    let width = (plate_mm.x / CELL_MM).floor() as usize;
-    let height = (plate_mm.y / CELL_MM).floor() as usize;
-    if width <= 2 * edge || height <= 2 * edge {
+    let Some((edge, inner)) = inside_edge(plate_mm, settings) else {
         return Ok(Packed {
             moved: Vec::new(),
             left_out: (0..items.len()).collect(),
             pile_cells: 0,
         });
-    }
-    let inner = (width - 2 * edge, height - 2 * edge);
-    let gap = (settings.gap_mm / CELL_MM).ceil().max(0.0) as usize;
+    };
+    let gap = gap_cells(settings);
 
     // The plate carries a border of `gap` cells so that the room painted round an item at the
     // edge has somewhere to land.

@@ -15,6 +15,7 @@ use super::super::{View3dUiMod, lock};
 use crate::fixtures::PanelBench;
 use crate::panel_context::plate_of;
 use crate::preview::{Level, PreviewUiMod};
+use crate::theme::{Base, stock};
 use crate::{PanelContext, PanelView};
 
 type Table = Arc<Mutex<Option<Arc<LayerColours>>>>;
@@ -29,7 +30,8 @@ struct Probe {
 impl PanelView for Probe {
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let plate = plate_of(cx.session());
-        *lock(&self.table) = super::look::layer_colours(&lock(&self.ui_mod.shared), cx, plate);
+        let shared = &self.ui_mod.shared;
+        *lock(&self.table) = super::look::layer_colours(&lock(shared), ui.ctx(), cx, plate);
         self.view.ui(ui, cx);
     }
 }
@@ -78,8 +80,10 @@ fn colours(table: &Table) -> Vec<[u8; 4]> {
 /// The colours of the two parts of the stepped shape, 40 layers of the plate and 120 of the post,
 /// and of what is above the slice.
 fn parts(plate: Level, post: Level) -> Vec<[u8; 4]> {
-    let mut colours = vec![plate.colour().to_array(); 40];
-    colours.resize(160, post.colour().to_array());
+    // The bench draws in the dark theme.
+    let colour = |level: Level| stock(Base::Dark, level.role()).to_array();
+    let mut colours = vec![colour(plate); 40];
+    colours.resize(160, colour(post));
     colours.push(NONE);
     colours
 }

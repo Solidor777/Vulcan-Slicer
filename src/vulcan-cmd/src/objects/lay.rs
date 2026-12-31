@@ -2,7 +2,7 @@
 //! Laying a model on a face and dropping models to the plate. Both read the bodies as they are
 //! drawn and write plain numbers into the placement settings.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DAffine3, DMat3, DQuat, DVec3};
 use vulcan_graph::scene::{self, MODEL};
@@ -19,7 +19,7 @@ pub(super) const HOLES_CHANGED: &str = "object.lay_holes_changed";
 /// How high the lowest model under `node` hangs, after `by`, over the height it comes to rest at:
 /// the plate, or where its supports lift it to. `None` when there is nothing to measure. Supports
 /// are made again for a moved model, so where they stand now says nothing.
-fn lowest(
+pub(super) fn lowest(
     context: &CommandContext<'_>,
     node: ObjectId,
     by: DAffine3,
@@ -122,6 +122,41 @@ pub(crate) fn lay_down(
     place::transform(context, &[model], &[model], &Transform::Each(motions))
 }
 
+/// How far a node may be from the height it rests at and still count as standing there,
+/// millimetres.
+const RESTS_MM: f64 = 0.01;
+
+/// Whether the height of `node` is its own to set: a tool is not dropped by itself, and an
+/// attached model stays on its place.
+fn has_own_height(
+    context: &CommandContext<'_>,
+    tools: &BTreeSet<ObjectId>,
+    node: ObjectId,
+) -> bool {
+    let document = context.session().editor().document();
+    let models = models_under(document, &[node]);
+    let tool = !models.is_empty() && models.iter().all(|model| tools.contains(model));
+    !tool && !is_attached(document, node)
+}
+
+/// Those of `nodes` that stand where they come to rest.
+pub(super) fn resting(
+    context: &CommandContext<'_>,
+    nodes: &[ObjectId],
+) -> Result<BTreeSet<ObjectId>, CommandError> {
+    let tools = context.shapes().tools();
+    let mut resting = BTreeSet::new();
+    for &node in nodes {
+        if has_own_height(context, &tools, node)
+            && lowest(context, node, DAffine3::IDENTITY)?
+                .is_some_and(|height| height.abs() <= RESTS_MM)
+        {
+            resting.insert(node);
+        }
+    }
+    Ok(resting)
+}
+
 /// Sets the height of each chosen node so that its lowest point is on the plate, or at the height
 /// its supports lift it to. A group moves as one piece. A tool is not dropped by itself, and an
 /// attached model stays on its place.
@@ -131,13 +166,8 @@ pub(super) fn drop_to_plate(
 ) -> Result<(), CommandError> {
     let nodes = chosen(context, params)?;
     let tools = context.shapes().tools();
-    let document = context.session().editor().document();
-    let mut top = topmost(document, &nodes);
-    top.retain(|&node| {
-        let models = models_under(document, &[node]);
-        let tool = !models.is_empty() && models.iter().all(|model| tools.contains(model));
-        !tool && !is_attached(document, node)
-    });
+    let mut top = topmost(context.session().editor().document(), &nodes);
+    top.retain(|&node| has_own_height(context, &tools, node));
     let mut motions = BTreeMap::new();
     for &node in &top {
         if let Some(height) = lowest(context, node, DAffine3::IDENTITY)? {

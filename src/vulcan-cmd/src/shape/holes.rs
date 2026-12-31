@@ -18,10 +18,15 @@ use crate::steps::add_step;
 use crate::{CommandContext, CommandError, Registrar, RegistryError};
 
 /// What the name of the model of the plugs ends with.
-const PLUGS: &str = "plugs";
+pub(super) const PLUGS: &str = "plugs";
 
 fn plugged(item: &Item) -> bool {
     item.on && item.values.get(&name("plug")) == Some(&Value::Bool(true))
+}
+
+/// Whether a hole of the Drain holes step `record` is on and has a plug.
+pub(super) fn has_plugs(record: &Object) -> bool {
+    matches!(record.value(&name("holes")), Some(Value::Items(items)) if items.iter().any(plugged))
 }
 
 /// What a change to the holes of a Drain holes step does to the model of its plugs: it is made when

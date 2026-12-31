@@ -7,23 +7,100 @@ use glam::DVec2;
 use vulcan_cmd::slice::{LayerRuns, PixelRun, Run, SeenLayer};
 use vulcan_cmd::{Issue, IssueKind, IssueList, LayerHeights};
 
-use super::{Part, Turn, greys, scales};
-use crate::lists::issues::kind_colour;
+use super::{Inks, Part, Turn, greys, scales};
+use crate::theme::{contrast_ratio, readable_on};
 
-/// What removed and added pixels are shown in.
-const REMOVED: Color32 = Color32::from_rgb(230, 60, 60);
-const ADDED: Color32 = Color32::from_rgb(60, 200, 90);
-/// How much of its kind's colour a pixel of the chosen issue takes, and one of another.
+/// How much of its kind's colour a pixel of the chosen issue takes, and one of another, where
+/// that can be seen.
 const CHOSEN_SHARE: f32 = 0.9;
 const OTHER_SHARE: f32 = 0.5;
+/// The least contrast of a mark to the pixels it covers, of the chosen issue and of another.
+///
+/// Source: Web Content Accessibility Guidelines 2.x, contrast of a graphical object (3) and of
+/// text (4.5), which keeps the chosen one apart from the others.
+const CHOSEN_CONTRAST: f64 = 4.5;
+const OTHER_CONTRAST: f64 = 3.0;
+/// The step in which a share is raised until its mark can be seen.
+const SHARE_STEP: f32 = 0.02;
 /// The least width and depth of what an issue's mark is made of, millimetres. Places this close
 /// meet every part of it.
 const MARK_MM: f64 = 0.2;
 
+/// How a mark colours the dots it covers.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Tint {
+    colour: Color32,
+    /// Black or white, the one further from the pixels covered.
+    far: Color32,
+    /// Up to 1 the share of `colour` in a dot, past it the share of `far` in the mark.
+    share: f32,
+}
+
+impl Tint {
+    /// The tint towards `colour` of pixels of the colour `under`, with the share `share` or as much
+    /// more of one as gives a contrast of `least` to them.
+    fn new(under: Color32, colour: Color32, share: f32, least: f64) -> Tint {
+        let mut tint = Tint {
+            colour,
+            far: readable_on(under),
+            share,
+        };
+        while contrast_ratio(tint.on(under), under) < least {
+            tint.share += SHARE_STEP;
+        }
+        tint
+    }
+
+    /// The colour of a marked dot whose own is `dot`.
+    pub(super) fn on(self, dot: Color32) -> Color32 {
+        if self.share <= 1.0 {
+            dot.lerp_to_gamma(self.colour, self.share)
+        } else {
+            self.colour.lerp_to_gamma(self.far, self.share - 1.0)
+        }
+    }
+}
+
+/// Whether an issue of the kind `kind` marks cured pixels or those that stay liquid; none for a
+/// kind that marks no pixel.
+fn marks_cured(kind: IssueKind) -> Option<bool> {
+    match kind {
+        IssueKind::Island | IssueKind::Overhang => Some(true),
+        IssueKind::Trap | IssueKind::Cup => Some(false),
+        IssueKind::Bounds | IssueKind::Height | IssueKind::Empty => None,
+    }
+}
+
+/// The black or white of the pixels an issue of the kind `kind` marks, and the tint it gives them
+/// with its colour `colour`; none for a kind that marks no pixel.
+pub(super) fn tint(kind: IssueKind, colour: Color32, chosen: bool) -> Option<(Color32, Tint)> {
+    let under = if marks_cured(kind)? {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    let (share, least) = if chosen {
+        (CHOSEN_SHARE, CHOSEN_CONTRAST)
+    } else {
+        (OTHER_SHARE, OTHER_CONTRAST)
+    };
+    Some((under, Tint::new(under, colour, share, least)))
+}
+
+/// The colour of a line drawn across the layer in the colour `colour`, which can be seen on cured
+/// and on uncured pixels.
+pub(super) fn line_colour(colour: Color32) -> Color32 {
+    let on_black = Tint::new(Color32::BLACK, colour, 1.0, OTHER_CONTRAST).on(Color32::BLACK);
+    Tint::new(Color32::WHITE, on_black, 1.0, OTHER_CONTRAST).on(Color32::WHITE)
+}
+
 /// Colours the dots of `part` under which the fixes removed or added a pixel of `seen`.
-pub(super) fn repairs(dots: &mut [Color32], seen: &SeenLayer, part: Part) {
+pub(super) fn repairs(dots: &mut [Color32], seen: &SeenLayer, part: Part, inks: &Inks) {
     let size = [seen.runs.width(), seen.runs.height()];
-    for (pixels, colour) in [(&seen.repair.removed, REMOVED), (&seen.repair.added, ADDED)] {
+    for (pixels, colour) in [
+        (&seen.repair.removed, inks.removed),
+        (&seen.repair.added, inks.added),
+    ] {
         if pixels.is_empty() {
             continue;
         }
@@ -96,10 +173,8 @@ impl<'a> Marks<'a> {
     /// seen from above, of a layer of `rows` rows, when the pixel is `lit`. An island or an
     /// overhang marks what cures, a trap or a cup what stays liquid.
     fn marks(&self, issue: &Issue, layer: u32, rows: u32, at: [f64; 2], lit: bool) -> bool {
-        let cured = match issue.kind {
-            IssueKind::Island | IssueKind::Overhang => true,
-            IssueKind::Trap | IssueKind::Cup => false,
-            IssueKind::Bounds | IssueKind::Height | IssueKind::Empty => return false,
+        let Some(cured) = marks_cured(issue.kind) else {
+            return false;
         };
         let [wide, deep] = self.pixel_mm;
         let at_mm = DVec2::new(at[0] * wide, (f64::from(rows) - at[1]) * deep);
@@ -119,7 +194,14 @@ impl<'a> Marks<'a> {
     }
 
     /// Mixes the colours of the issues into the dots of `part` of `seen`, whose greys are `grey`.
-    pub(super) fn colour(&self, dots: &mut [Color32], grey: &[u8], seen: &SeenLayer, part: Part) {
+    pub(super) fn colour(
+        &self,
+        dots: &mut [Color32],
+        grey: &[u8],
+        seen: &SeenLayer,
+        part: Part,
+        inks: &Inks,
+    ) {
         let rows = seen.runs.height();
         let scale = scales(part.zoom, part.tall);
         let width = part.size[0] as usize;
@@ -132,12 +214,10 @@ impl<'a> Marks<'a> {
                 let first = dot(corners[0][axis]).floor().clamp(0.0, most) as usize;
                 first..dot(corners[1][axis]).ceil().clamp(0.0, most) as usize
             });
-            let share = if self.is_chosen(issue) {
-                CHOSEN_SHARE
-            } else {
-                OTHER_SHARE
+            let colour = inks.issue(issue.kind);
+            let Some((_, tint)) = tint(issue.kind, colour, self.is_chosen(issue)) else {
+                continue;
             };
-            let colour = kind_colour(issue.kind);
             // A dot is lit by any cured pixel under it, so a mark of what cures is looked for all
             // over the dot, and one of what stays liquid in its middle, as a dark dot is all dark.
             let places: [u32; 2] = match issue.kind {
@@ -164,7 +244,7 @@ impl<'a> Marks<'a> {
                 for x in across.clone() {
                     let dot = y * width + x;
                     if held([x, y], grey[dot] > 0) {
-                        dots[dot] = dots[dot].lerp_to_gamma(colour, share);
+                        dots[dot] = tint.on(dots[dot]);
                     }
                 }
             }

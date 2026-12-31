@@ -2,7 +2,8 @@
 //! The preferences as the body of a settings file.
 //!
 //! The body holds `theme`, `keymap`, `navigation`, `remote` and
-//! `memory_limit_bytes`. A chord is written as `KeyChord`'s canonical text, and an action as
+//! `memory_limit_bytes`. With an own theme, `own_theme` holds its name and `theme` the stock
+//! theme it starts from. A chord is written as `KeyChord`'s canonical text, and an action as
 //! `command:<id>` or `choice:<id>:<option>`.
 
 use serde_json::json;
@@ -10,6 +11,7 @@ use serde_json::{Map, Value as Json};
 use vulcan_cmd::{Action, CommandId, Key, KeyChord, Modifiers};
 
 use super::{KeymapOverrides, Preferences, RemotePreferences, ThemeChoice};
+use crate::theme::{Base, base_from, base_id};
 use crate::{DragGesture, NavigationMap, PointerButton, WheelAction};
 
 /// The name of the preferences file in the config folder.
@@ -18,7 +20,7 @@ pub(crate) const PREFERENCES_FILE: &str = "preferences.json";
 /// The `format` field of the preferences file.
 pub(crate) const PREFERENCES_TAG: &str = "vulcan-preferences";
 
-/// Every theme choice.
+/// Every theme choice but an own theme.
 const THEMES: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
 
 /// Every pointer button.
@@ -31,12 +33,14 @@ const BUTTONS: [PointerButton; 3] = [
 /// Every wheel action.
 const WHEELS: [WheelAction; 2] = [WheelAction::Zoom, WheelAction::Pan];
 
-/// The name of `theme` in the file.
-fn theme_id(theme: ThemeChoice) -> &'static str {
+/// The name of `theme` in the file; an own theme goes by the stock theme `own_base` it starts
+/// from.
+fn theme_id(theme: &ThemeChoice, own_base: Base) -> &'static str {
     match theme {
         ThemeChoice::System => "system",
         ThemeChoice::Light => "light",
         ThemeChoice::Dark => "dark",
+        ThemeChoice::Own(_) => base_id(own_base),
     }
 }
 
@@ -139,6 +143,7 @@ fn key_from(text: &str) -> Option<Key> {
 pub(crate) fn to_json(preferences: &Preferences) -> Map<String, Json> {
     let Preferences {
         theme,
+        own_base,
         keymap,
         navigation,
         remote,
@@ -151,7 +156,10 @@ pub(crate) fn to_json(preferences: &Preferences) -> Map<String, Json> {
         |(chord, action)| json!({ "chord": chord.to_string(), "action": action_text(action) }),
     );
     let mut body = Map::new();
-    body.insert("theme".to_owned(), Json::from(theme_id(*theme)));
+    body.insert("theme".to_owned(), Json::from(theme_id(theme, *own_base)));
+    if let ThemeChoice::Own(name) = theme {
+        body.insert("own_theme".to_owned(), Json::from(name.clone()));
+    }
     body.insert(
         "keymap".to_owned(),
         json!({
@@ -177,10 +185,17 @@ pub(crate) fn to_json(preferences: &Preferences) -> Map<String, Json> {
     body
 }
 
-/// The theme in `body`.
-fn theme_from(body: &Map<String, Json>) -> Option<ThemeChoice> {
+/// The theme in `body`, and the stock theme an own theme starts from.
+fn theme_from(body: &Map<String, Json>) -> Option<(ThemeChoice, Base)> {
     let id = body.get("theme")?.as_str()?;
-    THEMES.into_iter().find(|theme| theme_id(*theme) == id)
+    let base = Base::default();
+    match body.get("own_theme") {
+        Some(name) => Some((ThemeChoice::Own(name.as_str()?.to_owned()), base_from(id)?)),
+        None => THEMES
+            .into_iter()
+            .find(|theme| theme_id(theme, base) == id)
+            .map(|theme| (theme, base)),
+    }
 }
 
 /// The keymap changes in `body`.
@@ -241,8 +256,10 @@ fn memory_limit_from(body: &Map<String, Json>) -> Option<Option<u64>> {
 /// A field that is absent or has a value outside its set is an error that names the field.
 pub(crate) fn from_json(body: &Map<String, Json>) -> Result<Preferences, String> {
     let refused = |field: &str| format!("the `{field}` field is absent or not a value it allows");
+    let (theme, own_base) = theme_from(body).ok_or_else(|| refused("theme"))?;
     Ok(Preferences {
-        theme: theme_from(body).ok_or_else(|| refused("theme"))?,
+        theme,
+        own_base,
         keymap: keymap_from(body).ok_or_else(|| refused("keymap"))?,
         navigation: navigation_from(body).ok_or_else(|| refused("navigation"))?,
         remote: remote_from(body).ok_or_else(|| refused("remote"))?,

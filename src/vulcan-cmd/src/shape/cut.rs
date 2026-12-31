@@ -2,10 +2,14 @@
 //! Cutting a model with a plane, changing the cut and laying a half on its cut face.
 
 use glam::DVec3;
+use vulcan_geom::Box3;
 use vulcan_graph::built_in_name as name;
-use vulcan_graph::scene::{self, CUT};
-use vulcan_graph::{ChoiceOption, Document, ObjectId, ParamType, ParamValues, Transaction, Value};
+use vulcan_graph::scene::{self, CUT, HOLES};
+use vulcan_graph::{
+    ChoiceOption, Document, Object, ObjectId, ParamType, ParamValues, Transaction, Value,
+};
 
+use super::holes::{PLUGS, has_plugs};
 use super::{
     NO_CUT, NO_DIRECTION, NO_SHAPE, command, kind_id, model_of, model_setting, refusal, required,
     step_of,
@@ -22,7 +26,7 @@ const APART_MM: f64 = 5.0;
 const OTHER_HALF: &str = "other half";
 
 /// What a model that takes the spare pieces of a step is made of.
-pub(super) struct SpareModel {
+pub(crate) struct SpareModel {
     model: ObjectId,
     name: String,
     shift: DVec3,
@@ -39,13 +43,25 @@ impl SpareModel {
         model: ObjectId,
         what: &str,
     ) -> Result<SpareModel, CommandError> {
+        let document = context.session().editor().document();
+        let mut taken = model_boxes(context, document);
+        SpareModel::among(context, model, what, &mut taken)
+    }
+
+    /// [`SpareModel::of`] with the free place found among the boxes `taken`, to which the box of
+    /// this model is added.
+    fn among(
+        context: &CommandContext<'_>,
+        model: ObjectId,
+        what: &str,
+        taken: &mut Vec<Box3>,
+    ) -> Result<SpareModel, CommandError> {
         let shapes = context.shapes();
         let document = context.session().editor().document();
         let bounds = shapes.world_box(model).zip(plate_size(document, model));
         let (bounds, plate) = bounds.ok_or_else(|| refusal(NO_SHAPE))?;
         // The spare pieces lie within the box of `model`, so that box finds them a free place.
-        let mut taken = model_boxes(context, document);
-        let shift = places(bounds, 1, plate, &mut taken, APART_MM)[0];
+        let shift = places(bounds, 1, plate, taken, APART_MM)[0];
         let called = match document
             .object(model)
             .and_then(|object| object.value(&name("name")))
@@ -62,7 +78,7 @@ impl SpareModel {
     }
 
     /// Makes the model that takes the spare pieces of `step`.
-    pub(super) fn make(
+    pub(crate) fn make(
         self,
         edit: &mut Transaction<'_>,
         step: ObjectId,
@@ -73,6 +89,23 @@ impl SpareModel {
         }
         Ok(())
     }
+}
+
+/// The model that takes the spare pieces of a new step of `model` with the settings of
+/// `record`: the other half of a cut that keeps both sides, or the plugs of drain holes. Its free
+/// place is found among the boxes `taken`.
+pub(crate) fn spare_of(
+    context: &CommandContext<'_>,
+    model: ObjectId,
+    record: &Object,
+    taken: &mut Vec<Box3>,
+) -> Result<Option<SpareModel>, CommandError> {
+    let what = match record.kind().to_string().as_str() {
+        CUT if keeps_both(record.value(&name("keep"))) => OTHER_HALF,
+        HOLES if has_plugs(record) => PLUGS,
+        _ => return Ok(None),
+    };
+    SpareModel::among(context, model, what, taken).map(Some)
 }
 
 /// The direction given as `value`, brought to length 1.

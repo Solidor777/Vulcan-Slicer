@@ -184,8 +184,10 @@ fn project(store: &MeshStore) -> Snapshot {
         active: ViewCamera::Top,
         cameras: BTreeMap::from([(ViewCamera::Free, CameraPose::free_default())]),
         shown: BTreeMap::from([(first, first)]),
+        templates: BTreeSet::from([first]),
         open_folds: BTreeSet::from([first]),
         layer: 7,
+        layer_from: Some(3),
         section: Some(Section {
             axis: SectionAxis::X,
             at_mm: 12.5,
@@ -255,6 +257,20 @@ fn a_project_with_side_branches_and_a_frozen_step_round_trips() {
     for hash in meshes {
         assert!(reopened.get(hash).is_ok());
     }
+    vulcan_io::recycle(&folder).unwrap();
+}
+
+#[test]
+fn templates_survive_a_save() {
+    let folder = folder("templates");
+    let store = MeshStore::new(folder.join("meshes"));
+    let saved = project(&store);
+    let path = folder.join("a.vulcan");
+    save_to(&path, &saved, &store);
+
+    let opened = open_from(&path, &store).unwrap().snapshot;
+
+    assert_eq!(opened.view.templates, saved.view.templates);
     vulcan_io::recycle(&folder).unwrap();
 }
 

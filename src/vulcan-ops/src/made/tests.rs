@@ -87,8 +87,11 @@ impl Rig {
                 Ok::<_, vulcan_graph::EditError>(change(edit))
             })
             .unwrap();
-        self.evaluator
-            .update(self.editor.document(), &BTreeMap::new());
+        self.evaluator.update(
+            self.editor.document(),
+            &BTreeMap::new(),
+            &std::collections::BTreeSet::new(),
+        );
         while !self.evaluator.is_settled() {
             self.evaluator.pump();
             std::thread::sleep(Duration::from_millis(1));

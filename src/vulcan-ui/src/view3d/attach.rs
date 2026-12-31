@@ -19,16 +19,13 @@ use super::{command_id, name};
 use crate::PanelContext;
 use crate::control::input_unanswered;
 use crate::editors::take_cancelled_gestures;
+use crate::theme::{self, Role};
 
 /// The radius of the mark and half the length of its stalk, in points.
 const MARK_PT: f64 = 8.0;
 
 /// How near to the middle of the mark a press takes it, in points.
 const GRAB_PT: f32 = 10.0;
-
-/// The colours of the ghost and of the mark.
-const GHOST_COLOUR: [f32; 3] = [0.55, 1.0, 0.55];
-const MARK_COLOUR: Rgba = Rgba([140, 255, 140, 255]);
 
 /// Where a model is held: its parent and the place on it.
 struct Attached {
@@ -79,17 +76,17 @@ fn spot_value(spot: Spot) -> Value {
 }
 
 /// A ring on the surface at `spot` with a stalk that stands on it, of one size on the screen.
-fn mark(drawing: &mut GizmoDrawing, sight: &Sight, model: &Model, spot: Spot) {
+fn mark(drawing: &mut GizmoDrawing, sight: &Sight, model: &Model, spot: Spot, colour: Rgba) {
     let Some((_, placement)) = model.parts.first() else {
         return;
     };
     let at = placement.transform_point3(spot.at);
     let size = MARK_PT * sight.camera.pixel_size_at(at, sight.viewport());
-    ring(drawing, placement, spot, 2.0 * size, MARK_COLOUR);
+    ring(drawing, placement, spot, 2.0 * size, colour);
     drawing.lines.push(GizmoLine {
         from: at,
         to: at + world_normal(placement, spot) * (2.0 * size),
-        colour: MARK_COLOUR,
+        colour,
     });
 }
 
@@ -217,8 +214,9 @@ impl AttachTool {
                 attached(cx, model).map(|held| (held.parent, held.there))
             })
             .and_then(|(id, spot)| Some((models.iter().find(|model| model.id == id)?, spot)));
+        let colour = theme::line_colour(ui.ctx(), Role::New);
         if let Some((model, spot)) = shown {
-            mark(drawing, &sight, model, spot);
+            mark(drawing, &sight, model, spot, colour);
         }
         let under = self
             .caster
@@ -230,13 +228,19 @@ impl AttachTool {
         let Some(model) = models.iter().find(|model| model.id == met.model) else {
             return Vec::new();
         };
-        mark(drawing, &sight, model, met.spot);
-        self.ghost(cx, models, met)
+        mark(drawing, &sight, model, met.spot, colour);
+        self.ghost(ui.ctx(), cx, models, met)
     }
 
     /// The first model where the next click would put it, when `met` is on a model that it can be
     /// attached to.
-    fn ghost(&self, cx: &PanelContext<'_>, models: &[Model], met: Met) -> Vec<Extra> {
+    fn ghost(
+        &self,
+        ctx: &egui::Context,
+        cx: &PanelContext<'_>,
+        models: &[Model],
+        met: Met,
+    ) -> Vec<Extra> {
         let Some((model, here)) = self.first else {
             return Vec::new();
         };
@@ -248,12 +252,13 @@ impl AttachTool {
             return Vec::new();
         };
         let placement = cx.attach_ghost(model, &here, met.model, &met.spot);
+        let colour = theme::mesh_colour(ctx, Role::New);
         moving.parts[..moving.own]
             .iter()
             .map(|(mesh, _)| Extra {
                 mesh: Arc::clone(mesh),
                 placement,
-                colour: GHOST_COLOUR,
+                colour,
                 kind: ItemKind::Ghost,
             })
             .collect()

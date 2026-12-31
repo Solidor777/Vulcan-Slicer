@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
+use eframe::egui::{Painter, Pos2, Rect, Shape, Stroke};
 use glam::{DAffine3, DMat3, DVec2, DVec3};
 use vulcan_cmd::{ParamValues, Value};
 use vulcan_geom::Mesh;
@@ -16,6 +16,7 @@ use vulcan_render::Camera;
 use super::scene::Model;
 use super::{command_id, name};
 use crate::PanelContext;
+use crate::theme::{self, Role};
 
 /// The areas of one mesh of a model under one shape, which is the placement without its shift.
 struct Held {
@@ -135,13 +136,15 @@ pub(super) fn under(seen: &[Seen], point: Pos2) -> Option<usize> {
 
 /// Lights the areas up, the one numbered `hovered` brighter.
 pub(super) fn paint(painter: &Painter, seen: &[Seen], hovered: Option<usize>) {
+    let ctx = painter.ctx();
     for (index, area) in seen.iter().enumerate() {
-        let (fill, width) = if hovered == Some(index) {
-            (Color32::from_rgba_unmultiplied(255, 210, 90, 170), 2.0)
+        let (alpha, width) = if hovered == Some(index) {
+            (170, 2.0)
         } else {
-            (Color32::from_rgba_unmultiplied(255, 190, 60, 70), 1.0)
+            (70, 1.0)
         };
-        let line = Stroke::new(width, Color32::from_rgb(255, 200, 80));
+        let fill = theme::veil(ctx, Role::Face, alpha);
+        let line = Stroke::new(width, theme::colour(ctx, Role::Face));
         painter.add(Shape::convex_polygon(area.outline.clone(), fill, line));
     }
 }

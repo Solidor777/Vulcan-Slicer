@@ -10,7 +10,7 @@ mod table;
 
 use std::sync::Arc;
 
-pub(crate) use layer::{MEASURE_COLOUR, measure_tag};
+pub(crate) use layer::measure_tag;
 pub(crate) use peel::{Level, level_starts, levels, peel_limit, told, value_help, value_name};
 pub(crate) use summary::grouped;
 
@@ -24,7 +24,7 @@ use vulcan_graph::{
 };
 
 use crate::panel_context::scrolled_rows;
-use crate::properties::{object_fields, slice_step};
+use crate::properties::{mark_in_view, object_fields, slice_step};
 use crate::shell_mod::command_id;
 use crate::theme;
 use crate::{PanelContext, PanelView, UiMod, UiRegistrar, UiRegistryError};
@@ -34,6 +34,7 @@ struct SettingsPanel;
 
 impl PanelView for SettingsPanel {
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+        mark_in_view(ui.ctx());
         let document = cx.session().editor().document();
         let slice: Vec<ObjectId> = slice_step(document)
             .map(|(_, step)| step)

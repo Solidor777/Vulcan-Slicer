@@ -337,6 +337,19 @@ They stand by number; the Lanes table says when each runs.
 - [ ] `keep_on_plate`: a model whose lowest point is within 0.01 mm of where it rests is, in the same edit, set back to that height after the turn or scale. A model higher or lower than that keeps its height, and so do attached models and tools. Supports count as in `object.drop`.
 - [ ] Tests: `filling_keeps_every_copy_on_the_plate` (a 40 mm cube on a 100 × 100 mm plate, gap 5: `assert_eq!(models, 4)`, each box inside, no two closer than 5 mm); `a_turned_model_stands_on_the_plate_again` (a box 10 × 10 × 40 turned by 90° about X: `assert!(lowest.abs() < 1e-6)`); `a_raised_model_stays_raised_when_turned` (raised by 5 mm: its middle keeps its height within 1e-6).
 
+### Task 6c: A group turns and scales as one piece
+
+**Files:** `vulcan-graph/src/{frames,eval,copies}.rs`, `vulcan-cmd/src/objects/{place,cutters,copy,fill,object,lay}.rs`, `ui/properties.rs`, their tests. **Skills:** `vulcan-codebase-graph`, `vulcan-codebase-cmd`. Lane C, after Tasks 6b and 9 and before 9b; review group R3, on landing, risky: where every model stands.
+**Serves:** the design's "A group moves as one piece"; Fill plate and Keep on plate need it.
+
+Approved by the session: today a turn or a scale of a group leaves the moves of its members in the plate's coordinates, the shift of their import included, so the members do not keep their places in the group and can leave the plate.
+
+- [ ] A node's placement in its parent is applied last: plate = parent, then offset, then the node's own steps worked out in the parent's coordinates; a group's own turn, scale and move belong to what it passes on. Shape steps still get the frame on the plate. The matrix of a placement step comes from one place.
+- [ ] Group, Ungroup, setting a parent and detaching move nothing. Ungroup writes the turn and scale it removes into the Place steps of a member where these are its own and live; shared or frozen steps, and a Place after supports that would be tilted, keep the offset.
+- [ ] Commands and handles work along the axes of the plate, also inside a turned group. The number bar shows plate values, the Steps panel the stored ones.
+- [ ] What keeps a model's height and its upright direction on the plate goes to a linked copy's own Place, the rest to the shared one, so that dropping or turning one copy moves no other.
+- [ ] Tests: `a_turned_and_scaled_group_moves_its_models_as_one_piece` (every end frame is the turn about the group's pivot times the frame before, within 1e-6; a nested group and a child model among them), `ungroup_and_group_after_a_turn_move_nothing`, `a_move_of_a_member_in_a_turned_group_is_the_move_asked_for`, `a_turned_group_keeps_its_hole_and_rests_on_the_plate`, `dropping_a_copy_in_a_tilted_group_moves_no_other_copy`.
+
 ### Task 7: The colours of the 3D view follow the theme
 
 **Files:** as in the Lanes table; every file under `view3d/` that `temp/m6/colours-survey.md` names in section 2. **Skill:** `vulcan-codebase-view`.

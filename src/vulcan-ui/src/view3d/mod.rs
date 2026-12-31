@@ -302,9 +302,9 @@ struct Shared {
     preview_section: Option<Section>,
     /// The looks of Prepare, Support and Preview, for as long as the program runs.
     choices: [look::Choices; 3],
-    /// The number of the project whose layer shown is chosen: the top layer once, then what
-    /// `view.layer` says.
-    topped: Option<u64>,
+    /// The number of the project whose layer shown is chosen: the middle one once, then what
+    /// `view.layer` and `view.layer_range` say.
+    opened: Option<u64>,
     /// The box around what the view drew last, where a section without a position stands.
     around: Box3,
     /// The bar is to ask how many copies to make.
@@ -314,6 +314,9 @@ struct Shared {
     /// The models the view drew last see-through.
     #[cfg(test)]
     faint: Vec<vulcan_graph::ObjectId>,
+    /// The colours of the picture the view drew last.
+    #[cfg(test)]
+    worn: Option<picture::Worn>,
     /// How many findings and lines of the chosen issue's box the view drew last.
     #[cfg(test)]
     issues_drawn: [usize; 2],
@@ -343,7 +346,7 @@ impl Default for Shared {
             }),
             // Issues start off in Prepare, where the model itself is worked on.
             choices: [false, true, true].map(look::Choices::new),
-            topped: None,
+            opened: None,
             around: Box3 {
                 min: DVec3::ZERO,
                 max: DVec3::ZERO,
@@ -352,6 +355,8 @@ impl Default for Shared {
             arrange: bars::ArrangeBar::default(),
             #[cfg(test)]
             faint: Vec::new(),
+            #[cfg(test)]
+            worn: None,
             #[cfg(test)]
             issues_drawn: [0; 2],
         }

@@ -5,8 +5,8 @@ use glam::{DMat3, DVec2, DVec3};
 use vulcan_geom::view::{Projection, ViewCamera};
 
 use super::{Axis, Gizmo, GizmoChange, GizmoMode, GizmoPointer, GizmoSnap, Handle};
-use crate::Camera;
 use crate::navigate::side_camera;
+use crate::{Camera, Palette};
 
 /// The viewport of every test, in points.
 const VIEWPORT: DVec2 = DVec2::new(800.0, 600.0);
@@ -208,11 +208,11 @@ fn the_gizmo_keeps_its_screen_size_at_any_distance() {
             axes: DMat3::IDENTITY,
             snap: GizmoSnap::default(),
         };
-        let drawing = gizmo.drawing(&camera, VIEWPORT, None);
+        let drawing = gizmo.drawing(&camera, VIEWPORT, None, &Palette::PRINT);
         let arrow = drawing
             .lines
             .iter()
-            .find(|line| line.colour == Axis::X.colour())
+            .find(|line| line.colour == Axis::X.colour(&Palette::PRINT))
             .unwrap();
         let from = camera.project(arrow.from, VIEWPORT).unwrap();
         let to = camera.project(arrow.to, VIEWPORT).unwrap();
@@ -228,14 +228,20 @@ fn the_highlighted_handle_is_drawn_in_the_highlight_colour() {
         axes: DMat3::IDENTITY,
         snap: GizmoSnap::default(),
     };
-    let drawing = gizmo.drawing(&facing(), VIEWPORT, Some(Handle::Arrow(Axis::Y)));
+    let under = Some(Handle::Arrow(Axis::Y));
+    let drawing = gizmo.drawing(&facing(), VIEWPORT, under, &Palette::PRINT);
     assert!(
         drawing
             .lines
             .iter()
-            .any(|l| l.colour == super::highlight_colour())
+            .any(|l| l.colour == super::highlight_colour(&Palette::PRINT))
     );
-    assert!(drawing.lines.iter().any(|l| l.colour == Axis::X.colour()));
+    assert!(
+        drawing
+            .lines
+            .iter()
+            .any(|l| l.colour == Axis::X.colour(&Palette::PRINT))
+    );
 }
 
 #[test]
@@ -332,11 +338,11 @@ fn the_axes_of_a_turned_model_carry_the_handles() {
     let axes = DMat3::from_rotation_z(FRAC_PI_4);
     let gizmo = configured_gizmo(GizmoMode::Move, axes, GizmoSnap::default());
     let unit = camera.pixel_size_at(DVec3::ZERO, VIEWPORT);
-    let drawing = gizmo.drawing(&camera, VIEWPORT, None);
+    let drawing = gizmo.drawing(&camera, VIEWPORT, None, &Palette::PRINT);
     let arrow = drawing
         .lines
         .iter()
-        .find(|line| line.colour == Axis::X.colour())
+        .find(|line| line.colour == Axis::X.colour(&Palette::PRINT))
         .unwrap();
     assert_vec(arrow.to, axes.x_axis * 90.0 * unit);
     let tip = screen(axes.x_axis * 60.0 * unit);

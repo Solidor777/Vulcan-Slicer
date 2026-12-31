@@ -6,6 +6,7 @@ mod fields;
 mod library;
 mod machines;
 mod profile;
+mod start_values;
 pub mod support;
 mod values;
 
@@ -14,6 +15,7 @@ pub use fields::{Field, Group, Kind, fields};
 pub use library::Library;
 pub use machines::{file_endings, maker};
 pub use profile::Profile;
+pub use start_values::start_values;
 pub use values::MachineValues;
 
 /// Why a profile cannot be read, changed or written.

@@ -20,7 +20,7 @@ use vulcan_cmd::control::{
     MouseButton, Place,
 };
 use vulcan_cmd::{IssueKind, JobState, Key, KeyChord, Modifiers};
-use vulcan_ui::{AppDirs, FileDialogs, PendingPick, ShellApp, ShellConfig};
+use vulcan_ui::{AppDirs, FileDialogs, FileKind, PendingPick, ShellApp, ShellConfig};
 
 use crate::common::{Folder, assert_corners, write_box, write_stl};
 
@@ -68,15 +68,15 @@ impl Picks {
 }
 
 impl FileDialogs for Picks {
-    fn pick_open(&self, _title: &str, _extensions: &[String]) -> PendingPick {
+    fn pick_open(&self, _title: &str, _kinds: &[FileKind]) -> PendingPick {
         self.one()
     }
 
-    fn pick_open_many(&self, _title: &str, _extensions: &[String]) -> PendingPick<Vec<PathBuf>> {
+    fn pick_open_many(&self, _title: &str, _kinds: &[FileKind]) -> PendingPick<Vec<PathBuf>> {
         PendingPick::answered(Some(self.next()))
     }
 
-    fn pick_save(&self, _title: &str, _extensions: &[String], _name: &str) -> PendingPick {
+    fn pick_save(&self, _title: &str, _kinds: &[FileKind], _name: &str) -> PendingPick {
         self.one()
     }
 }
@@ -356,8 +356,8 @@ impl Window {
 
         self.click("Resin");
         self.click("New resin");
+        // Enter in the name field creates the resin.
         self.enter("Name", "Grey");
-        self.click("Create");
         self.enter("Layer height", "0.05");
         self.enter("Exposure", "2.5");
         self.enter("Bottom exposure", "30");
@@ -416,14 +416,13 @@ fn from_a_file_to_a_saved_print_file() {
 
     window.picks.queue(&[&part]);
     window.click_last("Import…");
+    window.press("Enter");
 
     // Slicing the open box closes gaps, and their fix leads to the layer.
     window.press("Mod+R");
-    window.click("Problems");
     window.click_first("Go to");
     assert!(!window.places("Slice settings").is_empty());
     window.press("Mod+1");
-    window.click("Problems");
     window.click_first("Repair");
 
     // Lay the box on a face, make two more of it and arrange the three.
@@ -521,6 +520,8 @@ fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
     // The menu's entry comes after the empty view's button of the same name.
     let entry = *window.places("Import…").last().unwrap();
     window.click_at(entry, MouseButton::Primary);
+    // The two files state no unit.
+    window.press("Enter");
 
     // Group: both rows of the object list, then the shortcut and the rename key.
     window.click_first("first");
@@ -750,6 +751,7 @@ fn supports_by_rules_and_by_hand_to_a_print_file() {
     window.set_up_printer(&machine);
     window.picks.queue(&[&part]);
     window.click_last("Import…");
+    window.press("Enter");
     window.press("Mod+2");
     window.click("Add supports");
     let held = window.held();
@@ -896,6 +898,7 @@ fn the_four_tools_answer_the_pointer() {
     let mut window = Window::open(&folder.file("data"));
     window.picks.queue(&[&first, &second]);
     window.click_last("Import…");
+    window.press("Enter");
 
     window.click_leftmost("Drain hole");
     window.frame("base");
@@ -943,6 +946,7 @@ fn a_fin_is_drawn_and_deleted_with_the_pointer() {
     window.settle();
     window.picks.queue(&[&part]);
     window.click_last("Import…");
+    window.press("Enter");
     window.press("Mod+2");
     window.click("Add supports");
     let held = window.held();

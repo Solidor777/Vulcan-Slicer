@@ -8,7 +8,8 @@ use vulcan_render::Camera;
 
 use super::bars::View3dText;
 use crate::Strings;
-use crate::preview::{MEASURE_COLOUR, measure_tag};
+use crate::preview::measure_tag;
+use crate::theme::{self, Role};
 
 /// The places measured between, in world millimetres.
 #[derive(Clone, Copy, Debug, Default)]
@@ -76,12 +77,13 @@ impl Measure {
         let Some(from) = self.first.and_then(on_screen) else {
             return;
         };
-        painter.circle_filled(from, 3.0, MEASURE_COLOUR);
+        let colour = theme::colour(painter.ctx(), Role::Measure);
+        painter.circle_filled(from, 3.0, colour);
         if let (Some(first), Some(second)) = (self.first, self.second)
             && let Some(to) = on_screen(second)
         {
-            painter.line_segment([from, to], Stroke::new(1.5, MEASURE_COLOUR));
-            painter.circle_filled(to, 3.0, MEASURE_COLOUR);
+            painter.line_segment([from, to], Stroke::new(1.5, colour));
+            painter.circle_filled(to, 3.0, colour);
             let told = told(first, second);
             let args = told.each_ref().map(|(name, value)| (*name, value.as_str()));
             measure_tag(painter, to, strings.format(View3dText::Measured, &args));

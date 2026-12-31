@@ -8,7 +8,8 @@ use egui::{Color32, CursorIcon, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2}
 use vulcan_cmd::plate::machine;
 use vulcan_cmd::slice::{LayerRuns, SeenLayer, seen_greys as read};
 use vulcan_cmd::{
-    IssueList, LayerFilter, LayerHeights, LayerView, ParamValues, Registrar, RegistryError,
+    IssueKind, IssueList, LayerFilter, LayerHeights, LayerView, ParamValues, Registrar,
+    RegistryError,
 };
 use vulcan_graph::{Value, built_in_name as name};
 use vulcan_profile::MachineValues;
@@ -24,7 +25,7 @@ use crate::panel_context::follow_focus;
 use crate::properties::slice_step;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
-use crate::theme;
+use crate::theme::{self, Role};
 use crate::{PanelContext, PanelView};
 
 mod compare;
@@ -34,7 +35,7 @@ mod measure;
 mod outlines;
 mod rulers;
 
-pub(crate) use self::measure::{COLOUR as MEASURE_COLOUR, tag as measure_tag};
+pub(crate) use self::measure::tag as measure_tag;
 
 /// Registers the commands of the layer picture.
 pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
@@ -221,6 +222,40 @@ fn greys(runs: &LayerRuns, part: Part) -> Vec<u8> {
     read(runs, part.mirrored, part.from, step, part.size)
 }
 
+/// The colours a theme gives the dots of the layer picture. Uncured stays black and cured
+/// white under every theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Inks {
+    /// What only a layer below cures, what only one above does and what all of them do.
+    below: Color32,
+    above: Color32,
+    shared: Color32,
+    /// The pixels the fixes removed and added.
+    removed: Color32,
+    added: Color32,
+    /// The mark of each kind of issue, in the order of [`IssueKind::ALL`].
+    issues: [Color32; IssueKind::ALL.len()],
+}
+
+impl Inks {
+    /// The colours of the theme whose colour of a role `colour` gives.
+    fn new(colour: impl Fn(Role) -> Color32) -> Inks {
+        Inks {
+            below: colour(Role::Below),
+            above: colour(Role::Above),
+            shared: colour(Role::Shared),
+            removed: colour(Role::Removed),
+            added: colour(Role::Added),
+            issues: IssueKind::ALL.map(|kind| colour(theme::issue_role(kind))),
+        }
+    }
+
+    /// The mark of an issue of the kind `kind`.
+    fn issue(&self, kind: IssueKind) -> Color32 {
+        self.issues[kind as usize]
+    }
+}
+
 /// All that a picture of a layer is made from.
 #[derive(Clone)]
 struct Scene {
@@ -243,6 +278,7 @@ struct Scene {
     filter: LayerFilter,
     /// Whether the map is drawn.
     map: bool,
+    inks: Inks,
 }
 
 impl Scene {
@@ -275,6 +311,7 @@ impl Scene {
             && self.outlines == other.outlines
             && self.filter == other.filter
             && self.map == other.map
+            && self.inks == other.inks
     }
 
     /// The greys shown for `seen`, whose own are `grey`.
@@ -297,9 +334,10 @@ impl Scene {
             .filter(|_| self.compare.with != With::Split)
             .map(|(offset, layer)| (*offset, greys(&layer.runs, self.part)))
             .collect();
-        self.compare.colour(&mut dots, &grey, &others);
-        marks::repairs(&mut dots, &self.seen, self.part);
-        self.marks().colour(&mut dots, &grey, &self.seen, self.part);
+        self.compare.colour(&mut dots, &grey, &others, &self.inks);
+        marks::repairs(&mut dots, &self.seen, self.part, &self.inks);
+        self.marks()
+            .colour(&mut dots, &grey, &self.seen, self.part, &self.inks);
         let (mut dots, size) = self.part.turn.image(dots, self.part.size);
         if self.compare.with != With::Split {
             return dots;
@@ -309,8 +347,9 @@ impl Scene {
         let other = self.near.first().map(|(_, layer)| {
             let grey = greys(&layer.runs, self.part);
             let mut dots = self.shown(layer, &grey);
-            marks::repairs(&mut dots, layer, self.part);
-            self.marks().colour(&mut dots, &grey, layer, self.part);
+            marks::repairs(&mut dots, layer, self.part, &self.inks);
+            self.marks()
+                .colour(&mut dots, &grey, layer, self.part, &self.inks);
             self.part.turn.image(dots, self.part.size).0
         });
         // Below the plate and above the top there is nothing; a layer still being drawn leaves
@@ -757,6 +796,7 @@ impl LayerPanel {
             outlines: view.outlines,
             filter: view.filter,
             map: view.map,
+            inks: Inks::new(|role| theme::colour(ui.ctx(), role)),
         };
         if response.clicked()
             && view.measuring
@@ -778,9 +818,14 @@ impl LayerPanel {
         }
         self.draw_texture(ui.ctx(), cx, &scene);
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, Color32::BLACK);
+        let themed = |role| theme::colour(painter.ctx(), role);
+        let grid = themed(Role::Grid);
         // Where a printer pixel's near corner is on the screen.
         let at = |x: f64, y: f64| frame.at([x, y]);
+        // The room round the build area is the panel's, and the area itself is uncured.
+        let build_area = Rect::from_two_pos(at(0.0, 0.0), at(layer[0], layer[1]));
+        painter.rect_filled(rect, 0.0, themed(Role::Panel));
+        painter.rect_filled(build_area.intersect(rect), 0.0, Color32::BLACK);
         // Until the picture of this part comes, the last one is moved and scaled to it. One
         // turned another way cannot be.
         if let Some(drawn) = self
@@ -800,10 +845,15 @@ impl LayerPanel {
             } else {
                 Color32::WHITE
             };
-            painter.image(drawn.texture.id(), area, whole, tint);
+            painter.with_clip_rect(build_area.intersect(rect)).image(
+                drawn.texture.id(),
+                area,
+                whole,
+                tint,
+            );
         }
         if part.zoom >= GRID_ZOOM {
-            let stroke = Stroke::new(1.0 / ppp as f32, Color32::from_white_alpha(40));
+            let stroke = Stroke::new(1.0 / ppp as f32, grid.gamma_multiply(0.3));
             let shown = [0, 1].map(|axis| {
                 let past = part.from[axis] + f64::from(part.size[axis]) / scale[axis];
                 part.from[axis].max(0.0).ceil() as u32..=past.min(layer[axis]).max(0.0) as u32
@@ -829,7 +879,7 @@ impl LayerPanel {
             traced.paint(&painter, frame, view.outlines, triangles);
         }
         if let Some(x) = split_line {
-            let stroke = Stroke::new(1.0, Color32::from_gray(200));
+            let stroke = Stroke::new(1.0, grid);
             painter.vline(x, rect.y_range(), stroke);
         }
         // Lines from the edges of the picture to the box of the chosen issue.
@@ -843,7 +893,8 @@ impl LayerPanel {
             let [[x0, y0], [x1, y1]] = scene.marks().box_px(issue, seen.runs.height());
             let around = Rect::from_two_pos(at(x0, y0), at(x1, y1));
             let middle = around.center();
-            let stroke = Stroke::new(1.0, kind_colour(issue.kind));
+            let colour = marks::line_colour(kind_colour(painter.ctx(), issue.kind));
+            let stroke = Stroke::new(1.0, colour);
             for [from, to] in [
                 [egui::pos2(rect.left(), middle.y), around.left_center()],
                 [around.right_center(), egui::pos2(rect.right(), middle.y)],
@@ -854,8 +905,7 @@ impl LayerPanel {
             }
         }
         // The edge of the build area, which black pixels alone do not show.
-        let build_area = Rect::from_two_pos(at(0.0, 0.0), at(layer[0], layer[1]));
-        let edge = Stroke::new(1.0, Color32::from_gray(110));
+        let edge = Stroke::new(1.0, grid);
         painter.rect_stroke(build_area, 0.0, edge, egui::StrokeKind::Outside);
         self.measure
             .paint(&painter, frame, &seen.runs, pixel_mm, cx.strings());

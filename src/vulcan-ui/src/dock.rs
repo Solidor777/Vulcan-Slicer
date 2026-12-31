@@ -486,6 +486,16 @@ impl Dock {
         }
     }
 
+    /// Shows `panel` if it is hidden and makes it the open tab of its group.
+    pub(crate) fn reveal(&mut self, panel: &PanelId) {
+        if let Some(tile) = self.pane_tile(panel) {
+            self.trees[self.workspace.index()]
+                .tiles
+                .set_visible(tile, true);
+            self.bring_forward(tile);
+        }
+    }
+
     /// Makes the pane `tile` the open tab of each tab group it sits in.
     fn bring_forward(&mut self, tile: TileId) {
         self.trees[self.workspace.index()].make_active(|id, _| id == tile);

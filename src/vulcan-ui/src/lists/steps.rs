@@ -16,6 +16,7 @@ use super::{
 use crate::asks::addable_kinds;
 use crate::panel_context::{follow_focus, scrolled_rows};
 use crate::support::{older_text, work_again_button};
+use crate::theme::Role;
 use crate::{Icon, PanelContext, PanelView, Strings, Text, labels, theme};
 
 /// What the right-click menu of a row offers.
@@ -268,7 +269,7 @@ impl StepsPanel {
             ui.add_space(indent);
             match &info.state {
                 StepState::Failed(why) => {
-                    let colour = ui.visuals().error_fg_color;
+                    let colour = theme::colour(ui.ctx(), Role::Failed);
                     ui.colored_label(colour, cx.strings().message(why));
                 }
                 StepState::WaitingFor(from) => {
@@ -343,7 +344,10 @@ impl StepsPanel {
             StepState::WaitingFor(_) => (glyph::HOURGLASS, ListText::Waiting, weak),
             StepState::Off => (glyph::BAN, ListText::Off, weak),
             StepState::Unknown => (glyph::QUESTION, ListText::Unknown, weak),
-            StepState::Failed(_) => (glyph::FAILED, ListText::Failed, ui.visuals().error_fg_color),
+            StepState::Failed(_) => {
+                let colour = theme::colour(ui.ctx(), Role::Failed);
+                (glyph::FAILED, ListText::Failed, colour)
+            }
             StepState::Running { .. } => {
                 let now = ui.input(|input| input.time);
                 let since = *self.running_since.entry(step).or_insert(now);

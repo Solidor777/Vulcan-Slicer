@@ -18,7 +18,7 @@ use vulcan_geom::skin::{Pattern, Skin, SkinSettings, skinned};
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_geom::{FaceSet, Mesh, Spot};
 use vulcan_graph::{GestureId, Item, KindId, ObjectId, ParamDef, ParamType, built_in_name, scene};
-use vulcan_render::{GizmoDrawing, ItemKind, Rgba};
+use vulcan_render::{GizmoDrawing, ItemKind};
 use vulcan_task::{Cancelled, Queue, Task, TaskContext, TaskEnd};
 
 use super::bars::View3dText;
@@ -30,6 +30,7 @@ use super::{command_id, name};
 use crate::control::input_unanswered;
 use crate::editors::take_cancelled_gestures;
 use crate::graph::name_of;
+use crate::theme::{self, Role};
 use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
 
 /// The widths of the brush, mm.
@@ -48,10 +49,6 @@ const ABOVE_MM: f64 = 0.02;
 
 /// The corners of one round end of the band.
 const DISC_CORNERS: usize = 16;
-
-const RING_COLOUR: Rgba = Rgba([255, 170, 60, 255]);
-const PAINT_COLOUR: [f32; 3] = [1.0, 0.6, 0.15];
-const ERASE_COLOUR: [f32; 3] = [0.75, 0.75, 0.8];
 
 /// The model a stroke paints and the step it was found for.
 #[derive(Clone, Copy)]
@@ -287,7 +284,8 @@ impl PaintTool {
             input_unanswered(ui.ctx());
         }
         if let Some(met) = self.caster.newest().filter(|_| pointer.is_some()) {
-            ring(drawing, &met.placement, met.spot, self.size_mm, RING_COLOUR);
+            let colour = theme::line_colour(ui.ctx(), Role::Paint);
+            ring(drawing, &met.placement, met.spot, self.size_mm, colour);
         }
     }
 
@@ -473,7 +471,7 @@ impl PaintTool {
             if self.stroke.is_none() {
                 self.band = None;
             }
-            return self.band_extra().into_iter().collect();
+            return self.band_extra(ui.ctx()).into_iter().collect();
         };
         self.tint = self.tint.take().filter(|(of, _)| {
             of.project == wanted.project && of.model == wanted.model && of.step == wanted.step
@@ -499,16 +497,17 @@ impl PaintTool {
         if self.tinting.is_some() {
             ui.ctx().request_repaint();
         }
+        let paint = theme::mesh_colour(ui.ctx(), Role::Paint);
         let tint = self.tint.iter().flat_map(|(_, tinted)| tinted);
         let mut extras: Vec<Extra> = tint
             .map(|(mesh, placement)| Extra {
                 mesh: Arc::clone(mesh),
                 placement: *placement,
-                colour: PAINT_COLOUR,
+                colour: paint,
                 kind: ItemKind::Marking,
             })
             .collect();
-        extras.extend(self.band_extra());
+        extras.extend(self.band_extra(ui.ctx()));
         extras
     }
 
@@ -552,7 +551,7 @@ impl PaintTool {
         })
     }
 
-    fn band_extra(&mut self) -> Option<Extra> {
+    fn band_extra(&mut self, ctx: &egui::Context) -> Option<Extra> {
         let band = self.band.as_mut()?;
         if band.mesh.is_none() && !band.balls.is_empty() {
             band.mesh = Some(Arc::new(ribbon(&band.balls, band.radius_mm)));
@@ -560,11 +559,7 @@ impl PaintTool {
         Some(Extra {
             mesh: Arc::clone(band.mesh.as_ref()?),
             placement: DAffine3::IDENTITY,
-            colour: if band.erase {
-                ERASE_COLOUR
-            } else {
-                PAINT_COLOUR
-            },
+            colour: theme::mesh_colour(ctx, if band.erase { Role::Erase } else { Role::Paint }),
             kind: ItemKind::Marking,
         })
     }

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use egui::containers::menu::MenuButton;
-use egui::{Color32, Painter, Stroke, Ui};
+use egui::{Painter, Stroke, Ui};
 use vulcan_cmd::slice::{PieceOutline, SeenLayer, borders, cure, outlines, triangles};
 use vulcan_cmd::{CommandDef, LayerOutline, Registrar, RegistryError};
 use vulcan_graph::{ChoiceOption, ParamDef, ParamSchema, ParamType, Value, built_in_name as name};
@@ -14,6 +14,7 @@ use super::{Frame, Part, filters, scales};
 use crate::PanelContext;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
+use crate::theme::{self, Role};
 
 define_texts! {
     enum OutlineText {
@@ -34,43 +35,43 @@ define_texts! {
     }
 }
 
-/// Each outline with its name, hover text and colour.
-const ENTRIES: [(LayerOutline, OutlineText, OutlineText, Color32); 6] = [
+/// Each outline with its name, hover text and the role whose colour it is drawn in.
+const ENTRIES: [(LayerOutline, OutlineText, OutlineText, Role); 6] = [
     (
         LayerOutline::Bounds,
         OutlineText::Bounds,
         OutlineText::BoundsHelp,
-        Color32::from_rgb(160, 160, 255),
+        Role::Bottom,
     ),
     (
         LayerOutline::Pieces,
         OutlineText::Pieces,
         OutlineText::PiecesHelp,
-        Color32::from_rgb(0, 200, 255),
+        Role::Face,
     ),
     (
         LayerOutline::Hollows,
         OutlineText::Hollows,
         OutlineText::HollowsHelp,
-        Color32::from_rgb(255, 120, 220),
+        Role::Overhang,
     ),
     (
         LayerOutline::Middles,
         OutlineText::Middles,
         OutlineText::MiddlesHelp,
-        Color32::from_rgb(255, 220, 0),
+        Role::Island,
     ),
     (
         LayerOutline::Circles,
         OutlineText::Circles,
         OutlineText::CirclesHelp,
-        Color32::from_rgb(255, 150, 50),
+        Role::Above,
     ),
     (
         LayerOutline::Triangles,
         OutlineText::Triangles,
         OutlineText::TrianglesHelp,
-        Color32::from_rgb(90, 200, 120),
+        Role::Shared,
     ),
 ];
 
@@ -218,7 +219,10 @@ impl Traced {
         triangles: &[[[f64; 2]; 3]],
     ) {
         let shows = |outline: LayerOutline| on[outline as usize];
-        let stroke = |outline: LayerOutline| Stroke::new(1.0, ENTRIES[outline as usize].3);
+        let stroke = |outline: LayerOutline| {
+            let colour = theme::colour(painter.ctx(), ENTRIES[outline as usize].3);
+            Stroke::new(1.0, colour)
+        };
         if shows(LayerOutline::Triangles) {
             for corners in triangles {
                 // Side by side and not as one line, whose corners would run far past a thin

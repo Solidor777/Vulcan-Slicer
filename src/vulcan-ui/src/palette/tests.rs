@@ -7,6 +7,8 @@ use std::rc::Rc;
 
 use egui_kittest::kittest::Queryable;
 
+use vulcan_graph::scene::HOLLOW;
+
 use super::*;
 use crate::fixtures::PanelBench;
 use crate::{PanelContext, PanelView};
@@ -35,10 +37,12 @@ impl PanelView for Host {
             PaletteAnswer::Open => {}
             PaletteAnswer::Close => shown.palette = None,
             PaletteAnswer::Choose(entry) => {
-                if let PaletteAction::Command(command) = entry.action
-                    && entry.enabled
-                {
-                    cx.invoke(command);
+                match entry.action {
+                    PaletteAction::Command(command) if entry.enabled => cx.invoke(command),
+                    PaletteAction::With(command, params) if entry.enabled => {
+                        cx.run_command(command, params, None);
+                    }
+                    _ => {}
                 }
                 shown.palette = None;
             }
@@ -120,4 +124,24 @@ fn arrow_keys_move_the_choice_and_escape_closes() {
     assert_eq!(choice(), Some(1));
     press(&mut bench, egui::Key::Escape);
     assert_eq!(choice(), None);
+}
+
+#[test]
+fn find_says_when_nothing_matches() {
+    let (mut bench, shown) = open_palette();
+    type_query(&mut bench, "qqqq");
+    assert!(shown.borrow().labels.is_empty());
+    bench.harness.get_by_label("Nothing found");
+}
+
+#[test]
+fn find_knows_the_kinds_of_steps() {
+    let (mut bench, shown) = open_palette();
+    bench.import();
+    type_query(&mut bench, "hollow");
+    assert_eq!(shown.borrow().labels.first().unwrap(), "Hollow");
+
+    press(&mut bench, egui::Key::Enter);
+
+    bench.first_of(HOLLOW);
 }

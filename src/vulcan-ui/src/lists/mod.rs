@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The list panels: Objects, Steps, History, Issues, Problems and Tasks, and what their rows share.
+//! The list panels: Objects, Steps, History, Issues and Tasks, and what their rows share.
 
 use std::sync::Arc;
 
@@ -71,9 +71,6 @@ define_texts! {
         /// Placeholder: `count`.
         SideEdits => "lists.side_edits" = "{count} edits on a side branch",
         ClearHistory => "lists.clear_history" = "Clear history",
-        NoProblems => "lists.no_problems" = "No problems",
-        /// Placeholder: `count`.
-        ProblemCount => "lists.problem_count" = "Problems ({count})",
         /// Placeholders: `model`, `number`, `text`.
         AtStep => "lists.at_step" = "{model}, step {number}: {text}",
         /// Placeholders: `model`, `text`.
@@ -121,7 +118,7 @@ type Panel = (
     fn() -> Box<dyn PanelView>,
 );
 
-const PANELS: [Panel; 6] = [
+const PANELS: [Panel; 5] = [
     ("lists.objects", "Objects", DockSide::Right, || {
         Box::<objects::ObjectsPanel>::default()
     }),
@@ -134,15 +131,12 @@ const PANELS: [Panel; 6] = [
     ("lists.issues", "Issues", DockSide::Bottom, || {
         Box::<issues::IssuesPanel>::default()
     }),
-    ("lists.problems", "Problems", DockSide::Bottom, || {
-        Box::new(problems::ProblemsPanel)
-    }),
     ("lists.tasks", "Tasks", DockSide::Bottom, || {
         Box::new(tasks::TasksPanel)
     }),
 ];
 
-/// The Objects, Steps, History, Issues, Problems and Tasks panels. It is both the engine mod that
+/// The Objects, Steps, History, Issues and Tasks panels. It is both the engine mod that
 /// registers them and the interface mod that draws them.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ListsUiMod;

@@ -10,7 +10,7 @@ mod tests;
 
 use std::ops::Range;
 
-use egui::{Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke};
+use egui::{Align2, FontId, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke};
 use vulcan_cmd::plate::{machine, print_settings};
 use vulcan_cmd::slice::{SliceInfo, SliceState};
 use vulcan_cmd::{
@@ -25,7 +25,7 @@ use crate::lists::issues::size_text;
 use crate::panel_context::{follow_focus, plate_of};
 use crate::shell_mod::command_id;
 use crate::strings::{Strings, define_texts};
-use crate::theme;
+use crate::theme::{self, Role};
 use crate::{PanelContext, PanelView};
 
 define_texts! {
@@ -87,10 +87,6 @@ const CUP_BAR: f32 = 6.0;
 /// How much of its height a tinted level or band covers what is under it.
 const TINT: f32 = 0.35;
 
-const CUP_COLOUR: Color32 = Color32::from_rgb(140, 200, 255);
-const FAST_COLOUR: Color32 = Color32::from_rgb(235, 140, 0);
-const SHORT_COLOUR: Color32 = Color32::from_rgb(150, 100, 220);
-
 /// How high a value stands: a pull against the limit of the printer, any other value against the
 /// peak of its print.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -108,14 +104,14 @@ pub(crate) enum Level {
 }
 
 impl Level {
-    /// The colour the level is drawn in.
-    pub(crate) fn colour(self) -> Color32 {
+    /// The role whose colour the level is drawn in.
+    pub(crate) fn role(self) -> Role {
         match self {
-            Level::Low => Color32::from_rgb(35, 90, 225),
-            Level::Middle => Color32::from_rgb(25, 220, 70),
-            Level::High => Color32::from_rgb(255, 190, 0),
-            Level::Top => Color32::from_rgb(245, 30, 0),
-            Level::Growth => Color32::from_rgb(255, 20, 85),
+            Level::Low => Role::PeelLow,
+            Level::Middle => Role::PeelMiddle,
+            Level::High => Role::PeelHigh,
+            Level::Top => Role::PeelTop,
+            Level::Growth => Role::PeelGrowth,
         }
     }
 }
@@ -428,6 +424,7 @@ impl Graph {
         let x = |layers_before: f32| plot.left() + plot.width() * layers_before / count as f32;
         let middle = |layer: usize| x(layer as f32 + 0.5);
         let y = |number: f64| plot.bottom() - plot.height() * ((number - low) / (top - low)) as f32;
+        let themed = |role| theme::colour(painter.ctx(), role);
         let font = FontId::proportional(11.0);
         let weak = visuals.weak_text_color();
         let grid = Stroke::new(1.0, weak.gamma_multiply(0.3));
@@ -451,7 +448,8 @@ impl Graph {
         let axis = strings.text(PeelText::Axis);
         painter.text(at, Align2::RIGHT_TOP, axis, font.clone(), weak);
 
-        for (runs, colour) in self.bands.iter().zip([FAST_COLOUR, SHORT_COLOUR]) {
+        let bands = [themed(Role::Warning), themed(Role::Paint)];
+        for (runs, colour) in self.bands.iter().zip(bands) {
             for run in runs {
                 let part =
                     Rect::from_x_y_ranges(x(run.start as f32)..=x(run.end as f32), plot.y_range());
@@ -462,7 +460,7 @@ impl Graph {
         let mut line = Vec::new();
         for point in points(&self.values, plot.width().max(1.0) as usize) {
             let level = self.levels[point.layers.clone()].iter().max();
-            let colour = level.map_or(Level::Low, |&level| level).colour();
+            let colour = themed(level.map_or(Level::Low, |&level| level).role());
             let sides = x(point.layers.start as f32)..=x(point.layers.end as f32);
             let ends = y(point.high.max(0.0))..=y(point.low.min(0.0));
             let part = Rect::from_x_y_ranges(sides, ends);
@@ -482,7 +480,7 @@ impl Graph {
         for &layer in &self.changes.growth {
             let layer = layer as usize;
             let top_of = Pos2::new(middle(layer), y(self.values[layer]));
-            let colour = Level::Growth.colour();
+            let colour = themed(Level::Growth.role());
             painter.line_segment(
                 [Pos2::new(top_of.x, plot.bottom()), top_of],
                 Stroke::new(1.0, colour),
@@ -493,7 +491,8 @@ impl Graph {
         for cup in &self.cups {
             let sides = x(cup.start as f32)..=x((cup.end as usize).min(count) as f32);
             let ends = plot.bottom() - CUP_BAR..=plot.bottom();
-            painter.rect_filled(Rect::from_x_y_ranges(sides, ends), 0.0, CUP_COLOUR);
+            let part = Rect::from_x_y_ranges(sides, ends);
+            painter.rect_filled(part, 0.0, themed(Role::Cup));
         }
 
         if let Some(limit) = self.limit {

@@ -17,6 +17,8 @@ mod tests;
 pub enum Unit {
     /// A plain number: a count, a ratio or a factor.
     Dimensionless,
+    /// A price of one litre, in the currency of the person who types it.
+    MoneyPerLitre,
     /// A length in millimetres.
     Millimetre,
     /// An angle in radians.
@@ -36,11 +38,12 @@ pub enum Unit {
 }
 
 impl Unit {
-    /// The unit's symbol: empty for a plain number, else `mm`, `rad`, `s`, `mm_per_s`,
+    /// The unit's symbol: empty for a plain number and for a price, whose currency is not known,
+    /// else `mm`, `rad`, `s`, `mm_per_s`,
     /// `celsius`, `g_per_ml`, `n` or `mm2`.
     pub fn symbol(self) -> &'static str {
         match self {
-            Unit::Dimensionless => "",
+            Unit::Dimensionless | Unit::MoneyPerLitre => "",
             Unit::Millimetre => "mm",
             Unit::Radian => "rad",
             Unit::Second => "s",

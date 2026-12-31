@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Arranging the models of a plate, as a job.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
 
 use glam::{DAffine3, DMat3, DVec2, DVec3};
+use vulcan_geom::Mesh;
 use vulcan_geom::arrange::{ArrangeSettings, Footprint, arrange};
 use vulcan_graph::eval::{ShapeKey, visible};
 use vulcan_graph::scene::{self, MODEL, PLATE};
@@ -19,10 +21,13 @@ use crate::{CommandDef, CommandError, JobFinish, JobKind, JobStart, JobWork, Key
 
 pub(super) const CHANGED: &str = "object.arrange_changed";
 
-/// What arranging depends on of one model: its shape and where it stands.
-type Standing = (ObjectId, Option<ShapeKey>, DAffine3);
+/// Every body of a piece, with its placement on the plate.
+pub(super) type Parts = Vec<(Arc<Mesh>, DAffine3)>;
 
-fn standing(document: &Document, shapes: &dyn Shapes) -> Vec<Standing> {
+/// What arranging depends on of one model: its shape and where it stands.
+pub(super) type Standing = (ObjectId, Option<ShapeKey>, DAffine3);
+
+pub(super) fn standing(document: &Document, shapes: &dyn Shapes) -> Vec<Standing> {
     let kind = KindId::parse(MODEL).expect("a built-in kind id is valid");
     document
         .objects_of_kind(&kind)
@@ -33,37 +38,64 @@ fn standing(document: &Document, shapes: &dyn Shapes) -> Vec<Standing> {
         .collect()
 }
 
-fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandError> {
-    let document = start.session.editor().document();
+/// The plate `given`, or else the first one, with its width and depth. Refuses a plate without a
+/// printer, whose size is not a build volume.
+pub(super) fn bed(
+    document: &Document,
+    given: Option<ObjectId>,
+) -> Result<(ObjectId, DVec2), CommandError> {
     let kind = KindId::parse(PLATE).expect("a built-in kind id is valid");
-    let plate = given_ref(params, "plate")
+    let plate = given
         .and_then(|id| document.object(id))
         .or_else(|| document.objects_of_kind(&kind).next())
         .ok_or_else(|| refusal(NOTHING))?;
     let Some(&Value::Point3(size)) = plate.value(&name("size")) else {
         return Err(refusal(NOTHING));
     };
-    // The size of a plate without a printer is not a build volume.
     if crate::plate::machine(document, plate.id()).is_none() {
         return Err(refusal(NO_MACHINE));
     }
+    Ok((plate.id(), size.truncate()))
+}
+
+/// The bodies that take room where `node` stands. A group, and a model with what is attached to
+/// it, is one piece.
+pub(super) fn piece(
+    start: &JobStart<'_>,
+    tools: &BTreeSet<ObjectId>,
+    node: ObjectId,
+) -> Result<Parts, CommandError> {
+    let document = start.session.editor().document();
+    let mut models = models_under(document, &[node]);
+    // A slice leaves hidden models and tools out, so they take no room.
+    models.retain(|&model| visible(document, model) && !tools.contains(&model));
+    parts_of(start.shapes, &models, |_| None)
+}
+
+/// The pieces that stand on `plate`, each node with its bodies.
+pub(super) fn pieces(
+    start: &JobStart<'_>,
+    plate: ObjectId,
+) -> Result<Vec<(ObjectId, Parts)>, CommandError> {
+    let document = start.session.editor().document();
     let tools = start.shapes.tools();
-    let mut nodes = Vec::new();
-    let mut outlines = Vec::new();
+    let mut pieces = Vec::new();
     for node in scene::members(document, None) {
-        if link(document, node, "plate") != Some(plate.id()) {
+        if link(document, node, "plate") != Some(plate) {
             continue;
         }
-        // A group, and a model with what is attached to it, is one piece.
-        let mut models = models_under(document, &[node]);
-        // A slice leaves hidden models and tools out, so they take no room.
-        models.retain(|&model| visible(document, model) && !tools.contains(&model));
-        let parts = parts_of(start.shapes, &models, |_| None)?;
+        let parts = piece(start, &tools, node)?;
         if !parts.is_empty() {
-            nodes.push(node);
-            outlines.push(parts);
+            pieces.push((node, parts));
         }
     }
+    Ok(pieces)
+}
+
+fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandError> {
+    let document = start.session.editor().document();
+    let (plate, plate_mm) = bed(document, given_ref(params, "plate"))?;
+    let (nodes, outlines): (Vec<ObjectId>, Vec<Parts>) = pieces(start, plate)?.into_iter().unzip();
     let started = standing(document, start.shapes);
     let mut settings = ArrangeSettings::default();
     if let Some(&Value::Number { value, .. }) = params.get(&name("gap")) {
@@ -72,7 +104,6 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
     if let Some(&Value::Bool(turns)) = params.get(&name("turns")) {
         settings.turns = turns;
     }
-    let plate_mm = DVec2::new(size.x, size.y);
     Ok(JobWork {
         kind: JobKind::Edit,
         queue: Queue::LivePreview,

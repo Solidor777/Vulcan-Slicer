@@ -8,7 +8,7 @@ use glam::{DAffine3, DMat3, DVec3};
 use vulcan_geom::Box3;
 use vulcan_graph::copies;
 use vulcan_graph::eval::visible;
-use vulcan_graph::frames::{turn_angles, turn_matrix, turn_of};
+use vulcan_graph::frames::{keeps_upright, turn_angles, turn_matrix, turn_of};
 use vulcan_graph::scene::{self, GROUP, MODEL, PLACE};
 use vulcan_graph::{
     Document, KindId, ObjectId, ParamDef, ParamType, ParamValues, Transaction, Unit, Value,
@@ -16,6 +16,7 @@ use vulcan_graph::{
 
 use super::attach::ATTACHED;
 use super::cutters::Cutters;
+use super::lay::lowest;
 use super::object::{BAD_CENTRE, UNEVEN_GROUP, refusal};
 use super::{is_attached, is_kind, link, name, setting};
 use crate::{CommandContext, CommandError, Session, Shapes};
@@ -329,7 +330,8 @@ pub enum Record {
     },
 }
 
-/// The placement of one node as it is before a move, turn or scale.
+/// The placement of one node as it is before a move, turn or scale. The settings are in the
+/// coordinates of its parent; `start` takes those to the plate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {
     /// Where the settings are written. For a model with copies, the Place its copies share.
@@ -339,7 +341,9 @@ pub struct Placed {
     pub own: Option<ObjectId>,
     /// The pivot in its own coordinates.
     pub pivot: DVec3,
-    /// The pivot in the plate, before the move.
+    /// Where the node stands in its parent, which applies after its settings.
+    pub start: DAffine3,
+    /// The pivot in the parent's coordinates, before the move.
     pub at: DVec3,
     /// The move setting, in millimetres.
     pub moved: DVec3,
@@ -347,14 +351,21 @@ pub struct Placed {
     pub turn: DVec3,
     /// The factors: one for a group, three for a Place.
     pub scale: DVec3,
-    /// Takes a point of the plate as these settings leave it to where it is drawn, which the
-    /// steps between them and the shown one change.
+    /// Takes a point of the parent's coordinates as these settings leave it to where it is drawn
+    /// on the plate, which the steps between them and the shown one change.
     pub carried: DAffine3,
-    /// The turn that those steps put on the axes of these settings: a turn by `t` here is seen
-    /// as `seen * t * seen.transpose()`.
+    /// The turn from the axes of these settings to those of the plate, with what those steps
+    /// turn: a turn by `t` here is seen as `seen * t * seen.transpose()`.
     pub seen: DMat3,
     /// The own axes of the shape as it is drawn, along which it scales.
     pub axes: DMat3,
+}
+
+impl Placed {
+    /// Adds the shift `by`, in plate coordinates, to the move setting.
+    fn shift(&mut self, by: DVec3) {
+        self.moved += self.start.matrix3.inverse() * by;
+    }
 }
 
 /// A frame that the settings of a placement are given in.
@@ -403,6 +414,7 @@ fn seen_through(
     record: Record,
     frame_of: impl Fn(PlaceFrame) -> DAffine3,
 ) -> (DAffine3, DMat3, DMat3) {
+    let start = frame_of(PlaceFrame::Start(model));
     let document = session.editor().document();
     let steps = scene::steps_of(document, model);
     // How many steps have run once `step`, or none, has.
@@ -429,12 +441,16 @@ fn seen_through(
         .get(edited..shown)
         .is_some_and(|later| later.iter().any(|&step| holds_frame(document, step)));
     let seen = if held {
-        DMat3::IDENTITY
+        turn_of(start.matrix3)
     } else {
-        turn_of(drawn.matrix3) * turn_of(after.matrix3).transpose()
+        turn_of(drawn.matrix3) * turn_of(after.matrix3).transpose() * turn_of(start.matrix3)
     };
     let lift = DAffine3::from_translation(DVec3::Z * lift_mm(session, model));
-    (lift * drawn * after.inverse(), seen, turn_of(drawn.matrix3))
+    (
+        lift * drawn * after.inverse() * start,
+        seen,
+        turn_of(drawn.matrix3),
+    )
 }
 
 /// What a move, turn or scale of `node`, a model or a group, starts from: the record it writes
@@ -499,14 +515,17 @@ pub fn placed(
             (pivot, DVec3::ZERO, DVec3::ZERO, DVec3::ONE)
         }
     };
-    let at = frame_of(frame).transform_point3(pivot);
-    // The own Place turns about the vertical through where the shared one puts the pivot, so the
+    let start = frame_of(PlaceFrame::Start(node));
+    let local = start.inverse();
+    let at = local.transform_point3(frame_of(frame).transform_point3(pivot));
+    // The own Place turns about where the shared one puts the pivot, so the
     // two read as one Place: the turns add, and the pivot ends where the last step leaves it.
     let (moved, turn) = match own.and_then(|own| document.object(own)) {
         Some(object) => {
             let further = vector(object.values(), "turn");
             (
-                frame_of(PlaceFrame::End(node)).transform_point3(pivot) - at,
+                local.transform_point3(frame_of(PlaceFrame::End(node)).transform_point3(pivot))
+                    - at,
                 turn_angles(turn_matrix(further) * turn_matrix(turn), turn + further),
             )
         }
@@ -515,7 +534,7 @@ pub fn placed(
     // Nothing runs after the settings of a group.
     let (carried, seen, axes) = if is_group {
         let axes = turn_of(frame_of(PlaceFrame::Passed(node)).matrix3);
-        (DAffine3::IDENTITY, DMat3::IDENTITY, axes)
+        (start, turn_of(start.matrix3), axes)
     } else {
         let last = own.map_or(record, Record::Existing);
         seen_through(session, node, last, frame_of)
@@ -524,6 +543,7 @@ pub fn placed(
         record,
         own,
         pivot,
+        start,
         at,
         moved,
         turn,
@@ -553,12 +573,21 @@ struct Pair {
     /// The own Place, or `None` when the model needs a new one.
     own: Option<ObjectId>,
     own_move: DVec3,
+    own_turn: DVec3,
     shared_move: DVec3,
     shared_turn: DVec3,
+    /// Whether what is up on the plate for this model, and by how much, is so for every copy, so
+    /// that a height or a tilt written to the shared Place changes them all alike.
+    level: bool,
 }
 
 impl Pair {
-    fn of(document: &Document, node: ObjectId, now: &Placed) -> Option<Pair> {
+    fn of(
+        document: &Document,
+        node: ObjectId,
+        now: &Placed,
+        start_of: impl Fn(ObjectId) -> DAffine3,
+    ) -> Option<Pair> {
         let own = now.own;
         if own.is_none() && !is_supported(document, node) {
             return None;
@@ -569,13 +598,21 @@ impl Pair {
             Record::New { .. } => None,
         };
         let read = |setting| shared.map_or(DVec3::ZERO, |values| vector(values, setting));
+        let read_own = |setting| {
+            own.and_then(values)
+                .map_or(DVec3::ZERO, |values| vector(values, setting))
+        };
+        let up = now.start.matrix3.inverse() * DVec3::Z;
+        let level = copies::set_of(document, node)
+            .into_iter()
+            .all(|copy| (start_of(copy).matrix3 * up).abs_diff_eq(DVec3::Z, SAME));
         Some(Pair {
             own,
-            own_move: own
-                .and_then(values)
-                .map_or(DVec3::ZERO, |values| vector(values, "move")),
+            own_move: read_own("move"),
+            own_turn: read_own("turn"),
             shared_move: read("move"),
             shared_turn: read("turn"),
+            level,
         })
     }
 
@@ -584,15 +621,45 @@ impl Pair {
     fn settings(&self, was: &Placed, now: &Placed) -> (ParamValues, ParamValues) {
         let (mut own, mut shared) = (ParamValues::new(), ParamValues::new());
         let by = now.moved - was.moved;
-        if by.truncate().abs().max_element() > SAME {
-            let to = self.own_move + by.truncate().extend(0.0);
-            own.insert(name("move"), Value::Point3(to));
+        // What keeps the height goes to the own Place; the height too where the shared one would
+        // not raise every copy by it. Either Place may come after the supports, which are made
+        // for the height and tilt it gives.
+        let across = if self.level {
+            let plate = was.start.matrix3 * by;
+            was.start.matrix3.inverse() * plate.truncate().extend(0.0)
+        } else {
+            by
+        };
+        let up = by - across;
+        if across.abs().max_element() > SAME {
+            own.insert(name("move"), Value::Point3(self.own_move + across));
         }
-        if by.z.abs() > SAME {
-            let to = self.shared_move + DVec3::new(0.0, 0.0, by.z);
-            shared.insert(name("move"), Value::Point3(to));
+        if up.abs().max_element() > SAME {
+            shared.insert(name("move"), Value::Point3(self.shared_move + up));
         }
-        if !now.turn.abs_diff_eq(was.turn, SAME) {
+        let turned = !now.turn.abs_diff_eq(was.turn, SAME);
+        let own_turn = turn_matrix(self.own_turn);
+        // Under a tilted parent the vertical of the plate is no axis of the settings, nor is it
+        // one of the shared Place once the own Place tilts, and copies that stand differently take
+        // a tilt each on its own.
+        let own_tilts = !(own_turn * DVec3::Z).abs_diff_eq(DVec3::Z, SAME);
+        if turned && (!keeps_upright(was.start) || own_tilts || !self.level) {
+            // The own Place takes a turn about the vertical whole, and any other where the shared
+            // one would not tilt every copy by it; else the shared one does.
+            let change = turn_matrix(now.turn) * turn_matrix(was.turn).transpose();
+            let parent = turn_of(was.start.matrix3);
+            let about_vertical =
+                (parent * change * parent.transpose() * DVec3::Z).abs_diff_eq(DVec3::Z, SAME);
+            if about_vertical || !self.level {
+                let to = turn_angles(change * own_turn, self.own_turn);
+                own.insert(name("turn"), Value::Rotation(to));
+            } else {
+                let shared_turn = turn_matrix(self.shared_turn);
+                let to = own_turn.transpose() * change * own_turn * shared_turn;
+                let to = turn_angles(to, self.shared_turn);
+                shared.insert(name("turn"), Value::Rotation(to));
+            }
+        } else if turned {
             let about_vertical = DVec3::new(0.0, 0.0, now.turn.z - self.shared_turn.z);
             own.insert(name("turn"), Value::Rotation(about_vertical));
             let tilt = DVec3::new(now.turn.x, now.turn.y, self.shared_turn.z);
@@ -616,7 +683,7 @@ fn turn_placed(now: &mut Placed, by: DMat3, centre: Option<DVec3>) {
     let centre = centre.unwrap_or(drawn);
     let own = now.seen.transpose() * by * now.seen;
     now.turn = turn_angles(own * turn_matrix(now.turn), now.turn);
-    now.moved += centre + by * (drawn - centre) - drawn;
+    now.shift(centre + by * (drawn - centre) - drawn);
 }
 
 /// Puts a new Place with the settings `values` after the last step of `model`, as its own. It
@@ -663,6 +730,18 @@ pub(super) fn transform(
     meant: &[ObjectId],
     how: &Transform,
 ) -> Result<(), CommandError> {
+    transform_keeping(context, nodes, meant, how, &BTreeSet::new())
+}
+
+/// [`transform`], after which each of `resting` that is turned or scaled is set to the height it
+/// rests at.
+pub(super) fn transform_keeping(
+    context: &mut CommandContext<'_>,
+    nodes: &[ObjectId],
+    meant: &[ObjectId],
+    how: &Transform,
+    resting: &BTreeSet<ObjectId>,
+) -> Result<(), CommandError> {
     let document = context.session().editor().document();
     let groups: BTreeSet<ObjectId> = nodes
         .iter()
@@ -688,7 +767,8 @@ pub(super) fn transform(
         .iter()
         .map(|&node| {
             let now = placed_now(context, node);
-            (node, now, Pair::of(document, node, &now))
+            let start_of = |copy| context.shapes().start_frame(copy);
+            (node, now, Pair::of(document, node, &now, start_of))
         })
         .collect();
     // A turn or scale that names no centre takes one object about its own pivot and several about
@@ -699,6 +779,58 @@ pub(super) fn transform(
         }
         _ => None,
     };
+    // Worked out ahead of the edit, which reads the shapes as they are.
+    let placed = placed
+        .into_iter()
+        .map(|(node, was, pair)| {
+            let mut now = was;
+            // How the change moves the node as it is drawn, for a turn or a scale.
+            let drawn = was.carried.transform_point3(was.at + was.moved);
+            let by = match *how {
+                Transform::Move(by) => {
+                    now.shift(by);
+                    None
+                }
+                Transform::Turn(by, centre) => {
+                    let centre = centre.or(common).unwrap_or(drawn);
+                    turn_placed(&mut now, by, Some(centre));
+                    let turn = DAffine3::from_mat3(by);
+                    Some(
+                        DAffine3::from_translation(centre)
+                            * turn
+                            * DAffine3::from_translation(-centre),
+                    )
+                }
+                Transform::Scale(factors, centre) => {
+                    let centre = centre.or(common).unwrap_or(drawn);
+                    let to = centre + factors * (drawn - centre);
+                    now.scale *= factors;
+                    now.shift(to - drawn);
+                    let along = was.axes * DMat3::from_diagonal(factors) * was.axes.transpose();
+                    Some(
+                        DAffine3::from_translation(to)
+                            * DAffine3::from_mat3(along)
+                            * DAffine3::from_translation(-drawn),
+                    )
+                }
+                Transform::Each(ref motions) => {
+                    if let Some(motion) = motions.get(&node) {
+                        if motion.turn != DMat3::IDENTITY {
+                            turn_placed(&mut now, motion.turn, motion.centre);
+                        }
+                        now.shift(motion.shift);
+                    }
+                    None
+                }
+            };
+            if let Some(by) = by.filter(|_| resting.contains(&node))
+                && let Some(height) = lowest(context, node, by)?
+            {
+                now.shift(DVec3::new(0.0, 0.0, -height));
+            }
+            Ok((node, was, now, pair))
+        })
+        .collect::<Result<Vec<_>, CommandError>>()?;
     let shown: Vec<bool> = nodes
         .iter()
         .map(|node| context.session().shown().contains_key(node))
@@ -710,27 +842,8 @@ pub(super) fn transform(
     let meant = models_under(document, meant).into_iter().collect();
     let (made, said) = context.edit(|edit| {
         let mut made = Vec::new();
-        for ((node, was, pair), shown) in placed.into_iter().zip(shown) {
+        for ((node, was, now, pair), shown) in placed.into_iter().zip(shown) {
             let is_group = groups.contains(&node);
-            let mut now = was;
-            match *how {
-                Transform::Move(by) => now.moved += by,
-                Transform::Turn(by, centre) => turn_placed(&mut now, by, centre.or(common)),
-                Transform::Scale(factors, centre) => {
-                    let drawn = now.carried.transform_point3(now.at + now.moved);
-                    let centre = centre.or(common).unwrap_or(drawn);
-                    now.scale *= factors;
-                    now.moved += centre + factors * (drawn - centre) - drawn;
-                }
-                Transform::Each(ref motions) => {
-                    if let Some(motion) = motions.get(&node) {
-                        if motion.turn != DMat3::IDENTITY {
-                            turn_placed(&mut now, motion.turn, motion.centre);
-                        }
-                        now.moved += now.seen.transpose() * motion.shift;
-                    }
-                }
-            }
             let values = match &pair {
                 Some(pair) => {
                     let (own, shared) = pair.settings(&was, &now);

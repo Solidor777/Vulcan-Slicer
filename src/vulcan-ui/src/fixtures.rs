@@ -188,6 +188,8 @@ impl BenchState {
                 PanelEffect::AskSkin(model) => {
                     self.engine_mut().skinned(model);
                 }
+                // A bench holds one panel and no dock.
+                PanelEffect::Reveal(..) => {}
                 PanelEffect::LookNear(plate, offsets) => {
                     self.engine_mut().look_near(plate, &offsets);
                 }

@@ -10,6 +10,7 @@ pub mod gpu;
 #[cfg(feature = "profile")]
 pub mod gpu_timer;
 pub mod navigate;
+mod palette;
 pub mod screen;
 
 pub use camera::{Camera, Ray3};
@@ -21,3 +22,4 @@ pub use gpu::{
     Colours, CutPlane, ItemKind, LayerColours, Light, Look, MESH_MEMORY_BYTES, MeshBlock, PickHit,
     Scene, SceneItem, ViewRenderer, WireBlock, block_count, build_block, build_wire, picture,
 };
+pub use palette::{Palette, Rgb};

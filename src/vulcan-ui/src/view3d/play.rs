@@ -77,9 +77,17 @@ impl Motion {
         self.drawn = Some(frame);
     }
 
-    /// Takes `view.play`: `on` or off, or the other of the two, and a new speed if given. From
-    /// the top layer of `top`, the play starts again at the lowest.
-    pub(super) fn play(&mut self, on: Option<bool>, speed: Option<u32>, layer: u32, top: u32) {
+    /// Takes `view.play`: `on` or off, or the other of the two, and a new speed if given. The play
+    /// starts at the lower end `from` where there is one, else at `layer`, and from the top layer
+    /// `top` again at the lowest.
+    pub(super) fn play(
+        &mut self,
+        on: Option<bool>,
+        speed: Option<u32>,
+        layer: u32,
+        from: Option<u32>,
+        top: u32,
+    ) {
         self.speed = speed.unwrap_or(self.speed);
         // A new speed alone leaves the play as it is.
         let on = on.unwrap_or(match speed {
@@ -89,7 +97,7 @@ impl Motion {
         if !on {
             self.playing = None;
         } else if self.playing.is_none() {
-            let from = if layer >= top { 0 } else { layer };
+            let from = from.unwrap_or(if layer >= top { 0 } else { layer });
             self.playing = Some(Playing {
                 at: from.into(),
                 last: None,

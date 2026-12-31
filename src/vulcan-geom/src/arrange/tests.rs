@@ -164,3 +164,33 @@ fn a_plate_holds_its_models_as_they_stand_only_when_none_meets_or_leaves_it() {
     assert!(!fits(31.0), "1 mm apart is inside the 3 mm gap");
     assert!(!fits(60.0), "the second runs past the 80 mm plate");
 }
+
+#[test]
+fn filling_leaves_what_stands_and_keeps_the_gap_to_it() {
+    // The piece that stands is flush with the corner, nearer the edge than copies are laid.
+    let cube = slabs(&[[40.0, 40.0]]);
+    let stands = standing(&cube, DAffine3::IDENTITY);
+    let item = stands.clone();
+    let settings = ArrangeSettings {
+        gap_mm: 5.0,
+        ..ArrangeSettings::default()
+    };
+    let plate = DVec2::splat(100.0);
+    let taken = [stands.clone()];
+
+    let copies = run(move |task| fill(&taken, &item, plate, &settings, 500, task));
+
+    assert_eq!(copies.len(), 3);
+    let mut corners = vec![stands.corner_mm];
+    corners.extend(copies.iter().map(|copy| stands.corner_mm + copy.shift));
+    for (index, &a) in corners.iter().enumerate() {
+        assert!(
+            a.cmpge(DVec2::ZERO).all() && (a + 40.0).cmple(plate).all(),
+            "{a}"
+        );
+        for &b in &corners[index + 1..] {
+            let apart = (b - a).abs() - 40.0;
+            assert!(apart.x.max(apart.y) >= 5.0, "{a} {b}");
+        }
+    }
+}

@@ -14,6 +14,7 @@ use vulcan_geom::outlines::{CutPlan, PlateSpot, SolidToCut};
 use vulcan_geom::skin::Skin;
 use vulcan_geom::{Box3, placed_bounds};
 use vulcan_graph::eval::{Evaluator, MeshSource, ShapeKey, StepState, visible};
+use vulcan_graph::frames::keeps_upright;
 use vulcan_graph::scene::{self, MODEL, SUPPORTS};
 use vulcan_graph::{Document, KindId, Object, ObjectId, Value, built_in_name as name, copies};
 use vulcan_io::MeshStore;
@@ -133,8 +134,6 @@ pub(crate) struct MadeFrom {
 
 /// One model that is not a tool.
 pub(crate) struct Held {
-    /// Whether it has supports.
-    pub(crate) supported: bool,
     /// Whether its plate has no printer.
     no_printer: bool,
     /// Whether neither a resin nor a Supports step gives it a layer height.
@@ -257,9 +256,7 @@ impl Checks {
             if tools.contains(&id) {
                 continue;
             }
-            let supported = !supports_steps(document, id).is_empty();
             let mut held = before.remove(&id).unwrap_or_else(|| Held {
-                supported,
                 no_printer: false,
                 no_resin: false,
                 broken: false,
@@ -270,7 +267,6 @@ impl Checks {
                 failed: false,
                 state: CheckState::Checking { progress: 0.0 },
             });
-            held.supported = supported;
             // Once all work has ended, a step that still waits does so for a failed step of
             // another model.
             let stuck = visible(document, id)
@@ -317,11 +313,13 @@ impl Checks {
                     if let Some(held) = self.models.get_mut(&running.model) {
                         // A check that failed is not tried again from the same things.
                         held.made_from = Some(running.made_from);
-                        held.failed = true;
-                        if let TaskEnd::Done(Some(found)) = end {
-                            held.found = Arc::new(found);
-                            held.failed = false;
-                        }
+                        // What an earlier shape held is not true of one that fails.
+                        let found = match end {
+                            TaskEnd::Done(found) => found,
+                            _ => None,
+                        };
+                        held.failed = found.is_none();
+                        held.found = Arc::new(found.unwrap_or_default());
                     }
                     self.start(sources);
                     ended = true;
@@ -386,8 +384,10 @@ impl Checks {
             if !ready && !evaluator.is_settled() {
                 return;
             }
-            // The own Place only says where the model stands on the plate.
-            let own = copies::own_place(document, model).filter(|&own| moves(document, own));
+            // The own Place only says where the model stands on the plate, unless it tilts it.
+            let frames = evaluator.frames();
+            let own = copies::own_place(document, model)
+                .filter(|&own| moves(document, own) && keeps_upright(frames.matrix(model, own)));
             let last = steps.iter().rev().copied().find(|&step| Some(step) != own);
             let Some(Ok(parts)) = last
                 .filter(|_| ready)
@@ -395,7 +395,6 @@ impl Checks {
             else {
                 continue;
             };
-            let frames = evaluator.frames();
             let drawn_at = own.map_or_else(|| frames.end(model), |own| frames.before(model, own));
             let to_imported = drawn_at.inverse();
             let meshes = Arc::clone(meshes);

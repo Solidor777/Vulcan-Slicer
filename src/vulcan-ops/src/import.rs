@@ -3,6 +3,7 @@
 
 use glam::DAffine3;
 use vulcan_graph::built_in_name as name;
+pub(crate) use vulcan_graph::eval::grouped;
 use vulcan_graph::scene::IMPORT;
 use vulcan_graph::step::{
     Carries, InputDef, PlacementUse, ShapeStep, StepCall, StepError, StepOutput, StepType, Work,
@@ -153,17 +154,4 @@ impl ShapeStep for Import {
             places: Vec::new(),
         })
     }
-}
-
-/// A count with a comma between each group of three digits.
-pub(crate) fn grouped(count: u64) -> String {
-    let digits = count.to_string();
-    let mut text = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
 }

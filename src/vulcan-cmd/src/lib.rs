@@ -9,6 +9,7 @@ mod attached;
 mod balance;
 mod camera;
 pub mod checks;
+mod clip;
 mod command;
 pub mod control;
 pub mod engine;
@@ -45,7 +46,7 @@ pub use command::{
     JobFn, RunFn,
 };
 pub use ids::{CommandId, PanelId};
-pub use issues::{Issue, IssueKind, IssueList, IssueShape, IssueSize, LayerHeights};
+pub use issues::{Issue, IssueKind, IssueList, IssueShape, IssueSize, LayerHeights, ListRow};
 pub use jobs::{
     JobFinish, JobId, JobInfo, JobKind, JobPart, JobProgress, JobStart, JobState, JobWork, Jobs,
 };

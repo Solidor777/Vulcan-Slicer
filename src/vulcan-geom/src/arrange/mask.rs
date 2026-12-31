@@ -127,6 +127,22 @@ impl Mask {
         grown
     }
 
+    /// The mask without its first `columns` columns and first `rows` rows.
+    pub(super) fn cut(&self, columns: usize, rows: usize) -> Mask {
+        let mut rest = Mask::empty(
+            self.width.saturating_sub(columns),
+            self.height.saturating_sub(rows),
+        );
+        for y in 0..rest.height {
+            for x in 0..rest.width {
+                if self.get(x + columns, y + rows) {
+                    rest.set(x, y);
+                }
+            }
+        }
+        rest
+    }
+
     /// The mask turned a quarter counter-clockwise about its middle: cell `(x, y)` lands on
     /// `(height - 1 - y, x)`.
     fn quarter_turned(&self) -> Mask {

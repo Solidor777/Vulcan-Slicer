@@ -242,6 +242,8 @@ pub(super) struct Input {
     pub(super) tried: bool,
     /// The hardest pull of a layer that the machine of the plate is to see, newtons.
     pub(super) peel_limit_n: Option<f64>,
+    /// What a litre of the resin in use costs; none without a price.
+    pub(super) price_per_litre: Option<f64>,
     pub(super) ready: Result<Arc<Prepared>, Box<Refusal>>,
     /// A model with a step that failed.
     pub(super) broken: Option<Refusal>,
@@ -307,6 +309,11 @@ pub(super) fn read(
                 Some(&Value::Number { value, .. }) => Some(value),
                 _ => None,
             });
+    let price = plate::slice_step(document, plate).and_then(|step| step.value(&name("price")));
+    let price_per_litre = match price {
+        Some(&Value::Number { value, .. }) => (value > 0.0).then_some(value),
+        _ => None,
+    };
     let machine = profile.as_ref().map(MachineValues::of);
     let tried = profile.as_ref().is_some_and(plate::tried);
     let volume = machine.as_ref().map(|machine| machine.size_mm);
@@ -333,6 +340,7 @@ pub(super) fn read(
         ending,
         tried,
         peel_limit_n,
+        price_per_litre,
         ready,
         broken: found.broken,
         incomplete,
@@ -641,7 +649,7 @@ fn fill_in(setting: &str) -> crate::Fix {
     button(FILL_IN, FixAct::FillIn { setting })
 }
 
-/// The first needed value of the resin in use that is not filled in.
+/// The needed values of the resin in use that are not filled in.
 fn incomplete(document: &Document, plate: ObjectId) -> Option<Refusal> {
     let mut resin = plate::picked_resin(document, plate)?;
     let step = plate::slice_step(document, plate)?;
@@ -651,13 +659,18 @@ fn incomplete(document: &Document, plate: ObjectId) -> Option<Refusal> {
         }
     }
     let machine = plate::machine(document, plate);
-    let field = *plate::missing(machine.as_ref(), &resin).first()?;
+    let missing = plate::missing(machine.as_ref(), &resin);
+    let first = missing.first()?;
+    let labels: Vec<String> = missing
+        .iter()
+        .map(|field| field.def.label.to_lowercase())
+        .collect();
     let why: Message = message(MISSING)
         .with_arg(name("resin"), Value::Text(resin.name.clone()))
-        .with_arg(name("setting"), Value::Text(field.def.label.to_lowercase()));
+        .with_arg(name("settings"), Value::Text(labels.join(", ")));
     Some(Refusal {
         why,
-        fix: Some(fill_in(field.def.name.as_str())),
+        fix: Some(fill_in(first.def.name.as_str())),
     })
 }
 

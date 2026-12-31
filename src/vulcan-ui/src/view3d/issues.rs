@@ -8,7 +8,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Pos2, Rect, Ui, Vec2};
 use glam::DVec3;
 use vulcan_cmd::slice::SliceInfo;
-use vulcan_cmd::{Issue, IssueKind, IssueList, IssueView, LayerHeights};
+use vulcan_cmd::{Issue, IssueKind, LayerHeights, ListRow};
 use vulcan_geom::Box3;
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_graph::ObjectId;
@@ -19,8 +19,9 @@ use super::holes::{Target, cast};
 use super::picture::{Extra, Hit};
 use super::supports::Sight;
 use crate::PanelContext;
-use crate::lists::issues::{issue_buttons, kind_name, size_text, step_arrow};
+use crate::lists::issues::{close_button, issue_buttons, kind_name, size_text, step_arrow};
 use crate::strings::define_texts;
+use crate::theme;
 
 #[cfg(test)]
 mod tests;
@@ -30,8 +31,6 @@ const WIDEN: f64 = 0.08;
 /// The least the box stands off the issue at the sides, and above and below, millimetres.
 const SIDE_MM: f64 = 0.4;
 const UP_MM: f64 = 0.2;
-/// The colour of the lines of the box.
-const BOX_COLOUR: Rgba = Rgba([255, 217, 26, 255]);
 /// How far the bar keeps from the box, in points.
 const GAP: f32 = 8.0;
 /// How far the pointer may be from a tick and still be on it, in points.
@@ -50,17 +49,29 @@ define_texts! {
     }
 }
 
-/// The findings of the issues that `view` shows, each as a mesh in the colour of its kind. An
+/// The issues of the list as it is shown, from the top, the folded ones among them: those the
+/// view marks.
+pub(super) fn shown_issues(cx: &PanelContext<'_>) -> Vec<Issue> {
+    let rows = cx.list_rows().into_iter();
+    rows.flat_map(|row| match row {
+        ListRow::Problem(_) => Vec::new(),
+        ListRow::Issue(issue) => vec![issue],
+        ListRow::Small(issues) => issues,
+    })
+    .collect()
+}
+
+/// The findings of `rows`, each as a mesh in the colour of its kind. An
 /// issue without a shape, such as a model above the printer's height, has none: the view tints
 /// what lies outside the build volume.
-pub(super) fn issue_items(list: &IssueList, view: IssueView) -> Vec<Extra> {
-    let rows = list.rows(view).into_iter();
+pub(super) fn issue_items(ctx: &egui::Context, rows: &[Issue]) -> Vec<Extra> {
+    let rows = rows.iter();
     rows.filter_map(|issue| {
         let shape = issue.shape.as_ref()?;
         Some(Extra {
             mesh: Arc::clone(&shape.mesh),
             placement: shape.to_world,
-            colour: issue.kind.colour(),
+            colour: theme::mesh_colour(ctx, theme::issue_role(issue.kind)),
             kind: ItemKind::Finding,
         })
     })
@@ -80,8 +91,8 @@ pub(super) fn chosen_box(issue: &Issue, layer_mm: f64) -> Box3 {
     }
 }
 
-/// The twelve edges of `bounds`, as lines drawn over everything.
-pub(super) fn box_lines(bounds: Box3) -> impl Iterator<Item = GizmoLine> {
+/// The twelve edges of `bounds` in `colour`, as lines drawn over everything.
+pub(super) fn box_lines(bounds: Box3, colour: Rgba) -> impl Iterator<Item = GizmoLine> {
     let corners = bounds.corners();
     // An edge joins two corners that differ along one axis.
     (0..8).flat_map(move |from: usize| {
@@ -89,7 +100,7 @@ pub(super) fn box_lines(bounds: Box3) -> impl Iterator<Item = GizmoLine> {
         along.map(move |bit| GizmoLine {
             from: corners[from],
             to: corners[from | bit],
-            colour: BOX_COLOUR,
+            colour,
         })
     })
 }
@@ -110,14 +121,13 @@ fn strength(kind: IssueKind) -> u8 {
 /// For each point of a track `height_pt` points high over `layers` layers, counted from the
 /// bottom, that has an issue on a layer: the strongest kind there and its layer.
 fn marks(
-    list: &IssueList,
-    view: IssueView,
+    rows: &[Issue],
     heights: LayerHeights,
     layers: u32,
     height_pt: f32,
 ) -> BTreeMap<u32, (IssueKind, u32)> {
     let mut marks: BTreeMap<u32, (IssueKind, u32)> = BTreeMap::new();
-    for issue in list.rows(view) {
+    for issue in rows {
         let Some(layer) = issue.layer else {
             continue;
         };
@@ -134,13 +144,12 @@ fn marks(
 /// The ticks of a layer slider whose track is `height_pt` points high over `layers` layers: how
 /// high above the bottom of the track each stands, in points, and the kind it shows.
 pub(super) fn ticks(
-    list: &IssueList,
-    view: IssueView,
+    rows: &[Issue],
     heights: LayerHeights,
     layers: u32,
     height_pt: f32,
 ) -> Vec<(f32, IssueKind)> {
-    let marks = marks(list, view, heights, layers, height_pt).into_iter();
+    let marks = marks(rows, heights, layers, height_pt).into_iter();
     marks
         .map(|(point, (kind, _))| (point as f32, kind))
         .collect()
@@ -149,15 +158,14 @@ pub(super) fn ticks(
 /// The layer of the tick nearest to `at_pt` points above the bottom of the track, when the
 /// pointer is on one.
 pub(super) fn tick_layer(
-    list: &IssueList,
-    view: IssueView,
+    rows: &[Issue],
     heights: LayerHeights,
     layers: u32,
     height_pt: f32,
     at_pt: f32,
 ) -> Option<u32> {
     let away = |point: u32| (point as f32 + 0.5 - at_pt).abs();
-    marks(list, view, heights, layers, height_pt)
+    marks(rows, heights, layers, height_pt)
         .into_iter()
         .filter(|&(point, _)| away(point) <= TICK_REACH)
         .min_by(|a, b| away(a.0).total_cmp(&away(b.0)))
@@ -200,12 +208,12 @@ pub(super) fn tick_text(cx: &PanelContext<'_>, slice: &SliceInfo, layer: u32) ->
 
 /// The issue among `rows` that says why `point` of `model` is tinted: outside the build volume of
 /// the size `plate`.
-pub(super) fn past_the_line<'a>(
-    rows: &[&'a Issue],
+pub(super) fn past_the_line(
+    rows: &[Issue],
     model: ObjectId,
     point: DVec3,
     plate: DVec3,
-) -> Option<&'a Issue> {
+) -> Option<&Issue> {
     let beside = point.truncate().cmplt(glam::DVec2::splat(-PAST_MM)).any()
         || point.truncate().cmpgt(plate.truncate() + PAST_MM).any();
     let kind = if point.z > plate.z + PAST_MM {
@@ -216,8 +224,13 @@ pub(super) fn past_the_line<'a>(
         return None;
     };
     rows.iter()
-        .copied()
         .find(|issue| issue.kind == kind && issue.model == Some(model))
+}
+
+/// The part of the picture `view` that the bar of an issue may take: all of it, or what is under
+/// its top `taken` points, where the bar of a tool is.
+fn free_of(view: Rect, taken: f32) -> Rect {
+    view.with_min_y((view.top() + taken).min(view.bottom()))
 }
 
 /// Where the bar of the size `size` stands in the view `view`: under the box on the screen, else
@@ -277,7 +290,7 @@ impl IssueMarks {
         cx: &PanelContext<'_>,
         sight: Sight,
         pos: Pos2,
-        rows: &[&Issue],
+        rows: &[Issue],
     ) -> bool {
         self.met = None;
         let targets: Vec<(String, Target)> = rows
@@ -335,7 +348,7 @@ impl IssueMarks {
     pub(super) fn under(
         &mut self,
         hit: Option<&Hit>,
-        rows: &[&Issue],
+        rows: &[Issue],
         plate: DVec3,
     ) -> Option<String> {
         if hit.is_some_and(|hit| hit.support) {
@@ -354,7 +367,8 @@ impl IssueMarks {
     }
 
     /// The bar of the chosen `issue`, whose box is `bounds`: its name and size, the buttons that
-    /// mend it and the arrows to the issues before and after it.
+    /// mend it, the arrows to the issues before and after it and the button that closes it. It
+    /// keeps off the top `taken` points of the view.
     pub(super) fn bar(
         &mut self,
         ui: &mut Ui,
@@ -362,8 +376,10 @@ impl IssueMarks {
         sight: Sight,
         issue: &Issue,
         bounds: Box3,
+        taken: f32,
     ) {
-        let at = bar_place(sight.rect, on_screen(&sight, bounds), self.bar);
+        let view = free_of(sight.rect, taken);
+        let at = bar_place(view, on_screen(&sight, bounds), self.bar);
         // The bar takes the clicks on it, which would else reach the model behind it.
         let builder = egui::UiBuilder::new()
             .max_rect(Rect::from_min_max(at, sight.rect.max.max(at)))
@@ -379,6 +395,7 @@ impl IssueMarks {
                     issue_buttons(ui, cx, issue, kind);
                     step_arrow(ui, cx, false, true);
                     step_arrow(ui, cx, true, true);
+                    close_button(ui, cx);
                 });
             });
             frame.response.rect.size()

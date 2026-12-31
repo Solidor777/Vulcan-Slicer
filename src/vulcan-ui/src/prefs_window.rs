@@ -9,16 +9,19 @@ use std::net::SocketAddr;
 
 use vulcan_cmd::control::server::{RemoteServerError, endpoint_url};
 use vulcan_cmd::{Action, Key, KeyChord, KeyLimit, Registry};
-use vulcan_graph::{ParamDef, ParamType};
+use vulcan_graph::{ParamDef, ParamType, ParamValues};
 
 use crate::panel_context::PanelEnv;
 use crate::shell_mod::{CMD_WORKSPACE, command_id};
 use crate::shortcuts::{plain, press_of};
 use crate::strings::define_texts;
+use crate::theme::{Theme, Themes};
 use crate::{Preferences, RemotePreferences, Strings, ThemeChoice, labels};
+use themes::Appearance;
 
 #[cfg(test)]
 mod tests;
+mod themes;
 
 define_texts! {
     pub(crate) enum PrefsText {
@@ -30,6 +33,32 @@ define_texts! {
         ThemeSystem => "prefs.theme.system" = "System",
         ThemeLight => "prefs.theme.light" = "Light",
         ThemeDark => "prefs.theme.dark" = "Dark",
+        CopyTheme => "prefs.theme.copy" = "Copy",
+        CopyThemeName => "prefs.theme.copy_name" = "Copy theme",
+        CopyThisName => "prefs.theme.copy_this_name" = "Copy this theme",
+        Rename => "prefs.theme.rename" = "Rename",
+        RenameName => "prefs.theme.rename_name" = "Rename theme",
+        Delete => "prefs.theme.delete" = "Delete",
+        DeleteName => "prefs.theme.delete_name" = "Delete theme",
+        CopyToChange => "prefs.theme.copy_to_change" = "Copy this theme to change it.",
+        CopyHelp => "prefs.theme.copy_help" = "Makes a theme of your own from this one.",
+        RenameHelp => "prefs.theme.rename_help" = "Gives this theme another name.",
+        DeleteHelp => "prefs.theme.delete_help" = "Deletes this theme; its file goes to the recycle bin.",
+        ResetAll => "prefs.theme.reset_all" = "Reset all",
+        ResetAllName => "prefs.theme.reset_all_name" = "Reset all colours",
+        ResetAllHelp => "prefs.theme.reset_all_help"
+            = "Sets every colour back to that of the stock theme it started from.",
+        /// Placeholders: `role`.
+        RoleColour => "prefs.theme.role_colour" = "{role} colour",
+        /// Placeholders: `role`.
+        ResetRole => "prefs.theme.reset_role" = "Reset {role}",
+        /// Placeholders: `surface`, `ratio`, `needed`.
+        HardToRead => "prefs.theme.hard_to_read" = "Hard to read on {surface}: {ratio} of {needed}.",
+        GroupWindow => "prefs.theme.group.window" = "Window",
+        GroupGraph => "prefs.theme.group.graph" = "Graph",
+        GroupView => "prefs.theme.group.view" = "3D view",
+        GroupMarks => "prefs.theme.group.marks" = "Marks",
+        GroupScales => "prefs.theme.group.scales" = "Scales",
         Filter => "prefs.filter" = "Filter commands",
         /// Placeholders: `command`, `option`.
         ChoiceName => "prefs.choice_name" = "{command}: {option}",
@@ -107,6 +136,22 @@ const PAGES: [(Page, PrefsText); 4] = [
 pub(crate) enum PrefsChange {
     /// Use this theme.
     Theme(ThemeChoice),
+    /// Run this theme command.
+    Run {
+        /// The command's id.
+        command: &'static str,
+        /// Its settings.
+        params: ParamValues,
+    },
+    /// Ask for the settings of this theme command that are not given, then run it.
+    Ask {
+        /// The command's id.
+        command: &'static str,
+        /// The settings given.
+        params: ParamValues,
+    },
+    /// Show these colours without writing the theme's file.
+    Preview(Theme),
     /// Keep results in at most this many bytes; `None` for the default.
     MemoryLimit(Option<u64>),
     /// Bind the chord to the action, taking the chord from any other action that has it.
@@ -167,6 +212,8 @@ struct Taken {
 pub(crate) struct PrefsWindow {
     /// The page shown.
     page: Page,
+    /// The state of the appearance page.
+    appearance: Appearance,
     /// The text the list of shortcuts is narrowed by.
     filter: String,
     /// The action whose new chord the next key press gives, while a chord is being captured.
@@ -183,6 +230,7 @@ impl PrefsWindow {
     pub(crate) fn new() -> PrefsWindow {
         PrefsWindow {
             page: Page::Appearance,
+            appearance: Appearance::default(),
             filter: String::new(),
             capture: None,
             taken: None,
@@ -199,7 +247,7 @@ impl PrefsWindow {
 
     /// Draws the window over `ctx` and returns what the user decided.
     ///
-    /// `preferences` are the stored preferences. `remote` is `None` when the program has no
+    /// `preferences` are the stored preferences and `themes` the themes. `remote` is `None` when the program has no
     /// remote server, and then the window has no page for it. While a chord is being captured,
     /// the first key press that makes a chord is taken from the frame's input: Escape cancels the
     /// capture, Enter and Tab are refused, a chord nothing has is bound at once (Space included),
@@ -210,6 +258,7 @@ impl PrefsWindow {
         ctx: &egui::Context,
         env: PanelEnv<'_>,
         preferences: &Preferences,
+        themes: &Themes,
         remote: Option<RemoteView<'_>>,
         escape_closes: bool,
     ) -> PrefsAnswer {
@@ -217,6 +266,7 @@ impl PrefsWindow {
         if self.capture.is_some() {
             self.read_capture(ctx, env, &mut answer);
         } else if escape_closes
+            && !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             answer.close = true;
@@ -247,7 +297,10 @@ impl PrefsWindow {
                         ui.set_min_size(egui::vec2(PAGE_SIZE[0], PAGE_SIZE[1]));
                         match self.page {
                             Page::Appearance => {
-                                appearance(ui, env.strings, preferences.theme, &mut answer);
+                                let chosen = &preferences.theme;
+                                let strings = env.strings;
+                                self.appearance
+                                    .show(ui, strings, chosen, themes, &mut answer);
                             }
                             Page::Keyboard => self.keyboard(ui, env, &mut answer),
                             Page::Memory => {
@@ -496,22 +549,6 @@ fn limit_name(registry: &Registry, limit: &KeyLimit) -> String {
                 .flatten();
             let option = options.find(|option| option.id == *key);
             option.map_or_else(|| key.clone(), |option| option.label.clone())
-        }
-    }
-}
-
-/// The appearance page: one radio button for each theme.
-fn appearance(ui: &mut egui::Ui, strings: &Strings, theme: ThemeChoice, answer: &mut PrefsAnswer) {
-    let choices = [
-        (ThemeChoice::System, PrefsText::ThemeSystem),
-        (ThemeChoice::Light, PrefsText::ThemeLight),
-        (ThemeChoice::Dark, PrefsText::ThemeDark),
-    ];
-    for (choice, text) in choices {
-        let mut current = theme;
-        let radio = ui.radio_value(&mut current, choice, strings.text(text));
-        if radio.changed() {
-            answer.changes.push(PrefsChange::Theme(current));
         }
     }
 }

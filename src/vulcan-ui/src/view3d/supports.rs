@@ -28,18 +28,13 @@ use super::view::plate_point;
 use super::{SupportTool, command_id, name};
 use crate::PanelContext;
 use crate::support::{RePlace, ask_re_place, asked_re_place, pointed_rule, shown_model};
+use crate::theme::{self, Role};
 
 mod fins;
 mod kept;
 
 /// How far the pointer may pass a support and still take it, in points.
 const SLACK_PT: f64 = 6.0;
-
-const CHOSEN_COLOUR: [f32; 3] = [1.0, 0.95, 0.30];
-const POINTED_COLOUR: [f32; 3] = [0.75, 0.88, 1.0];
-const LOST_COLOUR: [f32; 3] = [0.90, 0.15, 0.10];
-/// Far from the colour of supports, so that the one not yet there shows among them.
-const GHOST_COLOUR: [f32; 3] = [0.55, 1.0, 0.55];
 
 /// The radius of the ball at the spot of a lost support, in millimetres.
 const BALL_MM: f64 = 0.8;
@@ -1095,7 +1090,8 @@ impl SupportView {
         {
             let marked = Arc::clone(&self.chosen(cx, model.id, held).marked);
             if !marked.is_empty() {
-                extras.extend(self.chosen.follow(held, marked, CHOSEN_COLOUR));
+                let colour = theme::mesh_colour(ui.ctx(), Role::ChosenMark);
+                extras.extend(self.chosen.follow(held, marked, colour));
             }
         }
         let pointed = pointer
@@ -1114,12 +1110,14 @@ impl SupportView {
                 Some((held, self.kept.made_by(&held.supports.set, maker)))
             });
         if let Some((held, marked)) = pointed {
-            extras.extend(self.pointed.follow(held, marked, POINTED_COLOUR));
+            let colour = theme::mesh_colour(ui.ctx(), Role::Handle);
+            extras.extend(self.pointed.follow(held, marked, colour));
         }
+        let lost = theme::mesh_colour(ui.ctx(), Role::Lost);
         let ball = |at| Extra {
             mesh: Arc::clone(&BALL),
             placement: DAffine3::from_translation(at) * DAffine3::from_scale(DVec3::splat(BALL_MM)),
-            colour: LOST_COLOUR,
+            colour: lost,
             kind: ItemKind::Marking,
         };
         extras.extend(lost_places(cx, models).into_iter().map(ball));
@@ -1127,7 +1125,7 @@ impl SupportView {
             extras.push(Extra {
                 mesh: Arc::clone(mesh),
                 placement: *placement,
-                colour: GHOST_COLOUR,
+                colour: theme::mesh_colour(ui.ctx(), Role::New),
                 kind: ItemKind::Ghost,
             });
         }

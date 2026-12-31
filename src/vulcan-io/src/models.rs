@@ -68,6 +68,14 @@ impl Format {
         }
     }
 
+    /// Whether a file of this format states the unit of its lengths.
+    pub fn states_unit(self) -> bool {
+        match self {
+            Format::Stl | Format::Obj | Format::Ply => false,
+            Format::ThreeMf | Format::Amf | Format::Fbx => true,
+        }
+    }
+
     /// What of a model a file of this format does not hold, or nothing.
     pub fn not_written(self) -> &'static str {
         match self {

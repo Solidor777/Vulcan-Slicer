@@ -185,20 +185,18 @@ fn split(edit: &mut Transaction<'_>, model: ObjectId) -> Result<(), EditError> {
     let object = edit.document().object(place);
     let values = object.ok_or(EditError::UnknownObject(place))?.values();
     let (turn, shift) = (vector(values, "turn"), vector(values, "move"));
+    let tilt = DVec3::new(turn.x, turn.y, 0.0);
+    let own_turn = DVec3::new(0.0, 0.0, turn.z);
+    let across = DVec3::new(shift.x, shift.y, 0.0);
     let mut own = ParamValues::from([
-        (param("turn"), Value::Rotation(DVec3::new(0.0, 0.0, turn.z))),
-        (
-            param("move"),
-            Value::Point3(DVec3::new(shift.x, shift.y, 0.0)),
-        ),
+        (param("turn"), Value::Rotation(own_turn)),
+        (param("move"), Value::Point3(across)),
     ]);
     if let Some(pivot) = values.get(&param("pivot")) {
         own.insert(param("pivot"), pivot.clone());
     }
-    let tilt = Value::Rotation(DVec3::new(turn.x, turn.y, 0.0));
-    edit.set(place, &param("turn"), tilt)?;
-    let height = Value::Point3(DVec3::new(0.0, 0.0, shift.z));
-    edit.set(place, &param("move"), height)?;
+    edit.set(place, &param("turn"), Value::Rotation(tilt))?;
+    edit.set(place, &param("move"), Value::Point3(shift - across))?;
     append_place(edit, model, own)
 }
 

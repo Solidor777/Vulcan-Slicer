@@ -5,6 +5,8 @@
 
 struct View {
     view_proj: mat4x4<f32>,
+    // The colour of the face of a cut.
+    cut_face: vec4<f32>,
     // Perspective: the eye position and 1. Orthographic: the direction to the eye and 0.
     toward_eye: vec4<f32>,
     eye: vec4<f32>,
@@ -21,6 +23,12 @@ struct View {
     // slab. y: 1 where the face of the lower bound is the one filled. z: the width of the lines of a
     // wireframe, in pixels. w: the share of its colour a dimmed object keeps.
     slab: vec4<f32>,
+    // The colours of the overhang of a mild slope and of a steep one.
+    mild: vec4<f32>,
+    steep: vec4<f32>,
+    // The two stripes of what lies outside the build volume.
+    stripe_light: vec4<f32>,
+    stripe_dark: vec4<f32>,
 }
 
 // How far past the build volume a point still counts as inside, and how high above the plate as
@@ -34,17 +42,13 @@ const HIDDEN: f32 = 0.28;
 // How opaque what a cut takes away is, where it is drawn. Source: the ghost of the clipped model
 // of UVtools (`LayerModel3DView`).
 const CUT_PART: f32 = 0.12;
-// How far down a face looks, as -z of its unit normal, from which its overhang is yellow and
-// from which red, and the two colours. Source: UVtools (`LayerModel3DView`).
-const YELLOW_FROM: f32 = 0.5;
-const RED_FROM: f32 = 0.7071;
-const YELLOW: vec3<f32> = vec3<f32>(1.0, 0.8627451, 0.0);
-const RED: vec3<f32> = vec3<f32>(0.9607843, 0.11764706, 0.0);
+// How far down a face looks, as -z of its unit normal, from which its overhang is mild and from
+// which steep. Source: UVtools (`LayerModel3DView`).
+const MILD_FROM: f32 = 0.5;
+const STEEP_FROM: f32 = 0.7071;
 // The directions to the studio's two lights: from the upper left front, and weakly from behind.
 const KEY_LIGHT: vec3<f32> = vec3<f32>(-0.45, -0.55, 0.75);
 const BACK_LIGHT: vec3<f32> = vec3<f32>(0.4, 0.85, 0.35);
-const STRIPE_LIGHT: vec3<f32> = vec3<f32>(1.0, 0.2, 0.2);
-const STRIPE_DARK: vec3<f32> = vec3<f32>(0.4, 0.0, 0.0);
 // The flags of an instance.
 const HOLDS_SUPPORTS: u32 = 1u;
 const IS_SELECTED: u32 = 2u;
@@ -181,8 +185,9 @@ fn painted(
     if view.style.y == 1.0 {
         let down = -outward.z;
         let held = (flags & HOLDS_SUPPORTS) != 0u || world.z <= OUTSIDE_SLACK;
-        if down >= YELLOW_FROM && !held {
-            let slope = mix(YELLOW, RED, min((down - YELLOW_FROM) / (RED_FROM - YELLOW_FROM), 1.0));
+        if down >= MILD_FROM && !held {
+            let steepness = min((down - MILD_FROM) / (STEEP_FROM - MILD_FROM), 1.0);
+            let slope = mix(view.mild.rgb, view.steep.rgb, steepness);
             return chosen(slope, flags);
         }
     } else {
@@ -212,14 +217,14 @@ fn chosen(colour: vec3<f32>, flags: u32) -> vec3<f32> {
     return shown;
 }
 
-// `colour`, or outside the build volume red with stripes fixed in the world, which tell it apart
-// from a red model.
+// `colour`, or outside the build volume stripes fixed in the world, which tell it apart from a
+// model of their colour.
 fn outside(colour: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let low = world < vec3<f32>(-OUTSIDE_SLACK);
     let high = world > view.plate.xyz + OUTSIDE_SLACK;
     if view.plate.w > 0.0 && (any(low) || any(high)) {
         let along = (world.x + world.y + world.z) / STRIPE_PERIOD;
-        return select(STRIPE_DARK, STRIPE_LIGHT, fract(along) < 0.5);
+        return select(view.stripe_dark.rgb, view.stripe_light.rgb, fract(along) < 0.5);
     }
     return colour;
 }

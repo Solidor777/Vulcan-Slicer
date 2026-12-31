@@ -7,12 +7,16 @@ mod machines;
 mod rows;
 mod window;
 
-pub(crate) use bar::{BarAsk, ask_printer, plate_bar};
+pub(crate) use bar::{BarAsk, ask_printer, ask_resin, plate_bar, setting_names};
 pub(crate) use rows::off_without_tines;
 pub(crate) use window::ProfilesWindow;
 
-use vulcan_graph::{ParamValues, Value};
-use vulcan_profile::Kind;
+use egui::{Label, Response, RichText, Ui};
+use vulcan_cmd::plate::missing;
+use vulcan_graph::{ParamName, ParamValues, Value, built_in_name};
+use vulcan_profile::{Kind, Profile, start_values};
+
+use crate::Strings;
 
 use crate::PanelContext;
 use crate::shell_mod::command_id;
@@ -117,6 +121,18 @@ define_texts! {
         Needed => "profiles.needed" = "! needed to save",
         Check => "profiles.check" = "check",
         Ok => "profiles.ok" = "ok",
+        ConfirmAll => "profiles.confirm_all" = "Confirm all",
+        /// Placeholder: `settings`.
+        Lacks => "profiles.lacks" = "Lacks {settings}",
+        StartValues => "profiles.start_values" = "Start values",
+        StartValuesHint => "profiles.start_values_hint" =
+            "From open profiles for other printers. Not tested on yours.",
+        FromResin => "profiles.from_resin" = "A resin",
+        FromPrint => "profiles.from_print" = "A print file",
+        FromPrintHint => "profiles.from_print_hint" = "Create asks for the file.",
+        ResinToCopy => "profiles.resin_to_copy" = "Resin to copy",
+        NeedName => "profiles.need_name" = "Type a name.",
+        EndingHint => "profiles.ending_hint" = "The kind of print file.",
         /// Placeholder: `name`.
         Confirm => "profiles.confirm" = "Confirm {name}",
         SaveAsNew => "profiles.save_as_new" = "Save as new",
@@ -132,6 +148,71 @@ define_texts! {
         Throw => "profiles.throw" = "Discard",
         Keep => "profiles.keep" = "Keep editing",
     }
+}
+
+/// The words that say `resin` holds start values that no print has tested; none once they are
+/// changed or confirmed.
+fn untested(resin: &Profile) -> Option<String> {
+    let from = built_in_name("values_from");
+    let mut start = start_values(&Profile::new(Kind::Machine, ""));
+    match start.values.remove(&from) {
+        Some(Value::Text(text))
+            if !resin.to_check.is_empty()
+                && resin.values.get(&from) == Some(&Value::Text(text.clone())) =>
+        {
+            Some(text)
+        }
+        _ => None,
+    }
+}
+
+/// The warning mark beside a resin, which says `hint` under the pointer.
+fn warning_mark(ui: &mut Ui, hint: Option<&str>) {
+    let warning = ui.visuals().warn_fg_color;
+    let mark = ui.label(RichText::new("!").color(warning).strong());
+    if let Some(hint) = hint {
+        mark.on_hover_text(hint);
+    }
+}
+
+/// A resin as a list shows it: its name, a warning mark while its start values are untested or
+/// it lacks what `machine` needs, and the line that names all it lacks.
+fn resin_entry(
+    ui: &mut Ui,
+    strings: &Strings,
+    resin: &Profile,
+    machine: Option<&Profile>,
+    selected: bool,
+) -> Response {
+    let untested = untested(resin);
+    let lacks: Vec<ParamName> = missing(machine, resin)
+        .iter()
+        .map(|field| field.def.name.clone())
+        .collect();
+    // The mark says what a count would.
+    let text = if resin.to_check.is_empty() || untested.is_some() {
+        resin.name.clone()
+    } else {
+        let count = resin.to_check.len().to_string();
+        let args = [("name", resin.name.as_str()), ("count", count.as_str())];
+        strings.format(ProfileText::ListToCheck, &args)
+    };
+    let warning = ui.visuals().warn_fg_color;
+    let response = ui
+        .horizontal(|ui| {
+            let response = ui.selectable_label(selected, text);
+            if untested.is_some() || !lacks.is_empty() {
+                warning_mark(ui, untested.as_deref());
+            }
+            response
+        })
+        .inner;
+    if !lacks.is_empty() {
+        let settings = bar::setting_names(strings, &lacks);
+        let line = strings.format(ProfileText::Lacks, &[("settings", &settings)]);
+        ui.add(Label::new(RichText::new(line).color(warning)).wrap());
+    }
+    response
 }
 
 /// Queues the profile or plate command `id` with `settings`.

@@ -45,10 +45,14 @@ pub struct ViewState {
     pub cameras: BTreeMap<ViewCamera, CameraPose>,
     /// The step each model shows, from model to step.
     pub shown: BTreeMap<ObjectId, ObjectId>,
+    /// The steps whose results are worked out and drawn faintly beside the shown ones.
+    pub templates: BTreeSet<ObjectId>,
     /// The folds drawn open.
     pub open_folds: BTreeSet<ObjectId>,
     /// The layer on screen, counted from 0, the lowest.
     pub layer: u32,
+    /// The lowest layer on screen, counted from 0, at most `layer`; `None` shows from the plate.
+    pub layer_from: Option<u32>,
     /// The cut through the view, when there is one.
     pub section: Option<Section>,
 }
@@ -74,15 +78,17 @@ pub enum SectionAxis {
 }
 
 impl Default for ViewState {
-    /// The free camera, with no pose stored, every model showing as usual, every fold closed, the
-    /// lowest layer and no section.
+    /// The free camera, with no pose stored, every model showing as usual, no template, every
+    /// fold closed, the lowest layer and no section.
     fn default() -> ViewState {
         ViewState {
             active: ViewCamera::Free,
             cameras: BTreeMap::new(),
             shown: BTreeMap::new(),
+            templates: BTreeSet::new(),
             open_folds: BTreeSet::new(),
             layer: 0,
+            layer_from: None,
             section: None,
         }
     }

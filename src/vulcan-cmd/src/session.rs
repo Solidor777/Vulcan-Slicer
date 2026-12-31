@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::checks::CheckState;
+use crate::clip::Clip;
 use crate::command::{SessionChanges, plain};
 use crate::{
     Action, CommandBody, CommandContext, CommandDef, CommandError, CommandId, CommandStatus,
@@ -76,6 +77,8 @@ pub struct IssueView {
     pub kind: Option<IssueKind>,
     /// The order of the rows.
     pub sort: IssueSort,
+    /// Whether the small overhangs each have a row, instead of one for them all.
+    pub show_small: bool,
 }
 
 /// What the graph of the layers shows, and what a view that colours the model by layer reads.
@@ -292,11 +295,13 @@ impl LayerView {
 #[derive(Debug, Default)]
 struct Chosen {
     supports: Option<SupportSelection>,
-    issue: Option<(String, usize)>,
+    /// The issue gone to, or none where it is closed.
+    issue: Option<Option<(String, usize)>>,
     issue_view: Option<IssueView>,
     peel_value: Option<PeelValue>,
     summary_page: Option<SummaryPage>,
     layer_view: Option<LayerView>,
+    clip: Option<Clip>,
 }
 
 /// One open project and what is done with it.
@@ -338,6 +343,10 @@ pub struct Session {
     found_issues: Arc<IssueList>,
     /// The layer heights of those issues and of the views.
     found_heights: LayerHeights,
+    /// Those of the issues, each a model and a kind, that a problem of the model tells of.
+    found_told: BTreeSet<(ObjectId, IssueKind)>,
+    /// What was copied or cut last.
+    clip: Option<Clip>,
     /// What the running command chose.
     chosen: Mutex<Chosen>,
     /// What the last run that succeeded had to tell.
@@ -384,6 +393,8 @@ impl Session {
                 unchecked: Vec::new(),
             }),
             found_heights: LayerHeights::default(),
+            found_told: BTreeSet::new(),
+            clip: None,
             chosen: Mutex::default(),
             said: Vec::new(),
             keymap,
@@ -436,6 +447,7 @@ impl Session {
         self.view = view;
         self.supports = SupportSelection::default();
         self.issue = None;
+        self.clip = None;
         self.prune();
     }
 
@@ -498,6 +510,17 @@ impl Session {
         chosen.layer_view = Some(view);
     }
 
+    /// What was copied or cut last.
+    pub(crate) fn clip(&self) -> Option<&Clip> {
+        self.clip.as_ref()
+    }
+
+    /// Makes `clip` what was copied or cut once the running command has succeeded.
+    pub(crate) fn choose_clip(&self, clip: Clip) {
+        let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        chosen.clip = Some(clip);
+    }
+
     /// Chooses the supports `supports` once the running command has succeeded.
     pub(crate) fn choose_supports(&self, supports: SupportSelection) {
         let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
@@ -507,7 +530,18 @@ impl Session {
     /// Makes `issue` the one gone to once the running command has succeeded.
     pub(crate) fn choose_issue(&self, issue: (String, usize)) {
         let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
-        chosen.issue = Some(issue);
+        chosen.issue = Some(Some(issue));
+    }
+
+    /// Forgets the chosen issue once the running command has succeeded.
+    pub(crate) fn close_issue(&self) {
+        let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        chosen.issue = Some(None);
+    }
+
+    /// Forgets the chosen issue.
+    pub(crate) fn forget_issue(&mut self) {
+        self.issue = None;
     }
 
     /// Takes what the command that ran chose, and applies it when the command `succeeded`.
@@ -521,7 +555,8 @@ impl Session {
             if let Some(supports) = chosen.supports {
                 self.supports = supports;
             }
-            self.issue = chosen.issue.or_else(|| self.issue.take());
+            self.issue = chosen.issue.unwrap_or_else(|| self.issue.take());
+            self.clip = chosen.clip.or_else(|| self.clip.take());
             self.issue_view = chosen.issue_view.unwrap_or(self.issue_view);
             self.peel_value = chosen.peel_value.unwrap_or(self.peel_value);
             self.summary_page = chosen.summary_page.unwrap_or(self.summary_page);
@@ -530,9 +565,20 @@ impl Session {
     }
 
     /// Takes in the issues that the next command is about.
-    pub(crate) fn set_found_issues(&mut self, issues: Arc<IssueList>, heights: LayerHeights) {
+    pub(crate) fn set_found_issues(
+        &mut self,
+        issues: Arc<IssueList>,
+        heights: LayerHeights,
+        told: BTreeSet<(ObjectId, IssueKind)>,
+    ) {
         self.found_issues = issues;
         self.found_heights = heights;
+        self.found_told = told;
+    }
+
+    /// Those of the issues the running command is about that a problem of their model tells of.
+    pub(crate) fn found_told(&self) -> &BTreeSet<(ObjectId, IssueKind)> {
+        &self.found_told
     }
 
     /// The layer heights of the issues the running command is about and of the views.
@@ -617,7 +663,7 @@ impl Session {
         self.selected_step
     }
 
-    /// The camera poses, shown steps and open folds, as the project file keeps them.
+    /// The camera poses, shown steps, templates and open folds, as the project file keeps them.
     pub fn view_state(&self) -> &ViewState {
         &self.view
     }
@@ -645,6 +691,7 @@ impl Session {
     /// Selects `selection`, without the ids of objects the project does not hold. No step stays
     /// selected: what was selected last is these objects.
     pub fn set_selection(&mut self, selection: Selection) {
+        self.choose_in_stead(&selection);
         self.selection = selection;
         self.selected_step = None;
         self.prune();
@@ -662,7 +709,7 @@ impl Session {
         self.prune();
     }
 
-    /// Replaces the camera poses, shown steps and open folds. It records no history entry and
+    /// Replaces the camera poses, shown steps, templates and open folds. It records no history entry and
     /// does not mark the project modified.
     pub fn set_view_state(&mut self, view: ViewState) {
         self.view = view;
@@ -823,6 +870,7 @@ impl Session {
     fn take_changes(&mut self, changes: SessionChanges) {
         self.said = changes.said;
         if let Some(selection) = changes.selection {
+            self.choose_in_stead(&selection);
             self.selection = selection;
             self.selected_step = None;
         }
@@ -837,6 +885,13 @@ impl Session {
         }
     }
 
+    /// Forgets the chosen issue when `selection` chooses a model in its stead.
+    fn choose_in_stead(&mut self, selection: &Selection) {
+        if !selection.ids().is_empty() {
+            self.issue = None;
+        }
+    }
+
     /// Drops the ids of objects that no longer exist from everything that names objects.
     fn prune(&mut self) {
         let document = self.editor.document();
@@ -846,6 +901,7 @@ impl Session {
         self.view
             .shown
             .retain(|&model, &mut step| exists(model) && exists(step));
+        self.view.templates.retain(|&step| exists(step));
         self.view.open_folds.retain(|&fold| exists(fold));
         if self.supports.model.is_some_and(|model| !exists(model)) {
             self.supports = SupportSelection::default();

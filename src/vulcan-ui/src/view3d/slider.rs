@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The layer slider beside the picture: a box for the layer and a track from the lowest layer to
-//! the highest, hatched where the layers are not sliced yet.
+//! The layer slider beside the picture: a track from the lowest layer to the highest, hatched
+//! where the layers are not sliced yet, with a knob for the layer shown and one for the lowest
+//! layer shown, and a box for each.
 
-use eframe::egui::{self, Color32, Key, Pos2, Rect, Sense, Stroke, TextEdit, Ui};
+use eframe::egui::{
+    self, EventFilter, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextEdit,
+    Ui,
+};
 use vulcan_cmd::slice::SliceInfo;
 
 use super::bars::View3dText;
-use super::issues::{tick_layer, tick_text, ticks};
-use super::section::show_layer;
+use super::issues::{shown_issues, tick_layer, tick_text, ticks};
+use super::section::{show_layer, show_range};
 use crate::PanelContext;
 use crate::lists::issues::kind_colour;
+use crate::strings::define_texts;
+use crate::theme::{self, Role};
 
 /// The width of the slider, in logical pixels.
 pub(super) const WIDTH: f32 = 56.0;
@@ -27,6 +33,34 @@ const LINE: f32 = 4.0;
 /// The distance between the lines of the hatching, in logical pixels.
 const HATCH: f32 = 5.0;
 
+define_texts! {
+    enum SliderText {
+        FromLayer => "view3d.from_layer" = "From layer",
+    }
+}
+
+/// One of the two knobs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Knob {
+    /// The layer shown.
+    Upper,
+    /// The lowest layer shown.
+    Lower,
+}
+
+/// What the slider keeps between frames.
+#[derive(Debug, Default)]
+pub(super) struct Slider {
+    /// The text being typed in the box of the layer shown.
+    text: Option<String>,
+    /// The text being typed in the box of the lowest layer shown.
+    from_text: Option<String>,
+    /// The part of a notch of the mouse wheel not yet acted on.
+    wheel: f32,
+    /// The knob that the press on the track took.
+    held: Option<Knob>,
+}
+
 /// The layer, counted from 0, that `text` names among `layers` layers of `layer_mm` millimetres.
 /// A whole number counts the layers from 1; a number with a decimal point or with "mm" is a
 /// height, which names the layer that holds it.
@@ -40,36 +74,66 @@ fn typed(text: &str, layers: u32, layer_mm: f64) -> Option<u32> {
     Some(layer.clamp(0.0, f64::from(layers.saturating_sub(1))) as u32)
 }
 
-/// The box above the track. `text` holds what is being typed.
+/// A box for a layer, which shows `layer` and answers the layer entered in it. `text` holds what
+/// is being typed; the box says so too.
 fn layer_box(
     ui: &mut Ui,
-    cx: &mut PanelContext<'_>,
+    label: String,
     slice: &SliceInfo,
     layer: u32,
     text: &mut Option<String>,
-) -> bool {
+) -> (bool, Option<u32>) {
     let mut shown = text.clone().unwrap_or_else(|| (layer + 1).to_string());
-    let label = cx.strings().text(View3dText::Layer).to_owned();
     let edit = TextEdit::singleline(&mut shown).desired_width(WIDTH - 8.0);
     let response = ui.add(edit).accessible_name(&label).on_hover_text(label);
     if response.has_focus() {
         *text = Some(shown);
-        return true;
+        return (true, None);
     }
-    if let Some(entered) = text.take()
-        && ui.input(|input| input.key_pressed(Key::Enter))
-        && let Some(layer) = typed(&entered, slice.layers, slice.layer_mm)
-    {
-        show_layer(cx, layer);
-        return true;
+    let entered = text
+        .take()
+        .filter(|_| ui.input(|input| input.key_pressed(Key::Enter)))
+        .and_then(|entered| typed(&entered, slice.layers, slice.layer_mm));
+    (false, entered)
+}
+
+/// The knob at `rect`, which can have the focus, and the layers the arrow keys move it by while
+/// it has it, upwards positive.
+fn knob(ui: &mut Ui, id: egui::Id, rect: Rect) -> (Response, i32) {
+    let response = ui.interact(rect, id, Sense::focusable_noninteractive());
+    if !response.has_focus() {
+        return (response, 0);
     }
-    false
+    let filter = EventFilter {
+        vertical_arrows: true,
+        ..EventFilter::default()
+    };
+    ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+    let steps = ui.input_mut(|input| {
+        let up = input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp);
+        let down = input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown);
+        up as i32 - down as i32
+    });
+    (response, steps)
+}
+
+/// The knob that a press at the height `at` takes: the nearer one, of the knobs of layer `layer`
+/// at the height `upper` and of the lowest layer shown at `lower`.
+fn nearer(at: f32, layer: u32, upper: f32, lower: f32) -> Knob {
+    let (to_upper, to_lower) = ((at - upper).abs(), (at - lower).abs());
+    // Two knobs on one layer are parted by the side of the press. At the lowest layer only the
+    // upper one can move.
+    if layer > 0 && (to_lower < to_upper || (to_lower == to_upper && at > upper)) {
+        Knob::Lower
+    } else {
+        Knob::Upper
+    }
 }
 
 /// Hatches the part of the track `area` with diagonal lines.
 fn hatch(painter: &egui::Painter, area: Rect) {
     let painter = painter.with_clip_rect(area);
-    let line = Stroke::new(1.0, Color32::from_gray(130));
+    let line = Stroke::new(1.0, theme::colour(painter.ctx(), Role::WeakText));
     let mut x = area.left() - area.height();
     while x < area.right() {
         let from = Pos2::new(x, area.bottom());
@@ -117,78 +181,136 @@ fn notches(ui: &Ui, part: &mut f32) -> i32 {
     })
 }
 
-/// The slider of the `layers` of a slice, with layer `layer` shown. Says whether the person
-/// took hold of it.
-pub(super) fn show(
-    ui: &mut Ui,
-    cx: &mut PanelContext<'_>,
-    slice: &SliceInfo,
-    layer: u32,
-    text: &mut Option<String>,
-    wheel: &mut f32,
-    shows_issues: bool,
-) -> bool {
-    ui.vertical(|ui| {
-        ui.set_width(WIDTH);
-        let typing = layer_box(ui, cx, slice, layer, text);
-        let size = egui::vec2(WIDTH, ui.available_height());
-        let (area, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        let track = Rect::from_center_size(area.center(), egui::vec2(TRACK, area.height()));
-        let layers = slice.layers as f32;
-        // The lowest layer is at the bottom.
-        let y = |layers_below: f32| track.bottom() - track.height() * layers_below / layers;
-        let painter = ui.painter_at(area);
-        painter.rect_filled(track, 2.0, ui.visuals().extreme_bg_color);
-        hatch(&painter, track);
-        // A line, not the whole width, so that a sliced track does not look like a full bar.
-        let line = egui::Rangef::point(track.center().x).expand(LINE / 2.0);
-        for done in &slice.done {
-            let part = Rect::from_x_y_ranges(line, y(done.end as f32)..=y(done.start as f32));
-            painter.rect_filled(part, 0.0, ui.visuals().selection.bg_fill);
-        }
-        if shows_issues && slice.layers > 0 {
-            let list = cx.issues();
-            let view = cx.session().issue_view();
-            let heights = cx.layer_heights();
-            let height = track.height();
-            for (above, kind) in ticks(&list, view, heights, slice.layers, height) {
-                let at = track.bottom() - above - 0.5;
-                let across = egui::Rangef::new(track.right() + 2.0, track.right() + 2.0 + TICK);
-                painter.hline(across, at, Stroke::new(2.0, kind_colour(kind)));
+impl Slider {
+    /// The slider of the layers of `slice`, with `shown`, the layer shown and the lowest one
+    /// shown where that is not the plate. Says whether the person took hold of it.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut PanelContext<'_>,
+        slice: &SliceInfo,
+        shown: (u32, Option<u32>),
+        shows_issues: bool,
+    ) -> bool {
+        let (layer, from) = shown;
+        let low = from.unwrap_or(0);
+        ui.vertical(|ui| {
+            ui.set_width(WIDTH);
+            let label = cx.strings().text(View3dText::Layer).to_owned();
+            let (typing, entered) = layer_box(ui, label, slice, layer, &mut self.text);
+            if let Some(entered) = entered {
+                show_layer(cx, entered);
             }
-            let pointed = response.hover_pos().and_then(|pos| {
-                let above = track.bottom() - pos.y;
-                tick_layer(&list, view, heights, slice.layers, height, above)
-            });
-            if let Some(layer) = pointed {
-                let text = tick_text(cx, slice, layer);
-                response.clone().on_hover_text_at_pointer(text);
+            let spacing = ui.spacing();
+            let below = spacing.interact_size.y + spacing.item_spacing.y;
+            let size = egui::vec2(WIDTH, (ui.available_height() - below).max(0.0));
+            let (area, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+            let track = Rect::from_center_size(area.center(), egui::vec2(TRACK, area.height()));
+            let layers = slice.layers as f32;
+            // The lowest layer is at the bottom.
+            let y = |layers_below: f32| track.bottom() - track.height() * layers_below / layers;
+            let painter = ui.painter_at(area.expand2(egui::vec2(0.0, KNOB)));
+            painter.rect_filled(track, 2.0, ui.visuals().extreme_bg_color);
+            hatch(&painter, track);
+            // A line, not the whole width, so that a sliced track does not look like a full bar.
+            let line = egui::Rangef::point(track.center().x).expand(LINE / 2.0);
+            for done in &slice.done {
+                let part = Rect::from_x_y_ranges(line, y(done.end as f32)..=y(done.start as f32));
+                painter.rect_filled(part, 0.0, ui.visuals().selection.bg_fill);
             }
-        }
-        let knob = Rect::from_center_size(
-            Pos2::new(track.center().x, y(layer as f32 + 0.5)),
-            egui::vec2(TRACK + 8.0, KNOB),
-        );
-        painter.rect_filled(knob, 2.0, ui.visuals().strong_text_color());
+            if shows_issues && slice.layers > 0 {
+                let rows = shown_issues(cx);
+                let heights = cx.layer_heights();
+                let height = track.height();
+                for (above, kind) in ticks(&rows, heights, slice.layers, height) {
+                    let at = track.bottom() - above - 0.5;
+                    let across = egui::Rangef::new(track.right() + 2.0, track.right() + 2.0 + TICK);
+                    painter.hline(across, at, Stroke::new(2.0, kind_colour(ui.ctx(), kind)));
+                }
+                let pointed = response.hover_pos().and_then(|pos| {
+                    let above = track.bottom() - pos.y;
+                    tick_layer(&rows, heights, slice.layers, height, above)
+                });
+                if let Some(layer) = pointed {
+                    let text = tick_text(cx, slice, layer);
+                    response.clone().on_hover_text_at_pointer(text);
+                }
+            }
+            let knob_at = |layer: u32| {
+                Rect::from_center_size(
+                    Pos2::new(track.center().x, y(layer as f32 + 0.5)),
+                    egui::vec2(TRACK + 8.0, KNOB),
+                )
+            };
+            let (upper, lower) = (knob_at(layer), knob_at(low));
+            let ids = [
+                ui.scope_id().with("lower_knob"),
+                ui.scope_id().with("upper_knob"),
+            ];
+            let (lower_knob, lower_steps) = knob(ui, ids[0], lower);
+            let (upper_knob, upper_steps) = knob(ui, ids[1], upper);
+            for (rect, knob) in [(lower, &lower_knob), (upper, &upper_knob)] {
+                painter.rect_filled(rect, 2.0, ui.visuals().strong_text_color());
+                if knob.has_focus() {
+                    let ring = Stroke::new(2.0, theme::colour(ui.ctx(), Role::Focus));
+                    painter.rect_stroke(rect, 2.0, ring, StrokeKind::Outside);
+                }
+            }
 
-        let top = slice.layers.saturating_sub(1);
-        let mut wanted = None;
-        if (response.clicked() || response.dragged())
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let below = (track.bottom() - pos.y) / track.height() * layers;
-            wanted = Some(below.floor().clamp(0.0, top as f32) as u32);
-        }
-        if response.hovered() {
-            let steps = notches(ui, wheel);
-            if steps != 0 {
-                wanted = Some(layer.saturating_add_signed(steps).min(top));
+            let top = slice.layers.saturating_sub(1);
+            // The layer a knob is asked to go to.
+            let mut wanted = None;
+            if (response.is_pointer_button_down_on() || response.clicked())
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                let held = *self.held.get_or_insert_with(|| {
+                    nearer(pos.y, layer, upper.center().y, lower.center().y)
+                });
+                let id = ids[usize::from(held == Knob::Upper)];
+                ui.memory_mut(|memory| memory.request_focus(id));
+                if response.double_clicked() && held == Knob::Lower {
+                    show_range(cx, None, layer);
+                } else if response.clicked() || response.dragged() {
+                    let below = (track.bottom() - pos.y) / track.height() * layers;
+                    wanted = Some((held, below.floor().clamp(0.0, top as f32) as u32));
+                }
             }
-        }
-        if let Some(wanted) = wanted.filter(|&wanted| wanted != layer) {
-            show_layer(cx, wanted);
-        }
-        typing || wanted.is_some() || response.dragged()
-    })
-    .inner
+            if !response.is_pointer_button_down_on() {
+                self.held = None;
+            }
+            if response.hovered() {
+                let steps = notches(ui, &mut self.wheel);
+                if steps != 0 {
+                    wanted = Some((Knob::Upper, layer.saturating_add_signed(steps).min(top)));
+                }
+            }
+            for (knob, steps, at) in [
+                (Knob::Lower, lower_steps, low),
+                (Knob::Upper, upper_steps, layer),
+            ] {
+                if steps != 0 {
+                    wanted = Some((knob, at.saturating_add_signed(steps).min(top)));
+                }
+            }
+
+            let label = cx.strings().text(SliderText::FromLayer).to_owned();
+            let (typing_from, entered) = layer_box(ui, label, slice, low, &mut self.from_text);
+            if let Some(entered) = entered {
+                wanted = Some((Knob::Lower, entered));
+            }
+            match wanted {
+                Some((Knob::Upper, wanted)) if wanted != layer => show_layer(cx, wanted),
+                // The lower end never passes the layer shown.
+                Some((Knob::Lower, wanted)) if wanted.min(layer) != low => {
+                    show_range(cx, Some(wanted.min(layer)), layer);
+                }
+                _ => {}
+            }
+            typing || typing_from || wanted.is_some() || response.dragged()
+        })
+        .inner
+    }
 }
+
+#[cfg(test)]
+mod tests;

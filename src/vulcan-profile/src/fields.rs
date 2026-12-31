@@ -587,10 +587,22 @@ fn resin_fields() -> Vec<Field> {
         0.0,
         "Used for the weight shown and written into print files; empty gives no weight.",
     );
+    let price = number(
+        "price",
+        "Price per litre",
+        Unit::MoneyPerLitre,
+        100_000.0,
+        0.0,
+        "In your own currency; empty shows no price.",
+    );
     let mut resin = vec![
         Field {
             zero_is_empty: true,
             ..density
+        },
+        Field {
+            zero_is_empty: true,
+            ..price
         },
         number(
             "vat_temperature",

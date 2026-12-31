@@ -8,7 +8,7 @@ use glam::{DAffine3, DVec3};
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_geom::{Mesh, Spot};
 use vulcan_graph::eval::MeshSource;
-use vulcan_graph::frames::turn_matrix;
+use vulcan_graph::frames::{turn_matrix, turn_of, yaw_of};
 use vulcan_graph::scene::{self, PLACE};
 use vulcan_graph::step::{StepCall, StepError, StepType, Work};
 use vulcan_graph::{
@@ -422,7 +422,8 @@ impl Engine {
 
     /// From the coordinates a first Supports step of `model` would work in to the plate: all of
     /// the placement but the sideways position and the turn about the vertical, which the model's
-    /// own Place keeps once the model has supports.
+    /// own Place keeps once the model has supports, and, under a tilted parent, the rest of that
+    /// turn's tilt, which the step receives.
     fn support_coordinates(&self, model: ObjectId) -> DAffine3 {
         let document = self.session().editor().document();
         let frames = self.evaluator().frames();
@@ -446,7 +447,9 @@ impl Engine {
                 _ => None,
             })
             .unwrap_or(0.0);
-        let back = turn_matrix(DVec3::new(0.0, 0.0, turn)).transpose();
+        let parent = turn_of(frames.start(model).matrix3);
+        let own = parent * turn_matrix(DVec3::new(0.0, 0.0, turn)) * parent.transpose();
+        let back = yaw_of(own).transpose();
         let step = DAffine3 {
             matrix3: back * end.matrix3,
             translation: DVec3::Z * end.translation.z,

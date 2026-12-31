@@ -7,13 +7,10 @@
 use glam::DVec3;
 use wgpu::util::DeviceExt;
 
-use crate::{GizmoDrawing, Rgba};
+use crate::{GizmoDrawing, Rgb, Rgba};
 
 /// The bytes of one vertex.
 const FLAT_STRIDE: u64 = 16;
-
-/// The colour of the grid lines.
-const GRID_COLOUR: Rgba = Rgba([140, 140, 140, 255]);
 
 /// The distance between grid lines, in millimetres.
 const GRID_STEP_MM: f64 = 10.0;
@@ -61,8 +58,10 @@ fn push_flat(bytes: &mut Vec<u8>, point: DVec3, colour: Rgba) {
 
 /// The grid of a plate of `plate` millimetres as a line list on z = 0: lines parallel to y at
 /// each x from 0 to the width, then lines parallel to x at each y from 0 to the depth. The last
-/// line of each set is the plate's edge.
-fn grid_bytes(plate: DVec3) -> Vec<u8> {
+/// line of each set is the plate's edge. The lines are `colour`.
+fn grid_bytes(plate: DVec3, colour: Rgb) -> Vec<u8> {
+    let [r, g, b] = colour;
+    let colour = Rgba([r, g, b, 255]);
     let steps = |length: f64| {
         (0..(length / GRID_STEP_MM).ceil() as u32)
             .map(|step| f64::from(step) * GRID_STEP_MM)
@@ -70,12 +69,12 @@ fn grid_bytes(plate: DVec3) -> Vec<u8> {
     };
     let mut bytes = Vec::new();
     for x in steps(plate.x) {
-        push_flat(&mut bytes, DVec3::new(x, 0.0, 0.0), GRID_COLOUR);
-        push_flat(&mut bytes, DVec3::new(x, plate.y, 0.0), GRID_COLOUR);
+        push_flat(&mut bytes, DVec3::new(x, 0.0, 0.0), colour);
+        push_flat(&mut bytes, DVec3::new(x, plate.y, 0.0), colour);
     }
     for y in steps(plate.y) {
-        push_flat(&mut bytes, DVec3::new(0.0, y, 0.0), GRID_COLOUR);
-        push_flat(&mut bytes, DVec3::new(plate.x, y, 0.0), GRID_COLOUR);
+        push_flat(&mut bytes, DVec3::new(0.0, y, 0.0), colour);
+        push_flat(&mut bytes, DVec3::new(plate.x, y, 0.0), colour);
     }
     bytes
 }
@@ -180,8 +179,15 @@ impl Overlay {
         }
     }
 
-    /// Replaces the vertices with the grid of a plate of `plate` millimetres and with `handles`.
-    pub(super) fn prepare(&mut self, device: &wgpu::Device, plate: DVec3, handles: &GizmoDrawing) {
+    /// Replaces the vertices with the grid of a plate of `plate` millimetres in `grid` and with
+    /// `handles`.
+    pub(super) fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        plate: DVec3,
+        grid: Rgb,
+        handles: &GizmoDrawing,
+    ) {
         let mut lines = Vec::new();
         for line in &handles.lines {
             push_flat(&mut lines, line.from, line.colour);
@@ -193,7 +199,7 @@ impl Overlay {
                 push_flat(&mut triangles, corner, triangle.colour);
             }
         }
-        self.grid = vertices(device, "view grid", &grid_bytes(plate));
+        self.grid = vertices(device, "view grid", &grid_bytes(plate, grid));
         self.lines = vertices(device, "view handle lines", &lines);
         self.triangles = vertices(device, "view handle triangles", &triangles);
     }

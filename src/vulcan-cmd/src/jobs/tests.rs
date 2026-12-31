@@ -90,7 +90,7 @@ fn a_job_cancelled_before_it_ends_changes_nothing() {
     // The one worker takes this task only after the job's work has returned.
     pool.submit(Queue::Background, "test.after", |_| ()).wait();
 
-    for (_, _, _, finish) in jobs.take_ended(&pool) {
+    for (_, _, _, finish) in jobs.take_ended(&pool, false) {
         session
             .finish(&cmd("geo.add_note"), finish.unwrap(), &NoShapes)
             .unwrap();
@@ -136,14 +136,14 @@ fn a_save_waits_until_the_save_before_it_has_stopped_writing() {
     started.recv().unwrap();
     // Cancelled while it writes, the first save still holds the second one back.
     assert!(jobs.cancel(first));
-    jobs.take_ended(&pool);
+    jobs.take_ended(&pool, false);
     assert!(written.recv_timeout(Duration::from_millis(200)).is_err());
 
     release.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(300);
     while jobs.iter().any(|job| job.state == JobState::Running) {
         assert!(Instant::now() < deadline, "the second save did not run");
-        jobs.take_ended(&pool);
+        jobs.take_ended(&pool, false);
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(written.try_iter().collect::<Vec<_>>(), ["first", "second"]);
@@ -170,11 +170,11 @@ fn every_job_of_a_large_batch_is_listed_when_it_is_taken() {
     }
     pool.submit(Queue::Background, "test.after", |_| ()).wait();
 
-    let taken = jobs.take_ended(&pool);
+    let taken = jobs.take_ended(&pool, false);
     assert_eq!(taken.len(), ENDED_KEPT + 10);
     for (id, ..) in taken {
         assert!(jobs.iter().any(|job| job.id == id), "{id:?} is not listed");
     }
-    jobs.take_ended(&pool);
+    jobs.take_ended(&pool, false);
     assert_eq!(jobs.iter().count(), ENDED_KEPT);
 }

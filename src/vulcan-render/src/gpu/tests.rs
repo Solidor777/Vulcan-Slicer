@@ -46,6 +46,7 @@ fn scene<'a>(items: &'a [SceneItem], plate: DVec3, handles: &'a GizmoDrawing) ->
         light: Light::Camera,
         colours: Colours::Own,
         wire_px: 1.0,
+        palette: Palette::PRINT,
     }
 }
 
@@ -150,7 +151,7 @@ fn a_cube_is_drawn_and_found_at_three_pixels() {
         [pixels[at], pixels[at + 1], pixels[at + 2]]
     };
     assert_eq!(pixel(100, 100), [51, 153, 102]);
-    assert_eq!(pixel(0, 0), BACKGROUND.map(|c| (c * 255.0).round() as u8));
+    assert_eq!(pixel(0, 0), Palette::PRINT.background);
 
     for (at, point) in [
         (dvec2(100.0, 100.0), dvec3(0.5, -0.5, 50.0)),
@@ -228,6 +229,25 @@ fn both_passes_are_timed_on_the_gpu() {
 }
 
 #[test]
+fn a_picture_wears_its_palette() {
+    let (device, queue) = fixtures::device();
+    let mut renderer = ViewRenderer::new(&device, &queue, MESH_MEMORY_BYTES);
+    let handles = GizmoDrawing::default();
+    let red = Palette {
+        background: [200, 10, 10],
+        ..Palette::PRINT
+    };
+    for (palette, expected) in [(red, [200, 10, 10]), (Palette::PRINT, [41, 43, 48])] {
+        let shown = Scene {
+            palette,
+            ..scene(&[], DVec3::ZERO, &handles)
+        };
+        let view = renderer.draw(&top(), [SIDE, SIDE], &shown).clone();
+        assert_eq!(pixel(&read_back(&device, &queue, &view), 0, 0), expected);
+    }
+}
+
+#[test]
 fn a_cut_hollow_box_shows_a_flat_cap_and_an_open_middle() {
     let (device, queue) = fixtures::device();
     let mut renderer = ViewRenderer::new(&device, &queue, MESH_MEMORY_BYTES);
@@ -265,10 +285,7 @@ fn a_cut_hollow_box_shows_a_flat_cap_and_an_open_middle() {
         assert_eq!(pixel(&pixels, 137, 100), [204, 204, 153]);
         assert_eq!(pixel(&pixels, 63, 63), [204, 204, 153]);
         assert_eq!(pixel(&pixels, 100, 100), [51, 153, 102]);
-        assert_eq!(
-            pixel(&pixels, 170, 100),
-            BACKGROUND.map(|c| (c * 255.0).round() as u8)
-        );
+        assert_eq!(pixel(&pixels, 170, 100), Palette::PRINT.background);
     }
     // What is cut away is not picked: the floor of the cavity, not the top of the box.
     let hits = pick(&mut renderer, dvec2(100.0, 100.0));
@@ -526,7 +543,7 @@ fn a_wireframe_shows_the_background_inside_a_triangle() {
         look: Look::Wire,
         ..scene(&items, DVec3::ZERO, &handles)
     };
-    let background = BACKGROUND.map(|c| (c * 255.0).round() as u8);
+    let background = Palette::PRINT.background;
     assert_eq!(drawn(&top(), &shown, 100, 75), background);
     // The left side of the top face lies between two pixels, which each take a part of it.
     let rim = drawn(&top(), &shown, 50, 75);
@@ -587,7 +604,7 @@ fn a_slab_hides_what_lies_below_it() {
         }),
         ..scene(&items, DVec3::ZERO, &handles)
     };
-    let background = BACKGROUND.map(|c| (c * 255.0).round() as u8);
+    let background = Palette::PRINT.background;
     // 24.5 mm up from the front; from below, the face of the slab's underside.
     assert_eq!(drawn(&front(), &shown, 100, 125), background);
     assert_eq!(drawn(&below(), &shown, 100, 75), [204, 204, 153]);

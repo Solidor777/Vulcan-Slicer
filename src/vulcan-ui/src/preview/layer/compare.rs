@@ -8,6 +8,7 @@ pub(super) use vulcan_cmd::LayerCompare as With;
 use vulcan_cmd::{CommandDef, LayerView, ParamValues, Registrar, RegistryError};
 use vulcan_graph::{ChoiceOption, ParamDef, ParamSchema, ParamType, Value, built_in_name as name};
 
+use super::Inks;
 use crate::PanelContext;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
@@ -50,11 +51,6 @@ define_texts! {
             = "Shows another layer right of a line that you can drag.",
     }
 }
-
-/// What a layer below, a layer above and what they share are shown in.
-const BELOW: Color32 = Color32::from_rgb(70, 130, 255);
-const ABOVE: Color32 = Color32::from_rgb(255, 150, 50);
-const SHARED: Color32 = Color32::from_rgb(60, 200, 90);
 
 /// Every choice of `preview.compare`, with its name.
 const WITHS: [(With, &str); 7] = [
@@ -145,14 +141,20 @@ impl Compare {
 
     /// Colours the dots of the layer looked at, whose greys are `here`, by those of `others`: the
     /// greys of the layers at [`Compare::offsets`] that are drawn, each with its offset.
-    pub(super) fn colour(self, dots: &mut [Color32], here: &[u8], others: &[(i32, Vec<u8>)]) {
+    pub(super) fn colour(
+        self,
+        dots: &mut [Color32],
+        here: &[u8],
+        others: &[(i32, Vec<u8>)],
+        inks: &Inks,
+    ) {
         if matches!(self.with, With::Nothing | With::Split) || others.is_empty() {
             return;
         }
         for (at, (dot, &grey)) in dots.iter_mut().zip(here).enumerate() {
             if self.with == With::Shared {
                 if grey > 0 && others.iter().all(|(_, other)| other[at] > 0) {
-                    *dot = SHARED;
+                    *dot = inks.shared;
                 }
                 continue;
             }
@@ -162,7 +164,7 @@ impl Compare {
             let Some(&(offset, _)) = others.iter().find(|(_, other)| other[at] > 0) else {
                 continue;
             };
-            let colour = if offset < 0 { BELOW } else { ABOVE };
+            let colour = if offset < 0 { inks.below } else { inks.above };
             *dot = if self.with == With::Onion {
                 let reach = self.reach();
                 let share = (reach + 1 - offset.abs()) as f32 / reach as f32;

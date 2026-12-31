@@ -108,7 +108,7 @@ const TEXTS: [(&str, &str); 33] = [
     (NOTHING, "Nothing to slice. Add a model in Prepare."),
     (NO_RESIN, "Choose a resin first."),
     (NO_LAYER_HEIGHT, "{resin} has no layer height."),
-    (BROKEN, "{name} has a failed step. Open Problems."),
+    (BROKEN, "{name} has a failed step. Open Issues."),
     (BUSY, "{name} is not ready yet. Try again shortly."),
     (
         OUTSIDE,
@@ -119,7 +119,7 @@ const TEXTS: [(&str, &str); 33] = [
         LAYER_RANGE,
         "Layer height {height} mm is out of range. Use {min} to {max} mm.",
     ),
-    (MISSING, "{resin} has no {setting}."),
+    (MISSING, "{resin} has no {settings}."),
     (NO_SLICE, "There is no slice yet."),
     (WRONG_ENDING, "This printer reads .{ending} files."),
     (
@@ -303,6 +303,8 @@ pub struct SliceNumbers {
     pub resin_ml: f64,
     /// The weight of that resin, grams; none without a density.
     pub weight_g: Option<f64>,
+    /// What that resin costs, in the currency of its price per litre; none without a price.
+    pub price: Option<f64>,
     /// What the layers pull on the film.
     pub peel: Option<Peel>,
 }
@@ -317,6 +319,8 @@ pub struct Peel {
     pub force_n: f64,
     /// The layers that pull harder than the machine's limit, counted from 0.
     pub over: Vec<Range<u32>>,
+    /// The hardest pull the machine is to see, newtons; none where it states no limit.
+    pub limit_n: Option<f64>,
 }
 
 /// `runs`, whose pixels are `pixel_mm` wide and deep, as pixels that are as wide as deep, with
@@ -360,6 +364,7 @@ fn peel(figures: &[LayerFigure], limit_n: Option<f64>) -> Option<Peel> {
         layer,
         force_n,
         over,
+        limit_n,
     })
 }
 
@@ -712,6 +717,7 @@ impl PlateSlice {
             at_least: settings.file.format == Format::Sl1,
             resin_ml: ml,
             weight_g: (settings.density_g_ml > 0.0).then_some(ml * settings.density_g_ml),
+            price: self.now.price_per_litre.map(|price| ml / 1000.0 * price),
             peel: peel(&made.figures, self.now.peel_limit_n),
         };
         (Some(numbers), times)
@@ -1312,7 +1318,7 @@ impl Mod for SliceMod {
                 .to_owned(),
         };
         let slices = Arc::clone(&self.slices);
-        let command = CommandDef::job(command_id(SAVE), "Save print file", move |_, params| {
+        let command = CommandDef::job(command_id(SAVE), "Save print", move |_, params| {
             save::start(&slices, params)
         });
         registrar.command(

@@ -293,6 +293,10 @@ pub(crate) fn ask(
             }
             prompt(&id, vec![with], fixed)
         }
+        // Copy and cut take the marked steps, and with no step selected the models and groups.
+        "clipboard.copy" | "clipboard.cut" if step.is_some() => {
+            run("steps", Value::RefList(graph.marked_steps(step)))
+        }
         "graph.fold" => {
             let steps = Value::RefList(graph.marked_steps(step));
             if step.is_none() {

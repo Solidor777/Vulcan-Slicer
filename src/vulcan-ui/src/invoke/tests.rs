@@ -49,6 +49,33 @@ fn a_pick_gives_its_answer_and_a_dropped_one_is_cancelled() {
 }
 
 #[test]
+fn the_picker_names_kinds_in_words() {
+    let strings = Strings::new(say_registry());
+    let endings = |endings: &[&str]| -> Vec<String> {
+        endings.iter().map(|&ending| ending.to_owned()).collect()
+    };
+    let models: Vec<&str> = Format::ALL
+        .iter()
+        .flat_map(|format| format.extensions())
+        .copied()
+        .collect();
+
+    let kinds = file_kinds(&strings, &endings(&models));
+    assert_eq!(kinds[0].name, "3D models");
+    assert_eq!(kinds[0].extensions, models);
+    let alone: Vec<&str> = kinds[1..].iter().map(|kind| kind.name.as_str()).collect();
+    assert_eq!(alone, ["STL", "OBJ", "PLY", "3MF", "AMF", "FBX"]);
+    for (offered, name) in [
+        (vec!["vulcan"], "Vulcan project"),
+        (vec!["pwsz"], "Print file"),
+        (vec!["png"], "PNG picture"),
+    ] {
+        assert_eq!(file_kinds(&strings, &endings(&offered))[0].name, name);
+    }
+    assert!(kinds.iter().all(|kind| !kind.name.contains('.')));
+}
+
+#[test]
 fn a_path_to_write_gets_the_first_extension() {
     let schema = ParamSchema::new(vec![ParamDef {
         name: name("path"),

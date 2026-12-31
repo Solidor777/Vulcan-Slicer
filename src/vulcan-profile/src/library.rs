@@ -16,6 +16,8 @@ mod tests;
 
 /// The file of the folder that names the machine a person picked last.
 const PICKED_MACHINE: &str = "last-machine.txt";
+/// The file of the folder that names the resin a person picked last.
+const PICKED_RESIN: &str = "last-resin.txt";
 
 /// The profiles a person can pick, each saved one in a file of its own.
 #[derive(Debug)]
@@ -30,6 +32,8 @@ pub struct Library {
     files: BTreeMap<(Kind, String), PathBuf>,
     /// The name of the machine picked last.
     picked_machine: Option<String>,
+    /// The name of the resin picked last.
+    picked_resin: Option<String>,
     /// The files that could not be taken, by path.
     faults: Vec<(String, ProfileError)>,
 }
@@ -46,12 +50,14 @@ impl Library {
             profiles,
             files: BTreeMap::new(),
             picked_machine: None,
+            picked_resin: None,
             faults: Vec::new(),
         };
         for kind in Kind::ALL {
             library.read_folder(kind);
         }
-        library.read_picked_machine();
+        library.picked_machine = library.read_picked(PICKED_MACHINE);
+        library.picked_resin = library.read_picked(PICKED_RESIN);
         library
     }
 
@@ -63,9 +69,21 @@ impl Library {
 
     /// Keeps `name` as the machine picked last.
     pub fn pick_machine(&mut self, name: &str) -> Result<(), ProfileError> {
-        fs::create_dir_all(&self.folder).map_err(failed)?;
-        write(&self.folder.join(PICKED_MACHINE), name)?;
+        self.write_picked(PICKED_MACHINE, name)?;
         self.picked_machine = Some(name.to_owned());
+        Ok(())
+    }
+
+    /// The resin picked last. None before one was picked, and when the library no longer has it.
+    pub fn picked_resin(&self) -> Option<Profile> {
+        self.get(Kind::Resin, self.picked_resin.as_deref()?)
+            .cloned()
+    }
+
+    /// Keeps `name` as the resin picked last.
+    pub fn pick_resin(&mut self, name: &str) -> Result<(), ProfileError> {
+        self.write_picked(PICKED_RESIN, name)?;
+        self.picked_resin = Some(name.to_owned());
         Ok(())
     }
 
@@ -145,6 +163,9 @@ impl Library {
         if kind == Kind::Machine && self.picked_machine.as_deref() == Some(from) {
             self.pick_machine(to)?;
         }
+        if kind == Kind::Resin && self.picked_resin.as_deref() == Some(from) {
+            self.pick_resin(to)?;
+        }
         if kind == Kind::Machine {
             let setting = ParamName::new("machine").expect("a built-in name is valid");
             let before = Value::Text(from.to_owned());
@@ -197,16 +218,23 @@ impl Library {
         self.get(kind, name).ok_or_else(|| unknown(name))
     }
 
-    /// Takes the name of the machine picked last from its file.
-    fn read_picked_machine(&mut self) {
-        let path = self.folder.join(PICKED_MACHINE);
+    /// The name that the file `file` of the folder holds; none while there is no such file.
+    fn read_picked(&mut self, file: &str) -> Option<String> {
+        let path = self.folder.join(file);
         match fs::read_to_string(&path) {
-            Ok(name) => self.picked_machine = Some(name),
+            Ok(name) => return Some(name),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => self
                 .faults
                 .push((path.display().to_string(), failed(error))),
         }
+        None
+    }
+
+    /// Writes `name` to the file `file` of the folder.
+    fn write_picked(&self, file: &str, name: &str) -> Result<(), ProfileError> {
+        fs::create_dir_all(&self.folder).map_err(failed)?;
+        write(&self.folder.join(file), name)
     }
 
     fn list(&mut self, kind: Kind) -> &mut Vec<Profile> {

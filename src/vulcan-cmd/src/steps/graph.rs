@@ -19,7 +19,7 @@ use crate::{
     Registrar, RegistryError, Session,
 };
 
-const TEXTS: [(&str, &str); 7] = [
+const TEXTS: [(&str, &str); 8] = [
     ("graph.history_start", "Start"),
     (
         "graph.steps_only",
@@ -30,6 +30,7 @@ const TEXTS: [(&str, &str); 7] = [
         "Every moved node needs its starting position.",
     ),
     ("graph.neighbours", "Only neighbouring steps can be folded."),
+    ("graph.mark_steps", "Mark steps next to each other first."),
     ("graph.folded", "A step is already folded. Unfold it first."),
     ("graph.nothing_folded", "Select a folded step first."),
     ("graph.cut_off", "Steps no longer part of {model}: {count}."),
@@ -139,10 +140,15 @@ fn commands() -> Vec<CommandDef> {
             "Model",
             "The model whose steps to lay out; empty for the scene.",
         )])),
-        command("graph.fold", "Fold steps", fold).with_params(schema(vec![
-            steps(),
-            text("name", "Name", "What the fold is called."),
-        ])),
+        command("graph.fold", "Fold steps", fold)
+            .with_params(schema(vec![
+                steps(),
+                text("name", "Name", "What the fold is called."),
+            ]))
+            .with_enabled_because(
+                has_neighbours,
+                QualifiedName::parse("graph.mark_steps").expect("a built-in message key is valid"),
+            ),
         command("graph.unfold", "Unfold steps", unfold)
             .with_params(schema(vec![steps()]))
             .with_enabled_because(
@@ -336,6 +342,17 @@ fn has_folded(session: &Session, given: &ParamValues) -> bool {
     } else {
         session.selected_step().as_ref().is_some_and(folded)
     }
+}
+
+/// Whether two of the steps a fold with the settings `given` names follow one another in a chain.
+fn has_neighbours(session: &Session, given: &ParamValues) -> bool {
+    let steps = references(given, "steps");
+    let document = session.editor().document();
+    document.objects().any(|model| {
+        scene::steps_of(document, model.id())
+            .windows(2)
+            .any(|pair| pair.iter().all(|step| steps.contains(step)))
+    })
 }
 
 /// The fold `step` belongs to.

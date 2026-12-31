@@ -29,13 +29,15 @@ impl Occupied {
         footprint.mask.hits(&self.0, x, y)
     }
 
-    /// Lays `footprint` grown by `gap` cells, the corner of the grown mask at cell `(x, y)`;
-    /// a corner before the first cell lays nothing.
+    /// Lays `footprint` grown by `gap` cells, the corner of the grown mask at cell `(x, y)`; what
+    /// falls off the plate is left away.
     pub(super) fn paint(&mut self, footprint: &Footprint, gap: usize, x: isize, y: isize) {
-        let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
-            return;
-        };
-        footprint.mask.grown(gap).paint(&mut self.0, x, y);
+        let mut grown = footprint.mask.grown(gap);
+        if x < 0 || y < 0 {
+            grown = grown.cut(x.min(0).unsigned_abs(), y.min(0).unsigned_abs());
+        }
+        let (x, y) = (x.max(0).unsigned_abs(), y.max(0).unsigned_abs());
+        grown.paint(&mut self.0, x, y);
     }
 }
 

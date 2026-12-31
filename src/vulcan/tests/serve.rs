@@ -657,8 +657,6 @@ async fn hollow_drill_and_save() {
     let hollow = json!({ "model": { "ref": cube }, "kind": { "text": "step.hollow" } });
     served.run("step.add", hollow).await;
     assert_eq!(served.issues(cube, "trap").await.len(), 1);
-    let problems = served.project().await["problems"].to_string();
-    assert!(problems.contains("cube: 1 issue."), "{problems}");
 
     let side = spot([0.0, 5.0, 5.0], [-1.0, 0.0, 0.0]);
     let hole = json!({ "model": { "ref": cube }, "spot": side });

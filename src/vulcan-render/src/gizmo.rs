@@ -11,6 +11,7 @@ use std::f64::consts::PI;
 use glam::{DMat3, DVec2, DVec3};
 
 use super::camera::{Camera, Ray3};
+use super::palette::{Palette, Rgb};
 
 /// Arrow length from the gizmo centre, in points.
 const ARROW_LENGTH: f64 = 90.0;
@@ -102,13 +103,9 @@ impl Axis {
         }
     }
 
-    /// The colour of the axis.
-    fn colour(self) -> Rgba {
-        match self {
-            Axis::X => colour(0.90, 0.25, 0.25),
-            Axis::Y => colour(0.35, 0.80, 0.30),
-            Axis::Z => colour(0.25, 0.45, 0.95),
-        }
+    /// The colour of the axis in `palette`.
+    fn colour(self, palette: &Palette) -> Rgba {
+        opaque(palette.axes[self.index()])
     }
 }
 
@@ -128,13 +125,13 @@ pub enum Handle {
 }
 
 impl Handle {
-    /// The colour of the handle when it is not highlighted.
-    fn colour(self) -> Rgba {
+    /// The colour of the handle in `palette` when it is not highlighted.
+    fn colour(self, palette: &Palette) -> Rgba {
         match self {
             Handle::Arrow(a) | Handle::Plane(a) | Handle::Ring(a) | Handle::ScaleBox(a) => {
-                a.colour()
+                a.colour(palette)
             }
-            Handle::ScaleCentre => colour(0.85, 0.85, 0.85),
+            Handle::ScaleCentre => opaque(palette.centre),
         }
     }
 }
@@ -162,15 +159,14 @@ impl GizmoMode {
     }
 }
 
-/// An opaque colour from channels in 0 to 1.
-fn colour(r: f64, g: f64, b: f64) -> Rgba {
-    let byte = |v: f64| (v * 255.0).round() as u8;
-    Rgba([byte(r), byte(g), byte(b), 255])
+/// `colour` with full alpha.
+fn opaque([r, g, b]: Rgb) -> Rgba {
+    Rgba([r, g, b, 255])
 }
 
 /// The colour of the highlighted handle.
-fn highlight_colour() -> Rgba {
-    colour(1.0, 0.85, 0.20)
+fn highlight_colour(palette: &Palette) -> Rgba {
+    opaque(palette.pointer)
 }
 
 /// The steps a drag snaps to while Ctrl is held, one for each kind of handle.
@@ -351,22 +347,23 @@ impl Gizmo {
         }
     }
 
-    /// The lines and triangles of the gizmo for `camera`, with `highlighted` drawn in the
-    /// highlight colour. Positions are world millimetres.
+    /// The lines and triangles of the gizmo for `camera` in the colours of `palette`, with
+    /// `highlighted` drawn in the highlight colour. Positions are world millimetres.
     pub fn drawing(
         &self,
         camera: &Camera,
         viewport: DVec2,
         highlighted: Option<Handle>,
+        palette: &Palette,
     ) -> GizmoDrawing {
         let unit = camera.pixel_size_at(self.centre, viewport);
         let c = self.centre;
         let mut out = GizmoDrawing::default();
         for handle in self.mode.handles() {
             let colour = if highlighted == Some(handle) {
-                highlight_colour()
+                highlight_colour(palette)
             } else {
-                handle.colour()
+                handle.colour(palette)
             };
             match handle {
                 Handle::Arrow(a) => {

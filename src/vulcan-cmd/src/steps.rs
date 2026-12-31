@@ -19,7 +19,7 @@ mod tests;
 
 pub use graph::GraphMod;
 pub use step::StepMod;
-pub(crate) use step::{add_step, remove, rename, step_kinds};
+pub(crate) use step::{add_step, default_after, import_middle, remove, rename, step_kinds};
 
 /// An optional link to any record.
 fn link(id: &str, label: &str, help: &str) -> ParamDef {
@@ -87,7 +87,7 @@ fn reference(params: &ParamValues, id: &str) -> Option<ObjectId> {
 }
 
 /// The records the setting `id` names.
-fn references<'a>(params: &'a ParamValues, id: &str) -> &'a [ObjectId] {
+pub(crate) fn references<'a>(params: &'a ParamValues, id: &str) -> &'a [ObjectId] {
     match params.get(&name(id)) {
         Some(Value::RefList(targets)) => targets,
         _ => &[],
@@ -131,7 +131,7 @@ fn model_of_params(session: &Session, params: &ParamValues) -> Result<ObjectId, 
 }
 
 /// The model whose steps hold `step`: the selected one when it does, else the first.
-fn model_of_step(session: &Session, step: ObjectId) -> Result<ObjectId, CommandError> {
+pub(crate) fn model_of_step(session: &Session, step: ObjectId) -> Result<ObjectId, CommandError> {
     let document = session.editor().document();
     let selected = session.selection().primary();
     selected

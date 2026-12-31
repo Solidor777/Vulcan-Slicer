@@ -5,15 +5,15 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use vulcan_cmd::checks::CheckState;
-use vulcan_cmd::{Issue, IssueKind, IssueList, IssueSize, IssueSort};
+use vulcan_cmd::{Issue, IssueKind, IssueList, IssueSize, IssueSort, ListRow};
 use vulcan_graph::{Message, ObjectId, Value};
 
-use super::problems::fix_button;
+use super::problems::{fix_button, problem_row};
 use super::{glyph, icon_text, run, text_of};
 use crate::editors::with_help;
 use crate::panel_context::{PanelEnv, plate_of, scrolled_rows};
 use crate::preview::grouped;
-use crate::profiles::ask_printer;
+use crate::profiles::{ask_printer, ask_resin};
 use crate::strings::define_texts;
 use crate::theme;
 use crate::{PanelContext, PanelView, Strings};
@@ -100,6 +100,16 @@ define_texts! {
         ChoosePrinter => "issues.choose_printer" = "Choose printer",
         ChoosePrinterHelp => "issues.choose_printer_help"
             = "The checks need to know your printer. Opens the list of printers.",
+        ChooseResin => "issues.choose_resin" = "Choose resin",
+        ChooseResinHelp => "issues.choose_resin_help"
+            = "The checks of the layers need a resin. Opens the list of resins.",
+        SmallOne => "issues.small_one" = "1 small overhang",
+        /// Placeholder: `count`.
+        Small => "issues.small" = "{count} small overhangs",
+        Show => "issues.show" = "Show",
+        ShowHelp => "issues.show_help" = "Gives each small overhang a row of its own.",
+        Close => "issues.close" = "Close",
+        CloseHelp => "issues.close_help" = "Closes this bar and lets go of the issue.",
         /// Placeholders: `name`, `count`.
         Title => "issues.title" = "{name} ({count})",
     }
@@ -163,9 +173,8 @@ fn button_help(key: &str) -> IssueText {
 }
 
 /// The colour of the kind of an issue.
-pub(crate) fn kind_colour(kind: IssueKind) -> egui::Color32 {
-    let [red, green, blue] = kind.colour().map(|channel| (channel * 255.0).round() as u8);
-    egui::Color32::from_rgb(red, green, blue)
+pub(crate) fn kind_colour(ctx: &egui::Context, kind: IssueKind) -> egui::Color32 {
+    theme::colour(ctx, theme::issue_role(kind))
 }
 
 /// How large an issue is, with its unit.
@@ -212,11 +221,12 @@ fn button_name(strings: &Strings, action: &str, row: &str) -> String {
     strings.format(IssueText::ButtonName, &[("action", action), ("row", row)])
 }
 
-/// The title of the panel's tab: `name`, with the number of issues that are not hidden when
-/// there are any.
+/// The title of the panel's tab: `name`, with the number of rows that are not folded when there
+/// are any.
 pub(crate) fn tab_title(env: PanelEnv<'_>, name: &str) -> String {
-    let list = env.engine.issues(plate_of(env.session()));
-    match list.issues.iter().filter(|issue| !issue.hidden).count() {
+    let rows = env.engine.list_rows(plate_of(env.session()));
+    let folded = |row: &&ListRow| matches!(row, ListRow::Small(_));
+    match rows.iter().filter(|row| !folded(row)).count() {
         0 => name.to_owned(),
         count => {
             let count = count.to_string();
@@ -245,15 +255,16 @@ impl IssuesPanel {
         let list = cx.issues();
         match list.state {
             CheckState::NoPrinter => {
-                ui.label(strings.text(IssueText::NoPrinter));
-                if ui
-                    .button(strings.text(IssueText::ChoosePrinter))
-                    .on_hover_text(strings.text(IssueText::ChoosePrinterHelp))
-                    .clicked()
-                {
-                    ask_printer(ui.ctx());
-                }
-                return;
+                ui.horizontal(|ui| {
+                    ui.label(strings.text(IssueText::NoPrinter));
+                    if ui
+                        .button(strings.text(IssueText::ChoosePrinter))
+                        .on_hover_text(strings.text(IssueText::ChoosePrinterHelp))
+                        .clicked()
+                    {
+                        ask_printer(ui.ctx());
+                    }
+                });
             }
             CheckState::Checking { progress } => {
                 let percent = format!("{:.0}", (progress * 100.0).floor());
@@ -261,7 +272,16 @@ impl IssuesPanel {
                 ui.ctx().request_repaint_after(REFRESH);
             }
             CheckState::NoResin => {
-                ui.label(message(strings, "slice.no_resin"));
+                ui.horizontal(|ui| {
+                    ui.label(message(strings, "slice.no_resin"));
+                    if ui
+                        .button(strings.text(IssueText::ChooseResin))
+                        .on_hover_text(strings.text(IssueText::ChooseResinHelp))
+                        .clicked()
+                    {
+                        ask_resin(ui.ctx());
+                    }
+                });
             }
             CheckState::Failed => {
                 ui.label(message(strings, "issue.check_failed"));
@@ -274,9 +294,17 @@ impl IssuesPanel {
             ui.label(strings.format(IssueText::Unchecked, &args));
         }
         let chosen = cx.session().issue();
-        let rows = list.rows(cx.session().issue_view());
+        let rows = cx.list_rows();
+        // The rows that are an issue each: what previous and next go through.
+        let issues: Vec<&Issue> = rows
+            .iter()
+            .filter_map(|row| match row {
+                ListRow::Issue(issue) => Some(issue),
+                _ => None,
+            })
+            .collect();
         if !list.issues.is_empty() {
-            head(ui, cx, &list, &rows);
+            head(ui, cx, &list, &issues);
         }
         if rows.is_empty() {
             if list.state == CheckState::Ready && list.unchecked.is_empty() {
@@ -300,9 +328,9 @@ impl IssuesPanel {
         // A choice made elsewhere, by a key or a click in a view, is brought into sight.
         let moved = chosen != self.seen.as_deref();
         self.seen = chosen.map(str::to_owned);
-        let at = rows
-            .iter()
-            .position(|issue| Some(issue.key.as_str()) == chosen);
+        let at = rows.iter().position(
+            |row| matches!(row, ListRow::Issue(issue) if Some(issue.key.as_str()) == chosen),
+        );
         let scroll = at.filter(|_| moved);
         scrolled_rows(ui, |ui| {
             let height = ui.spacing().interact_size.y;
@@ -319,13 +347,43 @@ impl IssuesPanel {
                 ui.scroll_to_rect(row, None);
             }
             ui.add_space(first as f32 * step);
-            for (number, issue) in rows.iter().enumerate().take(last).skip(first) {
-                let is_chosen = Some(issue.key.as_str()) == chosen;
-                ui.push_id(number, |ui| row(ui, cx, issue, is_chosen));
+            for (number, listed) in rows.iter().enumerate().take(last).skip(first) {
+                ui.push_id(number, |ui| match listed {
+                    ListRow::Problem(problem) => problem_row(ui, cx, problem),
+                    ListRow::Issue(issue) => {
+                        row(ui, cx, issue, Some(issue.key.as_str()) == chosen);
+                    }
+                    ListRow::Small(small) => small_row(ui, cx, small.len()),
+                });
             }
             ui.add_space((rows.len() - last) as f32 * step);
         });
     }
+}
+
+/// Draws the one row of the `count` overhangs too small to each have a row.
+fn small_row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, count: usize) {
+    let strings = cx.strings();
+    let words = if count == 1 {
+        strings.text(IssueText::SmallOne).to_owned()
+    } else {
+        strings.format(IssueText::Small, &[("count", &count.to_string())])
+    };
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        let colour = kind_colour(ui.ctx(), IssueKind::Overhang);
+        ui.painter().circle_filled(dot.center(), 4.0, colour);
+        ui.label(&words);
+        let name = button_name(strings, strings.text(IssueText::Show), &words);
+        if ui
+            .button(strings.text(IssueText::Show))
+            .on_hover_text(strings.text(IssueText::ShowHelp))
+            .accessible_name(name)
+            .clicked()
+        {
+            run(cx, "issue.show_small", &[("on", Value::Bool(true))]);
+        }
+    });
 }
 
 /// The arrow to the issue after the chosen one, or to the one before it.
@@ -344,6 +402,18 @@ pub(crate) fn step_arrow(
     let button = ui.add_enabled(enabled, egui::Button::new(icon_text(icon)));
     if button.on_hover_text(name).accessible_name(name).clicked() {
         go_on(cx, forward);
+    }
+}
+
+/// The button that closes the bar of the chosen issue.
+pub(crate) fn close_button(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+    let strings = cx.strings();
+    if ui
+        .button(strings.text(IssueText::Close))
+        .on_hover_text(strings.text(IssueText::CloseHelp))
+        .clicked()
+    {
+        run(cx, "issue.close", &[]);
     }
 }
 
@@ -530,7 +600,7 @@ fn row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, issue: &Issue, chosen: bool
         ui.style_mut().interaction.selectable_labels = false;
         let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
         ui.painter()
-            .circle_filled(dot.center(), 4.0, kind_colour(issue.kind));
+            .circle_filled(dot.center(), 4.0, kind_colour(ui.ctx(), issue.kind));
         let estimate = matches!(issue.size, IssueSize::ForceN(_));
         let size_help = if issue.strong {
             Some(IssueText::StrongHelp)
@@ -548,7 +618,12 @@ fn row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, issue: &Issue, chosen: bool
                 ui.set_min_width(width);
                 let mut text = egui::RichText::new(text);
                 if issue.strong && column == 3 {
-                    let colour = ui.visuals().warn_fg_color;
+                    // On the chosen row the text keeps the colour that can be read there.
+                    let colour = if chosen {
+                        ui.visuals().selection.stroke.color
+                    } else {
+                        ui.visuals().warn_fg_color
+                    };
                     ui.label(icon_text(glyph::WARNING).color(colour));
                     text = text.strong().color(colour);
                 }

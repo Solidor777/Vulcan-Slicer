@@ -50,7 +50,7 @@ pub(super) fn bounds_fixes(
 ) -> Vec<Fix> {
     let mut fixes = Vec::new();
     if level_fits {
-        fixes.push(run(MOVE_IN, "object.move_in", on_model(model)));
+        fixes.push(move_in(model));
         fixes.push(problems::run_on(problems::ARRANGE, "plate.arrange", plate));
     }
     if !(level_fits && low_enough) {
@@ -61,6 +61,11 @@ pub(super) fn bounds_fixes(
 
 /// How far past the middle of the last layer of a cup its fill reaches, as a share of a layer.
 const PAST_MIDDLE: f64 = 0.01;
+
+/// The button that moves `model` inside the screen.
+pub(super) fn move_in(model: ObjectId) -> Fix {
+    run(MOVE_IN, "object.move_in", on_model(model))
+}
 
 /// The button that shrinks `model` until it fits.
 pub(super) fn scale_to_fit(model: ObjectId) -> Fix {

@@ -9,7 +9,7 @@ use glam::{DAffine3, DMat3, DVec3};
 use vulcan_cmd::Session;
 use vulcan_cmd::objects::{PlaceFrame, Record, common_centre, placed};
 use vulcan_geom::{Box3, Mesh};
-use vulcan_graph::eval::{Evaluator, visible};
+use vulcan_graph::eval::{Evaluator, MeshSource, visible};
 use vulcan_graph::frames::{turn_angles, turn_matrix};
 use vulcan_graph::{BodyRole, Document, Object, ObjectId, Supports, Value, scene};
 
@@ -33,9 +33,13 @@ pub(super) struct Model {
     pub(super) faint: bool,
     /// How many of `parts` are parts of the model.
     pub(super) own: usize,
+    /// The results of the template steps but the shown one, drawn faintly and nothing else.
+    pub(super) templates: Parts,
     /// What the meshes of the supports are made from.
     pub(super) supports: Option<Supports>,
-    pub(super) colour: [f32; 3],
+    /// The colour the model was given, as red, green and blue from 0 to 1; none while it
+    /// has none of its own and so wears the theme's.
+    pub(super) colour: Option<[f32; 3]>,
     /// Whether the parts are the result of the model as it is now.
     pub(super) current: bool,
     /// The model or a group around it is selected.
@@ -141,10 +145,34 @@ pub(super) fn models(session: &Session, evaluator: &Evaluator) -> Vec<Model> {
                 faint: false,
                 parts,
                 own,
+                templates: templates(session, evaluator, object.id()),
                 supports,
-                colour: vulcan_cmd::model_colour(text(object, "colour")),
+                colour: Some(text(object, "colour"))
+                    .filter(|own| !own.is_empty())
+                    .map(vulcan_cmd::model_colour),
                 selected: line(document, object.id()).any(|node| selection.contains(node.id())),
             }
+        })
+        .collect()
+}
+
+/// The parts of the results of the template steps of `model`, without the shown step, which is
+/// drawn as the model itself.
+fn templates(session: &Session, evaluator: &Evaluator, model: ObjectId) -> Parts {
+    let marked = &session.view_state().templates;
+    if marked.is_empty() {
+        return Parts::new();
+    }
+    let chain = scene::steps_of(session.editor().document(), model);
+    let shown = session.shown().get(&model).or(chain.last()).copied();
+    chain
+        .iter()
+        .filter(|&&step| marked.contains(&step) && Some(step) != shown)
+        .filter_map(|&step| evaluator.parts(model, Some(step)).ok())
+        .flatten()
+        .filter_map(|part| match part.mesh {
+            MeshSource::Held(mesh) => Some((mesh, part.placement)),
+            MeshSource::Stored(_) => None,
         })
         .collect()
 }
@@ -249,7 +277,7 @@ fn single(session: &Session, evaluator: &Evaluator, node: ObjectId) -> Option<Ta
         nodes: vec![node],
         centre: now.carried.transform_point3(now.at + now.moved),
         axes: now.axes,
-        moved: now.moved,
+        moved: now.start.matrix3 * now.moved,
         turn,
         scale: now.scale,
         linked,

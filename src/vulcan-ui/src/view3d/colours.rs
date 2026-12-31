@@ -18,6 +18,7 @@ use super::{Shared, lock};
 use crate::PanelContext;
 use crate::panel_context::plate_of;
 use crate::preview::{Level, level_starts, levels, peel_limit, told, value_help, value_name};
+use crate::theme::{self, Role};
 
 /// The room between the legend and the sides of the view, in points.
 const MARGIN: f32 = 8.0;
@@ -59,8 +60,10 @@ pub(super) fn peel(cx: &PanelContext<'_>) -> Option<Peel> {
 
 /// Each layer of `layer_mm` millimetres in the colour of its level. What is above the last layer
 /// keeps its own colour.
-pub(super) fn peel_colours(levels: &[Level], layer_mm: f64) -> LayerColours {
-    let colours = levels.iter().map(|level| level.colour().to_array());
+pub(super) fn peel_colours(ctx: &egui::Context, levels: &[Level], layer_mm: f64) -> LayerColours {
+    let colours = levels
+        .iter()
+        .map(|level| theme::colour(ctx, level.role()).to_array());
     LayerColours {
         layer_mm,
         colours: colours.chain([look::NONE]).collect(),
@@ -78,7 +81,7 @@ pub(super) fn legend(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shar
         },
         ColourChoice::Zones | ColourChoice::Contact => {
             let table: Option<Arc<LayerColours>> =
-                look::layer_colours(&lock(shared), cx, plate_of(cx.session()));
+                look::layer_colours(&lock(shared), ui.ctx(), cx, plate_of(cx.session()));
             if table.is_none() {
                 return;
             }
@@ -123,21 +126,26 @@ pub(super) fn legend(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shar
                     ),
                 ];
                 for (level, words) in rows {
-                    row(ui, level.colour().to_array(), &words, help);
+                    let colour = theme::colour(ui.ctx(), level.role());
+                    row(ui, colour.to_array(), &words, help);
                 }
                 let words = strings.text(View3dText::SuddenGrowth);
                 let help = strings.text(View3dText::SuddenGrowthHelp);
-                row(ui, Level::Growth.colour().to_array(), words, help);
+                let colour = theme::colour(ui.ctx(), Level::Growth.role());
+                row(ui, colour.to_array(), words, help);
             } else if choice == ColourChoice::Zones {
                 let help = strings.text(View3dText::ZonesHelp);
                 let words = strings.text(View3dText::BottomLayers);
-                row(ui, look::BOTTOM, words, help);
+                let colour = theme::colour(ui.ctx(), Role::Bottom);
+                row(ui, colour.to_array(), words, help);
                 let words = strings.text(View3dText::TransitionLayers);
-                row(ui, look::TRANSITION, words, help);
+                let colour = theme::colour(ui.ctx(), Role::Transition);
+                row(ui, colour.to_array(), words, help);
             } else {
                 let words = strings.text(View3dText::Contact);
                 let help = strings.text(View3dText::ContactHelp);
-                row(ui, look::CONTACT, words, help);
+                let colour = theme::colour(ui.ctx(), Role::Contact);
+                row(ui, colour.to_array(), words, help);
             }
         });
     });

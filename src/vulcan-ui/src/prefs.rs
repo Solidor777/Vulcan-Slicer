@@ -7,6 +7,7 @@ use vulcan_cmd::{Action, KeyChord, Keymap, Registry};
 use vulcan_graph::ParamType;
 
 use crate::NavigationMap;
+use crate::theme::Base;
 
 mod json;
 #[cfg(test)]
@@ -15,7 +16,7 @@ mod tests;
 pub(crate) use json::{PREFERENCES_FILE, PREFERENCES_TAG, from_json, to_json};
 
 /// Which colours the interface uses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ThemeChoice {
     /// Light or dark, as the operating system is set.
     #[default]
@@ -24,6 +25,8 @@ pub enum ThemeChoice {
     Light,
     /// Light text on dark surfaces.
     Dark,
+    /// The user's own theme of this name.
+    Own(String),
 }
 
 /// The user's changes to the default keymap.
@@ -123,6 +126,9 @@ pub struct RemotePreferences {
 pub struct Preferences {
     /// Which colours the interface uses.
     pub theme: ThemeChoice,
+    /// The stock theme that the own theme `theme` names starts from, which shows while that
+    /// theme is not there.
+    pub(crate) own_base: Base,
     /// The changes to the default keymap.
     pub keymap: KeymapOverrides,
     /// The gestures that move a view.
@@ -140,6 +146,7 @@ impl Default for Preferences {
     fn default() -> Preferences {
         Preferences {
             theme: ThemeChoice::default(),
+            own_base: Base::default(),
             keymap: KeymapOverrides::default(),
             navigation: NavigationMap::default(),
             remote: RemotePreferences::default(),

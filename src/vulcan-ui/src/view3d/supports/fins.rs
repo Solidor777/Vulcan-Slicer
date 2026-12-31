@@ -2,7 +2,7 @@
 //! Fins in the 3D view: the two places of a fin being drawn, the handles of the chosen fins and
 //! what of both is drawn over the picture.
 
-use eframe::egui::{Color32, Painter, Pos2, Stroke};
+use eframe::egui::{Painter, Pos2, Stroke};
 use glam::{DVec3, Vec3};
 use vulcan_cmd::Value;
 use vulcan_cmd::supports::ghost::GhostAsk;
@@ -14,6 +14,7 @@ use vulcan_support::pick::FinPart;
 
 use super::{Held, Pending, SLACK_PT, Sight, SupportView, Then, Tooling, held};
 use crate::PanelContext;
+use crate::theme::{self, Role};
 use crate::view3d::SupportTool;
 use crate::view3d::scene::Model;
 
@@ -191,7 +192,10 @@ impl SupportView {
         models: &[Model],
         with_handles: bool,
     ) {
-        let dark = Stroke::new(1.5, Color32::from_black_alpha(200));
+        let ctx = painter.ctx();
+        let dark = Stroke::new(1.5, theme::veil(ctx, Role::Panel, 200));
+        let new = theme::colour(ctx, Role::New);
+        let chosen_mark = theme::colour(ctx, Role::ChosenMark);
         if let Some(begun) = self.begun
             && let Some(model) = models.iter().find(|model| model.id == begun.model)
         {
@@ -201,7 +205,7 @@ impl SupportView {
             if let Some(on) = sight.camera.project(at, sight.viewport()) {
                 let on = sight.rect.min + eframe::egui::vec2(on.x as f32, on.y as f32);
                 painter.circle_stroke(on, RING_PT + 1.0, dark);
-                painter.circle_stroke(on, RING_PT, Stroke::new(2.0, Color32::WHITE));
+                painter.circle_stroke(on, RING_PT, Stroke::new(2.0, new));
             }
         }
         let of = cx.session().supports().model;
@@ -212,7 +216,7 @@ impl SupportView {
         {
             let chosen = &self.chosen(cx, model.id, held).fins;
             for (.., on) in shown_handles(&sight, held, chosen) {
-                painter.circle(on, HANDLE_PT, Color32::WHITE, dark);
+                painter.circle(on, HANDLE_PT, chosen_mark, dark);
             }
         }
     }

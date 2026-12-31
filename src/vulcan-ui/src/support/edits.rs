@@ -15,7 +15,7 @@ use super::{RePlace, ask_re_place, asked_re_place, shown_model};
 use crate::lists::is_kind;
 use crate::panel_context::scrolled_rows;
 use crate::strings::define_texts;
-use crate::theme;
+use crate::theme::{self, Role};
 use crate::view3d::spot_value;
 use crate::{PanelContext, PanelView, Strings};
 
@@ -331,7 +331,7 @@ fn row(
                 Some(EditState::Lost { lost, of, .. }) => {
                     let (lost, of) = (lost.to_string(), of.to_string());
                     let args = [("edit", edit.as_str()), ("lost", &lost), ("of", &of)];
-                    let colour = ui.visuals().error_fg_color;
+                    let colour = theme::colour(ui.ctx(), Role::Lost);
                     let lost = strings.format(EditsText::Lost, &args);
                     words(ui, cx, egui::RichText::new(lost).color(colour));
                     if lost_part.is_some() && button(ui, EditsText::RePlace, EditsText::RePlaceEdit)

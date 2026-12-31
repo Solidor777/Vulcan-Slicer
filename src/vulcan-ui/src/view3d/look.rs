@@ -15,12 +15,8 @@ use super::bars::View3dText;
 use super::colours;
 use super::section::{options, param, schema};
 use super::{Shared, chosen, command_id, lock, name};
+use crate::theme::{self, Role};
 use crate::{PanelContext, TextKey};
-
-/// The colours of the bottom layers, of the transition layers and of what the first layer cures.
-pub(super) const BOTTOM: [u8; 4] = [90, 140, 255, 255];
-pub(super) const TRANSITION: [u8; 4] = [150, 200, 255, 255];
-pub(super) const CONTACT: [u8; 4] = [245, 160, 60, 255];
 
 /// A layer that leaves an object its own colour.
 pub(super) const NONE: [u8; 4] = [0; 4];
@@ -336,13 +332,15 @@ pub(super) fn register(
 /// peel without a slice, and for zones and contact until `plate` has a printer and a resin.
 pub(super) fn layer_colours(
     shared: &Shared,
+    ctx: &egui::Context,
     cx: &PanelContext<'_>,
     plate: ObjectId,
 ) -> Option<Arc<LayerColours>> {
     let choice = shared.colours();
     if choice == ColourChoice::Peel {
         let peel = colours::peel(cx)?;
-        return Some(Arc::new(colours::peel_colours(&peel.levels, peel.layer_mm)));
+        let table = colours::peel_colours(ctx, &peel.levels, peel.layer_mm);
+        return Some(Arc::new(table));
     }
     if !matches!(choice, ColourChoice::Zones | ColourChoice::Contact) {
         return None;
@@ -350,19 +348,21 @@ pub(super) fn layer_colours(
     let print = print_settings(cx.session().editor().document(), plate);
     let (layer_mm, colours) = if choice == ColourChoice::Zones {
         let print = print?;
-        let mut colours = vec![BOTTOM; print.bottom_layers as usize];
+        let bottom = theme::colour(ctx, Role::Bottom).to_array();
+        let mut colours = vec![bottom; print.bottom_layers as usize];
         let transition = colours.len() + print.transition_layers as usize;
-        colours.resize(transition, TRANSITION);
+        colours.resize(transition, theme::colour(ctx, Role::Transition).to_array());
         colours.push(NONE);
         (print.layer_mm, colours)
     } else {
-        (print?.layer_mm, vec![CONTACT, NONE])
+        let contact = theme::colour(ctx, Role::Contact).to_array();
+        (print?.layer_mm, vec![contact, NONE])
     };
     Some(Arc::new(LayerColours { layer_mm, colours }))
 }
 
 /// What colours the models of the picture.
-pub(super) fn colours(shared: &Shared, cx: &PanelContext<'_>) -> Colours {
+pub(super) fn colours(shared: &Shared, ctx: &egui::Context, cx: &PanelContext<'_>) -> Colours {
     if shared.colours() == ColourChoice::Overhang {
         return Colours::Overhang;
     }
@@ -370,7 +370,7 @@ pub(super) fn colours(shared: &Shared, cx: &PanelContext<'_>) -> Colours {
     let document = cx.session().editor().document();
     let plate = document.objects_of_kind(&kind).next();
     plate
-        .and_then(|plate| layer_colours(shared, cx, plate.id()))
+        .and_then(|plate| layer_colours(shared, ctx, cx, plate.id()))
         .map_or(Colours::Own, Colours::Layers)
 }
 

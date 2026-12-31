@@ -5,7 +5,7 @@
 //! each step's result comes from. Placement steps are matrices applied to a stored result. Shape
 //! steps whose results are missing run on the workers, each when its inputs are ready.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +23,8 @@ use crate::step::{
     InputFrom, PlaceFound, PlacementUse, ShapeStep, StepError, StepType, StepTypes, Work,
 };
 use crate::{
-    Bodies, Body, BodyPart, BodyRole, Document, Message, ObjectId, ParamValues, Supports, Value,
+    Bodies, Body, BodyPart, BodyRole, Document, Message, ObjectId, ParamValues, Supports, Unit,
+    Value,
 };
 use key::{Key, base_key, correction, measures, result_key, snap, versioned, versions_of};
 use run::{EVAL, Given, moved, moved_supports, read_back, run_step};
@@ -280,6 +281,8 @@ pub struct Evaluator {
     surfaces: Arc<SurfaceCache>,
     frames: Frames,
     chains: BTreeMap<ObjectId, Chain>,
+    /// The steps whose results are wanted besides the shown ones.
+    templates: BTreeSet<ObjectId>,
     /// By model and step.
     nodes: HashMap<(ObjectId, ObjectId), Node>,
     jobs: HashMap<Key, Job>,
@@ -310,6 +313,7 @@ impl Evaluator {
             surfaces: Arc::default(),
             frames: Frames::default(),
             chains: BTreeMap::new(),
+            templates: BTreeSet::new(),
             nodes: HashMap::new(),
             jobs: HashMap::new(),
             store: Store::new(limit_bytes),
@@ -321,10 +325,17 @@ impl Evaluator {
         }
     }
 
-    /// Takes in the document and the shown step of each model that shows one before its end. Call
-    /// it after every edit and every change of a shown step.
-    pub fn update(&mut self, document: &Document, shown: &BTreeMap<ObjectId, ObjectId>) {
+    /// Takes in the document, the shown step of each model that shows one before its end, and
+    /// the steps that are templates, whose results are made and held like the shown ones. Call it
+    /// after every edit and every change of a shown step or a template.
+    pub fn update(
+        &mut self,
+        document: &Document,
+        shown: &BTreeMap<ObjectId, ObjectId>,
+        templates: &BTreeSet<ObjectId>,
+    ) {
         vulcan_prof::scope!(EVAL, "eval.update");
+        self.templates.clone_from(templates);
         // A result that is ready is stored before its task can be cancelled.
         self.take_ended();
         self.frames = Frames::of(document, &self.types);
@@ -643,8 +654,11 @@ impl Evaluator {
         let mut numbers = Vec::new();
         let mut roles = Vec::new();
         let mut skins = Vec::new();
+        // A frozen step divides nothing, so what it keeps is stored as it stands without.
+        let undivided = self.frames.undivided(model, step);
         let mut keep = |matrix: DAffine3| {
-            numbers.extend((to_parent * matrix).to_cols_array().map(Value::number));
+            let kept = to_parent * undivided * matrix;
+            numbers.extend(kept.to_cols_array().map(Value::number));
         };
         keep(matrix * stored.frame);
         for part in stored.parts.iter().chain(&stored.spare) {
@@ -657,6 +671,13 @@ impl Evaluator {
             keep(matrix * part.placement);
         }
         let spare = stored.spare.len() as i64;
+        // A step that passes a result through says nothing of its own.
+        let facts = if node.owns {
+            stored.facts.clone()
+        } else {
+            String::new()
+        };
+        let time = stored.time.filter(|_| node.owns).unwrap_or_default();
         Ok(ParamValues::from([
             (param("kept_meshes"), Value::List(meshes)),
             (param("kept_frames"), Value::List(numbers)),
@@ -664,6 +685,14 @@ impl Evaluator {
             (param("kept_roles"), Value::List(roles)),
             (param("kept_skins"), Value::List(skins)),
             (param("kept_spare"), Value::Int(spare)),
+            (param("kept_facts"), Value::Text(facts)),
+            (
+                param("kept_time"),
+                Value::Number {
+                    value: time.as_secs_f64(),
+                    unit: Unit::Second,
+                },
+            ),
         ]))
     }
 
@@ -678,7 +707,7 @@ impl Evaluator {
             return;
         }
         let (model, step) = id;
-        let frame = self.frames.before(model, step);
+        let frame = self.frames.received(model, step);
         let mut node = Node {
             key: None,
             plain: None,
@@ -755,6 +784,13 @@ impl Evaluator {
             let onto = brought.map_or(DAffine3::IDENTITY, |(_, between)| {
                 frame * between * source.frame.inverse()
             });
+            // The step from which the model is turned and raised for its supports takes its input
+            // there.
+            let onto = if index == 0 && self.frames.turns_before(model) == Some(step) {
+                frame * source.frame.inverse()
+            } else {
+                onto
+            };
             let keys = source.key.zip(source.plain).zip(source.slot);
             // A step that is off passes its input on. The spare pieces in that are an earlier
             // step's, which an Other piece of this one does not get, and its keys say so.
@@ -800,8 +836,8 @@ impl Evaluator {
             node.slot = first.map(|input| input.slot);
         } else {
             match step_type.work() {
-                Work::Placement(placing) => {
-                    let matrix = placing.matrix(object.values(), frame);
+                Work::Placement(_) => {
+                    let matrix = self.frames.matrix(model, step);
                     node.frame = matrix * frame;
                     if !blocked {
                         node.key = first.map(|input| input.key);
@@ -1026,6 +1062,17 @@ impl Evaluator {
                 kept.facts.clone_from(&result.facts);
                 kept.warnings.clone_from(&result.warnings);
             }
+            // What the step saved of itself comes first.
+            if let Some(Value::Text(facts)) = object.value(&param("kept_facts"))
+                && !facts.is_empty()
+            {
+                kept.facts.clone_from(facts);
+            }
+            if let Some(&Value::Number { value, .. }) = object.value(&param("kept_time"))
+                && value > 0.0
+            {
+                kept.time = Duration::try_from_secs_f64(value).ok();
+            }
             self.store.insert(slot, kept);
         }
         let start = self.chains[&model].start;
@@ -1140,6 +1187,14 @@ impl Evaluator {
         }
         self.redraw();
         let mut pinned: HashSet<Key> = self.drawn.values().map(|(key, _)| *key).collect();
+        for (&model, chain) in self.chains.iter().filter(|(_, chain)| chain.visible) {
+            let held = chain
+                .steps
+                .iter()
+                .filter(|step| self.templates.contains(step))
+                .filter_map(|&step| self.nodes[&(model, step)].slot);
+            pinned.extend(held.map(|(key, _)| key));
+        }
         for key in wanted.keys().filter(|key| self.store.get(key).is_none()) {
             if let Some(job) = self.jobs.get(key) {
                 pinned.extend(job.inputs.iter().flatten().map(|&(input, ..)| input));
@@ -1160,17 +1215,27 @@ impl Evaluator {
     }
 
     /// The keys whose results must be in memory or made, and whether each is for what is shown.
+    /// Templates are wanted after everything that is shown.
     fn wanted(&self) -> HashMap<Key, bool> {
         let mut wanted = HashMap::new();
         for (&model, chain) in &self.chains {
             for (index, &step) in chain.steps.iter().enumerate() {
-                let Some((key, _)) = self.nodes[&(model, step)].slot else {
+                let node = &self.nodes[&(model, step)];
+                let Some((key, _)) = node.slot else {
                     continue;
                 };
+                let shown = chain.visible && index == chain.shown;
+                let template = chain.visible && self.templates.contains(&step);
+                let stored = self.store.get(&key);
+                // A kept result that was saved without its facts is read back to count them.
+                let uncounted = chain.visible
+                    && node.frozen
+                    && stored.is_some_and(|stored| stored.facts.is_empty());
                 // A hidden model is made, but a dropped result of it is not read back: nothing
                 // draws it.
-                if (chain.visible && index == chain.shown) || self.store.get(&key).is_none() {
-                    self.want(&mut wanted, key, chain.visible && index <= chain.shown);
+                if shown || template || uncounted || stored.is_none() {
+                    let live = chain.visible && index <= chain.shown && (shown || stored.is_none());
+                    self.want(&mut wanted, key, live);
                 }
             }
         }
@@ -1219,6 +1284,11 @@ impl Evaluator {
                 self.pool.submit(queue, "eval.read_back", move |_| {
                     match read_back(&stored, &meshes) {
                         Ok(bodies) => {
+                            if !again && stored.facts.is_empty() {
+                                let faces = bodies.bodies.iter().map(|body| body.mesh.faces.len());
+                                let count = grouped(faces.sum::<usize>() as u64);
+                                stored.facts = format!("{count} triangles");
+                            }
                             stored.held = Some(Arc::new(bodies));
                             Ok(stored)
                         }
@@ -1304,6 +1374,19 @@ impl Evaluator {
             }
         }
     }
+}
+
+/// A count with a comma between each group of three digits.
+pub fn grouped(count: u64) -> String {
+    let digits = count.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
 }
 
 /// Whether two sets of bodies hold the same meshes and description at the same places, without

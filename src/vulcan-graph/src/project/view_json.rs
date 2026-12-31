@@ -2,7 +2,7 @@
 //! The view entry to and from JSON.
 //!
 //! The entry is `{"active": "top", "cameras": {"free": POSE, ...}, "shown": [[model, step], ...],
-//! "open_folds": [fold, ...], "layer": 0, "section": null}`. A section is `{"axis": "layers",
+//! "templates": [step, ...], "open_folds": [fold, ...], "layer": 0, "layer_from": null, "section": null}`. A section is `{"axis": "layers",
 //! "at_mm": 12.5}`, with the axis `"layers"`, `"x"` or `"y"`. A pose is `{"eye": [x, y, z], "target": [x, y, z], "up": [x, y, z],
 //! "projection": "perspective", "fov": 0.78}` or the same with
 //! `"projection": "orthographic"` and `"height": 2000`. Points and `height` are millimetres and
@@ -92,13 +92,16 @@ pub(super) fn to_json(view: &ViewState) -> Json {
         .iter()
         .map(|(model, step)| [model.raw(), step.raw()])
         .collect();
+    let templates: Vec<_> = view.templates.iter().map(|step| step.raw()).collect();
     let open_folds: Vec<_> = view.open_folds.iter().map(|fold| fold.raw()).collect();
     json!({
         "active": view.active.id(),
         "cameras": cameras,
         "shown": shown,
+        "templates": templates,
         "open_folds": open_folds,
         "layer": view.layer,
+        "layer_from": view.layer_from,
         "section": view.section.map(section_to_json),
     })
 }
@@ -115,6 +118,14 @@ pub(super) fn from_json(json: &Json) -> Option<ViewState> {
         .iter()
         .map(|pair| Some((object_id(&pair[0])?, object_id(&pair[1])?)))
         .collect::<Option<BTreeMap<ObjectId, ObjectId>>>()?;
+    let templates = match &json["templates"] {
+        Json::Null => BTreeSet::new(),
+        steps => steps
+            .as_array()?
+            .iter()
+            .map(object_id)
+            .collect::<Option<BTreeSet<_>>>()?,
+    };
     let open_folds = json["open_folds"]
         .as_array()?
         .iter()
@@ -124,12 +135,18 @@ pub(super) fn from_json(json: &Json) -> Option<ViewState> {
         Json::Null => None,
         section => Some(section_from_json(section)?),
     };
+    let layer_from = match &json["layer_from"] {
+        Json::Null => None,
+        layer => Some(u32::try_from(layer.as_u64()?).ok()?),
+    };
     Some(ViewState {
         layer: u32::try_from(json["layer"].as_u64()?).ok()?,
+        layer_from,
         section,
         active: ViewCamera::from_id(json["active"].as_str()?)?,
         cameras,
         shown,
+        templates,
         open_folds,
     })
 }

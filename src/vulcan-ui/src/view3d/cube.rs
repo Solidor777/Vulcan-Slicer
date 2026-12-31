@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, Ui};
 use glam::{DVec2, DVec3};
 use vulcan_cmd::{CommandDef, ParamValues, Registrar, RegistryError, Value};
 use vulcan_graph::{ParamDef, ParamType};
@@ -14,6 +14,7 @@ use super::bars::View3dText;
 use super::section::schema;
 use super::{Request, SIDES, Shared, command_id, lock, name};
 use crate::PanelContext;
+use crate::theme::{self, Role};
 
 /// The side of the square the cube turns in, in points.
 const SIZE: f32 = 80.0;
@@ -203,10 +204,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut PanelContext<'_>, camera: &Camera, rect
         .strings()
         .format(View3dText::Zoom, &[("percent", &percent)]);
     let line = Rect::from_min_max(egui::pos2(area.left(), square.bottom()), area.max);
-    let galley = painter.layout_no_wrap(words, FontId::proportional(12.0), Color32::WHITE);
+    let ink = theme::colour(ui.ctx(), Role::Text);
+    let galley = painter.layout_no_wrap(words, FontId::proportional(12.0), ink);
     let at = Align2::CENTER_CENTER.anchor_size(line.center(), galley.size());
-    painter.rect_filled(at.expand(2.0), 3.0, Color32::from_black_alpha(180));
-    painter.galley(at.min, galley, Color32::WHITE);
+    painter.rect_filled(at.expand(2.0), 3.0, theme::veil(ui.ctx(), Role::Panel, 180));
+    painter.galley(at.min, galley, ink);
     let id = ui.scope_id().with("view3d.zoom");
     ui.interact(line, id, Sense::click_and_drag())
         .on_hover_text(cx.strings().text(View3dText::ZoomHelp));

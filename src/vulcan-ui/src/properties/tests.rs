@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Tests of the settings panel, driven through one panel over a real engine.
 
+use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
+use vulcan_cmd::plate::changes;
+use vulcan_cmd::slice::SliceState;
 use vulcan_graph::scene::steps_of;
 use vulcan_graph::{ObjectId, ParamName, Unit, Value};
 
-use super::{PropertiesView, slice_step};
+use super::{PropertiesView, fill_in, slice_step};
 use crate::fixtures::PanelBench;
+use crate::{PanelContext, PanelView};
 
 /// A panel showing the settings of the Place step of an imported model.
 fn place_step() -> (PanelBench, ObjectId, ObjectId) {
@@ -193,4 +197,125 @@ fn a_changed_exposure_shows_the_profile_value_under_it() {
     bench.harness.run();
     assert_eq!(value(&bench, step, "exposure"), seconds(7.25));
     assert!(bench.harness.query_by_label(reset).is_none());
+}
+
+/// The settings panel under a button that asks for a value as a "Fill in" button does.
+struct Asking(PropertiesView);
+
+impl PanelView for Asking {
+    fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+        if ui.button("Ask").clicked() {
+            let setting = ParamName::new("normal_lift_1").unwrap();
+            fill_in(ui.ctx(), cx, setting);
+        }
+        self.0.ui(ui, cx);
+    }
+}
+
+/// Selects the Slice step, so that the settings panel shows it.
+fn show_slice_step(bench: &mut PanelBench) -> (ObjectId, ObjectId) {
+    let (plate, step) = slice_step(bench.engine().session().editor().document()).unwrap();
+    let ids = Value::RefList(vec![plate]);
+    bench.run(
+        "select.set",
+        &[("objects", ids), ("step", Value::Ref(Some(step)))],
+    );
+    (plate, step)
+}
+
+#[test]
+fn fill_in_puts_the_cursor_into_the_missing_box() {
+    let mut bench = PanelBench::new(Box::new(Asking(PropertiesView)));
+    bench.harness.set_size(egui::vec2(700.0, 1600.0));
+    bench.pick_resin();
+    show_slice_step(&mut bench);
+    bench
+        .harness
+        .get_by_role_and_label(Role::DisclosureTriangle, "Movement")
+        .click();
+    bench.harness.run();
+    assert!(bench.harness.query_by_label("Lift").is_none());
+    // Too low to show the group without scrolling.
+    bench.harness.set_size(egui::vec2(700.0, 250.0));
+    bench.harness.run();
+
+    bench.harness.get_by_label("Ask").click();
+    bench.harness.run();
+    let field = bench
+        .harness
+        .get_by_role_and_label(Role::SpinButton, "Lift");
+    assert!(field.accesskit_node().is_focused());
+    let panel = bench.harness.ctx.content_rect();
+    assert!(panel.contains_rect(field.rect()), "{:?}", field.rect());
+}
+
+#[test]
+fn undo_takes_every_change_back_at_once() {
+    let mut bench = PanelBench::new(Box::new(PropertiesView));
+    bench.pick_resin();
+    let (plate, step) = show_slice_step(&mut bench);
+    let seconds = |value| Value::Number {
+        value,
+        unit: Unit::Second,
+    };
+    let was = value(&bench, step, "exposure");
+    for name in ["exposure", "bottom_exposure"] {
+        let target = ("step", Value::Ref(Some(step)));
+        let name = ("name", Value::Text(name.to_owned()));
+        bench.run("step.set", &[target, name, ("value", seconds(9.5))]);
+    }
+    // The layer height that the bench sets is the third.
+    assert!(bench.harness.query_by_label("3 changes").is_some());
+
+    let count = entries(&bench);
+    bench.harness.get_by_label("Undo").click();
+    bench.harness.run();
+    assert_eq!(entries(&bench) - count, 1);
+    let document = bench.engine().session().editor().document();
+    assert_eq!(changes(document, plate), []);
+    assert_eq!(value(&bench, step, "exposure"), was);
+    assert!(bench.harness.query_by_label("3 changes").is_none());
+}
+
+#[test]
+fn a_typed_price_is_kept_and_charged_as_typed() {
+    let mut bench = PanelBench::new(Box::new(PropertiesView));
+    bench.harness.set_size(egui::vec2(700.0, 1600.0));
+    // 100 by 100 by 2 mm: 20 ml.
+    bench.import_boxes(&[[[0.0; 3], [100.0, 100.0, 2.0]]]);
+    bench.pick_resin();
+    let (plate, step) = show_slice_step(&mut bench);
+    let price = "Price per litre";
+    if bench.harness.query_by_label(price).is_none() {
+        let group = Role::DisclosureTriangle;
+        bench.harness.get_by_role_and_label(group, "Resin").click();
+        bench.harness.run();
+    }
+
+    let field = |bench: &mut PanelBench| {
+        let harness = &bench.harness;
+        harness
+            .get_by_role_and_label(Role::SpinButton, price)
+            .click();
+    };
+    field(&mut bench);
+    bench.harness.run();
+    bench
+        .harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    bench.harness.event(egui::Event::Text("40".to_owned()));
+    bench.harness.key_press(egui::Key::Enter);
+    bench.harness.run();
+
+    let Value::Number { value: stored, .. } = value(&bench, step, "price") else {
+        panic!("a price is a number");
+    };
+    assert_eq!(stored, 40.0);
+    bench.run("slice.run", &[]);
+    bench.wait_until("the plate is sliced", |engine| {
+        engine.slice(plate).state == SliceState::Ready
+    });
+    let cost = bench.engine().slice(plate).numbers.and_then(|n| n.price);
+    assert!((cost.unwrap() - 0.8).abs() < 1e-3, "{cost:?}");
+    assert!(bench.harness.query_by_label_contains("40.00 %").is_none());
 }

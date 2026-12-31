@@ -319,11 +319,17 @@ pub(crate) fn other_machine(
 ) -> Option<(Profile, String, String)> {
     let resin = picked_resin(document, plate)?;
     let used = machine(document, plate)?.name;
-    let own = match resin.values.get(&name("machine"))? {
-        Value::Text(own) if !own.is_empty() && *own != used => own.clone(),
-        _ => return None,
-    };
+    let own = printer_other_than(&resin, &used)?.to_owned();
     Some((resin, own, used))
+}
+
+/// The printer that `resin` names, when it is not the one called `used`. A resin that names none is
+/// for any printer.
+pub(crate) fn printer_other_than<'a>(resin: &'a Profile, used: &str) -> Option<&'a str> {
+    match resin.values.get(&name("machine"))? {
+        Value::Text(own) if !own.is_empty() && own != used => Some(own),
+        _ => None,
+    }
 }
 
 /// Takes the changed `profile` to every plate that uses the one called `old`. Values that the
@@ -438,6 +444,7 @@ impl Mod for PlateMod {
             let settings = vec![plate_setting(), name_setting(None)];
             registrar.command(command.with_params(schema(settings)).internal())?;
         }
+        registrar.command(crate::objects::fill_command())?;
         registrar.command(arrange_command())
     }
 }
@@ -445,7 +452,7 @@ impl Mod for PlateMod {
 /// Picks the profile of `kind` that the run names. Another resin drops the project's changes to
 /// the one before it; picking the same one again keeps them. With the first machine of a plate,
 /// what stands on it keeps its place relative to the middle of the plate.
-fn set_profile(
+pub(crate) fn set_profile(
     context: &mut CommandContext<'_>,
     library: &SharedLibrary,
     kind: PlateProfile,
@@ -493,23 +500,25 @@ fn set_profile(
         shift_on_plate(context, plate, by)?;
     }
     context.edit(|edit| write(edit, plate, &profile, &kept))?;
-    if kind == PlateProfile::Machine {
-        keep_printer(context, library, &profile.name);
-    }
+    keep_picked(context, library, kind, &profile.name);
     if let Some(message) = dropped {
         context.say(message);
     }
     Ok(())
 }
 
-/// Keeps `printer` as the one new projects get. Where that cannot be written, the person is told and
-/// goes on with the printer chosen.
-pub(crate) fn keep_printer(
+/// Keeps the printer or resin called `picked` as the one new projects get. Where that cannot be
+/// written, the person is told and goes on with the one chosen.
+pub(crate) fn keep_picked(
     context: &mut CommandContext<'_>,
     library: &SharedLibrary,
-    printer: &str,
+    kind: PlateProfile,
+    picked: &str,
 ) {
-    let kept = lock(library).pick_machine(printer);
+    let kept = match kind {
+        PlateProfile::Machine => lock(library).pick_machine(picked),
+        PlateProfile::Resin => lock(library).pick_resin(picked),
+    };
     if let Err(error) = kept {
         context.say(crate::command::plain(error.to_string()));
     }

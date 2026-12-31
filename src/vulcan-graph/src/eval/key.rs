@@ -176,6 +176,7 @@ fn add_value(hasher: &mut blake3::Hasher, value: Option<&Value>) {
                     Unit::GramPerMillilitre => 6,
                     Unit::Newton => 7,
                     Unit::SquareMillimetre => 8,
+                    Unit::MoneyPerLitre => 9,
                 },
             );
             hasher.update(&value.to_le_bytes());

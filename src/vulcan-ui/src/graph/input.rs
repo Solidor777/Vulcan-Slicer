@@ -16,6 +16,7 @@ use super::{COLOURS, GraphText, GraphView, draw, param, run, set_fold_open};
 use crate::PanelContext;
 use crate::panel_context::right_clicked;
 use crate::shell_mod::command_id;
+use crate::theme::{self, Role};
 
 /// The space between the rows that the members of a fold get when they are moved, in graph units.
 const ROW: f64 = 58.0;
@@ -92,7 +93,7 @@ pub(super) fn node(
     }
 }
 
-/// The switch at the left edge, on or visible, and the one at the right edge, shown.
+/// The switch at the left edge, on or visible, and those at the right edge, template and shown.
 fn switches(
     view: &GraphView,
     ui: &mut egui::Ui,
@@ -118,7 +119,14 @@ fn switches(
             .widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, !node.import, on, &name));
         if node.import {
             response.on_hover_text(strings.text(GraphText::ImportAlwaysOn));
-        } else if response.on_hover_text(&name).clicked() {
+        } else if response
+            .on_hover_text(strings.text(if step {
+                GraphText::HintOn
+            } else {
+                GraphText::HintVisible
+            }))
+            .clicked()
+        {
             if step {
                 let settings = [
                     ("step", Value::Ref(Some(node.id))),
@@ -132,6 +140,21 @@ fn switches(
                 ];
                 run(cx, "object.set_visible", settings, None);
             }
+        }
+    }
+    if step {
+        let min = egui::pos2(rect.right() - 2.0 * side.x, rect.top());
+        let response = ui.interact(
+            Rect::from_min_size(min, side),
+            id.with("template"),
+            Sense::click(),
+        );
+        let name = strings.format(GraphText::SwitchTemplate, &[("name", &node.name)]);
+        let template = node.template;
+        response.widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, true, template, &name));
+        let hint = strings.text(GraphText::HintTemplate);
+        if response.on_hover_text(hint).clicked() {
+            set_template(cx, node.id, !template);
         }
     }
     let model = match node.shape {
@@ -156,9 +179,20 @@ fn switches(
     let name = strings.format(text, &[("name", &node.name)]);
     let shown = node.shown;
     response.widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, true, shown, &name));
-    if response.on_hover_text(&name).clicked() {
+    let hint = if shown {
+        GraphText::HintFinal
+    } else {
+        GraphText::HintShown
+    };
+    if response.on_hover_text(strings.text(hint)).clicked() {
         show(cx, model, (!shown).then_some(node.id));
     }
+}
+
+/// Draws the result of `step` faintly beside the shown one, or no longer does.
+fn set_template(cx: &mut PanelContext<'_>, step: ObjectId, on: bool) {
+    let settings = [("step", Value::Ref(Some(step))), ("on", Value::Bool(on))];
+    run(cx, "step.template", settings, None);
 }
 
 /// Makes `model` show `step`, or its final result.
@@ -239,13 +273,16 @@ fn click(view: &mut GraphView, ui: &egui::Ui, cx: &mut PanelContext<'_>, node: &
 
 /// Makes a selected node the one its menu acts on: the selected step, with the marks kept, or
 /// the model or group selected last.
-fn aim(view: &GraphView, cx: &mut PanelContext<'_>, node: &Node) {
+fn aim(view: &mut GraphView, cx: &mut PanelContext<'_>, node: &Node) {
     if node.shape == Shape::Plate {
         select(cx, vec![node.id], node.members.first().copied());
         return;
     }
     match view.model.filter(|_| node.shape != Shape::OnPlate) {
-        Some(model) => select(cx, vec![model], node.members.first().copied()),
+        Some(model) => {
+            view.canvas.marked.extend(&node.members);
+            select(cx, vec![model], node.members.first().copied());
+        }
         None => {
             let ids = right_clicked(cx.session().selection().ids(), node.id);
             select(cx, ids, None);
@@ -284,22 +321,36 @@ fn menu(
     let commands: &[&str] = match node.shape {
         Shape::Model | Shape::OnPlate => &[
             "object.rename",
+            "clipboard.copy",
+            "clipboard.cut",
+            "clipboard.paste",
             "object.copy",
             "object.separate",
             "object.drop",
             "object.delete",
             "step.add",
         ],
-        Shape::Step => &["object.rename", "object.delete", "step.add"],
+        Shape::Step => &[
+            "object.rename",
+            "clipboard.copy",
+            "clipboard.cut",
+            "clipboard.paste",
+            "object.delete",
+            "step.add",
+        ],
         Shape::Group => &[
             "object.rename",
+            "clipboard.copy",
+            "clipboard.cut",
+            "clipboard.paste",
             "object.copy",
             "object.separate",
             "object.drop",
             "object.delete",
         ],
         Shape::Slice => &["object.rename"],
-        Shape::Fold | Shape::Plate => &[],
+        Shape::Fold => &["clipboard.copy", "clipboard.cut", "clipboard.paste"],
+        Shape::Plate => &[],
     };
     for command in commands {
         cx.command_menu_item(ui, &command_id(command));
@@ -339,6 +390,11 @@ fn menu(
             };
             if item(ui, text) {
                 run(cx, command, [("step", Value::Ref(Some(node.id)))], None);
+            }
+            let template =
+                egui::Button::selectable(node.template, strings.text(GraphText::MenuTemplate));
+            if ui.add(template).clicked() {
+                set_template(cx, node.id, !node.template);
             }
             match node.fold {
                 Some(fold) => {
@@ -640,7 +696,8 @@ pub(super) fn drag_under_way(
             match target {
                 Some((wire, Ok(found))) => {
                     if let Some((from, to)) = frame.ends(wire) {
-                        draw::wire(painter, from, to, zoom, Stroke::new(3.0, draw::ALLOWED));
+                        let allowed = theme::colour(ui.ctx(), Role::Allowed);
+                        draw::wire(painter, from, to, zoom, Stroke::new(3.0, allowed));
                     }
                     insert = Some(found);
                 }
@@ -657,7 +714,7 @@ pub(super) fn drag_under_way(
             if let Some(from) = frame.level.node(*from)
                 && let Some(rect) = frame.rects.get(&from.id)
             {
-                let stroke = Stroke::new(1.5, draw::SHOWN);
+                let stroke = Stroke::new(1.5, theme::colour(ui.ctx(), Role::Shown));
                 draw::wire(painter, rect.center_bottom(), pointer, zoom, stroke);
                 let under = frame.node_at(pointer).map(|node| node.id);
                 let mut chosen = None;
@@ -674,14 +731,15 @@ pub(super) fn drag_under_way(
                     match check {
                         Ok(()) => {
                             let width = if hovered { 3.0 } else { 1.5 };
-                            let stroke = Stroke::new(width, draw::ALLOWED);
+                            let allowed = theme::colour(ui.ctx(), Role::Allowed);
+                            let stroke = Stroke::new(width, allowed);
                             painter.rect_stroke(around, 4.0, stroke, StrokeKind::Outside);
                             if hovered {
                                 chosen = Some(link);
                             }
                         }
                         Err(why) => {
-                            let dim = ui.visuals().extreme_bg_color.gamma_multiply(0.6);
+                            let dim = theme::colour(ui.ctx(), Role::Canvas).gamma_multiply(0.6);
                             painter.rect_filled(around, 4.0, dim);
                             if hovered {
                                 refused = Some(why);

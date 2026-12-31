@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use std::sync::Arc;
 
-use glam::{DAffine3, DVec3, Vec3};
+use glam::{DAffine3, DMat3, DVec3, Vec3};
 use vulcan_geom::Mesh;
 use vulcan_geom::anchor::AnchorState;
 use vulcan_graph::scene;
@@ -1053,4 +1053,316 @@ fn copying_a_part_with_its_cutter_makes_no_second_cutter() {
         same(&scene, models[2], was);
         scene.close();
     }
+}
+
+/// The frames of `models` as they are now.
+fn ends<const N: usize>(scene: &Scene, models: [ObjectId; N]) -> [DAffine3; N] {
+    models.map(|model| scene.end(model))
+}
+
+fn assert_frames(after: &[DAffine3], wanted: &[DAffine3], what: &str) {
+    for (index, (after, wanted)) in after.iter().zip(wanted).enumerate() {
+        assert!(
+            after.abs_diff_eq(*wanted, 1e-6),
+            "{what}, model {index}: {after} is not {wanted}"
+        );
+    }
+}
+
+fn group_of(scene: &mut Scene, members: &[ObjectId]) -> ObjectId {
+    scene.run("object.group", &[nodes(members)]);
+    let Some(Value::Ref(Some(group))) = scene.value(members[0], "parent") else {
+        panic!("not grouped");
+    };
+    group
+}
+
+fn turn_about_z(scene: &mut Scene, node: ObjectId, angle: f64) {
+    let by = Value::Rotation(DVec3::new(0.0, 0.0, angle));
+    scene.run("object.turn", &[nodes(&[node]), ("by", by)]);
+}
+
+/// The pivot of `group` on the plate.
+fn pivot_of(scene: &Scene, group: ObjectId) -> DVec3 {
+    let Some(Value::Point3(pivot)) = scene.value(group, "pivot") else {
+        panic!("no pivot");
+    };
+    let frames = scene.engine.evaluator().frames();
+    frames.passed(group).transform_point3(pivot)
+}
+
+/// `change` about the point `centre`.
+fn about(centre: DVec3, change: DAffine3) -> DAffine3 {
+    DAffine3::from_translation(centre) * change * DAffine3::from_translation(-centre)
+}
+
+/// How high the lowest point of the parts of `model` is, mm, its supports apart.
+fn bottom(scene: &Scene, model: ObjectId) -> f64 {
+    let bodies = scene.engine.evaluator().bodies(model, None).unwrap();
+    let parts = bodies
+        .bodies
+        .iter()
+        .filter(|body| body.role == BodyRole::Part);
+    parts
+        .flat_map(|body| {
+            (0..body.mesh.faces.len())
+                .flat_map(|face| body.mesh.corners(face))
+                .map(|corner| body.placement.transform_point3(corner.as_dvec3()).z)
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+/// Asserts that the supports of `model`, raft and feet, stand on the plate.
+fn assert_stands(scene: &Scene, model: ObjectId, what: &str) {
+    let bodies = scene.engine.evaluator().bodies(model, None).unwrap();
+    let supports = bodies
+        .bodies
+        .iter()
+        .filter(|body| body.role == BodyRole::Support);
+    let lowest = supports
+        .flat_map(|body| {
+            (0..body.mesh.faces.len())
+                .flat_map(|face| body.mesh.corners(face))
+                .map(|corner| body.placement.transform_point3(corner.as_dvec3()).z)
+        })
+        .fold(f64::MAX, f64::min);
+    assert!(lowest.abs() < 1e-3, "{what}, {model:?}: {lowest}");
+}
+
+fn add_supports(scene: &mut Scene, models: &[ObjectId]) {
+    let models = Value::RefList(models.to_vec());
+    scene.run("support.add", &[("models", models)]);
+}
+
+fn turn_about_x(scene: &mut Scene, node: ObjectId, angle: f64) {
+    let by = Value::Rotation(DVec3::new(angle, 0.0, 0.0));
+    scene.run("object.turn", &[nodes(&[node]), ("by", by)]);
+}
+
+#[test]
+fn supports_reach_the_plate_however_the_group_stands() {
+    let mut scene = Scene::new("feet", &[Vec3::splat(10.0); 3]);
+    let [a, b, child] = scene.models[..] else {
+        unreachable!("three boxes are three models");
+    };
+    scene.put(b, a, DVec3::new(30.0, 40.0, 0.0));
+    scene.put(child, a, DVec3::new(-30.0, 20.0, 0.0));
+    scene.run("object.set_parent", &[nodes(&[child]), ("parent", link(a))]);
+    add_supports(&mut scene, &[a, b, child]);
+    let group = group_of(&mut scene, &[a, b]);
+    let all = [a, b, child];
+    let check = |scene: &Scene, what: &str| {
+        for model in all {
+            assert_stands(scene, model, what);
+        }
+    };
+    turn_about_x(&mut scene, group, 0.2);
+    check(&scene, "tilted");
+    turn_about_z(&mut scene, group, 0.9);
+    check(&scene, "turned");
+    let factors = ["x", "y", "z"].map(|axis| (axis, Value::number(1.5)));
+    let [x, y, z] = factors;
+    scene.run("object.scale", &[nodes(&[group]), x, y, z]);
+    // Scaled about its middle, the group reaches down to where its supports have no room.
+    let by = ("by", point(0.0, 0.0, 10.0));
+    scene.run("object.move", &[nodes(&[group]), by]);
+    check(&scene, "scaled");
+    let by = ("by", point(15.0, -25.0, 0.0));
+    scene.run("object.move", &[nodes(&[group]), by]);
+    check(&scene, "moved");
+    // A tilted parent model.
+    turn_about_x(&mut scene, a, 0.2);
+    check(&scene, "parent tilted");
+    scene.close();
+}
+
+#[test]
+fn a_duplicate_made_in_a_tilted_group_and_supported_stands_on_the_plate() {
+    let mut scene = Scene::new("duplicate-feet", &[Vec3::splat(10.0)]);
+    let model = scene.models[0];
+    let group = group_of(&mut scene, &[model]);
+    turn_about_x(&mut scene, group, 0.2);
+    scene.run("object.copy", &[nodes(&[model])]);
+    let copy = scene.all()[1];
+    add_supports(&mut scene, &[model]);
+    for model in [model, copy] {
+        assert_stands(&scene, model, "supported");
+    }
+    scene.close();
+}
+
+#[test]
+fn a_turned_and_scaled_group_moves_its_models_as_one_piece() {
+    let mut scene = Scene::new("one-piece", &[Vec3::splat(10.0); 4]);
+    let [a, b, c, child] = scene.models[..] else {
+        unreachable!("four boxes are four models");
+    };
+    let tilt = Value::Rotation(DVec3::new(0.3, 0.0, 0.4));
+    scene.run("object.turn", &[nodes(&[a]), ("by", tilt)]);
+    scene.run("object.scale", &[nodes(&[a]), ("z", Value::number(2.0))]);
+    let inner = group_of(&mut scene, &[b, c]);
+    let outer = group_of(&mut scene, &[a, inner]);
+    scene.run("object.set_parent", &[nodes(&[child]), ("parent", link(a))]);
+    let by = ("by", point(5.0, -7.0, 0.0));
+    scene.run("object.move", &[nodes(&[outer]), by]);
+
+    let models = [a, b, c, child];
+    let before = ends(&scene, models);
+    let turn = DAffine3::from_rotation_z(std::f64::consts::FRAC_PI_2);
+    let turn = about(pivot_of(&scene, outer), turn);
+    turn_about_z(&mut scene, outer, std::f64::consts::FRAC_PI_2);
+    assert_frames(&ends(&scene, models), &before.map(|end| turn * end), "turn");
+
+    // A model that hangs on another takes its place and turn, not its size.
+    let members = [a, b, c];
+    let before = ends(&scene, members);
+    let scale = about(
+        pivot_of(&scene, outer),
+        DAffine3::from_scale(DVec3::splat(1.5)),
+    );
+    let factors = ["x", "y", "z"].map(|axis| (axis, Value::number(1.5)));
+    let [x, y, z] = factors;
+    scene.run("object.scale", &[nodes(&[outer]), x, y, z]);
+    assert_frames(
+        &ends(&scene, members),
+        &before.map(|end| scale * end),
+        "scale",
+    );
+    scene.close();
+}
+
+#[test]
+fn ungroup_and_group_after_a_turn_move_nothing() {
+    let mut scene = Scene::new("ungrouped", &[Vec3::splat(10.0); 3]);
+    let [linked, frozen, plain] = scene.models[..] else {
+        unreachable!("three boxes are three models");
+    };
+    scene.run("object.copy", &[nodes(&[linked])]);
+    let copy = scene.all()[3];
+    let kind = ("kind", Value::Text("step.hollow".to_owned()));
+    scene.run("step.add", &[("model", link(frozen)), kind]);
+    let step = scene.step(frozen, scene::HOLLOW);
+    scene.run("step.freeze", &[("step", link(step))]);
+    add_supports(&mut scene, &[plain]);
+    let all = [linked, copy, frozen, plain];
+    let group = group_of(&mut scene, &all);
+    turn_about_z(&mut scene, group, 0.8);
+    let factors = ["x", "y", "z"].map(|axis| (axis, Value::number(2.0)));
+    let [x, y, z] = factors;
+    scene.run("object.scale", &[nodes(&[group]), x, y, z]);
+    // Room for the supports under the scaled models.
+    let by = ("by", point(0.0, 0.0, 10.0));
+    scene.run("object.move", &[nodes(&[group]), by]);
+
+    let steps = |scene: &Scene| {
+        let document = scene.engine.session().editor().document();
+        let frames = scene.engine.evaluator().frames();
+        scene::steps_of(document, plain)
+            .into_iter()
+            .map(|step| frames.before(plain, step))
+            .collect::<Vec<_>>()
+    };
+    let (before, stepped) = (ends(&scene, all), steps(&scene));
+    let offset = |scene: &Scene, model| scene.value(model, "offset");
+    let none = Some(Value::List(
+        DAffine3::IDENTITY
+            .to_cols_array()
+            .map(Value::number)
+            .to_vec(),
+    ));
+    assert_stands(&scene, plain, "grouped");
+    scene.run("object.ungroup", &[nodes(&[group])]);
+    assert_frames(&ends(&scene, all), &before, "ungroup");
+    assert_stands(&scene, plain, "ungrouped");
+    // From the first Place on.
+    assert_frames(&steps(&scene)[2..], &stepped[2..], "the steps");
+    // The turn and scale go into the steps of the model whose steps are its own and live.
+    assert_eq!(offset(&scene, plain), none);
+    for model in [linked, copy, frozen] {
+        assert_ne!(offset(&scene, model), none);
+    }
+    group_of(&mut scene, &all);
+    assert_frames(&ends(&scene, all), &before, "group");
+    assert_stands(&scene, plain, "grouped again");
+    scene.close();
+}
+
+#[test]
+fn a_move_of_a_member_in_a_turned_group_is_the_move_asked_for() {
+    let mut scene = Scene::new("member", &[Vec3::splat(10.0); 2]);
+    let [a, b] = scene.models[..] else {
+        unreachable!("two boxes are two models");
+    };
+    let group = group_of(&mut scene, &[a, b]);
+    turn_about_z(&mut scene, group, std::f64::consts::FRAC_PI_2);
+    let before = ends(&scene, [a, b]);
+    let by = DVec3::new(10.0, 0.0, 6.0);
+    scene.run("object.move", &[nodes(&[a]), ("by", Value::Point3(by))]);
+    let moved = DAffine3::from_translation(by) * before[0];
+    assert_frames(&ends(&scene, [a, b]), &[moved, before[1]], "move");
+    scene.run("object.drop", &[nodes(&[a])]);
+    let dropped = DAffine3::from_translation(DVec3::new(10.0, 0.0, 0.0)) * before[0];
+    assert_frames(&ends(&scene, [a, b]), &[dropped, before[1]], "drop");
+    scene.close();
+}
+
+#[test]
+fn a_turned_group_keeps_its_hole_and_rests_on_the_plate() {
+    let (mut scene, block, peg, copy) = holed("turned-group");
+    scene.run("object.delete", &[nodes(&[copy])]);
+    let group = group_of(&mut scene, &[block, peg]);
+    let was = solid(&scene, block);
+    let tilt = Value::Rotation(DVec3::new(0.0, 0.0, 1.0));
+    scene.run("object.turn", &[nodes(&[group]), ("by", tilt)]);
+    same(&scene, block, was);
+    scene.run("object.drop", &[nodes(&[group])]);
+    let factors = ["x", "y", "z"].map(|axis| (axis, Value::number(2.0)));
+    let [x, y, z] = factors;
+    let keep = ("keep_on_plate", Value::Bool(true));
+    scene.run("object.scale", &[nodes(&[group]), x, y, z, keep]);
+    let lowest = bottom(&scene, block).min(bottom(&scene, peg));
+    assert!(lowest.abs() < 1e-3, "{lowest}");
+    scene.close();
+}
+
+#[test]
+fn dropping_a_copy_in_a_tilted_group_moves_no_other_copy() {
+    let mut scene = Scene::new("tilted-copy", &[Vec3::splat(10.0)]);
+    let upright = scene.models[0];
+    add_supports(&mut scene, &[upright]);
+    scene.run("object.copy", &[nodes(&[upright])]);
+    let tilted = scene.all()[1];
+    // The copies stand in groups of different tilt and size.
+    let group = group_of(&mut scene, &[tilted]);
+    turn_about_x(&mut scene, group, 0.4);
+    let factors = ["x", "y", "z"].map(|axis| (axis, Value::number(1.5)));
+    let [x, y, z] = factors;
+    scene.run("object.scale", &[nodes(&[group]), x, y, z]);
+    scene.run("object.drop", &[nodes(&[group])]);
+
+    for (changed, other) in [(tilted, upright), (upright, tilted)] {
+        let by = ("by", point(0.0, 0.0, 7.0));
+        let stood = ends(&scene, [changed, other]);
+        scene.run("object.move", &[nodes(&[changed]), by]);
+        let raised = DAffine3::from_translation(DVec3::Z * 7.0) * stood[0];
+        assert_frames(
+            &ends(&scene, [changed, other]),
+            &[raised, stood[1]],
+            "raise",
+        );
+        assert_stands(&scene, changed, "raised");
+        scene.run("object.drop", &[nodes(&[changed])]);
+        assert_frames(&[scene.end(other)], &[stood[1]], "drop");
+        let lift = scene::lift_mm(scene.engine.session().editor().document(), changed);
+        assert!((bottom(&scene, changed) - lift).abs() < 1e-3);
+        assert_stands(&scene, changed, "dropped");
+        let was = scene.end(changed).matrix3;
+        turn_about_x(&mut scene, changed, 0.2);
+        let turned = DMat3::from_rotation_x(0.2) * was;
+        assert!(scene.end(changed).matrix3.abs_diff_eq(turned, 1e-6));
+        assert_frames(&[scene.end(other)], &[stood[1]], "turn");
+        assert_stands(&scene, changed, "turned");
+        assert_stands(&scene, other, "other");
+    }
+    scene.close();
 }

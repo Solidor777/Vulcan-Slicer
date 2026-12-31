@@ -50,7 +50,6 @@ const TOGGLES: &[(&str, &str, &str)] = &[
     ("lists.history", "layout.toggle_history", "History"),
     ("lists.steps", "layout.toggle_steps", "Steps"),
     ("lists.issues", "layout.toggle_issues", "Issues"),
-    ("lists.problems", "layout.toggle_problems", "Problems"),
     ("lists.tasks", "layout.toggle_tasks", "Tasks"),
     (PANEL_PROPERTIES, "layout.toggle_properties", "Settings"),
     ("preview.layer", "layout.toggle_layer", "Layer"),

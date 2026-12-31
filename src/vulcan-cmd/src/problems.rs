@@ -36,9 +36,6 @@ const GO_TO: &str = "problem.go_to";
 const LOST_SUPPORT: &str = "problem.lost_support";
 const LOST_SUPPORTS: &str = "problem.lost_supports";
 const REMOVE: &str = "problem.remove";
-const ISSUE: &str = "problem.issue";
-const ISSUES: &str = "problem.issues";
-const CHECKING: &str = "problem.checking";
 const UNCHECKED: &str = "problem.unchecked";
 const REPAIR: &str = "problem.repair";
 const REBUILD: &str = "problem.rebuild";
@@ -58,7 +55,7 @@ pub(crate) const ARRANGE: &str = "problem.arrange";
 const DROP: &str = "problem.drop";
 const SHOW: &str = "problem.show";
 
-const TEXTS: [(&str, &str); 40] = [
+const TEXTS: [(&str, &str); 37] = [
     (HOLE_MOVED, "Hole {number} moved by {distance} mm."),
     (STROKE_MOVED, "Stroke {number} moved by {distance} mm."),
     (FILL_MOVED, "Fill {number} moved by {distance} mm."),
@@ -103,9 +100,6 @@ const TEXTS: [(&str, &str); 40] = [
         UNCHECKED,
         "{name}: its layers could not be checked for islands and cups.",
     ),
-    (ISSUE, "{name}: 1 issue."),
-    (ISSUES, "{name}: {count} issues."),
-    (CHECKING, "Checking for issues."),
     (GO_TO, "Go to"),
     (LOST_SUPPORT, "{name}: 1 support lost its place."),
     (LOST_SUPPORTS, "{name}: {count} supports lost their place."),
@@ -173,6 +167,23 @@ fn run(label: &str, command: &str, params: ParamValues) -> Fix {
 pub(crate) fn run_on(label: &str, command: &str, plate: ObjectId) -> Fix {
     let params = ParamValues::from([(name("plate"), Value::Ref(Some(plate)))]);
     run(label, command, params)
+}
+
+/// The side that `why` says a model reaches over, if that is what it says.
+pub(crate) fn past(why: &Message) -> Option<Side> {
+    match why.key().to_string().as_str() {
+        LEFT => Some(Side::Left),
+        RIGHT => Some(Side::Right),
+        FRONT => Some(Side::Front),
+        BACK => Some(Side::Back),
+        TOP => Some(Side::Top),
+        _ => None,
+    }
+}
+
+/// Whether `why` says that a model reaches out of the build volume.
+pub(crate) fn is_outside(why: &Message) -> bool {
+    past(why).is_some() || why.key().to_string() == BELOW
 }
 
 /// The problem of the model `model` of `plate` that stands as `stray` says.
@@ -500,28 +511,6 @@ pub(crate) fn attachment_lost(model: ObjectId, name_of: &str) -> Problem {
 fn go_to(at: DVec3) -> Fix {
     let params = ParamValues::from([(name("at"), Value::Point3(at))]);
     run(GO_TO, "camera.go_to", params)
-}
-
-/// The problem of a model with `count` issues, the first of which has the key `first`.
-pub(crate) fn has_issues(model: ObjectId, name_of: &str, count: usize, first: &str) -> Problem {
-    let key = if count == 1 { ISSUE } else { ISSUES };
-    let params = ParamValues::from([(name("key"), Value::Text(first.to_owned()))]);
-    Problem {
-        text: named(key, name_of).with_arg(name("count"), Value::Int(count as i64)),
-        model: Some(model),
-        step: None,
-        fixes: vec![run(GO_TO, "issue.go_to", params)],
-    }
-}
-
-/// The problem that layers are still being checked, so that the list may lack some.
-pub(crate) fn checking() -> Problem {
-    Problem {
-        text: message(CHECKING),
-        model: None,
-        step: None,
-        fixes: Vec::new(),
-    }
 }
 
 /// The problem of a model whose layers could not be checked.

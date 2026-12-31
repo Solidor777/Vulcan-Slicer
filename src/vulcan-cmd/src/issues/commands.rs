@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use vulcan_graph::{ChoiceOption, Message, ParamType, ParamValues, Value, built_in_name as name};
 
+use super::rows::folded;
 use super::{Issue, IssueKind, IssueList, IssueSize, hidden_keys};
 use crate::checks::CheckState;
 use crate::command::{command_id, schema, setting};
@@ -19,12 +20,14 @@ use crate::{
 const ALL_KINDS: &str = "all";
 
 const NONE: &str = "issue.none";
+const ONLY_SMALL: &str = "issue.only_small";
 const GONE: &str = "issue.gone";
 const NOT_CHECKED: &str = "issue.not_checked";
 const CHECK_FAILED: &str = "issue.check_failed";
 
-const TEXTS: [(&str, &str); 4] = [
+const TEXTS: [(&str, &str); 5] = [
     (NONE, "No issues."),
+    (ONLY_SMALL, "Only small overhangs are left."),
     (GONE, "That issue is gone."),
     (NOT_CHECKED, "The layers are not checked yet."),
     (CHECK_FAILED, "The layers could not be checked."),
@@ -56,6 +59,15 @@ pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryErro
     registrar.command(hide.with_params(key()).internal())?;
     let show_all = CommandDef::new(command_id("issue.show_all"), "Show all issues", show_all);
     registrar.command(show_all)?;
+    let close = CommandDef::new(command_id("issue.close"), "Close issue", close);
+    registrar.command(close)?;
+    let on = setting("on", "On", ParamType::Bool, None, "Whether each has a row.");
+    let show_small = CommandDef::new(
+        command_id("issue.show_small"),
+        "Show small overhangs",
+        show_small,
+    );
+    registrar.command(show_small.with_params(schema(vec![on])).internal())?;
     let option = |id: &str, label: &str| ChoiceOption {
         id: id.to_owned(),
         label: label.to_owned(),
@@ -192,18 +204,36 @@ fn sort(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), Co
     Ok(())
 }
 
+fn show_small(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
+    let show_small = params.get(&name("on")) == Some(&Value::Bool(true));
+    let session = context.session();
+    session.choose_issue_view(IssueView {
+        show_small,
+        ..session.issue_view()
+    });
+    Ok(())
+}
+
+fn close(context: &mut CommandContext<'_>, _: &ParamValues) -> Result<(), CommandError> {
+    context.session().close_issue();
+    Ok(())
+}
+
 fn refused(key: &str) -> CommandError {
     CommandError::Failed(Message::parse(key).expect("a built-in message key is valid"))
 }
 
-/// Why `list` has no issue to go to.
-fn why_none(list: &IssueList) -> CommandError {
+/// Why `list`, shown as `view` says, has no issue to go to.
+fn why_none(list: &IssueList, view: IssueView) -> CommandError {
     refused(match list.state {
         CheckState::Checking { .. } => NOT_CHECKED,
         CheckState::Failed => CHECK_FAILED,
         CheckState::NoPrinter => slice::NO_MACHINE,
         CheckState::NoResin => slice::NO_RESIN,
         CheckState::Ready if !list.unchecked.is_empty() => CHECK_FAILED,
+        CheckState::Ready if list.rows(view).into_iter().any(|issue| folded(issue, view)) => {
+            ONLY_SMALL
+        }
         CheckState::Ready => NONE,
     })
 }
@@ -221,7 +251,9 @@ fn named(list: &IssueList, params: &ParamValues) -> Result<usize, CommandError> 
 /// shows it best.
 fn look_at(context: &mut CommandContext<'_>, issue: &Issue) {
     let session = context.session();
-    let rows = session.found_issues().rows(session.issue_view());
+    let rows = session
+        .found_issues()
+        .stepped(session.issue_view(), session.found_told());
     let place = rows.iter().position(|row| row.key == issue.key);
     session.choose_issue((issue.key.clone(), place.unwrap_or(0)));
     let mut view = session.view_state().clone();
@@ -243,10 +275,10 @@ fn go_to(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), C
 fn step(context: &mut CommandContext<'_>, forward: bool) -> Result<(), CommandError> {
     let session = context.session();
     let list = Arc::clone(session.found_issues());
-    let rows = list.rows(session.issue_view());
+    let rows = list.stepped(session.issue_view(), session.found_told());
     let count = rows.len();
     if count == 0 {
-        return Err(why_none(&list));
+        return Err(why_none(&list, session.issue_view()));
     }
     // The rows that "next" and "previous" count from.
     let (after, before) = match session.chosen_issue() {
@@ -294,6 +326,28 @@ fn show_all(context: &mut CommandContext<'_>, _: &ParamValues) -> Result<(), Com
 }
 
 impl Engine {
+    /// Forgets the chosen issue when it is gone and no other has taken its place in the list.
+    /// True when it did.
+    pub(crate) fn forget_gone_issue(&mut self) -> bool {
+        let Some((key, place)) = self.session().chosen_issue() else {
+            return false;
+        };
+        let plate = plate::first_plate(self.session().editor().document());
+        let list = self.issues(plate);
+        // While the models are checked anew, the list may lack what it will hold.
+        let gone = !matches!(list.state, CheckState::Checking { .. })
+            && !list.issues.iter().any(|issue| issue.key == *key)
+            && {
+                let told = self.told(plate, &list);
+                let view = self.session().issue_view();
+                *place >= list.stepped(view, &told).len()
+            };
+        if gone {
+            self.session.forget_issue();
+        }
+        gone
+    }
+
     /// Gives the session the issues that the command `command` is about.
     pub(crate) fn hand_over_issues(&mut self, command: &CommandId) {
         if !command.to_string().starts_with("issue.") {
@@ -302,6 +356,7 @@ impl Engine {
         let plate = plate::first_plate(self.session().editor().document());
         let issues = self.issues(plate);
         let heights = self.layer_heights(plate);
-        self.session.set_found_issues(issues, heights);
+        let told = self.told(plate, &issues);
+        self.session.set_found_issues(issues, heights, told);
     }
 }

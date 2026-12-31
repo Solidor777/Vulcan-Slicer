@@ -23,7 +23,7 @@ use crate::objects::is_attached;
 use crate::problems::message;
 use crate::slice::{self, Measured, NO_SLICE, SliceState};
 use crate::steps::step_kinds;
-use crate::{CommandBody, CommandId, JobId, JobState, Selection};
+use crate::{CommandBody, CommandId, JobId, JobState, ListRow, Selection};
 
 /// A call that waits for work on a worker.
 pub(crate) struct WorkerCall {
@@ -303,6 +303,7 @@ impl Engine {
             selection: session.selection().ids().to_vec(),
             status: String::new(),
             shown: session.shown().clone(),
+            templates: session.view_state().templates.clone(),
             tools: self.tools().clone(),
             attached,
             crashed,
@@ -357,13 +358,26 @@ impl Engine {
     fn issues_answer(&self, plate: Option<ObjectId>) -> ControlReply {
         let plate = self.plate_named(plate)?;
         let list = self.issues(plate);
+        let rows = self.list_rows(plate);
+        let problems = rows.iter().filter_map(|row| match row {
+            ListRow::Problem(problem) => Some(problem),
+            _ => None,
+        });
         let fixes = list.issues.iter().flat_map(|issue| &issue.fixes);
-        let texts = self.texts(fixes.map(|fix| &fix.label));
+        let texts = self.texts(
+            fixes
+                .map(|fix| &fix.label)
+                .chain(problems.flat_map(|problem| {
+                    let labels = problem.fixes.iter().map(|fix| &fix.label);
+                    std::iter::once(&problem.text).chain(labels)
+                })),
+        );
         Ok(ControlAnswer::Issues(
             list,
             texts,
             self.session().issue_view(),
             self.balance(plate),
+            rows,
         ))
     }
 

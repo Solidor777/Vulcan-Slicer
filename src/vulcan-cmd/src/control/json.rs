@@ -34,7 +34,7 @@ use crate::supports::read::{FinInfo, SupportsInfo, TipInfo};
 use crate::{
     Balance, CommandId, Fix, FixAct, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem,
 };
-use crate::{IssueView, LayerOutline, LayerView, PeelValue};
+use crate::{IssueView, LayerOutline, LayerView, ListRow, PeelValue};
 use vulcan_resin::checks::{LayerFigure, changes};
 use vulcan_support::{EditResult, EditState, LostWhy, Maker, NoStand, Shape};
 
@@ -143,7 +143,7 @@ pub fn functions() -> Vec<FunctionDef> {
         },
         FunctionDef {
             name: "read_project",
-            description: "Reads the project, its objects, the selection, the tool or 3D view mode that is on, the open dialog, the shown steps, the crashed runs and the problems.",
+            description: "Reads the project, its objects, the selection, the tool or 3D view mode that is on, the open dialog, the shown steps, the template steps, the crashed runs and the problems.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -281,8 +281,13 @@ pub fn functions() -> Vec<FunctionDef> {
             input_schema: nothing(),
         },
         FunctionDef {
+            name: "read_themes",
+            description: "Reads the chosen theme and every theme of the window: its name, whether it is a stock theme, its base, the colour of every role as #rrggbb, and the roles that differ from the base. The theme.* commands change them.",
+            input_schema: nothing(),
+        },
+        FunctionDef {
             name: "read_slice",
-            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, the ending of the machine's print files, the resin settings they cannot hold, tried (whether files for this printer have been compared with those of another program; false means they are untested), why it cannot be sliced or saved, and repaired: the specks removed, gaps closed and empty layers left out by the layer fixes of the last slice, with the first layer they changed. view says how the layer picture shows a layer: compare, compare_layers, outlines, filter, turned, flipped, rulers, map and measuring. With figures, each layer of that slice, from the lowest, has its area_mm2, its pull_n, its area_percent and shift_mm against the layer below, its risk, and its time_s and exposure_s (null for a layer left out of the file; empty while a resin value is missing), and growth lists the layers that grow suddenly. pictures lists the width and height of each picture the print file of the last slice carries.",
+            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, price (null unless the resin has a price per litre), peel (the layer that pulls hardest, its force_n, the layers over the limit and limit_n, both null or empty where the printer states none), the ending of the machine's print files, the resin settings they cannot hold, tried (whether files for this printer have been compared with those of another program; false means they are untested), why it cannot be sliced or saved, and repaired: the specks removed, gaps closed and empty layers left out by the layer fixes of the last slice, with the first layer they changed. view says how the layer picture shows a layer: compare, compare_layers, outlines, filter, turned, flipped, rulers, map and measuring. With figures, each layer of that slice, from the lowest, has its area_mm2, its pull_n, its area_percent and shift_mm against the layer below, its risk, and its time_s and exposure_s (null for a layer left out of the file; empty while a resin value is missing), and growth lists the layers that grow suddenly. pictures lists the width and height of each picture the print file of the last slice carries.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -339,7 +344,7 @@ pub fn functions() -> Vec<FunctionDef> {
         },
         FunctionDef {
             name: "read_issues",
-            description: "Reads all that can spoil the print of a plate: islands, overhangs, resin traps, suction cups, models against the edge of the screen or above the printer's height, and empty layers. Each issue has a key for issue.go_to and issue.hide, its kind, its model, its first and last layer counted from 0 (null for a model against the edge, and for one above the printer's height without a resin), a place in mm, its size, whether it is hidden or strong, and what mends it as commands to run. kind and order say which issues the Issues list shows and in what order, which issue.next and issue.previous go through; issue.show_kind and issue.sort set them. The state says whether the checks are done: ready, checking, failed, no_printer or no_resin. unchecked lists the models left out because a step of theirs failed. balance says where the weight of the models on the plate falls: middle in mm, contact as two corners of the box round what touches the plate, and stable; null until the models are weighed, or where none reaches the plate. Without a resin the layers of a model without supports are not checked.",
+            description: "Reads all that can spoil the print of a plate: islands, overhangs, resin traps, suction cups, models against the edge of the screen or above the printer's height, and empty layers. issues holds every issue, the hidden ones too. Each issue has a key for issue.go_to and issue.hide, its kind, its model, its first and last layer counted from 0 (null for a model against the edge, and for one above the printer's height without a resin), a place in mm, its size, whether it is hidden or strong, and what mends it as commands to run. rows is the list of what is wrong as it is shown, from the top: {problem} for something wrong with the project, a model or a step, with its text and what mends it; {issue: key} for one issue; and last {small: [keys]}, the one row of the overhangs under 1 mm2. issue.next and issue.previous go through the issue rows of the first plate in this order. An issue that a problem of its model tells of and mends has no row. kind and order say which issues have rows and in what order, the strong ones always first; issue.show_kind and issue.sort set them, and with one kind chosen rows holds no problems. show_small says whether the small overhangs are opened, each in a row of its own; issue.show_small sets it, and the kind overhang opens them too. The state says whether the checks are done: ready, checking, failed, no_printer or no_resin. unchecked lists the models left out because a step of theirs failed. balance says where the weight of the models on the plate falls: middle in mm, contact as two corners of the box round what touches the plate, and stable; null until the models are weighed, or where none reaches the plate. Without a resin the layers of a model without supports are not checked.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "plate": { "type": "integer", "minimum": 1 } },
@@ -701,6 +706,7 @@ pub fn request_from_json(function: &str, arguments: &Json) -> Result<ControlRequ
         "list_controls" => ControlRequest::ListControls,
         "list_jobs" => ControlRequest::ListJobs,
         "read_profiles" => ControlRequest::ReadProfiles,
+        "read_themes" => ControlRequest::ReadThemes,
         "read_slice" => ControlRequest::ReadSlice {
             plate: plate(&mut args)?,
             figures: match args.take("figures") {
@@ -1160,6 +1166,7 @@ fn state_json(state: &ProjectState) -> Json {
             .iter()
             .map(|(model, step)| json!({ "model": model.raw(), "step": step.raw() }))
             .collect::<Vec<_>>(),
+        "templates": state.templates.iter().map(|step| step.raw()).collect::<Vec<_>>(),
         "crashed": state
             .crashed
             .iter()
@@ -1251,6 +1258,13 @@ fn slice_json(slice: &SliceInfo, texts: &Texts, view: LayerView, peel: PeelValue
             "at_least": numbers.at_least,
             "resin_ml": numbers.resin_ml,
             "weight_g": numbers.weight_g,
+            "price": numbers.price,
+            "peel": numbers.peel.as_ref().map(|peel| json!({
+                "layer": peel.layer,
+                "force_n": peel.force_n,
+                "over": peel.over.iter().map(|layers| [layers.start, layers.end]).collect::<Vec<_>>(),
+                "limit_n": peel.limit_n,
+            })),
         })),
         "ending": slice.ending,
         "tried": slice.tried,
@@ -1525,6 +1539,7 @@ fn issues_json(
     texts: &Texts,
     view: IssueView,
     balance: Option<&Balance>,
+    rows: &[ListRow],
 ) -> Json {
     let state = match list.state {
         CheckState::Checking { progress } => json!({ "checking": { "progress": progress } }),
@@ -1540,12 +1555,26 @@ fn issues_json(
         "unchecked": ids_json(&list.unchecked),
         "kind": view.kind.map_or("all", IssueKind::word),
         "order": view.sort.choice_id(),
+        "rows": rows.iter().map(|row| row_json(row, texts)).collect::<Vec<_>>(),
+        "show_small": view.show_small,
         "balance": balance.map(|balance| json!({
             "middle": balance.middle.to_array(),
             "contact": balance.contact.map(|corner| corner.to_array()),
             "stable": balance.stable,
         })),
     })
+}
+
+/// One row of the list of what is wrong as JSON, its issues named by their keys.
+fn row_json(row: &ListRow, texts: &Texts) -> Json {
+    match row {
+        ListRow::Problem(problem) => json!({ "problem": problem_json(problem, texts) }),
+        ListRow::Issue(issue) => json!({ "issue": issue.key }),
+        ListRow::Small(issues) => {
+            let keys = issues.iter().map(|issue| &issue.key);
+            json!({ "small": keys.collect::<Vec<_>>() })
+        }
+    }
 }
 
 /// One issue as JSON.
@@ -1625,11 +1654,21 @@ impl ControlAnswer {
                 "machines": machines.iter().map(profile_json).collect::<Vec<_>>(),
                 "resins": resins.iter().map(profile_json).collect::<Vec<_>>(),
             }),
+            ControlAnswer::Themes(info) => json!({
+                "chosen": info.chosen,
+                "themes": info.themes.iter().map(|theme| json!({
+                    "name": theme.name,
+                    "stock": theme.stock,
+                    "base": theme.base,
+                    "colours": theme.colours,
+                    "changed": theme.changed,
+                })).collect::<Vec<_>>(),
+            }),
             ControlAnswer::Slice(slice, texts, view, peel) => {
                 slice_json(slice, texts, *view, *peel)
             }
-            ControlAnswer::Issues(list, texts, view, balance) => {
-                issues_json(list, texts, *view, balance.as_deref())
+            ControlAnswer::Issues(list, texts, view, balance, rows) => {
+                issues_json(list, texts, *view, balance.as_deref(), rows)
             }
             ControlAnswer::Measured(measured) => match measured {
                 Measured::Distance(distance) => json!({ "distance_mm": distance }),

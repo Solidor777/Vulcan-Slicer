@@ -7,6 +7,7 @@ use vulcan_cmd::slice::SeenLayer;
 use super::super::round_step;
 use super::{Frame, Part, Turn, greys};
 use crate::strings::define_texts;
+use crate::theme::{self, Role};
 
 define_texts! {
     pub(super) enum RulerText {
@@ -34,8 +35,11 @@ pub(super) fn paint(painter: &Painter, frame: Frame, layer: [f64; 2], pixel_mm: 
         let [x, y] = frame.place(at);
         [x * pixel_mm[0], (layer[1] - y) * pixel_mm[1]]
     };
-    let text = Color32::from_gray(220);
-    let stroke = Stroke::new(1.0, Color32::from_gray(160));
+    let themed = |role| theme::colour(painter.ctx(), role);
+    let text = themed(Role::Text);
+    // A plate under what is written, which stands over the layer.
+    let plate = themed(Role::Panel).gamma_multiply(0.85);
+    let stroke = Stroke::new(1.0, themed(Role::Grid));
     let font = FontId::proportional(10.0);
     let mut per_point = 0.0;
     for along in 0..2 {
@@ -62,7 +66,7 @@ pub(super) fn paint(painter: &Painter, frame: Frame, layer: [f64; 2], pixel_mm: 
         let mut side = rect.size();
         side[1 - along] = RULER;
         let strip = Rect::from_min_size(rect.min, side);
-        painter.rect_filled(strip, 0.0, Color32::from_black_alpha(190));
+        painter.rect_filled(strip, 0.0, plate);
         let step = round_step(mm_a_point.abs() * MARK_ROOM);
         let size = layer[axis] * pixel_mm[axis];
         let low = first.min(last).max(0.0);
@@ -86,18 +90,16 @@ pub(super) fn paint(painter: &Painter, frame: Frame, layer: [f64; 2], pixel_mm: 
     let start = rect.left_bottom() + vec2(RULER + 8.0, -10.0);
     let end = start + vec2((length / per_point) as f32, 0.0);
     let bar = Stroke::new(2.0, text);
+    let label = format!("{length} mm");
+    let galley = painter.layout_no_wrap(label, font, text);
+    let written = Align2::LEFT_BOTTOM.anchor_size(start - vec2(0.0, 5.0), galley.size());
+    let ends = Rect::from_two_pos(start - vec2(0.0, 4.0), end + vec2(0.0, 4.0));
+    painter.rect_filled(written.union(ends).expand(3.0), 2.0, plate);
     painter.line_segment([start, end], bar);
     for at in [start, end] {
         painter.line_segment([at - vec2(0.0, 4.0), at + vec2(0.0, 4.0)], bar);
     }
-    let label = format!("{length} mm");
-    painter.text(
-        start - vec2(0.0, 5.0),
-        Align2::LEFT_BOTTOM,
-        label,
-        font,
-        text,
-    );
+    painter.galley(written.min, galley, text);
 }
 
 /// The whole of a layer in a picture whose longer side has [`MAP_SIDE`] dots, turned as the
@@ -150,9 +152,10 @@ pub(super) fn paint_map(
         map_point(map, frame.part.turn, layer, place)
     };
     let shown = Rect::from_two_pos(on_map(frame.rect.min), on_map(frame.rect.max));
-    let outline = Stroke::new(1.0, Color32::from_rgb(255, 220, 0));
+    let themed = |role| theme::colour(painter.ctx(), role);
+    let outline = Stroke::new(1.0, themed(Role::Selected));
     painter.rect_stroke(shown.intersect(map), 0.0, outline, StrokeKind::Inside);
-    let edge = Stroke::new(1.0, Color32::from_gray(110));
+    let edge = Stroke::new(1.0, themed(Role::Grid));
     painter.rect_stroke(map, 0.0, edge, StrokeKind::Outside);
 }
 

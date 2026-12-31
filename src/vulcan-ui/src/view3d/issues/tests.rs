@@ -82,23 +82,13 @@ fn ticks_of_one_point_show_the_strongest_kind() {
         min: DVec3::ZERO,
         max: DVec3::ONE,
     };
-    let list = IssueList {
-        state: CheckState::Ready,
-        issues: vec![
-            issue(IssueKind::Overhang, 1000, around),
-            issue(IssueKind::Island, 1005, around),
-            issue(IssueKind::Empty, 1009, around),
-        ],
-        unchecked: Vec::new(),
-    };
+    let rows = [
+        issue(IssueKind::Overhang, 1000, around),
+        issue(IssueKind::Island, 1005, around),
+        issue(IssueKind::Empty, 1009, around),
+    ];
 
-    let ticks = ticks(
-        &list,
-        IssueView::default(),
-        LayerHeights::default(),
-        3000,
-        300.0,
-    );
+    let ticks = ticks(&rows, LayerHeights::default(), 3000, 300.0);
 
     assert_eq!(ticks, [(100.0, IssueKind::Island)]);
 }
@@ -129,6 +119,20 @@ fn switched_off_only_the_chosen_issue_is_drawn() {
     // No finding is marked, the chosen issue has the twelve edges of its box and its bar.
     assert_eq!(lock(&ui_mod.shared).issues_drawn, [0, 12]);
     bench.harness.get_by_label("Next issue");
+}
+
+#[test]
+fn the_issue_bar_closes() {
+    let (mut bench, _ui_mod, cup, _) = view_of_a_cup();
+    bench.run("issue.go_to", &[("key", Value::Text(cup))]);
+    settle(&mut bench);
+
+    bench.harness.get_by_label("Close").click();
+    settle(&mut bench);
+
+    assert_eq!(bench.engine().session().issue(), None);
+    assert!(bench.harness.query_by_label("Close").is_none());
+    assert!(bench.harness.query_by_label("Next issue").is_none());
 }
 
 #[test]

@@ -27,8 +27,8 @@ use crate::issues::IssueList;
 use crate::slice::{Measured, SliceInfo};
 use crate::supports::read::SupportsInfo;
 use crate::{
-    CommandId, IssueView, JobInfo, KeyChord, LayerView, Modifiers, PanelId, PeelValue, Problem,
-    Registry,
+    CommandId, IssueView, JobInfo, KeyChord, LayerView, ListRow, Modifiers, PanelId, PeelValue,
+    Problem, Registry,
 };
 
 pub mod json;
@@ -118,6 +118,8 @@ pub enum ControlRequest {
     },
     /// Reads the saved and built-in profiles of machines and resins.
     ReadProfiles,
+    /// Reads the themes of the window, each with its colours.
+    ReadThemes,
     /// Reads where the slice of a plate stands, with its numbers.
     ReadSlice {
         /// The plate; `None` for the first one.
@@ -195,6 +197,7 @@ impl ControlRequest {
                 | ControlRequest::Picture { .. }
                 | ControlRequest::ListTools
                 | ControlRequest::SetTool { .. }
+                | ControlRequest::ReadThemes
                 | ControlRequest::Wait {
                     until: WaitUntil::InputDrawn,
                     ..
@@ -337,17 +340,49 @@ pub enum ControlAnswer {
         /// The resins.
         resins: Vec<Profile>,
     },
+    /// The answer to `ControlRequest::ReadThemes`.
+    Themes(ThemesInfo),
     /// The answer to `ControlRequest::ReadSlice`.
     Slice(Box<SliceInfo>, Texts, LayerView, PeelValue),
     /// The answer to `ControlRequest::ReadIssues`, with the balance of the plate where its
-    /// models have been weighed and reach it.
-    Issues(Arc<IssueList>, Texts, IssueView, Option<Arc<Balance>>),
+    /// models have been weighed and reach it, and the rows of the list as it is shown.
+    Issues(
+        Arc<IssueList>,
+        Texts,
+        IssueView,
+        Option<Arc<Balance>>,
+        Vec<ListRow>,
+    ),
     /// The answer to `ControlRequest::MeasureLayer`.
     Measured(Measured),
     /// The answer to `ControlRequest::FindSpot`; none where the ray meets no model.
     Spot(Option<Spot>),
     /// The answer to `ControlRequest::ReadSupports`.
     Supports(SupportsInfo),
+}
+
+/// The themes of the window as `ControlRequest::ReadThemes` shows them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemesInfo {
+    /// The chosen theme: "System", a stock theme or an own one.
+    pub chosen: String,
+    /// The stock themes, then the own ones.
+    pub themes: Vec<ThemeInfo>,
+}
+
+/// One theme.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemeInfo {
+    /// The theme's name.
+    pub name: String,
+    /// Whether the program ships it, so that it cannot be changed.
+    pub stock: bool,
+    /// The stock theme it starts from: "dark" or "light".
+    pub base: String,
+    /// The colour of every role, as `#rrggbb`, by the role's id.
+    pub colours: BTreeMap<String, String>,
+    /// The ids of the roles whose colour differs from the base.
+    pub changed: Vec<String>,
 }
 
 /// What is known about the result of a model at one step.
@@ -475,6 +510,8 @@ pub struct ProjectState {
     pub shown: BTreeMap<ObjectId, ObjectId>,
     /// The models that shape another one and are not printed.
     pub tools: BTreeSet<ObjectId>,
+    /// The steps whose results are drawn faintly beside the shown ones.
+    pub templates: BTreeSet<ObjectId>,
     /// The model each attached model is attached to.
     pub attached: BTreeMap<ObjectId, ObjectId>,
     /// The runs that ended in a crash and left a project to recover.

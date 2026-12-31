@@ -6,9 +6,11 @@
 
 mod arrange;
 mod attach;
+mod clipboard;
 mod copy;
 mod cutters;
 mod edit;
+mod fill;
 mod fit;
 mod lay;
 mod object;
@@ -19,9 +21,11 @@ mod tests;
 
 pub(crate) use arrange::arrange_command;
 pub(crate) use attach::{least_turn, optional};
+pub use clipboard::ClipboardMod;
 pub(crate) use copy::{copy_model, model_boxes, places, plate_size};
-pub(crate) use cutters::edit_keeping;
+pub(crate) use cutters::{Cutters, edit_keeping};
 pub use edit::{EditMod, HistoryMod};
+pub(crate) use fill::fill_command;
 pub(crate) use lay::lay_down;
 pub use object::ObjectMod;
 pub(crate) use object::check_colour;

@@ -15,7 +15,7 @@ use vulcan_task::{PoolStats, Queue, Task, TaskEnd};
 use crate::panel_context::scrolled_rows;
 use crate::sections::FILE_MORE;
 use crate::strings::define_texts;
-use crate::theme;
+use crate::theme::{self, Role};
 use crate::{PanelContext, PanelView, Strings, UiMod, UiRegistrar, UiRegistryError};
 
 define_texts! {
@@ -226,7 +226,7 @@ fn frames(ui: &mut egui::Ui, strings: &Strings, frames: &[LiveFrame]) {
     let name = strings.text(ProfilerText::FrameChart);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
     let bar = rect.width() / frames.len() as f32;
-    let colour = ui.visuals().selection.bg_fill;
+    let colour = theme::colour(ui.ctx(), Role::Focus);
     for (at, frame) in frames.iter().enumerate() {
         let height = rect.height() * (frame.work_ns as f32 / longest.max(1) as f32);
         let left = rect.left() + at as f32 * bar;

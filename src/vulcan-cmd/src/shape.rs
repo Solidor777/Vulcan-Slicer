@@ -12,6 +12,7 @@ mod places;
 mod tests;
 mod vent;
 
+pub(crate) use cut::{SpareModel, spare_of};
 pub(crate) use holes::{Plugs, step_after_hollow};
 
 use vulcan_graph::built_in_name as name;

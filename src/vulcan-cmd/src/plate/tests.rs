@@ -469,3 +469,30 @@ fn saving_a_printer_in_use_incomplete_says_that_the_plate_keeps_its_values() {
         ["Mine has no print file type, so the plate keeps the earlier values."]
     );
 }
+
+#[test]
+fn a_new_project_keeps_the_resin() {
+    let mut bench = Bench::new("new-project");
+    let name = Value::Text("Grey".to_owned());
+    bench.run("profile.new_from_start", &[("name", name)]);
+
+    bench.run("file.new", &[("discard", Value::Bool(true))]);
+
+    let document = bench.engine.session().editor().document();
+    assert_eq!(picked_resin(document, bench.plate()).unwrap().name, "Grey");
+}
+
+#[test]
+fn a_new_project_takes_no_resin_of_another_printer() {
+    let mut bench = Bench::new("other-printer");
+    let name = Value::Text("Grey".to_owned());
+    bench.run("profile.new_from_start", &[("name", name)]);
+    let plate = Value::Ref(Some(bench.plate()));
+    let printer = Value::Text("Elegoo Saturn".to_owned());
+    bench.run("plate.set_machine", &[("plate", plate), ("name", printer)]);
+
+    bench.run("file.new", &[("discard", Value::Bool(true))]);
+
+    let document = bench.engine.session().editor().document();
+    assert!(picked_resin(document, bench.plate()).is_none());
+}

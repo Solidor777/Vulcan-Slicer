@@ -6,15 +6,67 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::DVec2;
 use vulcan_cmd::Session;
 use vulcan_graph::eval::StepState;
-use vulcan_graph::scene::{self, GROUP, MODEL, PLACE, PLATE};
+use vulcan_graph::scene::{self, GROUP, MODEL, PLACE, PLATE, SUPPORTS};
 use vulcan_graph::{Document, Object, ObjectId, ParamName, ParamType, Value};
 
 use super::{GraphText, param};
 use crate::lists::{is_kind, kind_is, shared_hint};
-use crate::{PanelContext, Text, labels};
+use crate::{Icon, PanelContext, Text, labels};
 
 /// The kind of the step that reads a file.
 const IMPORT: &str = "step.import";
+
+mod glyph {
+    //! The icons of the nodes, from the bundled icon font.
+
+    use crate::Icon;
+
+    pub(super) const FILE: Icon = Icon('\u{f15b}');
+    pub(super) const LAYERS: Icon = Icon('\u{f5fd}');
+    pub(super) const GROUP: Icon = Icon('\u{f247}');
+    pub(super) const PLATE: Icon = Icon('\u{f0c8}');
+    pub(super) const TILT_AND_SIZE: Icon = Icon('\u{f424}');
+    pub(super) const SUPPORTS: Icon = Icon('\u{f1bb}');
+    pub(super) const EDIT_SUPPORTS: Icon = Icon('\u{f304}');
+    pub(super) const HOLLOW: Icon = Icon('\u{f70b}');
+    pub(super) const HOLES: Icon = Icon('\u{f192}');
+    pub(super) const FILL: Icon = Icon('\u{f576}');
+    pub(super) const BOOLEAN: Icon = Icon('\u{f61f}');
+    pub(super) const CUT: Icon = Icon('\u{f0c4}');
+    pub(super) const OTHER_PIECE: Icon = Icon('\u{f12e}');
+    pub(super) const REPAIR: Icon = Icon('\u{f0ad}');
+    pub(super) const SKIN: Icon = Icon('\u{f1fc}');
+    pub(super) const UNKNOWN: Icon = Icon('\u{f059}');
+}
+
+/// The icon of the step `id` in the chain `chain` of its model. A Place step that supports follow
+/// sets how the model leans and how large it is, so it differs from the one that only places it.
+pub(super) fn step_icon(document: &Document, chain: &[ObjectId], id: ObjectId) -> Icon {
+    let kind_of = |id: ObjectId| document.object(id).map(|step| step.kind().to_string());
+    let supports_follow = || {
+        chain
+            .iter()
+            .skip_while(|&&step| step != id)
+            .any(|&step| kind_of(step).as_deref() == Some(SUPPORTS))
+    };
+    match kind_of(id).as_deref() {
+        Some(IMPORT) => glyph::FILE,
+        Some(PLACE) if supports_follow() => glyph::TILT_AND_SIZE,
+        Some(PLACE) => Icon::UP_DOWN_LEFT_RIGHT,
+        Some(SUPPORTS) => glyph::SUPPORTS,
+        Some(scene::EDIT_SUPPORTS) => glyph::EDIT_SUPPORTS,
+        Some(scene::HOLLOW) => glyph::HOLLOW,
+        Some(scene::HOLES) => glyph::HOLES,
+        Some(scene::FILL) => glyph::FILL,
+        Some(scene::BOOLEAN) => glyph::BOOLEAN,
+        Some(scene::CUT) => glyph::CUT,
+        Some(scene::OTHER_PIECE) => glyph::OTHER_PIECE,
+        Some(scene::REPAIR) => glyph::REPAIR,
+        Some(scene::SKIN) => glyph::SKIN,
+        Some(scene::SLICE) => glyph::LAYERS,
+        _ => glyph::UNKNOWN,
+    }
+}
 
 /// What a node stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +116,9 @@ pub(super) struct Node {
     /// Whether the left switch is fixed.
     pub(super) import: bool,
     pub(super) shown: bool,
+    /// Whether its result is drawn faintly beside the shown one.
+    pub(super) template: bool,
+    pub(super) icon: Icon,
     pub(super) frozen: bool,
     /// Whether the model shares its steps with copies.
     pub(super) shared: bool,
@@ -391,6 +446,8 @@ fn step_node(
         on: Some(on),
         import,
         shown: shown == Some(id),
+        template: cx.session().view_state().templates.contains(&id),
+        icon: step_icon(document(cx), chain, id),
         frozen,
         shared: false,
         colour: text(object, "colour"),
@@ -431,6 +488,8 @@ fn folded(
         on: None,
         import: false,
         shown: parts.iter().any(|part| part.shown),
+        template: parts.iter().any(|part| part.template),
+        icon: glyph::LAYERS,
         frozen: parts.iter().any(|part| part.frozen),
         shared: false,
         colour: text(object, "colour"),
@@ -503,6 +562,11 @@ fn scene_node(cx: &PanelContext<'_>, object: &Object, shape: Shape) -> Node {
         on: Some(object.value(&param("visible")) != Some(&Value::Bool(false))),
         import: false,
         shown: cx.session().shown().contains_key(&id),
+        template: false,
+        icon: match shape {
+            Shape::Group => glyph::GROUP,
+            _ => Icon::CUBE,
+        },
         frozen: false,
         colour: text(object, "colour"),
         inputs: vec![param("parent")],
@@ -541,6 +605,8 @@ fn plate_node(cx: &PanelContext<'_>, plate: &Object) -> Node {
         on: None,
         import: false,
         shown: false,
+        template: false,
+        icon: glyph::PLATE,
         frozen: false,
         shared: false,
         colour: String::new(),

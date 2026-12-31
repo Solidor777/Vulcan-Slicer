@@ -18,6 +18,7 @@ use vulcan_task::PoolConfig;
 use super::*;
 use crate::engine::{Engine, EngineConfig, Ran};
 use crate::fixtures::{cmd, pick_printer};
+use crate::issues::tests::save_resin;
 use crate::issues::{Issue, IssueKind, IssueList};
 use crate::{CommandError, JobState};
 
@@ -175,13 +176,17 @@ fn islands(engine: &Engine) -> Vec<Issue> {
 }
 
 fn pump_until(engine: &mut Engine, done: impl Fn(&Engine) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(300);
+    let deadline = Instant::now() + Duration::from_secs(100);
     loop {
         engine.pump();
         if done(engine) {
             return;
         }
-        assert!(Instant::now() < deadline, "the wait did not end");
+        assert!(
+            Instant::now() < deadline,
+            "the wait did not end {:?}",
+            issues(engine)
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -221,6 +226,47 @@ fn a_hanging_block_is_listed_and_a_support_takes_it_off() {
     supported.set("types", Value::Items(vec![medium]));
     supported.set("rules", Value::Items(vec![item("rules", "islands")]));
     assert_eq!(supported.checked(), []);
+}
+
+#[test]
+fn a_linked_copy_turned_over_is_checked_as_it_stands() {
+    save_resin(&Supported::folder_of("turned-copy").join("data"));
+    let mut supported = Supported::hanging_block("turned-copy");
+    // Without supports the layer height is the resin's.
+    let kind = KindId::parse(scene::PLATE).unwrap();
+    let document = supported.engine.session().editor().document();
+    let plate = document.objects_of_kind(&kind).next().unwrap().id();
+    let resin = Value::Text("Grey".to_owned());
+    supported.run(
+        "plate.set_resin",
+        [("plate", Value::Ref(Some(plate))), ("name", resin)],
+    );
+    supported.run("step.remove", [("step", Value::Ref(Some(supported.step)))]);
+    let model = supported.model;
+    supported.run("object.copy", [("objects", Value::RefList(vec![model]))]);
+    let document = supported.engine.session().editor().document();
+    let kind = KindId::parse(MODEL).unwrap();
+    let ids = document.objects_of_kind(&kind).map(|object| object.id());
+    let copy = ids.filter(|&other| other != model).last().unwrap();
+    let own = vulcan_graph::copies::own_place(document, copy).unwrap();
+    let over = DVec3::new(std::f64::consts::PI, 0.0, 0.0);
+    supported.run(
+        "step.set",
+        [
+            ("step", Value::Ref(Some(own))),
+            ("name", Value::Text("turn".to_owned())),
+            ("value", Value::Rotation(over)),
+        ],
+    );
+
+    // Turned over, the slab hangs 10 mm above the block, 15 mm up.
+    let mut found: Vec<_> = supported
+        .checked()
+        .iter()
+        .map(|island| (island.model, island.layer))
+        .collect();
+    found.sort();
+    assert_eq!(found, [(Some(model), Some(240)), (Some(copy), Some(300))]);
 }
 
 #[test]
@@ -267,6 +313,26 @@ fn a_check_that_fails_is_not_shown_as_done() {
         problem.model == Some(model) && problem.text.key().to_string() == "problem.unchecked"
     });
     assert!(told);
+}
+
+#[test]
+fn a_failed_check_leaves_no_old_islands() {
+    let mut supported = Supported::hanging_block("old-islands");
+    assert_eq!(supported.checked().len(), 1);
+    let model = supported.model;
+    let pool = Pool::new(PoolConfig {
+        workers: 1,
+        screen_workers: 0,
+    });
+    supported.engine.checks.running = Some(Running {
+        model,
+        made_from: supported.engine.checks.models[&model].wanted.unwrap(),
+        task: pool.submit(Queue::Background, "test", |_| None),
+    });
+    pump_until(&mut supported.engine, |engine| {
+        issues(engine).state == CheckState::Failed
+    });
+    assert_eq!(islands(&supported.engine), []);
 }
 
 #[test]

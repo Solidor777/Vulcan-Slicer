@@ -76,6 +76,7 @@ fn print_too(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(
     // An attached model would hold its copy on the same place, so the copy starts free where the
     // model starts.
     let offset = free_offset(shapes, document, other);
+    let shift = shapes.start_frame(other).matrix3.inverse() * shift;
     context.edit(|edit| {
         let made = copy_model(edit, other, shift)?;
         if let Some(offset) = offset {

@@ -14,12 +14,10 @@ use vulcan_render::Camera;
 
 use super::bars::View3dText;
 use crate::strings::Strings;
+use crate::theme::{self, Role};
 
-/// The colour of the edges of the box, faint, since they also show through walls.
-const BOX: Color32 = Color32::from_rgba_premultiplied(110, 110, 110, 110);
-/// The colours of the balance mark while the print is stable and while it is not.
-pub(super) const STABLE: Color32 = Color32::from_rgb(255, 255, 0);
-pub(super) const UNSTABLE: Color32 = Color32::from_rgb(255, 60, 60);
+/// The opacity of the edges of the box, faint, since they also show through walls.
+const BOX_ALPHA: u8 = 110;
 /// How far the cross at the middle of the weight reaches each way, millimetres.
 const CROSS_MM: f64 = 7.0;
 /// The radius of the circle where the line from the middle meets the plate, millimetres.
@@ -66,17 +64,18 @@ impl Over<'_> {
         strings: &Strings,
         label: impl Fn(Pos2, Align2, &str),
     ) {
+        let colour = theme::veil(self.painter.ctx(), Role::Text, BOX_ALPHA);
         let (min, max) = (around.min, around.max);
         let sides = [min.truncate(), max.truncate()];
-        self.rectangle(sides, min.z, BOX);
-        self.rectangle(sides, max.z, BOX);
+        self.rectangle(sides, min.z, colour);
+        self.rectangle(sides, max.z, colour);
         for corner in [
             sides[0],
             DVec2::new(max.x, min.y),
             sides[1],
             DVec2::new(min.x, max.y),
         ] {
-            self.line([corner.extend(min.z), corner.extend(max.z)], BOX);
+            self.line([corner.extend(min.z), corner.extend(max.z)], colour);
         }
         let middle = DVec2::new(self.rect.width().into(), self.rect.height().into()) / 2.0;
         let toward = -self.camera.ray(middle, middle * 2.0).dir;
@@ -114,7 +113,12 @@ impl Over<'_> {
     /// A cross at the middle of the weight, a line from it to the plate with a circle there, and
     /// the box round what touches the plate.
     pub(super) fn balance(&self, balance: &Balance) {
-        let colour = if balance.stable { STABLE } else { UNSTABLE };
+        let role = if balance.stable {
+            Role::Stable
+        } else {
+            Role::Unstable
+        };
+        let colour = theme::colour(self.painter.ctx(), role);
         let middle = balance.middle;
         for axis in [DVec3::X, DVec3::Y, DVec3::Z] {
             let arm = axis * CROSS_MM;

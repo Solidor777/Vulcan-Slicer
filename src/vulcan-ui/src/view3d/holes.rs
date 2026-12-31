@@ -27,6 +27,7 @@ use super::supports::{Sight, cut_away};
 use super::{command_id, name};
 use crate::control::input_unanswered;
 use crate::editors::take_cancelled_gestures;
+use crate::theme::{self, Role};
 use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
 
 /// How far beside a hole's rim the pointer still takes it, in points.
@@ -37,11 +38,6 @@ const NOTE_WIDTH: f32 = 170.0;
 
 /// The straight pieces of the ring that shows a hole.
 const RING_PIECES: usize = 48;
-
-/// The colours of the hole not yet there and of the chosen one.
-const GHOST_COLOUR: [f32; 3] = [0.55, 1.0, 0.55];
-const GHOST_RING: Rgba = Rgba([140, 255, 140, 255]);
-const CHOSEN_RING: Rgba = Rgba([255, 242, 77, 255]);
 
 /// One hole of a Drain holes step, on one of the models that have the step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -617,7 +613,7 @@ impl HoleTool {
                 None => unpick(ui.ctx()),
             }
         }
-        self.drawn(cx, sight, models, pointer, drawing)
+        self.drawn(ui.ctx(), cx, sight, models, pointer, drawing)
     }
 
     /// Does what the answer of a ray is for.
@@ -676,6 +672,7 @@ impl HoleTool {
     /// Asks for the ghost of the hole under the pointer and draws it and the chosen hole.
     fn drawn(
         &mut self,
+        ctx: &egui::Context,
         cx: &mut PanelContext<'_>,
         sight: Sight,
         models: &[Model],
@@ -696,7 +693,7 @@ impl HoleTool {
                 placement,
                 spot,
                 shape_of(item).width_mm,
-                CHOSEN_RING,
+                theme::line_colour(ctx, Role::ChosenMark),
             );
         }
         // Over a hole there is nothing to add: a click chooses it.
@@ -720,14 +717,15 @@ impl HoleTool {
             cx.ask_hole(met.model, Some(ask));
             self.asked = Some((met.model, ask));
         }
-        ring(drawing, &met.placement, met.spot, ask.width_mm, GHOST_RING);
+        let new = theme::line_colour(ctx, Role::New);
+        ring(drawing, &met.placement, met.spot, ask.width_mm, new);
         let ghost = cx.hole_ghost().filter(|ghost| ghost.model == met.model);
         let extras = ghost
             .and_then(|ghost| {
                 Some(Extra {
                     mesh: Arc::clone(ghost.drill.as_ref()?),
                     placement: ghost.to_plate,
-                    colour: GHOST_COLOUR,
+                    colour: theme::mesh_colour(ctx, Role::New),
                     kind: ItemKind::Ghost,
                 })
             })

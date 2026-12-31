@@ -7,13 +7,15 @@ use std::rc::Rc;
 use egui_kittest::kittest::Queryable;
 
 use super::*;
-use crate::fixtures::PanelBench;
+use crate::fixtures::{PanelBench, scratch_dir};
+use crate::theme::Base;
 use crate::{PanelContext, PanelView};
 
 /// The window over a fixed set of preferences, keeping what the user changed.
 struct Shown {
     window: PrefsWindow,
     preferences: Preferences,
+    themes: Themes,
     changes: Rc<RefCell<Vec<PrefsChange>>>,
 }
 
@@ -24,9 +26,14 @@ impl PanelView for Shown {
             address: None,
             error: None,
         };
-        let answer = self
-            .window
-            .show(ui.ctx(), cx.env(), &self.preferences, Some(remote), false);
+        let answer = self.window.show(
+            ui.ctx(),
+            cx.env(),
+            &self.preferences,
+            &self.themes,
+            Some(remote),
+            false,
+        );
         self.changes.borrow_mut().extend(answer.changes);
     }
 }
@@ -41,9 +48,11 @@ fn the_pages_report_theme_memory_and_outside_control_changes() {
         },
         ..Preferences::default()
     };
+    let folder = scratch_dir();
     let mut bench = PanelBench::new(Box::new(Shown {
         window: PrefsWindow::new(),
         preferences,
+        themes: Themes::load(&folder, Base::Dark),
         changes: Rc::clone(&changes),
     }));
     let harness = &mut bench.harness;

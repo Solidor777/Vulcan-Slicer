@@ -7,7 +7,7 @@ use std::path::Path;
 use vulcan_graph::{ParamType, Value};
 
 use crate::support::rule_items;
-use crate::{Kind, Library, MachineValues, Profile, maker};
+use crate::{Kind, Library, MachineValues, Profile, maker, start_values};
 
 /// The built-in profiles of `kind`.
 fn built_in(kind: Kind) -> Vec<Profile> {
@@ -89,6 +89,21 @@ fn the_p1_max_stands_among_the_anycubic_machines() {
     for machine in &machines {
         assert!(maker(&machine.name).is_some(), "{}", machine.name);
     }
+}
+
+#[test]
+fn a_changed_printer_keeps_the_start_values_of_its_model() {
+    let machines = built_in(Kind::Machine);
+    let found = machines
+        .iter()
+        .find(|machine| machine.name == "Peopoly Phenom XXL");
+    let mut own = found.expect("the Phenom XXL is built in").clone();
+    own.name = "My Peopoly Phenom XXL".to_owned();
+
+    let resin = start_values(&own);
+
+    assert_eq!(resin.value("bottom_lift_1"), Some(&Value::mm(15.0)));
+    assert_eq!(resin.value("normal_lift_1"), Some(&Value::mm(14.0)));
 }
 
 #[test]

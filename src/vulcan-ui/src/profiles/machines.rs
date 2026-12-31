@@ -2,7 +2,7 @@
 //! The list the plate's machine and the Profiles window pick a machine from: a search field, the
 //! person's own machines, then the built-in ones under their makers.
 
-use egui::{Align, Button, Id, Key, Modifiers, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Align, Button, Id, Key, Modifiers, RichText, ScrollArea, Sense, TextEdit, Ui};
 use vulcan_profile::{Kind, MachineValues, Profile, maker};
 
 use super::ProfileText;
@@ -32,6 +32,14 @@ struct Entry {
     name: String,
     text: String,
     ending: String,
+}
+
+/// The name of a printer as the window shows it: with its maker before it, once.
+pub(super) fn printer_name(name: &str) -> String {
+    match maker(name) {
+        Some(maker) if !name.starts_with(maker) => format!("{maker} {name}"),
+        _ => name.to_owned(),
+    }
 }
 
 /// Draws the list called `id`, scrolling at `height` points, and returns the machine chosen by a
@@ -130,12 +138,22 @@ pub(super) fn machine_list(
                     "" => String::new(),
                     ending => format!(".{ending}"),
                 };
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let colour = ui.visuals().weak_text_color();
+                let galley = ui.painter().layout_no_wrap(ending.clone(), font, colour);
+                let ending_width = galley.size().x;
                 let ending = RichText::new(ending).weak();
                 let button = Button::selectable(selected, entry.text.as_str())
                     .right_text(ending)
                     .min_size(egui::vec2(ui.available_width(), 0.0));
                 let response = ui.add(button);
                 response.clone().accessible_name(&entry.text);
+                if ending_width > 0.0 {
+                    let mut beside = response.rect;
+                    beside.min.x = beside.max.x - ui.spacing().button_padding.x - ending_width;
+                    ui.interact(beside, response.id.with("ending"), Sense::hover())
+                        .on_hover_text(strings.text(ProfileText::EndingHint));
+                }
                 if selected && show {
                     response.scroll_to_me(Some(Align::Center));
                 } else if selected && moved {
@@ -183,11 +201,12 @@ fn entries(cx: &PanelContext<'_>, query: &str) -> Vec<Entry> {
         if !query.split_whitespace().all(|word| searched.contains(word)) {
             continue;
         }
+        let shown = printer_name(&machine.name);
         let text = if machine.to_check.is_empty() {
-            machine.name.clone()
+            shown
         } else {
             let count = machine.to_check.len().to_string();
-            let args = [("name", machine.name.as_str()), ("count", count.as_str())];
+            let args = [("name", shown.as_str()), ("count", count.as_str())];
             strings.format(ProfileText::ListToCheck, &args)
         };
         entries.push(Entry {

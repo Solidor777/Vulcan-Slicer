@@ -7,7 +7,8 @@
 use egui::emath::round_to_decimals;
 use vulcan_cmd::CommandId;
 use vulcan_cmd::objects::{PlaceTarget, place_target};
-use vulcan_cmd::plate::picked_resin;
+use vulcan_cmd::plate::{changes, picked_resin};
+use vulcan_graph::frames::keeps_upright;
 use vulcan_graph::scene::{
     self, BOOLEAN, CUT, EDIT_SUPPORTS, FILL, HOLES, MODEL, PLACE, PLATE, SKIN, SLICE, SUPPORTS,
 };
@@ -16,6 +17,7 @@ use vulcan_graph::{
     Unit, Value,
 };
 
+use crate::dock::Workspace;
 use crate::editors::{
     EditorEnv, FieldValue, ParamEdit, Suffix, common_params, is_editable, show_field_axes,
     take_cancelled_gestures,
@@ -24,9 +26,10 @@ use crate::icons::ICON_FAMILY;
 use crate::invoke::attach_label;
 use crate::lists::{is_kind, kind_is, model_of};
 use crate::panel_context::{follow_focus, scrolled_rows};
-use crate::property_heading::{movement_heading, movement_row, rows_by_property};
+use crate::profiles::setting_names;
+use crate::property_heading::{group_rows, movement_heading, movement_row, rows_by_property};
 use crate::shape::{self, fills, holes, paint};
-use crate::shell_mod::command_id;
+use crate::shell_mod::{command_id, panel_id};
 use crate::strings::define_texts;
 use crate::support::{edit_list, rule_cards};
 use crate::theme::{self, PANEL_MARGIN};
@@ -39,6 +42,10 @@ mod tests;
 define_texts! {
     enum SliceText {
         SaveToResin => "properties.save_to_resin" = "Save to resin",
+        OneChange => "properties.one_change" = "1 change",
+        /// Placeholder: `count`.
+        Changes => "properties.changes" = "{count} changes",
+        UndoChanges => "properties.undo_changes" = "Undo",
         /// Placeholder: `name`.
         ResetToResin => "properties.reset_to_resin" = "Reset {name} to the resin's value",
     }
@@ -101,12 +108,33 @@ fn fill_in_id() -> egui::Id {
     egui::Id::unique("properties.fill_in")
 }
 
-/// Selects the Slice step and asks the settings panel to put the focus into its `setting`.
+/// Where the window keeps the last frame that drew a panel with the settings of the Slice step.
+fn in_view_id() -> egui::Id {
+    egui::Id::unique("properties.in_view")
+}
+
+/// Notes that the panel being drawn can take the focus that [`fill_in`] asks for.
+pub(crate) fn mark_in_view(ctx: &egui::Context) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| data.insert_temp(in_view_id(), frame));
+}
+
+/// The panel of the settings of the slice.
+const PANEL_SLICE_SETTINGS: &str = "preview.settings";
+
+/// Selects the Slice step and asks the settings panel in view to put the focus into its
+/// `setting`. With no such panel in view, shows Preview with its Slice settings in sight.
 pub(crate) fn fill_in(ctx: &egui::Context, cx: &mut PanelContext<'_>, setting: ParamName) {
     let Some((plate, step)) = slice_step(cx.session().editor().document()) else {
         return;
     };
     ctx.data_mut(|data| data.insert_temp(fill_in_id(), setting));
+    let frame = ctx.cumulative_frame_nr();
+    let seen: Option<u64> = ctx.data(|data| data.get_temp(in_view_id()));
+    // A panel drawn after this one in a frame was last noted in the frame before.
+    if seen.is_none_or(|seen| frame > seen + 1) {
+        cx.reveal(Workspace::Preview, panel_id(PANEL_SLICE_SETTINGS));
+    }
     let settings = [
         ("objects", Value::RefList(vec![plate])),
         ("step", Value::Ref(Some(step))),
@@ -118,7 +146,7 @@ pub(crate) fn fill_in(ctx: &egui::Context, cx: &mut PanelContext<'_>, setting: P
 }
 
 /// The settings that have their own switches and commands, or that the program keeps for itself.
-const HIDDEN: [&str; 14] = [
+const HIDDEN: [&str; 16] = [
     "label",
     "mark",
     "on",
@@ -132,6 +160,8 @@ const HIDDEN: [&str; 14] = [
     "kept_roles",
     "kept_skins",
     "kept_spare",
+    "kept_facts",
+    "kept_time",
     "offset",
 ];
 
@@ -140,6 +170,7 @@ pub(crate) struct PropertiesView;
 
 impl PanelView for PropertiesView {
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+        mark_in_view(ui.ctx());
         let session = cx.session();
         let shown = match session.selected_step() {
             Some(step) => vec![step],
@@ -348,6 +379,12 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
         let count = objects.len().to_string();
         strings.format(Text::PropertiesObjects, &[("count", &count)])
     };
+    if let [step] = existing[..]
+        && let Some((plate, slice)) = slice_step(document)
+        && step == slice
+    {
+        changes_line(ui, cx, plate, step);
+    }
     ui.heading(title);
     // A Supports step shows its rules as cards above its other settings.
     let supports = match existing[..] {
@@ -385,6 +422,47 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
     }
 }
 
+/// One line that counts the settings of the Slice step `step` that differ from the resin of
+/// `plate`, with the buttons that save them to it and take them back. Nothing without such a
+/// setting.
+fn changes_line(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, plate: ObjectId, step: ObjectId) {
+    let session = cx.session();
+    let strings = cx.strings();
+    let document = session.editor().document();
+    let changed = changes(document, plate);
+    let Some(resin) = picked_resin(document, plate).filter(|_| !changed.is_empty()) else {
+        return;
+    };
+    let writer = Writer::Step(step);
+    ui.horizontal_wrapped(|ui| {
+        let text = if changed.len() == 1 {
+            strings.text(SliceText::OneChange).to_owned()
+        } else {
+            let count = changed.len().to_string();
+            strings.format(SliceText::Changes, &[("count", &count)])
+        };
+        ui.label(text)
+            .on_hover_text(setting_names(strings, &changed));
+        if ui.button(strings.text(SliceText::SaveToResin)).clicked() {
+            cx.invoke(command_id("profile.save_from_project"));
+        }
+        let undo = egui::Button::new(strings.text(SliceText::UndoChanges));
+        if ui
+            .add_enabled(session.is_enabled(&writer.command()), undo)
+            .clicked()
+        {
+            // One gesture makes one history entry of all the settings.
+            let gesture = GestureId::fresh();
+            for setting in &changed {
+                if let Some(value) = resin.values.get(setting) {
+                    let settings = writer.settings(&[], setting, value.clone());
+                    cx.run_command(writer.command(), settings, Some(gesture));
+                }
+            }
+        }
+    });
+}
+
 /// Draws a field for each setting the objects `ids` share, and queues a command for each change.
 /// `focus_wanted` puts the keyboard focus on the first of them that can be changed.
 pub(crate) fn setting_rows(
@@ -416,6 +494,10 @@ pub(crate) fn setting_rows(
         }
         _ => None,
     };
+    // Under a tilted parent the stored axes are not the plate's, so that any turn or move of such
+    // a step would be a tilt or a height.
+    let tilted =
+        on_supports.is_some_and(|model| !keeps_upright(cx.evaluator().frames().start(model)));
     let shown: Vec<&ParamDef> = common_params(&objects, catalog)
         .into_iter()
         .filter(|def| {
@@ -439,117 +521,132 @@ pub(crate) fn setting_rows(
     let fill: Option<ParamName> = slice.and_then(|_| ui.data(|data| data.get_temp(fill_in_id())));
     let columns = Columns::of(ui, strings, &properties);
     for (group, defs) in properties {
-        if headed {
-            ui.add_space(f32::from(PANEL_MARGIN) / 2.0);
-            ui.weak(&group.label);
-        }
-        let mut layers = None;
-        for def in defs {
-            if let Some(heading) = movement_heading(strings, def, &mut layers) {
-                ui.weak(heading);
-            }
-            let writer = Writer::of(&objects, def.name.as_str()).map(|writer| match writer {
-                Writer::Step(step) if kind_is(first, CUT) => {
-                    shape::owner(session, step).map_or(writer, |model| Writer::Cut(model, step))
+        let wanted = fill
+            .as_ref()
+            .is_some_and(|fill| defs.iter().any(|def| &def.name == fill));
+        let rows = |ui: &mut egui::Ui| {
+            let mut layers = None;
+            for def in defs {
+                if let Some(heading) = movement_heading(strings, def, &mut layers) {
+                    ui.weak(heading);
                 }
-                _ => writer,
-            });
-            let enabled = writer.is_some_and(|writer| session.is_enabled(&writer.command()));
-            let env = EditorEnv { strings, enabled };
-            let values: Vec<&Value> = objects
-                .iter()
-                .filter_map(|object| object.value(&def.name))
-                .collect();
-            let value = FieldValue::from_values(&values);
-            // A setting of the resin is compared with the picked resin, whose empty values are
-            // values to go back to as well.
-            let held = resin.as_ref().and_then(|resin| resin.values.get(&def.name));
-            let default = held
-                .or_else(|| {
-                    let own = def.default.as_ref();
-                    own.filter(|default| goes_back(def, default))
-                })
-                // A plane has no usual place to go back to.
-                .filter(|_| !shape::places_plane(first, def.name.as_str()))
-                .filter(|&default| enabled && values.iter().any(|&value| value != default));
-            let name = def.label.as_str();
-            let write = |cx: &mut PanelContext<'_>, edit: ParamEdit, gesture: Option<GestureId>| {
-                let current = values.first().copied();
-                if let (Some(writer), Some(value)) = (writer, edited(edit, current)) {
-                    let settings = writer.settings(&existing, &def.name, value);
-                    cx.run_command(writer.command(), settings, gesture);
-                }
-            };
-            ui.horizontal_top(|ui| {
-                let height = ui.spacing().interact_size.y;
-                let mut text = egui::RichText::new(shown_name(strings, def));
-                if default.is_some() {
-                    text = text.strong();
-                }
-                let side = egui::Layout::left_to_right(egui::Align::Center);
-                let label = ui
-                    .allocate_ui_with_layout(egui::vec2(columns.label, height), side, |ui| {
-                        ui.set_min_width(columns.label);
-                        ui.add(egui::Label::new(text).truncate())
+                let writer = Writer::of(&objects, def.name.as_str()).map(|writer| match writer {
+                    Writer::Step(step) if kind_is(first, CUT) => {
+                        shape::owner(session, step).map_or(writer, |model| Writer::Cut(model, step))
+                    }
+                    _ => writer,
+                });
+                let enabled = writer.is_some_and(|writer| session.is_enabled(&writer.command()));
+                let env = EditorEnv { strings, enabled };
+                let values: Vec<&Value> = objects
+                    .iter()
+                    .filter_map(|object| object.value(&def.name))
+                    .collect();
+                let value = FieldValue::from_values(&values);
+                // A setting of the resin is compared with the picked resin, whose empty values are
+                // values to go back to as well.
+                let held = resin.as_ref().and_then(|resin| resin.values.get(&def.name));
+                let default = held
+                    .or_else(|| {
+                        let own = def.default.as_ref();
+                        own.filter(|default| goes_back(def, default))
                     })
-                    .inner;
-                let down = egui::Layout::top_down(egui::Align::Min);
-                ui.allocate_ui_with_layout(egui::vec2(columns.field, height), down, |ui| {
-                    ui.set_width(columns.field);
-                    fill_width(ui, &def.ty, columns.field);
-                    // A tilt is a turn about X or Y, a height a move along Z.
-                    let open = match def.name.as_str() {
-                        "turn" if on_supports.is_some() => [false, false, true],
-                        "move" if on_supports.is_some() => [true, true, false],
-                        _ => [true; 3],
+                    // A plane has no usual place to go back to.
+                    .filter(|_| !shape::places_plane(first, def.name.as_str()))
+                    .filter(|&default| enabled && values.iter().any(|&value| value != default));
+                let name = def.label.as_str();
+                let write =
+                    |cx: &mut PanelContext<'_>, edit: ParamEdit, gesture: Option<GestureId>| {
+                        let current = values.first().copied();
+                        if let (Some(writer), Some(value)) = (writer, edited(edit, current)) {
+                            let settings = writer.settings(&existing, &def.name, value);
+                            cx.run_command(writer.command(), settings, gesture);
+                        }
                     };
-                    let (change, response) =
-                        show_field_axes(ui, def, &value, &env, Suffix::Hidden, open);
-                    attach_label(&response, &label, name, def);
-                    follow_focus(&response);
-                    if focus_wanted && enabled {
-                        response.request_focus();
-                        focus_wanted = false;
+                ui.horizontal_top(|ui| {
+                    let height = ui.spacing().interact_size.y;
+                    let mut text = egui::RichText::new(shown_name(strings, def));
+                    if default.is_some() {
+                        text = text.strong();
                     }
-                    if fill.as_ref() == Some(&def.name) && enabled {
-                        response.request_focus();
-                        ui.data_mut(|data| data.remove::<ParamName>(fill_in_id()));
-                    }
-                    if let Some(change) = change {
-                        write(cx, change.edit, change.gesture);
-                    }
+                    let side = egui::Layout::left_to_right(egui::Align::Center);
+                    let label = ui
+                        .allocate_ui_with_layout(egui::vec2(columns.label, height), side, |ui| {
+                            ui.set_min_width(columns.label);
+                            ui.add(egui::Label::new(text).truncate())
+                        })
+                        .inner;
+                    let down = egui::Layout::top_down(egui::Align::Min);
+                    ui.allocate_ui_with_layout(egui::vec2(columns.field, height), down, |ui| {
+                        ui.set_width(columns.field);
+                        fill_width(ui, &def.ty, columns.field);
+                        // A tilt is a turn about X or Y, a height a move along Z.
+                        let open = match def.name.as_str() {
+                            "turn" | "move" if tilted => [false; 3],
+                            "turn" if on_supports.is_some() => [false, false, true],
+                            "move" if on_supports.is_some() => [true, true, false],
+                            _ => [true; 3],
+                        };
+                        let (change, response) =
+                            show_field_axes(ui, def, &value, &env, Suffix::Hidden, open);
+                        attach_label(&response, &label, name, def);
+                        follow_focus(&response);
+                        if focus_wanted && enabled {
+                            response.request_focus();
+                            focus_wanted = false;
+                        }
+                        if fill.as_ref() == Some(&def.name) && enabled {
+                            response.request_focus();
+                            // Focus given this way is not reported as gained, so nothing else
+                            // scrolls to the box.
+                            response.scroll_to_me(None);
+                            ui.data_mut(|data| data.remove::<ParamName>(fill_in_id()));
+                        }
+                        if let Some(change) = change {
+                            write(cx, change.edit, change.gesture);
+                        }
+                        if let Some(default) = default {
+                            let of_resin = held.is_some();
+                            ui.weak(match default {
+                                Value::Text(text) if of_resin && text.is_empty() => {
+                                    strings.text(Text::FieldNone).to_owned()
+                                }
+                                _ => default_text(def, default, strings),
+                            });
+                        }
+                        if is_step && let [step] = existing[..] {
+                            shape::under_field(ui, cx, step, def.name.as_str());
+                        }
+                    });
                     if let Some(default) = default {
-                        let of_resin = held.is_some();
-                        ui.weak(match default {
-                            Value::Text(text) if of_resin && text.is_empty() => {
-                                strings.text(Text::FieldNone).to_owned()
-                            }
-                            _ => default_text(def, default, strings),
-                        });
-                    }
-                    if is_step && let [step] = existing[..] {
-                        shape::under_field(ui, cx, step, def.name.as_str());
+                        let family = egui::FontFamily::Name(ICON_FAMILY.into());
+                        let arrow = egui::RichText::new(Icon::UNDO.0).family(family);
+                        let args = [("name", name)];
+                        let reset = if held.is_some() {
+                            strings.format(SliceText::ResetToResin, &args)
+                        } else {
+                            strings.format(Text::PropertiesReset, &args)
+                        };
+                        let response = ui
+                            .button(arrow)
+                            .on_hover_text(&reset)
+                            .accessible_name(&reset);
+                        follow_focus(&response);
+                        if response.clicked() {
+                            write(cx, ParamEdit::Set(default.clone()), None);
+                        }
                     }
                 });
-                if let Some(default) = default {
-                    let family = egui::FontFamily::Name(ICON_FAMILY.into());
-                    let arrow = egui::RichText::new(Icon::UNDO.0).family(family);
-                    let args = [("name", name)];
-                    let reset = if held.is_some() {
-                        strings.format(SliceText::ResetToResin, &args)
-                    } else {
-                        strings.format(Text::PropertiesReset, &args)
-                    };
-                    let response = ui
-                        .button(arrow)
-                        .on_hover_text(&reset)
-                        .accessible_name(&reset);
-                    follow_focus(&response);
-                    if response.clicked() {
-                        write(cx, ParamEdit::Set(default.clone()), None);
-                    }
-                }
-            });
+            }
+        };
+        if headed && slice.is_some() {
+            group_rows(ui, group, wanted, rows);
+        } else {
+            if headed {
+                ui.add_space(f32::from(PANEL_MARGIN) / 2.0);
+                ui.weak(&group.label);
+            }
+            rows(ui);
         }
     }
     if later {
@@ -564,9 +661,6 @@ pub(crate) fn setting_rows(
         if matches!(note, SupportsText::SetWithTools) {
             shown.on_hover_text(strings.text(SupportsText::SetWithToolsHelp));
         }
-    }
-    if resin.is_some() && ui.button(strings.text(SliceText::SaveToResin)).clicked() {
-        cx.invoke(command_id("profile.save_from_project"));
     }
     for gesture in take_cancelled_gestures(ui.ctx()) {
         cx.cancel_gesture(gesture);

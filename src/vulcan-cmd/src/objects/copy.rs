@@ -18,7 +18,7 @@ use super::{is_attached, is_kind, link, name, parts_of, setting, users};
 use crate::{CommandContext, CommandError};
 
 /// The room between a copy and the models round it, millimetres.
-const GAP_MM: f64 = 3.0;
+pub(super) const GAP_MM: f64 = 3.0;
 
 /// The settings of a model that a copy takes from the model it was made of.
 const OWN_SETTINGS: [&str; 6] = ["name", "colour", "visible", "parent", "offset", "plate"];
@@ -41,40 +41,30 @@ fn is_group(document: &Document, node: ObjectId) -> bool {
         .is_some_and(|object| is_kind(object, GROUP))
 }
 
-/// A vector setting of the own Place of `model`, zero when it has none.
-fn own_value(document: &Document, model: ObjectId, setting: &str) -> DVec3 {
-    let place = copies::own_place(document, model).and_then(|place| document.object(place));
-    match place.and_then(|place| place.value(&name(setting))) {
-        Some(Value::Point3(vector) | Value::Rotation(vector)) => *vector,
-        _ => DVec3::ZERO,
-    }
-}
-
-/// Where `model` stands, seen from the first model of its set.
-fn spot_of(document: &Document, model: ObjectId) -> CopySpot {
-    let first = copies::set_of(document, model)[0];
-    if first == model {
-        return CopySpot {
-            turn: 0.0,
-            shift: DVec3::ZERO,
-        };
-    }
-    let from = |setting| own_value(document, model, setting) - own_value(document, first, setting);
-    CopySpot {
-        turn: from("turn").z,
-        shift: from("move"),
-    }
-}
-
-/// Adds a copy of `model`, `shift` away from it, with its settings. Returns the new model.
+/// Adds a copy of `model` with its settings, moved by `shift` in the coordinates of its parent.
+/// Returns the new model.
 pub(crate) fn copy_model(
     edit: &mut Transaction<'_>,
     model: ObjectId,
     shift: DVec3,
 ) -> Result<ObjectId, CommandError> {
-    let mut spot = spot_of(edit.document(), model);
-    spot.shift += shift;
+    let spot = CopySpot {
+        turn: 0.0,
+        shift: DVec3::ZERO,
+    };
     let made = copies::add_copies(edit, model, &[spot])?[0];
+    // The copy stands where the model does, not where the first of the set does.
+    let document = edit.document();
+    if let Some(to) = copies::own_place(document, made) {
+        let from = copies::own_place(document, model).and_then(|place| document.object(place));
+        let read = |setting| match from.and_then(|place| place.value(&name(setting))) {
+            Some(Value::Point3(vector) | Value::Rotation(vector)) => *vector,
+            _ => DVec3::ZERO,
+        };
+        let (turn, moved) = (read("turn"), read("move"));
+        edit.set(to, &name("turn"), Value::Rotation(turn))?;
+        edit.set(to, &name("move"), Value::Point3(moved + shift))?;
+    }
     let values: Vec<_> = OWN_SETTINGS
         .iter()
         .filter_map(|setting| {
@@ -105,7 +95,8 @@ fn is_left_out(document: &Document, node: ObjectId, left_out: &BTreeSet<ObjectId
     !models.is_empty() && models.iter().all(|model| left_out.contains(model))
 }
 
-/// Copies `group`, `shift` away from it, with its groups and models but those of `left_out`.
+/// Copies `group`, `shift` away from it in the coordinates of its parent, with its groups and
+/// models but those of `left_out`.
 /// Returns the new group.
 fn copy_group(
     edit: &mut Transaction<'_>,
@@ -255,6 +246,107 @@ pub(crate) fn model_boxes(context: &CommandContext<'_>, document: &Document) -> 
         .collect()
 }
 
+/// The copies to make of some nodes.
+pub(super) struct Plan {
+    /// Each node to copy, the offset that lets its copies go where it is attached, and how far
+    /// each copy moves in the coordinates of its parent.
+    copies: Vec<(ObjectId, Option<Value>, Vec<DVec3>)>,
+    /// The cutters that the copies share and get none of their own.
+    left_out: BTreeSet<ObjectId>,
+}
+
+/// Plans `count` copies of each of `nodes`, with all that moves with it, where no box of `taken`
+/// is. Each place joins `taken`.
+pub(super) fn plan(
+    context: &CommandContext<'_>,
+    nodes: &[ObjectId],
+    count: i64,
+    taken: &mut Vec<Box3>,
+) -> Result<Plan, CommandError> {
+    let document = context.session().editor().document();
+    let mut copies = Vec::new();
+    let top = topmost(document, nodes);
+    let left_out = shared_cutters(document, &models_under(document, &top));
+    for node in top {
+        if is_left_out(document, node, &left_out) {
+            continue;
+        }
+        let free = free_offset_of(context, node);
+        if let (Some(bounds), Some(plate)) = (bounds_of(context, node)?, plate_size(document, node))
+        {
+            let shifts = places(bounds, count, plate, taken, GAP_MM);
+            copies.push((node, free, in_parent(context, node, shifts)));
+        }
+    }
+    Ok(Plan { copies, left_out })
+}
+
+/// The box round the models of `node`, in world millimetres; none without a shape.
+pub(super) fn bounds_of(
+    context: &CommandContext<'_>,
+    node: ObjectId,
+) -> Result<Option<Box3>, CommandError> {
+    let models = models_under(context.session().editor().document(), &[node]);
+    Ok(parts_of(context.shapes(), &models, |_| None)?
+        .iter()
+        .filter_map(|(mesh, placement)| context.shapes().bounds(mesh, placement))
+        .reduce(Box3::union))
+}
+
+/// The offset that lets a copy of `node` go where the node is, when it is attached. An attachment
+/// would hold the copy on the same place, so the copy starts free where the model starts.
+fn free_offset_of(context: &CommandContext<'_>, node: ObjectId) -> Option<Value> {
+    is_attached(context.session().editor().document(), node)
+        .then(|| kept_offset(None, context.shapes().start_frame(node)))
+}
+
+/// The shifts `shifts` of the plate in the coordinates of the parent of `node`.
+fn in_parent(context: &CommandContext<'_>, node: ObjectId, shifts: Vec<DVec3>) -> Vec<DVec3> {
+    let to_parent = context.shapes().start_frame(node).matrix3.inverse();
+    shifts.into_iter().map(|shift| to_parent * shift).collect()
+}
+
+/// Plans a copy of `node`, with all that moves with it, at each of `shifts` of the plate from
+/// it.
+pub(super) fn plan_at(context: &CommandContext<'_>, node: ObjectId, shifts: Vec<DVec3>) -> Plan {
+    let document = context.session().editor().document();
+    Plan {
+        copies: vec![(
+            node,
+            free_offset_of(context, node),
+            in_parent(context, node, shifts),
+        )],
+        left_out: shared_cutters(document, &models_under(document, &[node])),
+    }
+}
+
+/// Makes the copies of `plan` as part of `edit` and returns them.
+pub(super) fn duplicate(
+    edit: &mut Transaction<'_>,
+    plan: &Plan,
+) -> Result<Vec<ObjectId>, CommandError> {
+    let left_out = &plan.left_out;
+    let mut all = Vec::new();
+    for (node, free, shifts) in &plan.copies {
+        let node = *node;
+        for &shift in shifts {
+            if is_group(edit.document(), node) {
+                all.push(copy_group(edit, node, shift, left_out)?);
+            } else {
+                let made = copy_model(edit, node, shift)?;
+                if let Some(offset) = free {
+                    edit.set(made, &name("attach"), Value::Items(Vec::new()))?;
+                    edit.set(made, &name("parent"), Value::Ref(None))?;
+                    edit.set(made, &name("offset"), offset.clone())?;
+                }
+                copy_members(edit, node, made, left_out)?;
+                all.push(made);
+            }
+        }
+    }
+    Ok(all)
+}
+
 /// Puts `count` copies of each chosen node, with all that moves with it, where no model stands.
 pub(super) fn copy(
     context: &mut CommandContext<'_>,
@@ -265,46 +357,9 @@ pub(super) fn copy(
         Some(&Value::Int(count)) => count,
         _ => 1,
     };
-    let document = context.session().editor().document();
-    let mut taken = model_boxes(context, document);
-    let mut copies = Vec::new();
-    let top = topmost(document, &nodes);
-    let left_out = shared_cutters(document, &models_under(document, &top));
-    for node in top {
-        if is_left_out(document, node, &left_out) {
-            continue;
-        }
-        // An attachment would hold the copy on the same place, so the copy of an attached model
-        // starts free where the model starts.
-        let free = is_attached(document, node)
-            .then(|| kept_offset(None, context.shapes().start_frame(node)));
-        let models = models_under(document, &[node]);
-        let bounds = parts_of(context.shapes(), &models, |_| None)?
-            .iter()
-            .filter_map(|(mesh, placement)| context.shapes().bounds(mesh, placement))
-            .reduce(Box3::union);
-        if let (Some(bounds), Some(plate)) = (bounds, plate_size(document, node)) {
-            copies.push((node, free, places(bounds, count, plate, &mut taken, GAP_MM)));
-        }
-    }
-    context.edit(|edit| {
-        for (node, free, shifts) in copies {
-            for shift in shifts {
-                if is_group(edit.document(), node) {
-                    copy_group(edit, node, shift, &left_out)?;
-                } else {
-                    let made = copy_model(edit, node, shift)?;
-                    if let Some(offset) = &free {
-                        edit.set(made, &name("attach"), Value::Items(Vec::new()))?;
-                        edit.set(made, &name("parent"), Value::Ref(None))?;
-                        edit.set(made, &name("offset"), offset.clone())?;
-                    }
-                    copy_members(edit, node, made, &left_out)?;
-                }
-            }
-        }
-        Ok(())
-    })
+    let mut taken = model_boxes(context, context.session().editor().document());
+    let plan = plan(context, &nodes, count, &mut taken)?;
+    context.edit(|edit| duplicate(edit, &plan).map(drop))
 }
 
 /// Gives each chosen model its own steps, and its own cutter where that one cuts others too.

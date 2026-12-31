@@ -254,11 +254,15 @@ fn a_model_over_the_edge_says_side_and_distance() {
         panic!("{problems:?}");
     };
     assert_eq!(text, "lid sticks out 1.0 mm on the right.");
-    assert!(
-        matches!(&problem.fixes[..], [fix] if matches!(&fix.act,
-            FixAct::Run { command, .. } if command.to_string() == "plate.arrange")),
-        "{problem:?}"
-    );
+    let commands: Vec<String> = problem
+        .fixes
+        .iter()
+        .filter_map(|fix| match &fix.act {
+            FixAct::Run { command, .. } => Some(command.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commands, ["object.move_in", "plate.arrange"], "{problem:?}");
 }
 
 #[test]

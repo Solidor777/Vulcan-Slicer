@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::sync::{Arc, Mutex};
+
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
+use vulcan_cmd::JobState;
+use vulcan_cmd::engine::{Engine, Ran};
+use vulcan_cmd::plate::{missing, picked_resin};
 use vulcan_graph::{Value, built_in_name};
-use vulcan_profile::Kind;
+use vulcan_profile::{Kind, Library, Profile, maker};
 
+use super::machines::printer_name;
 use super::{OpenProfiles, ProfilesWindow, plate_bar};
-use crate::fixtures::PanelBench;
+use crate::fixtures::{PanelBench, pick_printer, scratch_dir};
 use crate::properties::slice_step;
-use crate::{PanelContext, PanelView};
+use crate::{
+    AppDirs, FileDialogs, FileKind, PanelContext, PanelView, PendingPick, PickReply, ShellApp,
+    ShellConfig,
+};
 
 impl PanelView for ProfilesWindow {
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
@@ -243,7 +252,9 @@ fn a_machine_that_is_partly_filled_in_is_saved_as_typed() {
         "profile.set",
         &[("kind", kind()), ("name", name()), ("values", values)],
     );
-    // The window was drawn before the machine was there.
+    // The window was drawn before the machine was there, at the printer in use further down.
+    bench.harness.get_by_label("Mine").scroll_to_me();
+    bench.harness.run();
     bench.harness.get_by_label("Mine").click();
     bench.harness.run();
 
@@ -271,4 +282,280 @@ fn a_machine_that_is_partly_filled_in_is_saved_as_typed() {
     let value = |setting: &str| saved.values.get(&built_in_name(setting)).cloned();
     assert_eq!(value("size"), Some(Value::Point3([218.0, 0.0, 0.0].into())));
     assert_eq!(value("file_type"), Some(Value::Choice(String::new())));
+}
+
+/// The name of the resin on the bench's plate.
+fn resin_in_use(bench: &PanelBench) -> Option<String> {
+    let document = bench.engine().session().editor().document();
+    let (plate, _) = slice_step(document).unwrap();
+    picked_resin(document, plate).map(|resin| resin.name)
+}
+
+/// Makes the resin "Grey" of start values and gives it to the plate.
+fn start_grey(bench: &mut PanelBench) {
+    let name = Value::Text("Grey".to_owned());
+    bench.run("profile.new_from_start", &[("name", name)]);
+}
+
+#[test]
+fn a_new_resin_starts_complete() {
+    let mut window = ProfilesWindow::default();
+    window.open(OpenProfiles::NewResin);
+    let mut bench = PanelBench::new(Box::new(window));
+
+    bench.harness.event(egui::Event::Text("Grey".to_owned()));
+    bench.harness.run();
+    bench.harness.key_press(egui::Key::Enter);
+    bench.harness.run();
+
+    assert_eq!(resin_in_use(&bench).as_deref(), Some("Grey"));
+    let library = bench.engine().library();
+    let resin = library.get(Kind::Resin, "Grey").unwrap();
+    assert!(missing(None, resin).is_empty());
+}
+
+/// Writes a print file of a block, sliced with start values.
+fn print_file(path: &std::path::Path) {
+    let mut bench = PanelBench::new(Box::new(Bar));
+    bench.import_boxes(&[[[0.0, 0.0, 0.0], [5.0, 5.0, 2.0]]]);
+    start_grey(&mut bench);
+    let ended = |bench: &mut PanelBench, ran: Ran| {
+        let Ran::Job(job) = ran else {
+            panic!("slicing and saving are jobs");
+        };
+        bench.wait_until("the job ends", |engine: &Engine| {
+            !engine
+                .jobs()
+                .iter()
+                .any(|running| running.id == job && running.state == JobState::Running)
+        });
+    };
+    let ran = bench.run("slice.run", &[]);
+    ended(&mut bench, ran);
+    let ran = bench.run("slice.save", &[("path", Value::Path(path.to_owned()))]);
+    ended(&mut bench, ran);
+    assert!(path.exists());
+}
+
+/// A file picker that answers with one file.
+struct Picks(std::path::PathBuf);
+
+impl FileDialogs for Picks {
+    fn pick_open(&self, _title: &str, _kinds: &[FileKind]) -> PendingPick {
+        PendingPick::answered(Some(self.0.clone()))
+    }
+
+    fn pick_open_many(
+        &self,
+        _title: &str,
+        _kinds: &[FileKind],
+    ) -> PendingPick<Vec<std::path::PathBuf>> {
+        PendingPick::answered(None)
+    }
+
+    fn pick_save(&self, _title: &str, _kinds: &[FileKind], _suggested_name: &str) -> PendingPick {
+        PendingPick::answered(None)
+    }
+}
+
+/// The whole program with a window of 1280 by 800 points, its file pickers answered by `dialogs`.
+fn program(
+    dirs: AppDirs,
+    dialogs: Box<dyn FileDialogs>,
+) -> egui_kittest::Harness<'static, ShellApp> {
+    let config = ShellConfig::new(dirs).with_file_dialogs(dialogs);
+    let app = ShellApp::new(config).unwrap();
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_ui_state(
+            |ui, app: &mut ShellApp| {
+                app.logic(ui.ctx());
+                app.frame(ui);
+            },
+            app,
+        );
+    frames(&mut harness);
+    harness
+}
+
+fn frames(harness: &mut egui_kittest::Harness<'_, ShellApp>) {
+    for _ in 0..4 {
+        harness.step();
+    }
+}
+
+/// Asks for a resin called `name` from a print file, from the bar's list of resins.
+fn create_from_print(harness: &mut egui_kittest::Harness<'_, ShellApp>, name: &str) {
+    harness
+        .get_by_role_and_label(Role::ComboBox, "Resin")
+        .click();
+    frames(harness);
+    harness.get_by_label("New resin").click();
+    frames(harness);
+    harness.event(egui::Event::Text(name.to_owned()));
+    frames(harness);
+    harness.get_by_label("A print file").click();
+    frames(harness);
+    harness.get_by_label("Create").click();
+    frames(harness);
+    frames(harness);
+}
+
+/// A file picker that answers when the test does.
+#[derive(Default)]
+struct Waits(Arc<Mutex<Option<PickReply>>>);
+
+impl FileDialogs for Waits {
+    fn pick_open(&self, _title: &str, _kinds: &[FileKind]) -> PendingPick {
+        let (reply, pick) = PendingPick::channel();
+        *self.0.lock().unwrap() = Some(reply);
+        pick
+    }
+
+    fn pick_open_many(
+        &self,
+        _title: &str,
+        _kinds: &[FileKind],
+    ) -> PendingPick<Vec<std::path::PathBuf>> {
+        PendingPick::answered(None)
+    }
+
+    fn pick_save(&self, _title: &str, _kinds: &[FileKind], _suggested_name: &str) -> PendingPick {
+        PendingPick::answered(None)
+    }
+}
+
+#[test]
+fn a_profile_file_picked_after_the_window_closed_reaches_the_plate() {
+    let folder = scratch_dir();
+    let file = folder.join("amber.json");
+    std::fs::write(&file, Profile::new(Kind::Resin, "Amber").to_text()).unwrap();
+    let data = folder.join("data");
+    pick_printer(&data);
+    let dirs = AppDirs {
+        config: folder.join("config"),
+        data,
+    };
+    let dialogs = Waits::default();
+    let reply = Arc::clone(&dialogs.0);
+    let mut harness = program(dirs, Box::new(dialogs));
+    create_from_print(&mut harness, "Read");
+    harness.get_by_label("Close window").click();
+    frames(&mut harness);
+
+    let reply = reply.lock().unwrap().take().expect("a picker is open");
+    reply.send(Some(file));
+    frames(&mut harness);
+
+    let bar = harness.get_by_role_and_label(Role::ComboBox, "Resin");
+    assert_eq!(bar.accesskit_node().value().as_deref(), Some("Amber"));
+}
+
+// The picker belongs to the program, so this runs the whole of it.
+#[test]
+fn a_resin_can_start_from_a_print_file() {
+    let folder = scratch_dir();
+    let print = folder.join("block.pp1m");
+    print_file(&print);
+    let data = folder.join("data");
+    pick_printer(&data);
+    let dirs = AppDirs {
+        config: folder.join("config"),
+        data: data.clone(),
+    };
+    let mut harness = program(dirs, Box::new(Picks(print)));
+    create_from_print(&mut harness, "Read");
+
+    let bar = harness.get_by_role_and_label(Role::ComboBox, "Resin");
+    assert_eq!(bar.accesskit_node().value().as_deref(), Some("Read"));
+    let library = Library::open(&data.join("profiles"));
+    let resin = library.get(Kind::Resin, "Read").unwrap();
+    let from = resin.values.get(&built_in_name("values_from"));
+    assert_eq!(from, Some(&Value::Text("read from block.pp1m".to_owned())));
+}
+
+#[test]
+fn the_window_opens_on_the_printer_in_use() {
+    let mut window = ProfilesWindow::default();
+    window.reveal();
+    // The bench's projects use the P1 Max, which the list does not put first.
+    let bench = PanelBench::new(Box::new(window));
+
+    bench
+        .harness
+        .get_by_role_and_label(Role::Label, "Anycubic Photon P1 Max");
+}
+
+#[test]
+fn an_incomplete_resin_names_all_it_lacks() {
+    let mut bench = PanelBench::new(Box::new(Bar));
+    let name = Value::Text("Bare".to_owned());
+    let kind = Value::Choice("resin".to_owned());
+    bench.run("profile.new", &[("kind", kind), ("name", name)]);
+
+    bench
+        .harness
+        .get_by_role_and_label(Role::ComboBox, "Resin")
+        .click();
+    bench.harness.run();
+
+    bench.harness.get_by_label("!");
+    bench.harness.get_by_label(
+        "Lacks Layer height, Exposure, Bottom exposure, Bottom lift, Bottom lift speed, \
+         Bottom return speed, Normal lift, Normal lift speed, Normal return speed",
+    );
+}
+
+#[test]
+fn the_closed_resin_box_marks_untested_start_values() {
+    let mut bench = PanelBench::new(Box::new(Bar));
+    start_grey(&mut bench);
+    bench.harness.run();
+
+    bench.harness.get_by_label("!").hover();
+    bench.harness.run();
+
+    let hint = "Start values, not tested";
+    bench.harness.get_by_role_and_label(Role::Label, hint);
+}
+
+#[test]
+fn confirming_all_ends_the_warning() {
+    let mut window = ProfilesWindow::default();
+    window.open(OpenProfiles::Show(Kind::Resin, "Grey".to_owned()));
+    let mut bench = PanelBench::new(Box::new(window));
+    start_grey(&mut bench);
+    bench.harness.get_by_label("Grey").click();
+    bench.harness.run();
+    bench.harness.get_by_label("!").hover();
+    bench.harness.run();
+    let hint = "Start values, not tested";
+    bench.harness.get_by_role_and_label(Role::Label, hint);
+
+    bench.harness.get_by_label("Confirm all").click();
+    bench.harness.run();
+    bench.harness.get_by_label("Save").click();
+    bench.harness.run();
+
+    assert!(bench.harness.query_by_label("!").is_none());
+    let library = bench.engine().library();
+    assert!(
+        library
+            .get(Kind::Resin, "Grey")
+            .unwrap()
+            .to_check
+            .is_empty()
+    );
+}
+
+#[test]
+fn each_printer_name_has_its_maker() {
+    let folder = scratch_dir();
+    let library = Library::open(&folder);
+    for machine in library.all(Kind::Machine) {
+        let shown = printer_name(&machine.name);
+        let maker = maker(&machine.name).unwrap();
+        assert!(shown.starts_with(maker), "{shown}");
+        assert_eq!(shown.matches(maker).count(), 1, "{shown}");
+    }
 }

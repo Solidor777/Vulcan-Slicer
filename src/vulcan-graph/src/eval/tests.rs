@@ -398,6 +398,7 @@ struct Rig {
     model: ObjectId,
     steps: Vec<ObjectId>,
     shown: BTreeMap<ObjectId, ObjectId>,
+    templates: BTreeSet<ObjectId>,
     meshes: Arc<MeshStore>,
     folder: TempFolder,
 }
@@ -490,6 +491,7 @@ fn rig(kinds: &[&str]) -> Rig {
         model,
         steps,
         shown: BTreeMap::new(),
+        templates: BTreeSet::new(),
         meshes,
         folder,
     };
@@ -499,7 +501,8 @@ fn rig(kinds: &[&str]) -> Rig {
 
 impl Rig {
     fn update(&mut self) {
-        self.evaluator.update(self.editor.document(), &self.shown);
+        self.evaluator
+            .update(self.editor.document(), &self.shown, &self.templates);
     }
 
     fn settle(&mut self) {
@@ -768,6 +771,61 @@ fn a_new_step_type_needs_no_core_change() {
     );
     let bodies = rig.evaluator.bodies(rig.model, None).unwrap();
     assert_eq!(bodies.bodies[0].mesh.vertices[1], Vec3::new(1.0, 0.0, 1.0));
+}
+
+#[test]
+fn a_templated_step_is_worked_out() {
+    let mut rig = rig(&["test.grow", "test.grow"]);
+    let [_, first, second] = rig.steps[..] else {
+        unreachable!()
+    };
+    rig.shown.insert(rig.model, second);
+    // No result stays in memory unless something wants it.
+    let pool = Pool::new(PoolConfig {
+        workers: 2,
+        screen_workers: 0,
+    });
+    let types = Arc::new(toy_types(&rig.probe));
+    rig.evaluator = Evaluator::new(pool, types, Arc::clone(&rig.meshes), 0);
+    rig.templates.insert(first);
+    rig.settle();
+
+    assert!(rig.evaluator.parts(rig.model, Some(first)).is_ok());
+    let parts = rig.evaluator.parts(rig.model, Some(first)).unwrap();
+    assert!(matches!(parts[0].mesh, MeshSource::Held(_)));
+}
+
+#[test]
+fn a_frozen_step_keeps_its_facts_after_opening() {
+    let mut rig = rig(&["test.grow"]);
+    let grow = rig.steps[1];
+    rig.freeze(grow);
+    let before = rig.evaluator.state(rig.model, grow);
+
+    reopen(&mut rig, 1, 1);
+    let after = rig.evaluator.state(rig.model, grow);
+
+    assert_eq!(after.facts, before.facts);
+    assert_eq!(after.time, before.time);
+}
+
+#[test]
+fn a_kept_result_saved_without_facts_counts_its_triangles() {
+    let mut rig = rig(&["test.grow"]);
+    let grow = rig.steps[1];
+    rig.freeze(grow);
+    rig.set(grow, "kept_facts", Value::Text(String::new()));
+    let unknown = Value::Number {
+        value: 0.0,
+        unit: crate::Unit::Second,
+    };
+    rig.set(grow, "kept_time", unknown);
+
+    reopen(&mut rig, 1, 1);
+    let info = rig.evaluator.state(rig.model, grow);
+
+    assert_eq!(info.facts, "1 triangles");
+    assert_eq!(info.time, None);
 }
 
 #[test]
@@ -1274,4 +1332,69 @@ fn a_step_that_is_off_hands_no_earlier_spare_piece_to_an_other_piece() {
     rig.settle();
     assert_eq!(count(&rig, rig.model), 0);
     assert_eq!(count(&rig, other), 1);
+}
+
+/// Asserts that `frame` differs from `end` by a turn about the plate's vertical and a shift across
+/// the plate only.
+fn assert_level(end: DAffine3, frame: DAffine3) {
+    let by = end * frame.inverse();
+    let up = by.matrix3 * DVec3::Z;
+    assert!(up.abs_diff_eq(DVec3::Z, 1e-9), "{up}");
+    assert!(by.translation.z.abs() < 1e-9, "{}", by.translation);
+}
+
+#[test]
+fn supports_are_made_for_the_tilt_and_height_the_model_ends_with() {
+    let mut rig = rig(&["test.place", scene::SUPPORTS, "test.place"]);
+    let [_, _, supports, own] = rig.steps[..] else {
+        unreachable!()
+    };
+    let model = rig.model;
+    let plate = rig.editor.document().object(model).unwrap();
+    let plate = plate.value(&param("plate")).unwrap().clone();
+    let group = rig
+        .editor
+        .edit(&message("test.edit"), None, |edit| {
+            let tilt = Value::Rotation(DVec3::new(0.4, 0.0, 0.0));
+            let values = ParamValues::from([(param("turn"), tilt), (param("plate"), plate)]);
+            let group = edit.insert(&KindId::parse(scene::GROUP).unwrap(), values)?;
+            edit.set(model, &param("parent"), Value::Ref(Some(group)))?;
+            Ok::<_, crate::EditError>(group)
+        })
+        .unwrap();
+    rig.set(own, "move", Value::Point3(DVec3::new(30.0, 50.0, 0.0)));
+    rig.set(own, "turn", Value::Rotation(DVec3::new(0.0, 0.0, 0.7)));
+    rig.set(supports, "on", Value::Bool(false));
+    rig.settle();
+    let frames = rig.evaluator.frames();
+    let undivided = [frames.end(model), frames.start(model), frames.level(model)];
+    let passed = [frames.passed(model), frames.passed(group)];
+
+    rig.set(supports, "on", Value::Bool(true));
+    rig.settle();
+    let frames = rig.evaluator.frames();
+    let now = [frames.end(model), frames.start(model), frames.level(model)];
+    assert_eq!(now, undivided);
+    assert_eq!([frames.passed(model), frames.passed(group)], passed);
+    let end = frames.end(model);
+    let received = [supports, own].map(|step| frames.received(model, step));
+    for frame in received {
+        assert_level(end, frame);
+    }
+    // The bodies stand where the frames say.
+    let placed = |rig: &Rig, step| {
+        let bodies = rig.evaluator.bodies(model, Some(step)).unwrap();
+        (bodies.frame, bodies.bodies[0].placement)
+    };
+    for (step, frame) in [(supports, received[1]), (own, end)] {
+        let (at, body) = placed(&rig, step);
+        assert!(
+            at.abs_diff_eq(frame, 1e-9) && body.abs_diff_eq(frame, 1e-9),
+            "{at}"
+        );
+    }
+    // What a frozen step keeps stands where it stood.
+    let stood = placed(&rig, own).1;
+    rig.freeze(supports);
+    assert!(placed(&rig, own).1.abs_diff_eq(stood, 1e-9));
 }

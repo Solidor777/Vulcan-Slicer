@@ -81,7 +81,7 @@ fn reference(document: &Document, model: ObjectId) -> DVec3 {
 
 /// The cuts of every cutter, in the order of their holders.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Cutters(BTreeMap<ObjectId, Vec<Cut>>);
+pub(crate) struct Cutters(BTreeMap<ObjectId, Vec<Cut>>);
 
 /// The first model that has `step` among its steps.
 fn holder(document: &Document, step: ObjectId) -> Option<ObjectId> {
@@ -140,6 +140,39 @@ impl Cutters {
             cutters.add(tool, cut);
         }
         cutters
+    }
+
+    /// Whether `tool` stands to the holder of `step` in `other` as it does here.
+    pub(super) fn same_cut(&self, other: &Cutters, tool: ObjectId, step: ObjectId) -> bool {
+        match (self.stance_of(tool, step), other.stance_of(tool, step)) {
+            (Some(a), Some(b)) => a.turn.abs_diff_eq(b.turn, SAME) && a.at.abs_diff_eq(b.at, SAME),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+
+    /// The cuts whose step and cutter have a new record in `made`, which names it by the old
+    /// id, as cuts of the new records.
+    pub(super) fn carried(&self, made: &BTreeMap<ObjectId, ObjectId>) -> Cutters {
+        let mut carried = Cutters::default();
+        for (tool, cuts) in &self.0 {
+            let Some(&tool) = made.get(tool) else {
+                continue;
+            };
+            for cut in cuts {
+                if let Some(&step) = made.get(&cut.step) {
+                    let holder = made.get(&cut.holder).copied().unwrap_or(cut.holder);
+                    carried.add(
+                        tool,
+                        Cut {
+                            step,
+                            holder,
+                            ..*cut
+                        },
+                    );
+                }
+            }
+        }
+        carried
     }
 
     /// Has [`keep`](Cutters::keep) give `tool` the stance of `cut`.
@@ -275,6 +308,9 @@ fn carry(
                         && scene::steps_of(document, other.id()).contains(&last)
                 })
         });
+    // The settings are in the coordinates of the tool's parent.
+    let start = frames.start(tool);
+    let by = start.inverse() * by * start;
     let (frame, values) = match place {
         Some(place) => {
             let object = document.object(place);
@@ -288,7 +324,7 @@ fn carry(
         _ => DVec3::ZERO,
     };
     let (pivot, turn) = (vector("pivot"), vector("turn"));
-    let at = frame.transform_point3(pivot);
+    let at = (start.inverse() * frame).transform_point3(pivot);
     let turn = turn_angles(by.matrix3 * turn_matrix(turn), turn);
     let shift = by.transform_point3(at + vector("move")) - at;
     let values = [

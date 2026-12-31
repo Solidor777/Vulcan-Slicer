@@ -9,13 +9,14 @@ use vulcan_cmd::engine::Ran;
 use vulcan_graph::Value;
 
 use super::super::steps::StepsPanel;
-use super::ProblemsPanel;
 use crate::fixtures::{PanelBench, scratch_dir};
+use crate::lists::issues::IssuesPanel;
 use crate::{PanelContext, PanelView};
 
-/// The Problems panel above the Steps panel.
+/// The Issues panel above the Steps panel.
 #[derive(Default)]
 struct Both {
+    issues: IssuesPanel,
     steps: StepsPanel,
 }
 
@@ -24,7 +25,7 @@ impl PanelView for Both {
         let half = egui::vec2(ui.available_width(), ui.available_height() / 2.0);
         let down = egui::Layout::top_down(egui::Align::Min);
         ui.allocate_ui_with_layout(half, down, |ui| {
-            ui.push_id("problems", |ui| ProblemsPanel.ui(ui, cx));
+            ui.push_id("issues", |ui| self.issues.ui(ui, cx));
         });
         ui.allocate_ui_with_layout(half, down, |ui| {
             ui.push_id("steps", |ui| self.steps.ui(ui, cx));

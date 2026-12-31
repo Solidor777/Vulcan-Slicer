@@ -2,8 +2,11 @@
 //! The fixed skeleton of the menu bar: the menus in bar order, the sections of each, the
 //! submenus and the lists the shell fills itself.
 //!
-//! The skeleton holds no command. A command sits in a section because a mod placed it
-//! there; a section a mod never filled is not drawn.
+//! A command sits in a section because a mod placed it there, or because the skeleton names it:
+//! the built-in sections that list commands among tools and kinds of step name each. A section
+//! with no entry is not drawn.
+
+use vulcan_graph::scene::{FILL, HOLES, HOLLOW, REPAIR, SKIN};
 
 use crate::sections::*;
 use crate::{Menu, MenuSection, Text};
@@ -40,6 +43,12 @@ pub(crate) struct SectionSpec {
 pub(crate) enum Slot {
     /// The commands mods placed in the section, in placement order.
     Placed,
+    /// The command with this id.
+    Command(&'static str),
+    /// The tool of the 3D view with this id.
+    Tool(&'static str),
+    /// The entry that adds a step of the kind with this id to the selected model.
+    Kind(&'static str),
     /// A submenu.
     Submenu(SubmenuSpec),
     /// A list the shell builds from its own state.
@@ -62,8 +71,6 @@ pub(crate) enum DynamicList {
     Recent,
     /// The panels of the window.
     Panels,
-    /// The steps that Add step also offers in the Object menu, each as its kind's name.
-    Steps,
 }
 
 /// A section that mods place entries into.
@@ -112,7 +119,17 @@ pub(crate) const MENUS: [MenuSpec; 6] = [
         title: Text::MenuEdit,
         sections: &[
             named(EDIT_HISTORY, &[Slot::Placed]),
-            named(EDIT_DELETE, &[Slot::Placed]),
+            named(
+                EDIT_DELETE,
+                &[
+                    Slot::Command("clipboard.cut"),
+                    Slot::Command("clipboard.copy"),
+                    Slot::Command("clipboard.paste"),
+                    Slot::Command("object.copy"),
+                    Slot::Command("object.delete"),
+                    Slot::Placed,
+                ],
+            ),
             named(EDIT_SELECT, &[Slot::Placed]),
             named(EDIT_MORE, &[Slot::Placed]),
             named(EDIT_PREFERENCES, &[Slot::Placed]),
@@ -123,12 +140,64 @@ pub(crate) const MENUS: [MenuSpec; 6] = [
         menu: Menu::Object,
         title: Text::MenuObject,
         sections: &[
-            named(OBJECT_GROUP, &[Slot::Placed]),
-            named(OBJECT_TRANSFORM, &[Slot::Placed]),
             named(
-                OBJECT_MORE,
-                &[Slot::Placed, Slot::Dynamic(DynamicList::Steps)],
+                OBJECT_TRANSFORM,
+                &[
+                    Slot::Command("object.move"),
+                    Slot::Command("object.turn"),
+                    Slot::Command("object.scale"),
+                    Slot::Tool("lay_on_face"),
+                    Slot::Command("object.drop"),
+                    Slot::Command("object.move_in"),
+                    Slot::Command("object.scale_to_fit"),
+                    Slot::Command("shape.lay_on_cut"),
+                    Slot::Command("plate.arrange"),
+                    Slot::Command("plate.fill"),
+                    Slot::Placed,
+                ],
             ),
+            named(
+                OBJECT_SHAPE,
+                &[
+                    Slot::Kind(HOLLOW),
+                    Slot::Kind(HOLES),
+                    Slot::Kind(FILL),
+                    Slot::Kind(SKIN),
+                    Slot::Tool("cut"),
+                    Slot::Tool("attach"),
+                    Slot::Command("object.detach"),
+                    Slot::Command("shape.join"),
+                    Slot::Command("shape.subtract"),
+                    Slot::Command("shape.intersect"),
+                    Slot::Placed,
+                ],
+            ),
+            named(
+                OBJECT_SUPPORT,
+                &[
+                    Slot::Command("support.add"),
+                    Slot::Command("support.remove"),
+                    Slot::Command("support.brace"),
+                    Slot::Command("support.mirror"),
+                    Slot::Kind(REPAIR),
+                    Slot::Placed,
+                ],
+            ),
+            named(
+                OBJECT_GROUP,
+                &[
+                    Slot::Command("object.rename"),
+                    Slot::Command("object.copy"),
+                    Slot::Command("object.group"),
+                    Slot::Command("object.ungroup"),
+                    Slot::Command("object.set_parent"),
+                    Slot::Command("object.separate"),
+                    Slot::Command("object.set_colour"),
+                    Slot::Command("object.set_visible"),
+                    Slot::Placed,
+                ],
+            ),
+            named(OBJECT_MORE, &[Slot::Placed]),
         ],
         keep_open: false,
     },
@@ -159,7 +228,20 @@ pub(crate) const MENUS: [MenuSpec; 6] = [
                     ),
                 ],
             ),
-            named(VIEW_MORE, &[Slot::Placed]),
+            named(
+                VIEW_MORE,
+                &[
+                    Slot::Placed,
+                    Slot::Command("view.layer"),
+                    Slot::Command("view.layer_range"),
+                    Slot::Command("view.show"),
+                    Slot::Command("view.pick_other"),
+                    Slot::Command("issue.next"),
+                    Slot::Command("issue.previous"),
+                    Slot::Command("issue.show_all"),
+                    Slot::Command("issue.close"),
+                ],
+            ),
         ],
         keep_open: true,
     },

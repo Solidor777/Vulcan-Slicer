@@ -10,12 +10,16 @@ use vulcan_graph::scene::PLATE;
 use vulcan_graph::{
     KindId, Message, ObjectId, ParamDef, ParamName, ParamType, ParamValues, QualifiedName, Value,
 };
-use vulcan_profile::{Kind, Library, MachineValues, Profile, ProfileError, file_endings};
+use vulcan_profile::{
+    Kind, Library, MachineValues, Profile, ProfileError, file_endings, start_values,
+};
 use vulcan_resin::print::{Moves, PrintFile};
 
 pub(crate) use crate::command::{command_id, schema};
 use crate::command::{plain, setting};
 use crate::plate::{self, PlateProfile, slice_step};
+use crate::problems::message;
+use crate::slice::NO_MACHINE;
 use crate::steps::register_messages;
 use crate::{CommandContext, CommandDef, CommandError, Mod, Registrar, RegistryError};
 
@@ -67,7 +71,7 @@ impl Mod for ProfileMod {
             .chain(file_endings())
             .filter(|ending| !matches!(*ending, "sl1" | "sl1s"))
             .collect();
-        let commands: [(&str, &str, Run, Vec<ParamDef>); 8] = [
+        let commands: [(&str, &str, Run, Vec<ParamDef>); 9] = [
             (
                 "profile.new",
                 "New profile",
@@ -82,6 +86,12 @@ impl Mod for ProfileMod {
                         "The profile of the same kind to copy; empty for none.",
                     ),
                 ],
+            ),
+            (
+                "profile.new_from_start",
+                "Start values",
+                new_from_start,
+                vec![name_setting(None)],
             ),
             (
                 "profile.set",
@@ -360,7 +370,9 @@ fn set(
                     .with_arg(name("setting"), Value::Text(plate::called(field)));
                 context.say(why);
             }
-            None if forked => plate::keep_printer(context, library, &profile.name),
+            None if forked => {
+                plate::keep_picked(context, library, PlateProfile::Machine, &profile.name);
+            }
             None => {}
         }
     }
@@ -454,9 +466,32 @@ fn copy_to(
     save_new(&mut saved, copy.clone())?;
     drop(saved);
     match params.get(&name("plate")) {
-        Some(&Value::Ref(Some(plate))) => context.edit(|edit| plate::pick_copy(edit, plate, &copy)),
+        Some(&Value::Ref(Some(plate))) => {
+            context.edit(|edit| plate::pick_copy(edit, plate, &copy))?;
+            plate::keep_picked(context, library, PlateProfile::Resin, &copy.name);
+            Ok(())
+        }
         _ => Ok(()),
     }
+}
+
+/// Makes a resin of start values for the printer of the first plate, saves it and picks it there.
+fn new_from_start(
+    context: &mut CommandContext<'_>,
+    library: &SharedLibrary,
+    params: &ParamValues,
+) -> Result<(), CommandError> {
+    let wanted = new_name(params, "name")?;
+    let document = context.session().editor().document();
+    let at = plate::first_plate(document);
+    let machine =
+        plate::machine(document, at).ok_or_else(|| CommandError::Failed(message(NO_MACHINE)))?;
+    let mut resin = start_values(&machine);
+    wanted.clone_into(&mut resin.name);
+    save_new(&mut lock(library), resin)?;
+    let mut picked = params.clone();
+    picked.insert(name("plate"), Value::Ref(Some(at)));
+    plate::set_profile(context, library, PlateProfile::Resin, &picked)
 }
 
 fn import(
@@ -587,9 +622,7 @@ fn save_from_project(
         plate::update(edit, wanted, &profile)?;
         plate::pick(edit, at, &profile)
     })?;
-    if held_as == PlateProfile::Machine {
-        plate::keep_printer(context, library, wanted);
-    }
+    plate::keep_picked(context, library, held_as, wanted);
     Ok(())
 }
 

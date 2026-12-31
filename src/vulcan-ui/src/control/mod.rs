@@ -108,6 +108,9 @@ impl Service {
                 Ok(()) => self.changed.push(reply),
                 Err(error) => reply(Err(error)),
             },
+            ControlRequest::ReadThemes => {
+                reply(Ok(ControlAnswer::Themes(app.read_themes())));
+            }
             ControlRequest::FindPoint(place) => {
                 reply(find::find(ctx, app, &place).map(ControlAnswer::Found));
             }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use glam::{DAffine3, DVec3, Vec3};
+use glam::{DAffine3, DMat3, DVec3, Vec3};
 use vulcan_geom::{Box3, Mesh, MeshHash};
 use vulcan_graph::eval::ShapeKey;
 use vulcan_graph::frames::Frames;
@@ -18,9 +18,9 @@ use vulcan_graph::{
 use vulcan_io::{MeshStore, write_stl};
 use vulcan_task::PoolConfig;
 
-use super::{EditMod, ObjectMod, SelectMod, name};
+use super::{EditMod, ObjectMod, PlaceFrame, SelectMod, name, placed};
 use crate::engine::{Engine, EngineConfig};
-use crate::fixtures::pick_printer;
+use crate::fixtures::{Scene as Boxes, pick_printer};
 use crate::{CommandId, JobState, Mod, Registry, Selection, Session, Shapes};
 
 /// Frames worked out from the records, and a 10 mm cube for every model. It counts how often a
@@ -108,8 +108,7 @@ impl Project {
                             (name("reference_point"), Value::Point3(DVec3::ZERO)),
                         ]),
                     )?;
-                    let mut offset = DAffine3::from_rotation_z(0.3).to_cols_array();
-                    offset[9..].copy_from_slice(&at.to_array());
+                    let offset = DAffine3::from_translation(at).to_cols_array();
                     edit.insert(
                         &KindId::parse(MODEL).unwrap(),
                         ParamValues::from([
@@ -603,6 +602,54 @@ fn a_supported_model_turns_and_scales_about_the_point_given() {
 }
 
 #[test]
+fn a_model_shown_before_its_supports_keeps_the_handles_on_it() {
+    let mut scene = Scene::new("handles", 1);
+    let first = scene.models()[0];
+    let target = ("model", Value::Ref(Some(first)));
+    let kind = Value::Text(scene::SUPPORTS.to_owned());
+    scene.run("step.add", &[target, ("kind", kind)]);
+    scene.move_by(first, DVec3::new(0.0, 0.0, 4.0));
+    scene.run("object.copy", &[("objects", Value::RefList(vec![first]))]);
+    let model = scene.models()[1];
+    // Under a tilted group the copy's own Place raises it above the step shown.
+    scene.run("object.group", &[("objects", Value::RefList(vec![model]))]);
+    let kind = KindId::parse(scene::GROUP).unwrap();
+    let document = scene.engine.session().editor().document();
+    let group = document.objects_of_kind(&kind).next().unwrap().id();
+    scene.turn_by(group, DVec3::new(0.2, 0.0, 0.0));
+    let document = scene.engine.session().editor().document();
+    let place = scene::steps_of(document, model)[1];
+    let target = ("model", Value::Ref(Some(model)));
+    scene.run("step.show", &[target, ("step", Value::Ref(Some(place)))]);
+
+    let shown = |scene: &Scene| {
+        let bodies = scene.engine.evaluator().bodies(model, Some(place));
+        bodies.unwrap().frame
+    };
+    let frames = scene.engine.evaluator().frames();
+    let handles = placed(scene.engine.session(), model, |frame| match frame {
+        PlaceFrame::Start(node) => frames.start(node),
+        PlaceFrame::Before(model, step) => frames.before(model, step),
+        PlaceFrame::End(model) => frames.end(model),
+        PlaceFrame::Passed(node) => frames.passed(node),
+    });
+    let before = shown(&scene);
+    // They stand on the pivot of the model as drawn, at its height, and turn about the plate's
+    // axes.
+    let centre = handles.carried.transform_point3(handles.at + handles.moved);
+    let pivot = before.transform_point3(handles.pivot);
+    assert!(centre.abs_diff_eq(pivot, 1e-9), "{centre} {pivot}");
+
+    // A turn about an axis across the group's tilt, which the copy takes on its own.
+    let ended = scene.end(model).matrix3;
+    scene.turn_by(model, DVec3::new(0.0, 0.3, 0.0));
+    let turned = scene.end(model).matrix3;
+    let wanted = DMat3::from_rotation_y(0.3) * ended;
+    assert!(turned.abs_diff_eq(wanted, 1e-9), "{turned} {wanted}");
+    scene.close();
+}
+
+#[test]
 fn a_tilt_after_copying_reaches_every_copy() {
     let mut scene = Scene::new("copies", 1);
     let first = scene.models()[0];
@@ -805,4 +852,91 @@ fn arranging_leaves_a_hidden_model_where_it_is() {
 
     assert_eq!(scene.end(hidden), before);
     scene.close();
+}
+
+/// The lowest point of `model` and the height of the middle of its box.
+fn heights(scene: &Boxes, model: ObjectId) -> (f64, f64) {
+    let bodies = scene.engine.evaluator().bodies(model, None).unwrap();
+    let bounds = bodies
+        .bodies
+        .iter()
+        .filter_map(|body| vulcan_geom::placed_bounds(&body.mesh, &body.placement))
+        .reduce(Box3::union)
+        .unwrap();
+    (bounds.min.z, bounds.centre().z)
+}
+
+/// Turns the first model a quarter about X and keeps it on the plate.
+fn turn_on_plate(scene: &mut Boxes) {
+    let by = Value::Rotation(DVec3::new(std::f64::consts::FRAC_PI_2, 0.0, 0.0));
+    let objects = ("objects", Value::RefList(vec![scene.models[0]]));
+    scene.run(
+        "object.turn",
+        &[objects, ("by", by), ("keep_on_plate", Value::Bool(true))],
+    );
+}
+
+#[test]
+fn a_turned_model_stands_on_the_plate_again() {
+    let mut scene = Boxes::new("keep-turned", &[Vec3::new(10.0, 10.0, 40.0)]);
+    turn_on_plate(&mut scene);
+    let (lowest, _) = heights(&scene, scene.models[0]);
+    assert!(lowest.abs() < 1e-6, "{lowest}");
+}
+
+#[test]
+fn a_raised_model_stays_raised_when_turned() {
+    let mut scene = Boxes::new("keep-raised", &[Vec3::new(10.0, 10.0, 40.0)]);
+    let model = scene.models[0];
+    let objects = ("objects", Value::RefList(vec![model]));
+    let by = Value::Point3(DVec3::new(0.0, 0.0, 5.0));
+    scene.run("object.move", &[objects, ("by", by)]);
+    let (_, middle) = heights(&scene, model);
+    turn_on_plate(&mut scene);
+    let (_, after) = heights(&scene, model);
+    assert!((after - middle).abs() < 1e-6, "{middle} {after}");
+}
+
+/// Gives the plate of `scene` a printer whose plate is 100 by 100 mm.
+fn use_small_plate(scene: &mut Boxes) {
+    let text = |text: &str| Value::Text(text.to_owned());
+    let kind = ("kind", Value::Choice("machine".to_owned()));
+    let from = ("from", text("Elegoo Saturn"));
+    scene.run(
+        "profile.new",
+        &[kind.clone(), ("name", text("Small")), from],
+    );
+    let values = ("values", text(r#"{"size": [100, 100, 150]}"#));
+    scene.run("profile.set", &[kind, ("name", text("Small")), values]);
+    let plate = crate::plate::first_plate(scene.engine.session().editor().document());
+    let plate = ("plate", Value::Ref(Some(plate)));
+    scene.run("plate.set_machine", &[plate, ("name", text("Small"))]);
+}
+
+#[test]
+fn filling_keeps_every_copy_on_the_plate() {
+    let mut scene = Boxes::new("fill", &[Vec3::splat(40.0)]);
+    use_small_plate(&mut scene);
+    let model = scene.models[0];
+    let corner = -scene.engine.world_box(model).unwrap().min;
+    let objects = ("objects", Value::RefList(vec![model]));
+    scene.run("object.move", &[objects, ("by", Value::Point3(corner))]);
+
+    let object = ("object", Value::Ref(Some(model)));
+    scene.run("plate.fill", &[object, ("gap", Value::mm(5.0))]);
+
+    let boxes: Vec<Box3> = scene
+        .all()
+        .into_iter()
+        .map(|model| scene.engine.world_box(model).unwrap())
+        .collect();
+    assert_eq!(boxes.len(), 4);
+    for (index, a) in boxes.iter().enumerate() {
+        assert!(a.min.x > -1e-6 && a.min.y > -1e-6, "{a:?}");
+        assert!(a.max.x < 100.0 + 1e-6 && a.max.y < 100.0 + 1e-6, "{a:?}");
+        for b in &boxes[index + 1..] {
+            let apart = (b.min - a.max).max(a.min - b.max);
+            assert!(apart.x.max(apart.y) > 5.0 - 1e-6, "{a:?} {b:?}");
+        }
+    }
 }

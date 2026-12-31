@@ -18,6 +18,8 @@ mod canvas;
 mod draw;
 mod input;
 mod level;
+#[cfg(test)]
+mod tests;
 
 /// The command that takes folds apart, which acts on the marked steps.
 const CMD_UNFOLD: &str = "graph.unfold";
@@ -47,13 +49,21 @@ define_texts! {
         SwitchVisible => "graph_view.switch_visible" = "Visible: {name}",
         SwitchShown => "graph_view.switch_shown" = "Show: {name}",
         ShowFinal => "graph_view.show_final" = "Show final: {name}",
-        ImportAlwaysOn => "graph_view.import_always_on" = "Import is always on.",
+        SwitchTemplate => "graph_view.switch_template" = "Template: {name}",
+        HintOn => "graph_view.hint.on" = "On\nRuns this step.",
+        HintVisible => "graph_view.hint.visible" = "Visible\nShows or hides it in the view.",
+        HintShown => "graph_view.hint.shown" = "Shown\nShows the model as it is after this step.",
+        HintFinal => "graph_view.hint.final" = "Shown\nShows the finished model again.",
+        HintTemplate => "graph_view.hint.template"
+            = "Template\nShows this step's result faintly beside the one you work on.",
+        ImportAlwaysOn => "graph_view.import_always_on" = "On\nImport is always on.",
         Output => "graph_view.output" = "Output of {name}",
         MenuOpen => "graph_view.menu.open" = "Open",
         MenuShow => "graph_view.menu.show" = "Show this step",
         MenuFinal => "graph_view.menu.final" = "Show final",
         MenuFreeze => "graph_view.menu.freeze" = "Freeze",
         MenuUnfreeze => "graph_view.menu.unfreeze" = "Unfreeze",
+        MenuTemplate => "graph_view.menu.template" = "Template",
         MenuColour => "graph_view.menu.colour" = "Colour",
         MenuFold => "graph_view.menu.fold" = "Fold steps…",
         MenuUnfold => "graph_view.menu.unfold" = "Unfold",
@@ -113,7 +123,8 @@ impl GraphUiMod {
 
     /// The settings the window sends with the command `command` that decide whether it can run.
     pub(crate) fn offered(&self, command: &CommandId, session: &Session) -> ParamValues {
-        if command.to_string() != CMD_UNFOLD {
+        let marked = [CMD_UNFOLD, "graph.fold", "clipboard.copy", "clipboard.cut"];
+        if !marked.contains(&command.to_string().as_str()) {
             return ParamValues::new();
         }
         let steps = self.marked_steps(session.selected_step());
@@ -198,6 +209,9 @@ impl PanelView for GraphView {
         }
         let folds = session.open_folds();
         let level = level::build(cx, self.model, folds, &self.closed_groups);
+        if self.model.is_some() {
+            self.canvas.mark_new(&level, cx.session().selected_step());
+        }
         canvas::show(self, ui, cx, &level);
         let mut shared = lock(&self.shared);
         shared.drawn = true;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The command palette: a searchable list of every command and recent project.
+//! The command palette: a searchable list of every command, kind of step, tool, workspace and
+//! recent project.
 //!
 //! The entries are worked out as data each frame, so their enabled state is always current. The
 //! palette holds only what the user typed and which entry is chosen.
@@ -8,10 +9,33 @@ use std::cmp::Reverse;
 use std::path::PathBuf;
 
 use vulcan_cmd::{Action, CommandId};
+use vulcan_graph::{ParamType, ParamValues, Value, built_in_name};
 
+use crate::asks::addable_kinds;
 use crate::editors::holds_focus;
 use crate::panel_context::PanelEnv;
+use crate::shell_mod::command_id;
+use crate::strings::define_texts;
 use crate::{Strings, Text, labels};
+
+define_texts! {
+    pub(crate) enum PaletteText {
+        /// The line shown when the query matches nothing.
+        NothingFound => "palette.nothing_found" = "Nothing found",
+        /// The hover text of Save.
+        SaveHelp => "palette.save_help" = "Saves the project.",
+        /// The hover text of Save print.
+        SavePrintHelp => "palette.save_print_help" = "Saves the file for the printer.",
+        /// The hover text of Duplicate.
+        DuplicateHelp => "palette.duplicate_help" = "Adds a copy beside the model. Both change together.",
+        /// The hover text of Fill plate.
+        FillPlateHelp => "palette.fill_plate_help" = "Adds copies until the plate is full.",
+        /// The name of the Cut tool.
+        CutModel => "palette.cut_model" = "Cut model",
+        /// The hover text of Cut model.
+        CutModelHelp => "palette.cut_model_help" = "Parts a model along a plane.",
+    }
+}
 
 #[cfg(test)]
 mod tests;
@@ -96,6 +120,8 @@ pub(crate) fn rank(labels: &[&str], query: &str) -> Vec<usize> {
 pub(crate) enum PaletteAction {
     /// Invoke the command.
     Command(CommandId),
+    /// Invoke the command with these settings.
+    With(CommandId, ParamValues),
     /// Open the recent file at this path.
     Recent(PathBuf),
 }
@@ -105,6 +131,8 @@ pub(crate) enum PaletteAction {
 pub(crate) struct PaletteEntry {
     /// The entry's text, which the query is matched against.
     pub(crate) label: String,
+    /// What the entry does, shown when the pointer rests on it and searched after the names.
+    pub(crate) hover: Option<String>,
     /// The first chord that starts the entry, as the platform shows it, or why it cannot run.
     pub(crate) detail: Option<String>,
     /// Whether choosing the entry runs it.
@@ -114,8 +142,8 @@ pub(crate) struct PaletteEntry {
 }
 
 /// The entries of the palette, in order: every command that is not internal in registry order,
-/// then every file of `recent`. A recent file's
-/// detail is its full path.
+/// every kind of step that can be added, every tool, every workspace and every file of `recent`.
+/// A recent file's detail is its full path.
 pub(crate) fn entries(env: PanelEnv<'_>, recent: &[PathBuf]) -> Vec<PaletteEntry> {
     let registry = env.session().registry();
     let shortcut = |action: &Action| labels::shortcut_text(env.session(), action, env.platform);
@@ -126,6 +154,7 @@ pub(crate) fn entries(env: PanelEnv<'_>, recent: &[PathBuf]) -> Vec<PaletteEntry
         PaletteEntry {
             label: labels::command_text(env.strings, registry, env.toggles, def),
             enabled: reason.is_none(),
+            hover: help(&def.id).map(|key| env.strings.text(key).to_owned()),
             // A command that cannot run shows why in the place of its shortcut.
             detail: match reason {
                 Some(reason) => Some(env.strings.message(&reason)),
@@ -134,6 +163,17 @@ pub(crate) fn entries(env: PanelEnv<'_>, recent: &[PathBuf]) -> Vec<PaletteEntry
             action: PaletteAction::Command(def.id.clone()),
         }
     });
+    let mut found: Vec<PaletteEntry> = commands.collect();
+    found.extend(step_entries(env));
+    for command in ["view.tool", "view.support_tool", "workspace.show"] {
+        let new = choice_entries(env, &command_id(command));
+        // Both kinds of tool have a Select; one line stands for it.
+        let new: Vec<PaletteEntry> = new
+            .into_iter()
+            .filter(|entry| !found.iter().any(|old| same_choice(old, entry)))
+            .collect();
+        found.extend(new);
+    }
     let recent = recent.iter().map(|path| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         PaletteEntry {
@@ -141,11 +181,102 @@ pub(crate) fn entries(env: PanelEnv<'_>, recent: &[PathBuf]) -> Vec<PaletteEntry
                 .strings
                 .format(Text::PaletteRecent, &[("name", name.as_ref())]),
             detail: Some(path.display().to_string()),
+            hover: None,
             enabled: true,
             action: PaletteAction::Recent(path.clone()),
         }
     });
-    commands.chain(recent).collect()
+    found.extend(recent);
+    found
+}
+
+/// One entry for each kind of step, which adds a step of that kind to the selected model.
+fn step_entries(env: PanelEnv<'_>) -> Vec<PaletteEntry> {
+    let session = env.session();
+    let command = command_id("step.add");
+    if session.registry().command(&command).is_none() {
+        return Vec::new();
+    }
+    let reason = env
+        .disabled_reason(&command)
+        .map(|reason| env.strings.message(&reason));
+    addable_kinds(session.editor().catalog())
+        .map(|kind| {
+            let value = Value::Text(kind.id.to_string());
+            let params = ParamValues::from([(built_in_name("kind"), value)]);
+            PaletteEntry {
+                label: kind.label.clone(),
+                hover: None,
+                enabled: reason.is_none(),
+                detail: reason.clone(),
+                action: PaletteAction::With(command.clone(), params),
+            }
+        })
+        .collect()
+}
+
+/// One entry for each choice of `command`, which runs it with that choice.
+fn choice_entries(env: PanelEnv<'_>, command: &CommandId) -> Vec<PaletteEntry> {
+    let session = env.session();
+    let Some(def) = session.registry().command(command) else {
+        return Vec::new();
+    };
+    let choice = def.params.defs().iter().find_map(|param| match &param.ty {
+        ParamType::Choice { options } => Some((&param.name, options)),
+        _ => None,
+    });
+    let Some((name, options)) = choice else {
+        return Vec::new();
+    };
+    let reason = env
+        .disabled_reason(command)
+        .map(|reason| env.strings.message(&reason));
+    options
+        .iter()
+        .map(|option| {
+            let action = Action::Choice {
+                command: command.clone(),
+                option: option.id.clone(),
+            };
+            let cut = command.to_string() == "view.tool" && option.id == "cut";
+            let text = |key| env.strings.text(key).to_owned();
+            let value = Value::Choice(option.id.clone());
+            let params = ParamValues::from([(name.clone(), value)]);
+            PaletteEntry {
+                label: if cut {
+                    text(PaletteText::CutModel)
+                } else {
+                    option.label.clone()
+                },
+                hover: cut.then(|| text(PaletteText::CutModelHelp)),
+                enabled: reason.is_none(),
+                detail: reason
+                    .clone()
+                    .or_else(|| labels::shortcut_text(session, &action, env.platform)),
+                action: PaletteAction::With(command.clone(), params),
+            }
+        })
+        .collect()
+}
+
+/// Whether two entries are a tool of the same name.
+fn same_choice(old: &PaletteEntry, new: &PaletteEntry) -> bool {
+    let tool = |entry: &PaletteEntry| match &entry.action {
+        PaletteAction::With(command, _) => command.to_string().starts_with("view."),
+        _ => false,
+    };
+    tool(old) && tool(new) && old.label == new.label
+}
+
+/// The hover text of the command `command`, when it has one.
+fn help(command: &CommandId) -> Option<PaletteText> {
+    match command.to_string().as_str() {
+        "file.save" => Some(PaletteText::SaveHelp),
+        "slice.save" => Some(PaletteText::SavePrintHelp),
+        "object.copy" => Some(PaletteText::DuplicateHelp),
+        "plate.fill" => Some(PaletteText::FillPlateHelp),
+        _ => None,
+    }
 }
 
 /// What the user decided in one frame of the palette.
@@ -188,10 +319,20 @@ impl Palette {
         self.choice
     }
 
-    /// The indices of the `entries` the query matches, best first.
+    /// The indices of the `entries` the query matches: by name, best first, then those whose
+    /// hover text holds the query, ignoring case, in their input order.
     pub(crate) fn shown(&self, entries: &[PaletteEntry]) -> Vec<usize> {
         let labels: Vec<&str> = entries.iter().map(|entry| entry.label.as_str()).collect();
-        rank(&labels, &self.query)
+        let mut shown = rank(&labels, &self.query);
+        let wanted = self.query.trim().to_lowercase();
+        let by_hover = entries.iter().enumerate().filter(|(index, entry)| {
+            let hover = entry.hover.as_ref();
+            !shown.contains(index)
+                && hover.is_some_and(|hover| hover.to_lowercase().contains(&wanted))
+        });
+        let by_hover: Vec<usize> = by_hover.map(|(index, _)| index).collect();
+        shown.extend(by_hover);
+        shown
     }
 
     /// Draws the palette over `ctx` and returns what the user decided.
@@ -268,6 +409,9 @@ impl Palette {
                     self.choice = 0;
                 }
                 let shown = self.shown(entries);
+                if shown.is_empty() {
+                    ui.weak(strings.text(PaletteText::NothingFound));
+                }
                 egui::ScrollArea::vertical()
                     .max_height(LIST_HEIGHT)
                     .show(ui, |ui| {
@@ -283,7 +427,10 @@ impl Palette {
                             if let Some(detail) = &entry.detail {
                                 button = button.shortcut_text(detail);
                             }
-                            let response = ui.add(button).accessible_name(&entry.label);
+                            let mut response = ui.add(button).accessible_name(&entry.label);
+                            if let Some(hover) = &entry.hover {
+                                response = response.on_hover_text(hover);
+                            }
                             if selected && moved {
                                 response.scroll_to_me(None);
                             }

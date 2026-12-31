@@ -1,11 +1,119 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Tests of how a menu entry is drawn.
 
-use vulcan_cmd::CheckKind;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
-use super::{EntryLook, entry_response};
-use crate::ThemeChoice;
-use crate::theme;
+use vulcan_cmd::engine::{Engine, EngineConfig};
+use vulcan_cmd::{CheckKind, Mod, Platform};
+use vulcan_task::PoolConfig;
+
+use super::{EntryLook, MenuBar, MenuEntry, entry_response};
+use crate::dock::Workspace;
+use crate::fixtures::scratch_dir;
+use crate::navigation::NavigationMap;
+use crate::panel_context::PanelEnv;
+use crate::preview::PreviewUiMod;
+use crate::shell_mod::{self, Bus};
+use crate::shell_ui_mod::ShellUiMod;
+use crate::support::SupportUiMod;
+use crate::theme::{self, ThemeMod, Themes};
+use crate::{GraphUiMod, ListsUiMod, Menu, Strings, ThemeChoice, UiMod, UiRegistry, View3dUiMod};
+
+/// The entries of `menu`, with the commands and the menus of the whole program.
+fn with_bar<R>(read: impl FnOnce(&MenuBar<'_>) -> R) -> R {
+    let folder = scratch_dir();
+    let bus = Bus::default();
+    let view = View3dUiMod::default();
+    let themes = Themes::load(&folder, theme::Base::Dark);
+    let themes = Arc::new(Mutex::new(themes));
+    let mut mods: Vec<Box<dyn Mod>> = vec![Box::new(ListsUiMod), Box::new(view.clone())];
+    mods.push(Box::new(PreviewUiMod));
+    mods.extend(shell_mod::window_mods(&bus));
+    mods.push(Box::new(ThemeMod(themes)));
+    #[cfg(feature = "profile")]
+    mods.push(Box::new(crate::ProfilerUiMod));
+    let engine = Engine::new(EngineConfig {
+        data: folder.join("data"),
+        pool: PoolConfig {
+            workers: 2,
+            screen_workers: 0,
+        },
+        memory_limit_bytes: None,
+        mods,
+        steps: Vec::new(),
+        pictures: None,
+    })
+    .unwrap();
+    let graph = GraphUiMod::default();
+    let ui_mods: &[&dyn UiMod] = &[
+        &ShellUiMod,
+        &ListsUiMod,
+        &view,
+        &graph,
+        &PreviewUiMod,
+        &SupportUiMod,
+        #[cfg(feature = "profile")]
+        &crate::ProfilerUiMod,
+    ];
+    let placements = UiRegistry::build(engine.session().registry(), ui_mods).unwrap();
+    let strings = Strings::new(Arc::clone(engine.session().registry()));
+    let navigation = NavigationMap::default();
+    let toggles = shell_mod::toggles().collect::<BTreeMap<_, _>>();
+    let env = PanelEnv {
+        engine: &engine,
+        strings: &strings,
+        navigation: &navigation,
+        toggles: &toggles,
+        graph: &graph,
+        platform: Platform::current(),
+        gpu: None,
+        keys_blocked: false,
+        recent: &[],
+    };
+    read(&MenuBar {
+        env,
+        placements: &placements,
+        recent: &[],
+        visible: &[],
+        tool: "select",
+        workspace: Workspace::Prepare,
+    })
+}
+
+/// The text of each entry of `entries`, with a dash for a line.
+fn texts(entries: &[MenuEntry]) -> Vec<&str> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Item { text, .. }
+            | MenuEntry::With { text, .. }
+            | MenuEntry::Recent { text, .. }
+            | MenuEntry::Note { text } => text.as_str(),
+            MenuEntry::Group { label, .. } => label.as_str(),
+            MenuEntry::Separator => "-",
+        })
+        .collect()
+}
+
+#[test]
+fn the_two_ways_to_save_have_two_names() {
+    with_bar(|bar| {
+        let file = bar.entries(Menu::File);
+        let saving = ["Save", "Save as…", "Export…", "-", "Save print…"];
+        let texts = texts(&file);
+        assert!(texts.windows(5).any(|lines| lines == saving), "{texts:?}");
+    });
+}
+
+/// Every command a person can run stands in a named part of a menu.
+#[test]
+fn every_built_in_command_has_a_place() {
+    with_bar(|bar| {
+        let unplaced = bar.unplaced_groups();
+        assert!(unplaced.is_empty(), "{unplaced:#?}");
+    });
+}
 
 /// The number of rectangle outlines in `shape` whose stroke is `stroke`.
 fn outlines(shape: &egui::Shape, stroke: egui::Stroke) -> usize {
@@ -20,14 +128,13 @@ fn outlines(shape: &egui::Shape, stroke: egui::Stroke) -> usize {
 /// how many outlines in the focus stroke of `dark` or light look the frame drew.
 fn focus_outlines(dark: bool, focused: bool) -> usize {
     let ctx = egui::Context::default();
-    theme::apply_theme(
-        &ctx,
-        if dark {
-            ThemeChoice::Dark
-        } else {
-            ThemeChoice::Light
-        },
-    );
+    let (choice, base) = if dark {
+        (ThemeChoice::Dark, theme::Base::Dark)
+    } else {
+        (ThemeChoice::Light, theme::Base::Light)
+    };
+    let themes = theme::Themes::load(&scratch_dir(), base);
+    theme::apply_theme(&ctx, &choice, &themes);
     let look = EntryLook {
         text: "Move Tool",
         shortcut: None,
@@ -51,7 +158,10 @@ fn focus_outlines(dark: bool, focused: bool) -> usize {
     }
     frame(&ctx);
     let output = frame(&ctx);
-    let stroke = theme::shell_visuals(dark).widgets.active.bg_stroke;
+    let stroke = theme::shell_visuals(&theme::Theme::stock(base))
+        .widgets
+        .active
+        .bg_stroke;
     output
         .shapes
         .iter()

@@ -11,23 +11,23 @@ use std::sync::Arc;
 use glam::{DVec2, DVec3};
 use vulcan_geom::Box3;
 use vulcan_graph::eval::visible;
-use vulcan_graph::scene::PLATE;
-use vulcan_graph::{Document, KindId, ObjectId, Value, built_in_name as name};
+use vulcan_graph::{Document, ObjectId, Value, built_in_name as name};
 use vulcan_profile::MachineValues;
 
 use crate::checks::{CheckState, Find, Held, Listed, cup_limit_n, together};
 use crate::engine::Engine;
-use crate::problems;
-use crate::slice::{beside_plate, repairs, strays};
+use crate::slice::{beside_plate, repairs};
 use crate::steps::register_messages;
-use crate::{Fix, Mod, Problem, Registrar, RegistryError, plate};
+use crate::{Fix, Mod, Registrar, RegistryError, plate};
 
 mod commands;
 mod fixes;
+mod rows;
 mod shape;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use rows::ListRow;
 pub use shape::IssueShape;
 
 /// The empty pixels of the screen a model has to keep from its edge.
@@ -54,20 +54,6 @@ pub enum IssueKind {
 }
 
 impl IssueKind {
-    /// The colour that marks the kind, as red, green and blue from 0 to 1. The colours are
-    /// UVtools', but for empty layers, which it gives none.
-    pub fn colour(self) -> [f32; 3] {
-        let colour: [u8; 3] = match self {
-            IssueKind::Island => [255, 255, 0],
-            IssueKind::Overhang => [255, 105, 180],
-            IssueKind::Trap => [255, 165, 0],
-            IssueKind::Cup => [180, 235, 255],
-            IssueKind::Bounds | IssueKind::Height => [255, 60, 60],
-            IssueKind::Empty => [160, 160, 160],
-        };
-        colour.map(|channel| f32::from(channel) / 255.0)
-    }
-
     /// The word for the kind in an issue's key and in what outside programs read.
     pub(crate) fn word(self) -> &'static str {
         match self {
@@ -284,52 +270,6 @@ impl Engine {
         }
     }
 
-    /// One line for each model that has issues, with a button that goes to the first of them.
-    /// Hidden issues are not counted, nor the islands and overhangs of a model without supports,
-    /// which are to be expected until it has them, and what a model over the edge of the build
-    /// volume says of its room, which its own line says. Before them, one line while layers are
-    /// still being checked.
-    pub(crate) fn issue_problems(&self) -> Vec<Problem> {
-        let document = self.session().editor().document();
-        let kind = KindId::parse(PLATE).expect("a built-in kind id is valid");
-        let supported: BTreeSet<ObjectId> = self
-            .checks
-            .models()
-            .filter(|(_, held)| held.supported)
-            .map(|(model, _)| model)
-            .collect();
-        let mut found = Vec::new();
-        for plate in document.objects_of_kind(&kind) {
-            let list = self.issues(plate.id());
-            if matches!(list.state, CheckState::Checking { .. }) {
-                found.push(problems::checking());
-            }
-            let volume = plate::machine(document, plate.id())
-                .map(|machine| MachineValues::of(&machine).size_mm);
-            let sticks_out = |model| {
-                let room = volume.zip(self.world_box(model));
-                room.is_some_and(|(volume, bounds)| strays(bounds, volume)[1].is_some())
-            };
-            // Each model's number of counted issues, with the key of the first.
-            let mut counted: BTreeMap<ObjectId, (usize, &str)> = BTreeMap::new();
-            for issue in list.issues.iter().filter(|issue| !issue.hidden) {
-                let loose = matches!(issue.kind, IssueKind::Island | IssueKind::Overhang);
-                let room = matches!(issue.kind, IssueKind::Bounds | IssueKind::Height);
-                if let Some(model) = issue.model
-                    && !(loose && !supported.contains(&model))
-                    && !(room && sticks_out(model))
-                {
-                    counted.entry(model).or_insert((0, &issue.key)).0 += 1;
-                }
-            }
-            found.extend(counted.into_iter().filter_map(|(model, (count, first))| {
-                let title = problems::title(document.object(model)?);
-                Some(problems::has_issues(model, &title, count, first))
-            }));
-        }
-        found
-    }
-
     /// Adds the islands, overhangs, traps and cups of `model`, but for those that `closed` marks.
     fn found_in_layers(
         &self,
@@ -402,11 +342,8 @@ impl Engine {
             })
             .fold(0.0, f64::max);
         // Whether the box can stand inside the screen as it is, and whether it can print at all.
-        let level_fits = [0, 1].into_iter().all(|axis| {
-            bounds.max[axis] - bounds.min[axis]
-                <= machine.size_mm[axis] - 2.0 * spare[axis] + SAME_MM
-        });
-        let low_enough = bounds.max.z - bounds.min.z <= machine.size_mm.z + SAME_MM;
+        let level_fits = level_fits(bounds, machine);
+        let low_enough = low_enough(bounds, machine);
         let scale = || fixes::scale_to_fit(model);
         let issue = |kind: IssueKind, layers: Option<Range<u32>>, size, around: Box3, fixes| {
             let at = (around.min + around.max) / 2.0;
@@ -512,6 +449,19 @@ impl Engine {
             layer += 1;
         }
     }
+}
+
+/// Whether the box `bounds` can stand inside the screen of `machine` by a level move.
+fn level_fits(bounds: Box3, machine: &MachineValues) -> bool {
+    let spare = screen_margin_mm(machine);
+    [0, 1].into_iter().all(|axis| {
+        bounds.max[axis] - bounds.min[axis] <= machine.size_mm[axis] - 2.0 * spare[axis] + SAME_MM
+    })
+}
+
+/// Whether the box `bounds` is no higher than `machine` prints.
+fn low_enough(bounds: Box3, machine: &MachineValues) -> bool {
+    bounds.max.z - bounds.min.z <= machine.size_mm.z + SAME_MM
 }
 
 /// Whether one of `models` cures something on `layer`.

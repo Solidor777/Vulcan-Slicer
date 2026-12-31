@@ -9,9 +9,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::session::Request;
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::project::{self, LoadWarning, ProjectError, Snapshot, ViewState};
-use vulcan_graph::{Catalog, Editor, History, KindId, ParamDef, ParamType, ParamValues, Value};
+use vulcan_graph::{
+    Catalog, ChoiceOption, Editor, History, KindId, Message, ParamDef, ParamType, ParamValues,
+    QualifiedName, Value,
+};
 use vulcan_io::{Format, MeshIoError, MeshStore};
-use vulcan_profile::Profile;
+use vulcan_profile::Library;
 use vulcan_task::{Queue, TaskContext};
 
 use crate::command::{command_id, plain, schema, setting};
@@ -19,8 +22,8 @@ use crate::plate;
 use crate::profiles::{self, SharedLibrary};
 use crate::steps::{StepMod, items};
 use crate::{
-    CommandContext, CommandDef, CommandError, JobFinish, JobKind, JobStart, JobWork, KeyChord, Mod,
-    Registrar, RegistryError, Session,
+    CommandContext, CommandDef, CommandError, JobFinish, JobKind, JobStart, JobWork, KeyChord,
+    MessageDef, Mod, Registrar, RegistryError, Session,
 };
 
 mod export;
@@ -28,11 +31,25 @@ mod import;
 #[cfg(test)]
 mod tests;
 
+/// The id of the command that makes a new project.
+const NEW: &str = "file.new";
 /// The id of the command that saves to the project's own file.
 pub(crate) const SAVE: &str = "file.save";
 /// The id of the command that saves to a chosen file.
 pub(crate) const SAVE_AS: &str = "file.save_as";
 pub(crate) const REPLACE_FILE: &str = "step.replace_file";
+/// The message that says why there is no file to replace.
+const NOT_AN_IMPORT: &str = "step.not_an_import";
+/// The sentence of [`NOT_AN_IMPORT`].
+const NOT_AN_IMPORT_TEXT: &str = "Only an Import step has a file to replace.";
+
+/// The units a file that states none can be read in: the id and label of the choice, and the
+/// millimetres in one.
+const UNITS: [(&str, &str, f32); 3] = [
+    ("mm", "Millimetres", 1.0),
+    ("cm", "Centimetres", 10.0),
+    ("inch", "Inches", 25.4),
+];
 
 /// Where the project of a crashed run is.
 #[derive(Clone)]
@@ -64,12 +81,28 @@ pub(crate) fn lock(runs: &SharedRuns) -> MutexGuard<'_, Runs> {
     runs.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A project that holds one plate for `machine`, when there is one that a plate can take, and
-/// counts as saved.
-pub(crate) fn new_editor(catalog: &Arc<Catalog>, machine: Option<&Profile>) -> Editor {
-    let machine = machine.filter(|machine| plate::lacking(machine).is_none());
-    let document = vulcan_ops::new_project(catalog, machine);
-    Editor::from_parts(document, History::default(), Arc::clone(catalog))
+/// A project that holds one plate and counts as saved. The plate has the printer picked last, when
+/// there is one that a plate can take, and with it the resin picked last, when that is for the
+/// printer.
+pub(crate) fn new_editor(catalog: &Arc<Catalog>, library: &Library) -> Editor {
+    let machine = library
+        .picked_machine()
+        .filter(|machine| plate::lacking(machine).is_none());
+    let fresh = |document| Editor::from_parts(document, History::default(), Arc::clone(catalog));
+    let mut editor = fresh(vulcan_ops::new_project(catalog, machine));
+    let resin = library.picked_resin().filter(|resin| {
+        machine.is_some_and(|machine| plate::printer_other_than(resin, &machine.name).is_none())
+    });
+    let Some(resin) = resin else {
+        return editor;
+    };
+    let at = plate::first_plate(editor.document());
+    let label = Message::new(command_id(NEW).name().clone());
+    editor
+        .edit(&label, None, |edit| plate::pick(edit, at, &resin))
+        .expect("a resin of the library fits a new plate");
+    // The resin is part of what a new project holds, not a change to it.
+    fresh(editor.document().clone())
 }
 
 /// Registers the `file` commands.
@@ -100,7 +133,7 @@ impl Mod for FileMod {
         let commands = [
             {
                 let library = Arc::clone(&self.library);
-                CommandDef::new(command_id("file.new"), "New", move |context, params| {
+                CommandDef::new(command_id(NEW), "New", move |context, params| {
                     new_project(context, &library, params)
                 })
                 .with_shortcut(chord("Mod+N"))
@@ -125,20 +158,23 @@ impl Mod for FileMod {
                 }])),
             job("file.import", "Import", import::import)
                 .with_shortcut(chord("Mod+I"))
-                .with_params(schema(vec![setting(
-                    "paths",
-                    "Files",
-                    ParamType::List {
-                        item: Box::new(ParamType::FilePath {
-                            save: false,
-                            extensions: model_extensions(),
-                        }),
-                        min_len: 0,
-                        max_len: usize::MAX,
-                    },
-                    None,
-                    "A list of model files.",
-                )])),
+                .with_params(schema(vec![
+                    setting(
+                        "paths",
+                        "Files",
+                        ParamType::List {
+                            item: Box::new(ParamType::FilePath {
+                                save: false,
+                                extensions: model_extensions(),
+                            }),
+                            min_len: 0,
+                            max_len: usize::MAX,
+                        },
+                        None,
+                        "A list of model files.",
+                    ),
+                    unit_setting(),
+                ])),
             job("file.export", "Export", export::export)
                 .with_shortcut(chord("Mod+E"))
                 .with_params(schema(vec![
@@ -235,9 +271,15 @@ impl Mod for StepFilesMod {
             Some(Value::Ref(None)),
             "The Import step; empty for the selected one.",
         );
+        let reason = QualifiedName::parse(NOT_AN_IMPORT).expect("a built-in message key is valid");
+        registrar.message(MessageDef::new(reason.clone(), NOT_AN_IMPORT_TEXT))?;
         registrar.command(
             job(REPLACE_FILE, "Replace file", import::replace_file)
-                .with_params(schema(vec![step, model_path(false)])),
+                .with_params(schema(vec![step, model_path(false), unit_setting()]))
+                .with_enabled_because(
+                    |session, params| import::replaced_step(session, params).is_some(),
+                    reason,
+                ),
         )
     }
 }
@@ -282,6 +324,36 @@ fn model_path(save: bool) -> ParamDef {
         extensions: model_extensions(),
     };
     setting("path", "File", ty, None, "The file.")
+}
+
+/// The setting that says what unit the files are in that state none.
+fn unit_setting() -> ParamDef {
+    let options = UNITS
+        .iter()
+        .map(|&(id, label, _)| ChoiceOption {
+            id: id.to_owned(),
+            label: label.to_owned(),
+        })
+        .collect();
+    let default = Value::Choice(UNITS[0].0.to_owned());
+    setting(
+        "unit",
+        "Unit",
+        ParamType::Choice { options },
+        Some(default),
+        "The unit of a file that states none.",
+    )
+}
+
+/// The millimetres in the unit the run names, one when it names none.
+fn unit_mm(params: &ParamValues) -> f32 {
+    let Some(Value::Choice(chosen)) = params.get(&name("unit")) else {
+        return 1.0;
+    };
+    UNITS
+        .iter()
+        .find(|(id, ..)| id == chosen)
+        .map_or(1.0, |&(.., mm)| mm)
 }
 
 /// The file the run names, as a full path, so that it stays the same file when the program is
@@ -349,7 +421,7 @@ fn new_project(
 ) -> Result<(), CommandError> {
     may_replace(context.session(), given_up(context.session(), params))?;
     let catalog = context.session().registry().catalog();
-    let editor = new_editor(catalog, profiles::lock(library).picked_machine());
+    let editor = new_editor(catalog, &profiles::lock(library));
     context.set_project(editor, None, ViewState::default(), Vec::new());
     Ok(())
 }

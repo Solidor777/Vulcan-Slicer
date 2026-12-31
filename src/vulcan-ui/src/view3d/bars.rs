@@ -5,12 +5,12 @@
 use std::path::Path;
 
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, Color32, Rect, Ui};
+use eframe::egui::{self, Rect, Ui};
 use glam::DVec3;
 use vulcan_cmd::{Action, ParamValues, Value};
 use vulcan_graph::frames::{turn_angles, turn_matrix};
 use vulcan_graph::{GestureId, ObjectId, ParamDef, ParamType, Unit, scene};
-use vulcan_render::{GizmoDrawing, GizmoLine, Rgba};
+use vulcan_render::{GizmoDrawing, GizmoLine};
 
 use super::drag::{cancel_drag, centre_value, scale_settings, settings, shown_steps};
 use super::scene::{Target, selected_nodes, text};
@@ -19,6 +19,7 @@ use crate::editors::take_cancelled_gestures;
 use crate::invoke::select_all;
 use crate::labels::shortcut_text;
 use crate::strings::{Text, define_texts};
+use crate::theme::{self, Role};
 use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
 
 define_texts! {
@@ -194,12 +195,6 @@ define_texts! {
     }
 }
 
-/// The colour of the "Showing step" bar.
-const STEP_BAR: Color32 = Color32::from_rgb(30, 80, 160);
-
-/// The colour of the lines that show where a step failed.
-const MARK: Rgba = Rgba([255, 60, 200, 255]);
-
 /// The width of the box for the number of copies, in logical pixels.
 const COUNT_WIDTH: f32 = 48.0;
 
@@ -246,7 +241,7 @@ pub(super) fn tool_rail(
 /// The blue bar naming the shown step, while the selected model, else any, shows one. It lies over
 /// the top of the picture in `rect`, so that the picture keeps its size and stays still while the
 /// person goes from step to step.
-pub(super) fn step_bar(ui: &mut Ui, cx: &mut PanelContext<'_>, rect: Rect) {
+pub(super) fn step_bar(ui: &mut Ui, cx: &mut PanelContext<'_>, rect: Rect) -> f32 {
     let session = cx.session();
     let shown = session.shown();
     let selected = session.selection().primary();
@@ -254,11 +249,11 @@ pub(super) fn step_bar(ui: &mut Ui, cx: &mut PanelContext<'_>, rect: Rect) {
         .and_then(|model| shown.get_key_value(&model))
         .or_else(|| shown.iter().next())
     else {
-        return;
+        return 0.0;
     };
     let steps = scene::steps_of(session.editor().document(), *model);
     let Some(index) = steps.iter().position(|known| known == step) else {
-        return;
+        return 0.0;
     };
     let model_name = session
         .editor()
@@ -277,14 +272,16 @@ pub(super) fn step_bar(ui: &mut Ui, cx: &mut PanelContext<'_>, rect: Rect) {
     let builder = egui::UiBuilder::new()
         .max_rect(rect)
         .sense(egui::Sense::click_and_drag());
-    ui.scope_builder(builder, |ui| {
-        egui::Frame::new()
-            .fill(STEP_BAR)
+    let drawn = ui.scope_builder(builder, |ui| {
+        let fill = theme::colour(ui.ctx(), Role::StepBar);
+        let frame = egui::Frame::new()
+            .fill(fill)
             .inner_margin(4)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let help = cx.strings().text(View3dText::ShowingStepHelp);
-                    ui.colored_label(Color32::WHITE, words).on_hover_text(help);
+                    ui.colored_label(theme::readable_on(fill), words)
+                        .on_hover_text(help);
                     if ui
                         .button(cx.strings().text(View3dText::ShowFinal))
                         .clicked()
@@ -298,7 +295,9 @@ pub(super) fn step_bar(ui: &mut Ui, cx: &mut PanelContext<'_>, rect: Rect) {
                     ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
                 });
             });
+        frame.response.rect.height()
     });
+    drawn.inner
 }
 
 /// A drag of a number that is under way.
@@ -422,7 +421,7 @@ pub(super) fn how_many(ui: &mut Ui, cx: &mut PanelContext<'_>, text: &mut String
 }
 
 /// The lines that show where the selected step failed, drawn over the models.
-pub(super) fn step_marks(cx: &PanelContext<'_>, drawing: &mut GizmoDrawing) {
+pub(super) fn step_marks(ctx: &egui::Context, cx: &PanelContext<'_>, drawing: &mut GizmoDrawing) {
     let session = cx.session();
     let Some(step) = session.selected_step() else {
         return;
@@ -436,13 +435,12 @@ pub(super) fn step_marks(cx: &PanelContext<'_>, drawing: &mut GizmoDrawing) {
         return;
     };
     let marks = cx.evaluator().state(model, step).marks;
-    drawing
-        .lines
-        .extend(marks.iter().map(|&[from, to]| GizmoLine {
-            from,
-            to,
-            colour: MARK,
-        }));
+    let colour = theme::line_colour(ctx, Role::Failed);
+    drawing.lines.extend(
+        marks
+            .iter()
+            .map(|&[from, to]| GizmoLine { from, to, colour }),
+    );
 }
 
 /// The three number fields, the editors of the settings panel.

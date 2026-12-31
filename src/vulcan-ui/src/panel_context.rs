@@ -16,8 +16,8 @@ use vulcan_cmd::slice::LostEdit;
 use vulcan_cmd::slice::{AllLayers, SeenLayer, SliceInfo};
 use vulcan_cmd::supports::ghost::{Ghost, GhostAsk};
 use vulcan_cmd::{
-    Balance, CommandId, IssueList, JobId, Jobs, LayerHeights, MeshFacts, PanelId, Platform,
-    Problem, Session,
+    Balance, CommandId, IssueList, JobId, Jobs, LayerHeights, ListRow, MeshFacts, PanelId,
+    Platform, Problem, Session,
 };
 use vulcan_geom::{Box3, Mesh, Spot};
 use vulcan_graph::eval::Evaluator;
@@ -25,6 +25,7 @@ use vulcan_graph::{GestureId, Message, ObjectId, ParamValues};
 use vulcan_profile::Library;
 use vulcan_task::Pool;
 
+use crate::dock::Workspace;
 use crate::{GraphUiMod, NavigationMap, Strings, asks, labels, menu};
 
 /// One change a panel asks the window to make.
@@ -54,6 +55,8 @@ pub(crate) enum PanelEffect {
     AskSkin(ObjectId),
     /// Draw the layers beside the one looked at on a plate, at these offsets from it.
     LookNear(ObjectId, Vec<i32>),
+    /// Show a workspace with this panel in sight: not hidden and the open tab of its group.
+    Reveal(Workspace, PanelId),
 }
 
 /// The first plate of the project.
@@ -214,6 +217,11 @@ impl<'a> PanelContext<'a> {
         self.env.engine.issues(self.plate())
     }
 
+    /// The list of what is wrong with the project and the plate, as it is shown.
+    pub(crate) fn list_rows(&self) -> Vec<ListRow> {
+        self.env.engine.list_rows(self.plate())
+    }
+
     /// The layer heights of the issues and of the layer views.
     pub(crate) fn layer_heights(&self) -> LayerHeights {
         self.env.engine.layer_heights(self.plate())
@@ -328,6 +336,11 @@ impl<'a> PanelContext<'a> {
     /// The platform whose keys and names are shown.
     pub fn platform(&self) -> Platform {
         self.env.platform
+    }
+
+    /// Queues showing `workspace` with `panel` in sight.
+    pub(crate) fn reveal(&mut self, workspace: Workspace, panel: PanelId) {
+        self.effects.push(PanelEffect::Reveal(workspace, panel));
     }
 
     /// Queues a run of `command`. Runs that share a `gesture` are one history entry.

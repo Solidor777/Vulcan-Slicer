@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use vulcan_cmd::slice::{PreviewPicture, PrintPart, Refusal, RepairSum, SliceInfo, SliceState};
 use vulcan_cmd::{IssueSize, JobId, JobState, SummaryPage};
+pub(crate) use vulcan_graph::eval::grouped;
 use vulcan_graph::{Message, Value, built_in_name as name};
 
 use super::all_layers::AllLayersView;
@@ -14,10 +15,14 @@ use super::table;
 use crate::lists::issues::size_text;
 use crate::lists::problems::fix_button;
 use crate::panel_context::scrolled_rows;
+use crate::profiles::ask_resin;
 use crate::shell_mod::{CMD_WORKSPACE, command_id};
 use crate::strings::define_texts;
-use crate::theme;
+use crate::theme::{self, Role};
 use crate::{PanelContext, PanelView, Strings};
+
+#[cfg(test)]
+mod tests;
 
 define_texts! {
     pub(super) enum SummaryText {
@@ -33,6 +38,7 @@ define_texts! {
         /// Placeholder: `why`.
         OutOfDate => "preview.out_of_date" = "Out of date: {why}.",
         Prepare => "preview.go_to_prepare" = "Go to Prepare",
+        ChooseResin => "preview.choose_resin" = "Choose resin",
         /// Placeholders: `hours`, `minutes`.
         AboutHours => "preview.about_hours" = "about {hours} h {minutes} min",
         /// Placeholder: `minutes`.
@@ -53,6 +59,11 @@ define_texts! {
         /// Placeholders: `layer`, `force`.
         StrongestPull => "preview.strongest_pull"
             = "Peak pull: {force} N, layer {layer}",
+        /// Placeholders: `force`, `limit`, `layer`.
+        PullOverLimit => "preview.pull_over_limit"
+            = "Peak pull: {force} N, limit {limit} N, layer {layer}",
+        /// Placeholder: `amount`.
+        Price => "preview.price" = "Price: {amount}",
         StrongestPullHelp => "preview.strongest_pull_help"
             = "An estimate, not calibrated for your printer.",
         /// Placeholders: `name`, `layer`, `force`.
@@ -133,19 +144,6 @@ fn clock(seconds: u64) -> String {
     }
 }
 
-/// A whole number with its digits grouped in threes.
-pub(crate) fn grouped(number: u64) -> String {
-    let digits = number.to_string();
-    let mut grouped = String::with_capacity(digits.len() * 4 / 3);
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    grouped
-}
-
 /// An amount of resin: whole from ten up, else with one decimal.
 fn amount(value: f64) -> String {
     if value >= 10.0 {
@@ -161,6 +159,14 @@ fn refusal(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, refusal: &Refusal) {
         ui.label(cx.strings().message(&refusal.why));
         if let Some(fix) = &refusal.fix {
             fix_button(ui, cx, fix);
+        }
+        let no_resin = Message::parse("slice.no_resin").expect("a built-in message key is valid");
+        if refusal.why == no_resin
+            && ui
+                .button(cx.strings().text(SummaryText::ChooseResin))
+                .clicked()
+        {
+            ask_resin(ui.ctx());
         }
     });
 }
@@ -254,7 +260,7 @@ fn running(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, info: &SliceInfo, left:
 fn shown_layer(
     ui: &mut egui::Ui,
     cx: &mut PanelContext<'_>,
-    text: &str,
+    text: impl Into<egui::WidgetText>,
     help: SummaryText,
     layer: u32,
 ) {
@@ -300,7 +306,7 @@ fn cups(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
             ("force", force.as_str()),
         ];
         let text = strings.format(SummaryText::Cup, &args);
-        shown_layer(ui, cx, &text, SummaryText::CupHelp, at_layer);
+        shown_layer(ui, cx, text, SummaryText::CupHelp, at_layer);
     }
 }
 
@@ -470,6 +476,10 @@ impl SummaryPanel {
                     let grams = amount(grams);
                     ui.label(strings.format(SummaryText::Grams, &[("amount", &grams)]));
                 }
+                if let Some(price) = numbers.price {
+                    let price = format!("{price:.2}");
+                    ui.label(strings.format(SummaryText::Price, &[("amount", &price)]));
+                }
                 ui.label(if info.layers == 1 {
                     strings.text(SummaryText::OneLayer).to_owned()
                 } else {
@@ -499,9 +509,23 @@ impl SummaryPanel {
             // Layers are counted from 1 for a person.
             let layer = grouped(u64::from(peel.layer) + 1);
             let force = format!("{:.0}", peel.force_n);
-            let args = [("layer", layer.as_str()), ("force", force.as_str())];
-            let text = strings.format(SummaryText::StrongestPull, &args);
-            shown_layer(ui, cx, &text, SummaryText::StrongestPullHelp, peel.layer);
+            let text = match peel.limit_n.filter(|_| !peel.over.is_empty()) {
+                Some(limit_n) => {
+                    let limit = format!("{limit_n:.0}");
+                    let args = [
+                        ("force", force.as_str()),
+                        ("limit", limit.as_str()),
+                        ("layer", layer.as_str()),
+                    ];
+                    let text = strings.format(SummaryText::PullOverLimit, &args);
+                    egui::RichText::new(text).color(theme::colour(ui.ctx(), Role::Warning))
+                }
+                None => {
+                    let args = [("layer", layer.as_str()), ("force", force.as_str())];
+                    egui::RichText::new(strings.format(SummaryText::StrongestPull, &args))
+                }
+            };
+            shown_layer(ui, cx, text, SummaryText::StrongestPullHelp, peel.layer);
         }
         cups(ui, cx);
         if !info.figures.is_empty() {

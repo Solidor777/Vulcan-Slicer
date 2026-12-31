@@ -8,21 +8,26 @@ use std::sync::{Arc, Weak};
 use eframe::egui;
 use eframe::egui_wgpu::{RenderState, wgpu};
 use glam::{DAffine3, DVec3};
-use vulcan_cmd::SUPPORT_COLOUR;
 use vulcan_geom::Mesh;
 use vulcan_graph::ObjectId;
 use vulcan_render::screen::ScreenRect;
 use vulcan_render::{
     Camera, Colours, CutPlane, GizmoDrawing, ItemKind, LayerColours, Light, Look,
-    MESH_MEMORY_BYTES, MeshBlock, PickHit, Scene, SceneItem, ViewRenderer, WireBlock, block_count,
-    build_block, build_wire,
+    MESH_MEMORY_BYTES, MeshBlock, Palette, PickHit, Scene, SceneItem, ViewRenderer, WireBlock,
+    block_count, build_block, build_wire,
 };
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
 use super::scene::{Model, Parts};
 
+#[cfg(test)]
+mod tests;
+
 /// How far the colour of the model under the pointer goes toward white, from 0 to 1.
 const HOVER_LIFT: f32 = 0.35;
+
+/// The object number of a template, which stands for no model, so that a pick of it says nothing.
+const NO_MODEL: u32 = u32::MAX - 1;
 
 /// A small mesh drawn over the models: a highlight or a ghost.
 pub(super) struct Extra {
@@ -59,6 +64,23 @@ pub(super) struct Surroundings<'a> {
     pub(super) colours: Colours,
     /// The width of the lines of a wireframe, in pixels of the picture.
     pub(super) wire_px: f32,
+    /// The colours of everything but the objects.
+    pub(super) palette: Palette,
+    /// The colour of a model that has none of its own.
+    pub(super) model_colour: [f32; 3],
+    /// The colour of the supports.
+    pub(super) support_colour: [f32; 3],
+}
+
+/// The colours of the last drawn picture.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(super) struct Worn {
+    pub(super) palette: Palette,
+    /// The colour of each model that is drawn, without its supports.
+    pub(super) models: Vec<(ObjectId, [f32; 3])>,
+    /// Each part of a template that is drawn: its model, how it is drawn and its mesh.
+    pub(super) templates: Vec<(ObjectId, ItemKind, Arc<Mesh>)>,
 }
 
 /// What a worker builds of one block of a mesh.
@@ -99,6 +121,9 @@ pub(super) struct Picture {
     /// The models the last picture drew see-through.
     #[cfg(test)]
     pub(super) faint: Vec<ObjectId>,
+    /// The colours of the last picture.
+    #[cfg(test)]
+    pub(super) worn: Worn,
     /// The texture egui shows and its size in pixels.
     texture: Option<(egui::TextureId, [u32; 2])>,
 }
@@ -116,6 +141,12 @@ impl Picture {
             layers: None,
             #[cfg(test)]
             faint: Vec::new(),
+            #[cfg(test)]
+            worn: Worn {
+                palette: Palette::PRINT,
+                models: Vec::new(),
+                templates: Vec::new(),
+            },
             texture: None,
         }
     }
@@ -173,7 +204,7 @@ impl Picture {
         }
         let wanted: Vec<SceneItem> = models
             .iter()
-            .flat_map(|model| items(&model.look, 0))
+            .flat_map(|model| items(&model.look, 0).chain(items(&model.templates, NO_MODEL)))
             .chain(extras.iter().cloned())
             .collect();
         let blocks = self.renderer.missing_blocks(&wanted);
@@ -231,11 +262,22 @@ impl Picture {
             } else {
                 behind = true;
             }
+            // A template that is still being built does not hold its model back.
+            behind |= model.templates.iter().any(|(mesh, _)| {
+                let address = Arc::as_ptr(mesh).addr();
+                keys.iter().any(|&(held, ..)| held == address)
+            });
         }
 
         self.numbers.clear();
         #[cfg(test)]
         self.faint.clear();
+        #[cfg(test)]
+        {
+            self.worn.palette = scene.palette;
+            self.worn.models.clear();
+            self.worn.templates.clear();
+        }
         let mut drawn = Vec::new();
         for model in models {
             let Some((parts, own)) = self.ready.get(&model.id) else {
@@ -258,18 +300,33 @@ impl Picture {
             } else {
                 ItemKind::Solid
             };
+            let colour = lifted(model.colour.unwrap_or(scene.model_colour));
+            #[cfg(test)]
+            self.worn.models.push((model.id, colour));
             drawn.extend(items(&parts[..*own], number).map(|item| SceneItem {
                 kind,
-                colour: lifted(model.colour),
+                colour,
                 selected: model.selected,
                 dimmed: !model.current,
                 ..item
             }));
             drawn.extend(items(&parts[*own..], number + 1).map(|item| SceneItem {
                 kind,
-                colour: lifted(SUPPORT_COLOUR),
+                colour: lifted(scene.support_colour),
                 dimmed: !model.current,
                 support: true,
+                ..item
+            }));
+            #[cfg(test)]
+            self.worn.templates.extend(
+                model
+                    .templates
+                    .iter()
+                    .map(|(mesh, _)| (model.id, ItemKind::Faint, Arc::clone(mesh))),
+            );
+            drawn.extend(items(&model.templates, NO_MODEL).map(|item| SceneItem {
+                kind: ItemKind::Faint,
+                colour: model.colour.unwrap_or(scene.model_colour),
                 ..item
             }));
         }
@@ -298,6 +355,7 @@ impl Picture {
                 light: scene.light,
                 colours,
                 wire_px: scene.wire_px,
+                palette: scene.palette,
             },
         );
         let mut egui = self.state.renderer.write();

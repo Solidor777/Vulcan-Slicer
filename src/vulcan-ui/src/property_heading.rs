@@ -55,6 +55,26 @@ pub(crate) fn movement_heading<'a>(
     new.map(|heading| strings.text(heading))
 }
 
+/// Draws the rows of `group` under its name, which shuts and opens them; `open` opens them now.
+pub(crate) fn group_rows(
+    ui: &mut egui::Ui,
+    group: &ParamGroup,
+    open: bool,
+    rows: impl FnOnce(&mut egui::Ui),
+) {
+    let salt = ("property", group.id.to_string());
+    if open {
+        // A group opened this way is open at once, so that a row in it can be scrolled to.
+        ui.ctx()
+            .animate_bool_with_time(ui.make_persistent_id(egui::IdSalt::new(&salt)), true, 0.0);
+    }
+    egui::CollapsingHeader::new(egui::RichText::new(&group.label).weak())
+        .id_salt(salt)
+        .default_open(true)
+        .open(open.then_some(true))
+        .show_unindented(ui, rows);
+}
+
 /// The groups of `schema` that hold at least one of `shown`, each with those of its settings,
 /// in the schema's order.
 pub(crate) fn rows_by_property<'a>(

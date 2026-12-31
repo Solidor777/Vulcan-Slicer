@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The cross-section and the layer shown: the commands that write them into the view state, the
+//! The cross-section and the layers shown: the commands that write them into the view state, the
 //! plane that cuts the picture and the handle that drags it.
 
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, Ui};
+use eframe::egui::{Painter, Pos2, Rect, Stroke, Ui};
 use glam::{DVec2, DVec3};
 use vulcan_cmd::slice::SliceInfo;
 use vulcan_cmd::{CommandDef, KeyChord, ParamValues, Registrar, RegistryError, Value};
@@ -16,6 +16,7 @@ use vulcan_render::{Camera, CutPlane};
 use super::bars::View3dText;
 use super::{Shared, chosen, command_id, lock, name};
 use crate::editors::show_field;
+use crate::theme::{self, Role};
 use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit};
 
 /// The choice that leaves a setting as it is.
@@ -81,6 +82,12 @@ fn stepped(layer: u32, step: &str, number: u32) -> u32 {
     }
 }
 
+/// The lower end `from` of the layers shown up to `to`: never above `to`, and none at the lowest
+/// layer, where the layers are shown from the plate.
+fn lower_end(from: Option<u32>, to: u32) -> Option<u32> {
+    from.map(|from| from.min(to)).filter(|&from| from > 0)
+}
+
 /// The number of the setting `id`, a list of at most one length in millimetres.
 fn millimetres(params: &ParamValues, id: &str) -> Option<f64> {
     match params.get(&name(id)) {
@@ -137,7 +144,7 @@ fn changed(held: Option<Section>, params: &ParamValues, middle: DVec3) -> Option
     Some(Section { axis, at_mm })
 }
 
-/// Registers `view.layer` and `view.section`.
+/// Registers `view.layer`, `view.layer_range` and `view.section`.
 pub(super) fn register(
     registrar: &mut Registrar<'_>,
     shared: &Arc<Mutex<Shared>>,
@@ -156,19 +163,20 @@ pub(super) fn register(
     };
     let chosen_in = Arc::clone(shared);
     let mut layer = CommandDef::new(command_id("view.layer"), "Layer", move |context, params| {
-        lock(&chosen_in).topped = Some(context.session().project());
+        lock(&chosen_in).opened = Some(context.session().project());
         let mut view = context.session().view_state().clone();
         let number = match params.get(&name("layer")) {
             Some(&Value::Int(number)) => u32::try_from(number).unwrap_or(u32::MAX),
             _ => 0,
         };
         view.layer = stepped(view.layer, chosen(params, "step"), number);
+        view.layer_from = lower_end(view.layer_from, view.layer);
         context.set_view_state(view);
         Ok(())
     })
     .with_params(schema(vec![
         param("step", "Step", steps, choice("none")),
-        param("layer", "Layer", number, Value::Int(0)),
+        param("layer", "Layer", number.clone(), Value::Int(0)),
     ]));
     for (option, key) in [
         ("up", "PageUp"),
@@ -179,6 +187,34 @@ pub(super) fn register(
         layer = layer.with_choice_shortcut(option, chord(key));
     }
     registrar.command(layer)?;
+
+    let chosen_in = Arc::clone(shared);
+    let id = command_id("view.layer_range");
+    let range = CommandDef::new(id, "Layer range", move |context, params| {
+        lock(&chosen_in).opened = Some(context.session().project());
+        let layer = |value: Option<&Value>| match value {
+            Some(&Value::Int(number)) => Some(u32::try_from(number).unwrap_or(u32::MAX)),
+            _ => None,
+        };
+        let from = match params.get(&name("from")) {
+            Some(Value::List(numbers)) => layer(numbers.first()),
+            _ => None,
+        };
+        let mut view = context.session().view_state().clone();
+        view.layer = layer(params.get(&name("to"))).unwrap_or(0);
+        view.layer_from = lower_end(from, view.layer);
+        context.set_view_state(view);
+        Ok(())
+    });
+    let ends = ParamType::List {
+        item: Box::new(number.clone()),
+        min_len: 0,
+        max_len: 1,
+    };
+    registrar.command(range.with_params(schema(vec![
+        param("from", "From", ends, Value::List(Vec::new())),
+        param("to", "To", number, Value::Int(0)),
+    ])))?;
 
     let shared = Arc::clone(shared);
     let on = options(&[(KEEP, "Keep"), ("on", "On"), ("off", "Off")]);
@@ -253,6 +289,16 @@ pub(super) fn set(cx: &mut PanelContext<'_>, section: Option<Section>) {
 pub(super) fn show_layer(cx: &mut PanelContext<'_>, layer: u32) {
     let values = ParamValues::from([(name("layer"), Value::Int(layer.into()))]);
     cx.run_command(command_id("view.layer"), values, None);
+}
+
+/// Shows the layers from `from`, or from the plate, up to `to` through `view.layer_range`.
+pub(super) fn show_range(cx: &mut PanelContext<'_>, from: Option<u32>, to: u32) {
+    let from = from.map(|from| Value::Int(from.into()));
+    let values = ParamValues::from([
+        (name("from"), Value::List(from.into_iter().collect())),
+        (name("to"), Value::Int(to.into())),
+    ]);
+    cx.run_command(command_id("view.layer_range"), values, None);
 }
 
 /// The section of the workspace that shows the view. Prepare's is part of the project; Preview's
@@ -350,6 +396,9 @@ pub(super) struct Cut {
     pub(super) section: Section,
     /// The height of one layer, millimetres, while the section follows the layer shown.
     follows: Option<f64>,
+    /// The lowest layer shown, while the section follows the layer shown and does not show all
+    /// down to the plate.
+    from: Option<u32>,
     /// The number of layers.
     layers: u32,
 }
@@ -360,6 +409,7 @@ impl Cut {
     pub(super) fn new(
         section: Section,
         layer: u32,
+        from: Option<u32>,
         preview: bool,
         slice: &SliceInfo,
     ) -> Option<Cut> {
@@ -372,6 +422,7 @@ impl Cut {
         Some(Cut {
             section: Section { at_mm, ..section },
             follows,
+            from: follows.and(from),
             layers: slice.layers,
         })
     }
@@ -390,6 +441,21 @@ impl Cut {
             at,
             slab_mm: None,
             ghost: false,
+        }
+    }
+
+    /// `plane` as the layers shown ask: with a lower end it keeps the slab from the bottom of that
+    /// layer to the top of the layer shown, whatever side and thickness are chosen.
+    pub(super) fn ranged(&self, plane: CutPlane) -> CutPlane {
+        let (Some(layer_mm), Some(from)) = (self.follows, self.from) else {
+            return plane;
+        };
+        let top = self.section.at_mm + layer_mm / 2.0;
+        CutPlane {
+            normal: DVec3::Z,
+            at: DVec3::Z * top,
+            slab_mm: Some(top - f64::from(from) * layer_mm),
+            ..plane
         }
     }
 
@@ -450,9 +516,10 @@ impl Handle {
     pub(super) fn paint(&self, painter: &Painter) {
         let along = self.per_mm.normalize_or_zero();
         let stem = eframe::egui::vec2(along.x as f32, along.y as f32) * STEM;
-        let line = Stroke::new(2.0, Color32::WHITE);
+        let ctx = painter.ctx();
+        let line = Stroke::new(2.0, theme::colour(ctx, Role::Text));
         painter.line_segment([self.at - stem, self.at + stem], line);
-        painter.circle(self.at, GRIP, Color32::from_rgb(204, 204, 153), line);
+        painter.circle(self.at, GRIP, theme::colour(ctx, Role::CutFace), line);
     }
 }
 
@@ -488,7 +555,7 @@ impl SectionDrag {
         match self.cut.follows {
             Some(layer_mm) => {
                 let layer = (self.cut.section.at_mm / layer_mm - 0.5).round();
-                show_layer(cx, layer.max(0.0) as u32);
+                show_range(cx, self.cut.from, layer.max(0.0) as u32);
             }
             None => set(cx, Some(self.cut.section)),
         }

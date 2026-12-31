@@ -185,6 +185,12 @@ type Submitted = Task<Result<JobFinish, CommandError>>;
 /// What the pool runs for one job, with the job's progress already bound.
 type Unsubmitted = Box<dyn FnOnce(&TaskContext) -> Result<JobFinish, CommandError> + Send>;
 
+/// What the work of a job handed back.
+type Outcome = Result<JobFinish, CommandError>;
+
+/// An ended job: its number, the number of its project, its kind and its finish or its error.
+pub type EndedJob = (JobId, u64, JobKind, Outcome);
+
 /// Where the work of a job is.
 enum Work {
     /// A save that waits for the save before it to end.
@@ -214,8 +220,11 @@ impl Running {
 pub struct Jobs {
     /// The number of the job started last.
     last: u64,
-    /// The jobs whose work has not been taken, oldest first.
+    /// The jobs whose work has not ended, oldest first.
     running: Vec<Running>,
+    /// The jobs whose work has ended and whose results are held, in the order they ended. They
+    /// are still running: their finishes have not run.
+    waiting: Vec<(Running, Outcome)>,
     /// The ended jobs, in the order they ended.
     ended: VecDeque<JobInfo>,
     /// The work of a cancelled save that has not stopped yet and may still write.
@@ -251,9 +260,9 @@ impl Jobs {
         let run = work.work;
         let run: Unsubmitted = Box::new(move |context| run(&progress, context));
         if work.kind == JobKind::Replace {
-            let replaced: Vec<JobId> = self
-                .running
-                .iter()
+            let waiting = self.waiting.iter().map(|(job, _)| job);
+            let replaced: Vec<JobId> = waiting
+                .chain(&self.running)
                 .filter(|job| job.kind == JobKind::Replace)
                 .map(|job| job.info.id)
                 .collect();
@@ -288,11 +297,15 @@ impl Jobs {
 
     /// Cancels the job `id`. Its finish never runs. `false` when no such job is running.
     pub fn cancel(&mut self, id: JobId) -> bool {
-        let Some(at) = self.running.iter().position(|job| job.info.id == id) else {
+        let mut job = if let Some(at) = self.running.iter().position(|job| job.info.id == id) {
+            let mut job = self.running.remove(at);
+            job.refresh();
+            job
+        } else if let Some(at) = self.waiting.iter().position(|(job, _)| job.info.id == id) {
+            self.waiting.remove(at).0
+        } else {
             return false;
         };
-        let mut job = self.running.remove(at);
-        job.refresh();
         job.info.state = JobState::Cancelled;
         if let Work::Submitted(task) = job.work {
             task.cancel();
@@ -325,13 +338,11 @@ impl Jobs {
         }
     }
 
-    /// Updates the progress of the running jobs and takes those whose work has ended, each with
-    /// the number of its project, its kind and its finish or its error. A cancelled job is never
-    /// among them. A save that waited for one that ended starts on `pool`.
-    pub fn take_ended(
-        &mut self,
-        pool: &Pool,
-    ) -> Vec<(JobId, u64, JobKind, Result<JobFinish, CommandError>)> {
+    /// Updates the progress of the running jobs and takes those whose work has ended, in the
+    /// order they ended. A cancelled job is never among them. While `held`, the jobs whose
+    /// finishes change the project are not taken and stay running. A save that waited for one
+    /// that ended starts on `pool`.
+    pub fn take_ended(&mut self, pool: &Pool, held: bool) -> Vec<EndedJob> {
         if let Some(task) = &mut self.stopping
             && task.try_take().is_some()
         {
@@ -342,6 +353,11 @@ impl Jobs {
         self.ended
             .drain(..self.ended.len().saturating_sub(ENDED_KEPT));
         let mut taken = Vec::new();
+        if !held {
+            for (job, result) in std::mem::take(&mut self.waiting) {
+                taken.push(self.hand_over(job, result));
+            }
+        }
         for mut job in std::mem::take(&mut self.running) {
             let end = match &mut job.work {
                 Work::Waiting(..) => None,
@@ -366,18 +382,34 @@ impl Jobs {
                     )))
                 }
             };
-            job.info.state = match &result {
-                Ok(_) => {
-                    job.info.progress = 1.0;
-                    JobState::Done
-                }
-                Err(error) => JobState::Failed(error.message()),
-            };
-            taken.push((job.info.id, job.project, job.kind, result));
-            self.keep(job.info);
+            if result.is_ok() {
+                job.info.progress = 1.0;
+            }
+            // A failure waits too, so that it is not told ahead of what ended before it.
+            if held && matches!(job.kind, JobKind::Edit | JobKind::Replace) {
+                self.waiting.push((job, result));
+            } else {
+                taken.push(self.hand_over(job, result));
+            }
         }
         self.start_next_save(pool);
         taken
+    }
+
+    /// Lists `job` as ended with what its work handed back, and returns it for its finish.
+    fn hand_over(&mut self, mut job: Running, result: Outcome) -> EndedJob {
+        job.info.state = match &result {
+            Ok(_) => JobState::Done,
+            Err(error) => JobState::Failed(error.message()),
+        };
+        let taken = (job.info.id, job.project, job.kind, result);
+        self.keep(job.info);
+        taken
+    }
+
+    /// Whether the result of a job is held.
+    pub(crate) fn holds_results(&self) -> bool {
+        !self.waiting.is_empty()
     }
 
     /// Gives the pool the oldest waiting save when no save can still be writing.
@@ -405,10 +437,11 @@ impl Jobs {
         self.running.insert(at, Running { work, ..job });
     }
 
-    /// Every listed job: the ended ones, then the running ones.
+    /// Every listed job: the ended ones, then the running ones, those with a held result first.
     pub fn iter(&self) -> impl Iterator<Item = &JobInfo> {
+        let waiting = self.waiting.iter().map(|(job, _)| &job.info);
         let running = self.running.iter().map(|job| &job.info);
-        self.ended.iter().chain(running)
+        self.ended.iter().chain(waiting).chain(running)
     }
 
     /// Lists `info` as ended.

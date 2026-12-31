@@ -144,6 +144,131 @@ fn triangles(engine: &mut Engine) -> Vec<usize> {
         .collect()
 }
 
+/// The width of the one imported model along x in millimetres.
+fn width(engine: &mut Engine) -> f32 {
+    triangles(engine);
+    let step = imports(engine, "mesh")[0].0;
+    let document = engine.session().editor().document();
+    let model = document
+        .objects_of_kind(&kind(MODEL))
+        .find(|model| vulcan_graph::scene::steps_of(document, model.id()).contains(&step))
+        .unwrap()
+        .id();
+    let made = engine.evaluator().bodies(model, Some(step)).unwrap();
+    let bounds = made.bodies[0].mesh.bounds().unwrap();
+    bounds.size().x as f32
+}
+
+/// Imports `path` with inches as the unit of a file that states none, and returns the width of
+/// what came in.
+fn width_in_inches(folder: &Folder, path: PathBuf) -> f32 {
+    let mut engine = folder.engine();
+    let paths = Value::List(vec![Value::Path(path)]);
+    let unit = Value::Choice("inch".to_owned());
+    run(
+        &mut engine,
+        "file.import",
+        &[("paths", paths), ("unit", unit)],
+    );
+    let width = width(&mut engine);
+    engine.close().unwrap();
+    width
+}
+
+/// Zips the one entry of a 3MF file without compression.
+fn stored_zip(name: &str, data: &[u8]) -> Vec<u8> {
+    let crc = !data.iter().fold(!0u32, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+            (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+        })
+    });
+    let size = data.len() as u32;
+    // The version, flags, method, time and date, then what the two headers share.
+    let mut shared = vec![20, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for value in [crc, size, size] {
+        shared.extend(value.to_le_bytes());
+    }
+    shared.extend((name.len() as u16).to_le_bytes());
+    shared.extend([0, 0]);
+    let mut zip = [b"PK\x03\x04".as_slice(), &shared, name.as_bytes(), data].concat();
+    let directory = zip.len() as u32;
+    // The made-by version, then comment length, disk, attributes and the entry's offset.
+    zip.extend(
+        [
+            b"PK\x01\x02\x14\0".as_slice(),
+            &shared,
+            &[0; 14],
+            name.as_bytes(),
+        ]
+        .concat(),
+    );
+    let length = zip.len() as u32 - directory;
+    zip.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+    zip.extend(length.to_le_bytes());
+    zip.extend(directory.to_le_bytes());
+    zip.extend([0, 0]);
+    zip
+}
+
+#[test]
+fn an_inch_file_comes_in_at_its_size() {
+    let folder = Folder::new("inch");
+    let path = folder.0.join("cube.stl");
+    let corners = |i: usize| Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2) as f32);
+    let faces = vec![
+        [0, 2, 3],
+        [0, 3, 1],
+        [4, 5, 7],
+        [4, 7, 6],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 6, 7],
+        [2, 7, 3],
+        [0, 4, 6],
+        [0, 6, 2],
+        [1, 3, 7],
+        [1, 7, 5],
+    ];
+    let cube = WriteModel {
+        name: "Cube".to_owned(),
+        colour: None,
+        parts: vec![(
+            Arc::new(Mesh::new((0..8).map(corners).collect(), faces)),
+            DAffine3::IDENTITY,
+        )],
+    };
+    write_models(&path, &[cube], &mut |_| true).unwrap();
+
+    let width = width_in_inches(&folder, path);
+
+    assert!((width - 25.4).abs() < 1e-4, "{width}");
+}
+
+#[test]
+fn a_file_that_states_its_unit_is_left_alone() {
+    let folder = Folder::new("stated");
+    let path = folder.0.join("solid.3mf");
+    let mesh = solid(false);
+    let corners: String = mesh
+        .vertices
+        .iter()
+        .map(|v| format!(r#"<vertex x="{}" y="{}" z="{}"/>"#, v.x, v.y, v.z))
+        .collect();
+    let faces: String = mesh
+        .faces
+        .iter()
+        .map(|[a, b, c]| format!(r#"<triangle v1="{a}" v2="{b}" v3="{c}"/>"#))
+        .collect();
+    let model = format!(
+        r#"<model unit="centimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1"><mesh><vertices>{corners}</vertices><triangles>{faces}</triangles></mesh></object></resources><build><item objectid="1"/></build></model>"#
+    );
+    fs::write(&path, stored_zip("3D/3dmodel.model", model.as_bytes())).unwrap();
+
+    let width = width_in_inches(&folder, path);
+
+    assert!((width - 10.0).abs() < 1e-4, "{width}");
+}
+
 #[test]
 fn replacing_the_file_of_one_object_takes_the_object_of_its_name() {
     let folder = Folder::new("replace");

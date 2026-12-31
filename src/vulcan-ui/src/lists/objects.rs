@@ -8,25 +8,23 @@ use vulcan_cmd::JobState;
 use vulcan_graph::{Document, ObjectId, Value, scene};
 
 use super::{
-    GROUP, ListText, command_id, glyph, icon_text, is_kind, mark, refusal_at_pointer, row_menu,
-    run, select, shared_hint, switch, text_of, value,
+    GROUP, ListText, command_id, glyph, icon_text, is_kind, mark, refusal_at_pointer, run, select,
+    shared_hint, switch, text_of, value,
 };
+use crate::menu::{ModelWords, model_menu};
 use crate::panel_context::{follow_focus, right_clicked, scrolled_rows};
+use crate::strings::define_texts;
 use crate::theme;
 use crate::{Icon, PanelContext, PanelView, Text};
 
-/// What the right-click menu of a row offers.
-const ROW_MENU: [&str; 9] = [
-    "object.rename",
-    "object.copy",
-    "object.separate",
-    "object.drop",
-    "object.delete",
-    "object.group",
-    "object.ungroup",
-    "object.set_parent",
-    "object.set_colour",
-];
+define_texts! {
+    enum ObjectsText {
+        /// The entry of a row's menu that hides the selection.
+        Hide => "objects.hide" = "Hide",
+        /// The entry of a row's menu that deletes the selection while a drain hole is picked.
+        DeleteModel => "objects.delete_model" = "Delete model",
+    }
+}
 
 /// The dragged model or group.
 struct Dragged(ObjectId);
@@ -163,7 +161,13 @@ impl ObjectsPanel {
                 let ids = right_clicked(cx.session().selection().ids(), node);
                 select(cx, ids, None);
             }
-            row_menu(&response, cx, &ROW_MENU);
+            response.context_menu(|ui| {
+                let words = ModelWords {
+                    hide: cx.strings().text(ObjectsText::Hide),
+                    delete_model: cx.strings().text(ObjectsText::DeleteModel),
+                };
+                model_menu(ui, cx, visible, &words);
+            });
             let (icon, key) = if visible {
                 (glyph::EYE, ListText::Hide)
             } else {

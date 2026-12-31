@@ -15,7 +15,8 @@ use vulcan_graph::{ObjectId, Value, scene};
 use vulcan_profile::{Kind, Profile};
 
 use super::*;
-use crate::fixtures::{ScratchDir, pick_printer, scratch_dir};
+use crate::FileKind;
+use crate::fixtures::{ScratchDir, pick_printer, scratch_dir, strings};
 use crate::profiles::OpenProfiles;
 use crate::properties::slice_step;
 
@@ -56,20 +57,21 @@ type Asked = Arc<Mutex<Vec<(Vec<String>, String)>>>;
 struct Cancelled(Asked);
 
 impl FileDialogs for Cancelled {
-    fn pick_open(&self, _title: &str, _extensions: &[String]) -> PendingPick {
+    fn pick_open(&self, _title: &str, _kinds: &[FileKind]) -> PendingPick {
         PendingPick::answered(None)
     }
 
     fn pick_open_many(
         &self,
         _title: &str,
-        _extensions: &[String],
+        _kinds: &[FileKind],
     ) -> PendingPick<Vec<std::path::PathBuf>> {
         PendingPick::answered(None)
     }
 
-    fn pick_save(&self, _title: &str, extensions: &[String], suggested_name: &str) -> PendingPick {
-        let asked = (extensions.to_vec(), suggested_name.to_owned());
+    fn pick_save(&self, _title: &str, kinds: &[FileKind], suggested_name: &str) -> PendingPick {
+        let endings = kinds.iter().flat_map(|kind| kind.extensions.clone());
+        let asked = (endings.collect(), suggested_name.to_owned());
         self.0.lock().unwrap().push(asked);
         PendingPick::answered(None)
     }
@@ -205,6 +207,8 @@ impl Window {
     fn change_project(&mut self) {
         let path = self.solid();
         self.app().import(vec![path]);
+        self.frames();
+        self.harness.key_press(egui::Key::Enter);
         self.finish_jobs();
         assert!(self.app().session().editor().is_modified());
     }
@@ -315,6 +319,56 @@ impl Drop for Window {
             app.close();
         }
     }
+}
+
+#[test]
+fn a_model_without_a_unit_asks_once() {
+    let mut window = Window::new(None);
+    let first = window.solid();
+    let second = window.folder.join("second.stl");
+    std::fs::copy(&first, &second).unwrap();
+
+    window.app().import(vec![first, second]);
+    window.frames();
+    window.harness.get_by_label("Unit of 2 files");
+    window.harness.key_press(egui::Key::Enter);
+    window.finish_jobs();
+
+    assert!(window.harness.query_by_label("Unit of 2 files").is_none());
+    assert_eq!(window.app().core.engine.jobs().iter().count(), 1);
+    let engine = &window.app().core.engine;
+    let kind = vulcan_graph::KindId::parse(scene::MODEL).unwrap();
+    let models = engine.session().editor().document().objects_of_kind(&kind);
+    let widths: Vec<f32> = models
+        .map(|model| {
+            let drawn = engine.evaluator().drawn(model.id()).unwrap();
+            drawn.bodies.bodies[0].mesh.bounds().unwrap().size().x as f32
+        })
+        .collect();
+    assert_eq!(widths, [10.0, 10.0]);
+}
+
+#[test]
+fn an_import_is_framed() {
+    let mut window = Window::new(None);
+    window.change_project();
+
+    let session = window.app().session();
+    let plate = session
+        .editor()
+        .document()
+        .objects()
+        .find_map(|object| match object.value(&built_in_name("size")) {
+            Some(Value::Point3(size)) => Some(*size),
+            _ => None,
+        })
+        .expect("the plate has a size");
+    let view = session.view_state();
+    // The 10 mm solid stands in the middle of the plate.
+    let middle = (plate / 2.0).with_z(5.0);
+    let target = view.cameras[&view.active].target;
+    assert!(target.distance(middle) < 1e-3, "{target} {middle}");
+    assert!(window.app().framing.is_empty());
 }
 
 #[test]
@@ -823,7 +877,7 @@ fn a_slice_run_opens_preview_and_shows_the_numbers() {
     assert_eq!(window.app().dock().workspace(), Workspace::Prepare);
     window.slice();
     assert_eq!(window.app().dock().workspace(), Workspace::Preview);
-    window.wait_for_label("Layer 100 of 100");
+    window.wait_for_label("Layer 51 of 100");
     window.harness.get_by_label("100 layers");
     // The summary tells the whole print and its parts, so both units show more than once.
     for unit in [" min", " ml"] {
@@ -848,7 +902,7 @@ fn an_empty_plate_says_so_and_a_change_marks_the_slice_old() {
     window.harness.get_by_label("Go to Prepare");
     window.ready_to_slice();
     window.slice();
-    window.wait_for_label("Layer 100 of 100");
+    window.wait_for_label("Layer 51 of 100");
     let by = Value::Point3(glam::DVec3::X);
     window.edit("object.move", &[("by", by)]);
     window.harness.get_by_label("Out of date: solid was moved.");
@@ -1191,4 +1245,21 @@ fn the_save_dialog_offers_the_machines_ending() {
 
     let offered = (vec!["ctb".to_owned()], "name.ctb".to_owned());
     assert_eq!(*asked.lock().unwrap(), [offered]);
+}
+
+#[test]
+fn a_saved_layout_with_the_old_list_opens() {
+    let folder = scratch_dir();
+    let path = folder.join(LAYOUTS_FILE);
+    let old_list = PanelId::parse("lists.problems").unwrap();
+    let mut old = default_slots();
+    old[0].bottom.insert(1, old_list.clone());
+    let (dock, _) = Dock::load(path.clone(), old, &strings());
+    assert_eq!(dock.save(), Ok(true));
+
+    let (dock, messages) = Dock::load(path, default_slots(), &strings());
+
+    assert!(messages.is_empty(), "{messages:?}");
+    assert!(!dock.visible_panels().contains(&old_list));
+    assert!(dock.is_visible(&PanelId::parse("lists.issues").unwrap()));
 }

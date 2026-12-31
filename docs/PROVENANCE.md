@@ -332,7 +332,7 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-resin/src/print/ctb.rs` | UVtools, `UVtools.Core/FileFormats/ChituboxFile.cs` and `UVtools.Core/Operations/OperationCalculator.cs` (`LightOffDelayC`), `56aa4622a3b6d5f413853ac95762675ca30e4290`, translated | AGPL-3.0-only |
 | `src/vulcan-resin/src/print/ctb/code.rs` | UVtools, `UVtools.Core/FileFormats/CtbRleCodec.cs`, `ChituboxFile.cs` (`LayerRleCryptBuffer`) and `FileFormat.cs` (`XorKeystream`, `EncodeChituImageRGB15Rle`), `56aa4622a3b6d5f413853ac95762675ca30e4290`, translated and changed (a lit grey is written with at least the lowest lit code) | AGPL-3.0-only |
 | `src/vulcan-resin/src/print/sl1.rs` | UVtools, `UVtools.Core/FileFormats/SL1File.cs`, `56aa4622a3b6d5f413853ac95762675ca30e4290`; PrusaSlicer, `src/slic3r-shared/src/Slic3r/Biz/ResultExport/SLA/SL1.cpp` and `Format/SL1.cpp`, `SLA/RasterBase.hpp`, `SLA/AGGRaster.hpp` under `src/libslic3r/src/libslic3r/`, `e45e1e9d`, translated | AGPL-3.0-only |
-| `src/vulcan-cmd/src/issues.rs` | UVtools, `UVtools.UI/Controls/LayerModel3DView.cs` and `MainWindow.Layer3DPreview.cs` (colours of the kinds, the 5 pixels to the screen's edge), `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
+| `src/vulcan-cmd/src/issues.rs` | UVtools, `UVtools.UI/Controls/LayerModel3DView.cs` and `MainWindow.Layer3DPreview.cs` (the 5 pixels to the screen's edge), `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
 | `src/vulcan-render/src/gpu/mesh.wgsl` | UVtools, `UVtools.UI/Controls/LayerModel3DView.cs`, `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
 | `src/vulcan-render/src/gpu/xray.rs` | UVtools, `UVtools.UI/Controls/LayerModel3DView.cs`, `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
 | `src/vulcan-resin/src/checks/figures.rs` | UVtools, `UVtools.Core/Layers/LayerMechanicalAnalysis.cs`, `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
@@ -363,6 +363,8 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-support/src/edit/column.rs` | Encrust, `crates/core-supports/src/edit/column.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/edit/joint.rs` | Encrust, `crates/core-supports/src/edit/joint.rs` and `crates/core-supports/src/edit/column.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/edit/footing.rs` | Encrust, `crates/core-supports/src/edit/tip.rs` and `crates/core-supports/src/edit/footing.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-profile/src/start_values.rs` | UVtools, `PrusaSlicer/printer/*.ini`, `PrusaSlicer/sla_print/Universal 0.05 - *.ini`, `UVtools.Core/FileFormats/FileFormat.cs`, `7793720ba646e36269a8b441dc0f35333fac9e69`, "Copyright 2020-<year> © PTRTECH", values | AGPL-3.0-only |
+| `src/vulcan-profile/src/start_values.rs` | PrusaSlicer, `resources/presets/prusa-research-sla/PrusaResearchSLA/*.yaml`, `e45e1e9d08781ef3aac1bfaed6af4be1e14b23fb`, "Copyright (c) Prusa Research 2017 - 2023", values (medians at 0.05 mm) | AGPL-3.0 |
 | `src/vulcan-support/src/edit/pillar.rs` | Encrust, `crates/core-supports/src/edit/pillar.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/edit/give_way.rs` | Encrust, `crates/core-supports/src/edit/give_way.rs` and `crates/core-supports/src/edit.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/edit/riders.rs` | Encrust, `crates/core-supports/src/edit/riders.rs`, 47b062e8, changed | AGPL-3.0-only |

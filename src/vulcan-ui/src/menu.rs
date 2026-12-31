@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use egui::containers::menu::{MenuButton, MenuConfig};
 use vulcan_cmd::{Action, CheckKind, CommandDef, CommandId, PanelId, Session};
-use vulcan_graph::scene::{HOLLOW, SKIN};
 use vulcan_graph::{ParamName, ParamType, ParamValues, Value, built_in_name};
 
 use crate::asks::addable_kinds;
@@ -16,7 +15,8 @@ use crate::dock::Workspace;
 use crate::menu_skeleton::{DynamicList, MENUS, SectionSpec, Slot};
 use crate::panel_context::{PanelEffect, PanelEnv};
 use crate::shell_mod::{CMD_FIND, command_id};
-use crate::{Menu, Text, UiRegistry, labels};
+use crate::view3d::picked_hole;
+use crate::{Menu, PanelContext, Text, UiRegistry, labels};
 
 /// The command that opens a project.
 const CMD_OPEN: &str = "file.open";
@@ -28,6 +28,66 @@ const CMD_REDO: &str = "edit.redo";
 const CMD_TOOL: &str = "view.tool";
 /// The command that shows a workspace.
 const CMD_WORKSPACE: &str = "workspace.show";
+
+/// What the right-click menu of a model offers, top to bottom, in the 3D view and in the Objects
+/// panel.
+pub(crate) const MODEL_MENU: &[&str] = &[
+    "object.rename",
+    "object.set_visible",
+    "view.frame",
+    "clipboard.copy",
+    "clipboard.cut",
+    "clipboard.paste",
+    "object.copy",
+    "object.drop",
+    "object.group",
+    "object.ungroup",
+    "object.set_parent",
+    "object.separate",
+    "object.set_colour",
+    "object.delete",
+];
+
+/// The words of the two entries of a model's menu that are not named after their command.
+pub(crate) struct ModelWords<'a> {
+    /// The entry that hides the selection.
+    pub(crate) hide: &'a str,
+    /// The entry that deletes the selection while a drain hole is picked.
+    pub(crate) delete_model: &'a str,
+}
+
+/// Draws the menu of the selected model. Hide is greyed when `shown` is false.
+///
+/// While a drain hole is picked, the Delete command takes that hole, so the entry then names the
+/// model, shows no key and passes the selection.
+pub(crate) fn model_menu(
+    ui: &mut egui::Ui,
+    cx: &mut PanelContext<'_>,
+    shown: bool,
+    words: &ModelWords<'_>,
+) {
+    for &command in MODEL_MENU {
+        match command {
+            "object.set_visible" => {
+                let hide = egui::Button::new(words.hide);
+                if ui.add_enabled(shown, hide).clicked() {
+                    let visible = (built_in_name("visible"), Value::Bool(false));
+                    let settings = ParamValues::from([visible]);
+                    cx.run_command(command_id(command), settings, None);
+                }
+            }
+            "object.delete" if picked_hole(ui.ctx(), cx.session()).is_some() => {
+                if ui.button(words.delete_model).clicked() {
+                    let selected = cx.session().selection().ids().to_vec();
+                    let objects = (built_in_name("objects"), Value::RefList(selected));
+                    let settings = ParamValues::from([objects]);
+                    cx.run_command(command_id(command), settings, None);
+                }
+            }
+            _ => cx.command_menu_item(ui, &command_id(command)),
+        }
+    }
+}
 
 /// What one menu entry shows.
 #[derive(Clone, Copy, Debug)]
@@ -259,7 +319,7 @@ impl MenuBar<'_> {
     /// Each section of the menu's skeleton holds the entries mods placed in it, the submenus
     /// and the lists the shell builds. A section or submenu with no entries is dropped, and one
     /// separator stands between consecutive sections that hold entries. The Object menu ends
-    /// with one submenu for each namespace that has commands no mod placed.
+    /// with one submenu for each namespace that has commands no part of a menu holds.
     pub(crate) fn entries(&self, menu: Menu) -> Vec<MenuEntry> {
         let Some(spec) = MENUS.iter().find(|spec| spec.menu == menu) else {
             return Vec::new();
@@ -289,6 +349,11 @@ impl MenuBar<'_> {
                         entries.extend(self.placed(self.placements.menu_items(*id)));
                     }
                 }
+                Slot::Command(command) => {
+                    entries.extend(self.command(&command_id(command)));
+                }
+                Slot::Tool(tool) => entries.extend(self.tool_entry(tool)),
+                Slot::Kind(kind) => entries.extend(self.kind_entry(kind)),
                 Slot::Submenu(sub) => {
                     let inner = join_sections(self.section_entries(sub.sections));
                     if !inner.is_empty() {
@@ -300,7 +365,6 @@ impl MenuBar<'_> {
                 }
                 Slot::Dynamic(DynamicList::Recent) => entries.extend(self.recent_entries()),
                 Slot::Dynamic(DynamicList::Panels) => entries.extend(self.panel_entries()),
-                Slot::Dynamic(DynamicList::Steps) => entries.extend(self.step_entries()),
             }
         }
         entries
@@ -348,26 +412,44 @@ impl MenuBar<'_> {
         entries
     }
 
-    /// The entries that add a Hollow or a Skin step to the selected model.
-    fn step_entries(&self) -> Vec<MenuEntry> {
+    /// The entry that adds a step of the kind `id` to the selected model. `None` when there is
+    /// no such step.
+    fn kind_entry(&self, id: &str) -> Option<MenuEntry> {
         let session = self.env.session();
         let command = command_id("step.add");
-        if session.registry().command(&command).is_none() {
-            return Vec::new();
-        }
+        session.registry().command(&command)?;
         let enabled = self.env.disabled_reason(&command).is_none();
-        addable_kinds(session.editor().catalog())
-            .filter(|kind| [HOLLOW, SKIN].contains(&kind.id.to_string().as_str()))
-            .map(|kind| {
-                let value = Value::Text(kind.id.to_string());
-                MenuEntry::With {
-                    command: command.clone(),
-                    params: ParamValues::from([(built_in_name("kind"), value)]),
-                    text: kind.label.clone(),
-                    enabled,
-                }
-            })
-            .collect()
+        let kind =
+            addable_kinds(session.editor().catalog()).find(|kind| kind.id.to_string() == id)?;
+        let value = Value::Text(kind.id.to_string());
+        Some(MenuEntry::With {
+            command,
+            params: ParamValues::from([(built_in_name("kind"), value)]),
+            text: kind.label.clone(),
+            enabled,
+        })
+    }
+
+    /// The entry that turns on the tool `id` of the 3D view. `None` when there is no such tool.
+    fn tool_entry(&self, id: &str) -> Option<MenuEntry> {
+        let session = self.env.session();
+        let def = session.registry().command(&command_id(CMD_TOOL))?;
+        let option = def.params.defs().iter().find_map(|param| match &param.ty {
+            ParamType::Choice { options } => options.iter().find(|option| option.id == id),
+            _ => None,
+        })?;
+        let action = Action::Choice {
+            command: def.id.clone(),
+            option: option.id.clone(),
+        };
+        Some(MenuEntry::Item {
+            shortcut: self.shortcut(&action),
+            text: option.label.clone(),
+            enabled: session.is_enabled(&def.id),
+            check: None,
+            reason: None,
+            action,
+        })
     }
 
     /// One entry for each recent file, or a greyed-out note when there are none.
@@ -478,8 +560,8 @@ impl MenuBar<'_> {
         }
     }
 
-    /// One submenu for each namespace that has commands no mod placed, in namespace order, each
-    /// command in registration order. An internal command and the show-or-hide command of a
+    /// One submenu for each namespace that has commands neither a mod placed nor the skeleton
+    /// names, in namespace order, each command in registration order. An internal command and the show-or-hide command of a
     /// panel are not listed: the first has no menu, the other is reached through the Panels
     /// list.
     fn unplaced_groups(&self) -> Vec<MenuEntry> {
@@ -489,6 +571,7 @@ impl MenuBar<'_> {
             let commands = registry.commands().filter(|def| {
                 def.id.namespace() == namespace
                     && !self.placements.is_placed(&def.id)
+                    && !is_named(&def.id)
                     && !self.env.toggles.contains_key(&def.id)
             });
             let entries: Vec<MenuEntry> =
@@ -504,6 +587,16 @@ impl MenuBar<'_> {
         }
         groups
     }
+}
+
+/// Whether the skeleton of the menus names `command`.
+fn is_named(command: &CommandId) -> bool {
+    let command = command.to_string();
+    let mut slots = MENUS
+        .iter()
+        .flat_map(|spec| spec.sections)
+        .flat_map(|section| section.slots);
+    slots.any(|slot| matches!(slot, Slot::Command(named) if *named == command))
 }
 
 /// The entries of `sections` as one list: empty sections are dropped and one separator stands

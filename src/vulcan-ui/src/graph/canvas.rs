@@ -12,6 +12,7 @@ use vulcan_task::{Queue, Task, TaskEnd};
 use super::level::{Level, Node, Shape, Status, Wire};
 use super::{GraphText, GraphView, draw, input, set_fold_open};
 use crate::control::input_unanswered;
+use crate::theme::{self, Role};
 use crate::{PanelContext, Text};
 
 /// The closest and farthest the graph is zoomed.
@@ -54,6 +55,8 @@ pub(super) struct Canvas {
     pub(super) drag: Option<Drag>,
     /// The steps selected along with the selected one.
     pub(super) marked: BTreeSet<ObjectId>,
+    /// The steps of the level as last drawn.
+    known: BTreeSet<ObjectId>,
     /// When each running node was first seen running.
     running_since: BTreeMap<ObjectId, f64>,
 }
@@ -99,6 +102,22 @@ impl Canvas {
                 }
             }
         }
+    }
+
+    /// Marks the steps that are new in `level` when the selected one is among them, as after a
+    /// paste.
+    pub(super) fn mark_new(&mut self, level: &Level, selected: Option<ObjectId>) {
+        let steps: BTreeSet<ObjectId> = level
+            .nodes
+            .iter()
+            .filter(|node| node.shape != Shape::OnPlate)
+            .flat_map(|node| node.members.iter().copied())
+            .collect();
+        let new: BTreeSet<ObjectId> = steps.difference(&self.known).copied().collect();
+        if !self.known.is_empty() && selected.is_some_and(|step| new.contains(&step)) {
+            self.marked = new;
+        }
+        self.known = steps;
     }
 
     /// Frames the whole graph again once the layout that follows this frame is there.
@@ -209,7 +228,7 @@ pub(super) fn show(
     let area = ui.available_rect_before_wrap();
     let background = ui.allocate_rect(area, Sense::click_and_drag());
     let painter = ui.painter().with_clip_rect(area);
-    painter.rect_filled(area, 0.0, ui.visuals().extreme_bg_color);
+    painter.rect_filled(area, 0.0, theme::colour(ui.ctx(), Role::Canvas));
     if level.nodes.is_empty() {
         painter.text(
             area.center(),

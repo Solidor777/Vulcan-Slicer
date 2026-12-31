@@ -13,13 +13,17 @@ use vulcan_geom::{Box3, Mesh, MeshHash, placed_bounds, weld};
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::copies::{self, CopySpot};
 use vulcan_graph::scene::{self, GROUP, IMPORT, MODEL, PLACE, PLATE};
-use vulcan_graph::{ParamValues, Value};
-use vulcan_io::{MeshIoError, MeshStore, NotRead, ReadCopy, ReadFile, file_name, read_models};
+use vulcan_graph::{ObjectId, ParamValues, Value};
+use vulcan_io::{
+    Format, MeshIoError, MeshStore, NotRead, ReadCopy, ReadFile, file_name, read_models,
+};
 use vulcan_task::{Queue, TaskContext};
 
-use super::{failure, kind, path, refusal, watch};
+use super::{NOT_AN_IMPORT_TEXT, failure, kind, path, refusal, unit_mm, watch};
 use crate::command::plain;
-use crate::{CommandContext, CommandError, JobFinish, JobKind, JobStart, JobWork, Selection};
+use crate::{
+    CommandContext, CommandError, JobFinish, JobKind, JobStart, JobWork, Selection, Session,
+};
 
 /// The space between the contents of two files of an import, in millimetres.
 const GAP_MM: f64 = 5.0;
@@ -126,8 +130,22 @@ fn sentence(not_read: &[NotRead]) -> String {
         .join("; ")
 }
 
-fn read(path: &Path, step: &mut dyn FnMut(f32) -> bool) -> Result<ReadFile, CommandError> {
-    read_models(path, step).map_err(failure)
+/// The models of the file at `path` in millimetres. A file that states no unit is in one of
+/// `unit_mm` millimetres.
+fn read(
+    path: &Path,
+    unit_mm: f32,
+    step: &mut dyn FnMut(f32) -> bool,
+) -> Result<ReadFile, CommandError> {
+    let mut file = read_models(path, step).map_err(failure)?;
+    if Format::of(path).is_some_and(|format| !format.states_unit()) {
+        for model in &mut file.models {
+            for corner in &mut model.mesh.vertices {
+                *corner *= unit_mm;
+            }
+        }
+    }
+    Ok(file)
 }
 
 fn no_triangles(path: &Path) -> CommandError {
@@ -139,10 +157,11 @@ fn no_triangles(path: &Path) -> CommandError {
 impl HeldFile {
     fn from(
         path: &Path,
+        unit_mm: f32,
         task: &TaskContext,
         step: &mut dyn FnMut(f32) -> bool,
     ) -> Result<HeldFile, CommandError> {
-        let file = read(path, step)?;
+        let file = read(path, unit_mm, step)?;
         let mut models = Vec::new();
         let mut layout: Option<Box3> = None;
         for model in file.models {
@@ -197,6 +216,7 @@ pub(super) fn import(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWo
     let paths = paths(params.get(&name("paths")))
         .filter(|paths| !paths.is_empty())
         .ok_or_else(|| refusal("Choose at least one model file."))?;
+    let unit_mm = unit_mm(params);
     let meshes = Arc::clone(start.meshes);
     Ok(JobWork {
         kind: JobKind::Edit,
@@ -209,7 +229,7 @@ pub(super) fn import(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWo
                     progress.part(index, share);
                     task.check().is_ok()
                 };
-                match HeldFile::from(path, task, &mut step) {
+                match HeldFile::from(path, unit_mm, task, &mut step) {
                     Ok(file) => files.push(file),
                     Err(error) => progress.fail_part(index, error.message()),
                 }
@@ -337,10 +357,11 @@ fn add_files(
 fn one_mesh(
     path: &Path,
     model: &str,
+    unit_mm: f32,
     task: &TaskContext,
     step: &mut dyn FnMut(f32) -> bool,
 ) -> Result<(HeldMesh, String, String), CommandError> {
-    let file = read(path, step)?;
+    let file = read(path, unit_mm, step)?;
     let mut named = file
         .models
         .iter()
@@ -382,22 +403,28 @@ fn one_mesh(
     ))
 }
 
+/// The Import step whose file a run replaces: the one it names, else the selected one.
+pub(super) fn replaced_step(session: &Session, params: &ParamValues) -> Option<ObjectId> {
+    let document = session.editor().document();
+    let step = match params.get(&name("step")) {
+        Some(&Value::Ref(Some(step))) => Some(step),
+        _ => session.selected_step(),
+    };
+    step.filter(|&step| {
+        document
+            .object(step)
+            .is_some_and(|object| *object.kind() == kind(IMPORT))
+    })
+}
+
 pub(super) fn replace_file(
     start: &JobStart<'_>,
     params: &ParamValues,
 ) -> Result<JobWork, CommandError> {
     let document = start.session.editor().document();
-    let step = match params.get(&name("step")) {
-        Some(&Value::Ref(Some(step))) => Some(step),
-        _ => start.session.selected_step(),
-    }
-    .filter(|&step| {
-        document
-            .object(step)
-            .is_some_and(|object| *object.kind() == kind(IMPORT))
-    })
-    .ok_or_else(|| refusal("Only an Import step has a file to replace."))?;
+    let step = replaced_step(start.session, params).ok_or_else(|| refusal(NOT_AN_IMPORT_TEXT))?;
     let path = path(params);
+    let unit_mm = unit_mm(params);
     let meshes = Arc::clone(start.meshes);
     let model = document
         .objects_of_kind(&kind(MODEL))
@@ -419,7 +446,7 @@ pub(super) fn replace_file(
         queue: Queue::LivePreview,
         parts: Vec::new(),
         work: Box::new(move |_, task| {
-            let (held, not_read, said) = one_mesh(&path, &model, task, &mut watch(task))?;
+            let (held, not_read, said) = one_mesh(&path, &model, unit_mm, task, &mut watch(task))?;
             let finish: JobFinish = Box::new(move |context| {
                 // Asked before the mesh is added, which may be this very one.
                 let was_missing = old.is_some_and(|hash| !meshes.has(hash));

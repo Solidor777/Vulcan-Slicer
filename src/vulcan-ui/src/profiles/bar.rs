@@ -5,15 +5,15 @@ use egui::{Button, ComboBox, Id, PopupCloseBehavior, Ui};
 use vulcan_cmd::plate::{PlateProfile, changes, machine, picked_resin};
 use vulcan_cmd::slice::Refusal;
 use vulcan_graph::{ObjectId, ParamName, Value, built_in_name};
-use vulcan_profile::{Kind, MachineValues, fields};
+use vulcan_profile::{Kind, MachineValues, Profile, fields};
 
-use super::machines::{LIST_HEIGHT, first_listed, machine_list};
-use super::{OpenProfiles, ProfileText, invoke, run};
+use super::machines::{LIST_HEIGHT, first_listed, machine_list, printer_name};
+use super::{OpenProfiles, ProfileText, invoke, resin_entry, run, untested, warning_mark};
 use crate::properties::slice_step;
 use crate::{PanelContext, Strings};
 
-/// The width of the drop-down of machines, points.
-const MACHINES_WIDTH: f32 = 300.0;
+/// The width of the drop-downs of machines and resins, points.
+const LIST_WIDTH: f32 = 300.0;
 
 /// What the bar leaves to the window.
 pub(crate) enum BarAsk {
@@ -28,9 +28,21 @@ pub(crate) enum BarAsk {
 /// Where the window keeps that the list of printers is to open.
 const ASK_PRINTER: &str = "profiles.ask_printer";
 
+/// Where the window keeps that the list of resins is to open.
+const ASK_RESIN: &str = "profiles.ask_resin";
+
 /// Asks the bar to open its list of printers.
 pub(crate) fn ask_printer(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.insert_temp(Id::unique(ASK_PRINTER), true));
+    ask_list(ctx, ASK_PRINTER);
+}
+
+/// Asks the bar to open its list of resins.
+pub(crate) fn ask_resin(ctx: &egui::Context) {
+    ask_list(ctx, ASK_RESIN);
+}
+
+fn ask_list(ctx: &egui::Context, asked: &str) {
+    ctx.data_mut(|data| data.insert_temp(Id::unique(asked), true));
     ctx.request_repaint();
 }
 
@@ -43,19 +55,27 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk
     let own_moves = machine
         .as_ref()
         .is_some_and(|profile| MachineValues::of(profile).file_type == "sl1");
-    let machine = machine.map(|profile| profile.name);
-    let resin = picked_resin(document, plate).map(|profile| profile.name);
+    let printer = machine;
+    let machine = printer.as_ref().map(|profile| profile.name.clone());
+    let held_resin = picked_resin(document, plate);
+    let start = held_resin.as_ref().and_then(untested);
+    let resin = held_resin.map(|profile| profile.name);
     let changed = changes(document, plate).len();
     let info = cx.slice();
     let strings = cx.strings();
     let mut open = None;
     ui.horizontal(|ui| {
-        let of = machine.as_deref();
-        if picker(ui, cx, plate, PlateProfile::Machine, of, of) == Some(Entry::Open) {
+        let of = printer.as_ref();
+        let held = machine.as_deref();
+        if picker(ui, cx, plate, PlateProfile::Machine, held, of) == Some(Entry::Open) {
             let name = machine.clone().unwrap_or_else(|| first_listed(cx));
             open = Some(BarAsk::Profiles(OpenProfiles::Show(Kind::Machine, name)));
         }
-        match picker(ui, cx, plate, PlateProfile::Resin, resin.as_deref(), of) {
+        let asked = picker(ui, cx, plate, PlateProfile::Resin, resin.as_deref(), of);
+        if let Some(hint) = &start {
+            warning_mark(ui, Some(hint));
+        }
+        match asked {
             Some(Entry::Import) => {
                 invoke(cx, "profile.import");
                 open = Some(BarAsk::ImportResin(plate));
@@ -114,7 +134,7 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk
 
 /// The labels of the resin settings `names`, the normal layers' ones saying so as the bottom
 /// layers' ones do.
-fn setting_names(strings: &Strings, names: &[ParamName]) -> String {
+pub(crate) fn setting_names(strings: &Strings, names: &[ParamName]) -> String {
     let labels = names.iter().filter_map(|name| {
         let fields = fields(Kind::Resin).iter();
         let mut label = fields
@@ -157,7 +177,7 @@ fn picker(
     plate: ObjectId,
     held: PlateProfile,
     picked: Option<&str>,
-    machine: Option<&str>,
+    machine: Option<&Profile>,
 ) -> Option<Entry> {
     let strings = cx.strings();
     let kind = held.kind();
@@ -171,10 +191,10 @@ fn picker(
             Some(Value::Text(own)) if kind == Kind::Resin && !own.is_empty() => Some(own),
             _ => None,
         };
-        if own.is_some_and(|own| machine.is_some_and(|machine| own != machine)) {
-            others.push(profile.name.clone());
-        } else {
-            names.push(profile.name.clone());
+        if own.is_some_and(|own| machine.is_some_and(|machine| *own != machine.name)) {
+            others.push(profile.clone());
+        } else if kind == Kind::Resin {
+            names.push(profile.clone());
         }
     }
     let name = strings.text(label);
@@ -182,11 +202,12 @@ fn picker(
     let mut chosen = None;
     let mut listed = None;
     let mut entry = None;
-    let mut drop_down =
-        ComboBox::from_id_salt(command).selected_text(picked.unwrap_or_else(|| match held {
-            PlateProfile::Machine => strings.text(ProfileText::ChoosePrinter),
-            PlateProfile::Resin => strings.text(ProfileText::ChooseResin),
-        }));
+    let mut drop_down = ComboBox::from_id_salt(command).selected_text(match (picked, held) {
+        (Some(name), PlateProfile::Machine) => printer_name(name),
+        (Some(name), PlateProfile::Resin) => name.to_owned(),
+        (None, PlateProfile::Machine) => strings.text(ProfileText::ChoosePrinter).to_owned(),
+        (None, PlateProfile::Resin) => strings.text(ProfileText::ChooseResin).to_owned(),
+    });
     if held == PlateProfile::Machine {
         // A click in the search field keeps the list open; choosing closes it. The list scrolls
         // by itself, so the drop-down is high enough never to.
@@ -196,18 +217,16 @@ fn picker(
     }
     let response = drop_down
         .show_ui(ui, |ui| {
-            let mut choice = |ui: &mut Ui, profile: &String| {
-                let selected = picked == Some(profile.as_str());
+            ui.set_width(LIST_WIDTH);
+            let mut choice = |ui: &mut Ui, profile: &Profile| {
+                let selected = picked == Some(profile.name.as_str());
                 // Choosing the resin already named takes its saved values into the project.
-                if ui.selectable_label(selected, profile).clicked()
-                    && (!selected || kind == Kind::Resin)
-                {
-                    chosen = Some(profile.clone());
+                if resin_entry(ui, strings, profile, machine, selected).clicked() {
+                    chosen = Some(profile.name.clone());
                 }
             };
             match held {
                 PlateProfile::Machine => {
-                    ui.set_width(MACHINES_WIDTH);
                     let id = Id::unique("plate_machines");
                     if let Some(name) = machine_list(ui, cx, id, picked, true, LIST_HEIGHT) {
                         listed = Some(name).filter(|name| picked != Some(name.as_str()));
@@ -246,9 +265,11 @@ fn picker(
         .response
         .labelled_by(label.id)
         .accessible_name(name);
-    let asked = held == PlateProfile::Machine
-        && ui.data_mut(|data| data.remove_temp::<bool>(Id::unique(ASK_PRINTER))) == Some(true);
-    if asked {
+    let list = match held {
+        PlateProfile::Machine => ASK_PRINTER,
+        PlateProfile::Resin => ASK_RESIN,
+    };
+    if ui.data_mut(|data| data.remove_temp::<bool>(Id::unique(list))) == Some(true) {
         // A drop-down keeps its open list under this id.
         egui::Popup::open_id(ui.ctx(), response.id.with("popup"));
     }

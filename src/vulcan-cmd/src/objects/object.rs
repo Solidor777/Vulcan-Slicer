@@ -3,9 +3,11 @@
 
 use std::collections::BTreeSet;
 
-use glam::DAffine3;
+use glam::{DAffine3, DMat3, DVec3};
 use vulcan_graph::copies;
-use vulcan_graph::scene::{self, FOLD, GROUP, MODEL, PLATE};
+use vulcan_graph::frames::{keeps_upright, size_of, turn_angles, turn_matrix, turn_of};
+use vulcan_graph::scene::{self, FOLD, GROUP, MODEL, PLACE, PLATE};
+use vulcan_graph::step::{PlacementUse, Work};
 use vulcan_graph::{
     Document, KindId, Message, ObjectId, ParamDef, ParamType, ParamValues, QualifiedName,
     Transaction, Value,
@@ -14,15 +16,15 @@ use vulcan_profile::{Kind, Profile};
 
 use super::cutters::{Cutters, edit_keeping};
 use super::place::{self, Transform};
-use super::{arrange, copy, lay};
+use super::{arrange, copy, fill, lay};
 use super::{
     attach, command_id, given_objects, given_ref, is_attached, is_kind, is_node, link, name,
     schema, setting,
 };
-use crate::steps;
+use crate::steps::{self, GraphMod};
 use crate::{
     CommandContext, CommandDef, CommandError, Key, KeyChord, MessageDef, Mod, Modifiers, Registrar,
-    RegistryError, Selection, Shapes,
+    RegistryError, Selection, Session, Shapes,
 };
 
 pub(super) const NOTHING: &str = "object.nothing_chosen";
@@ -33,8 +35,9 @@ pub(super) const BAD_CENTRE: &str = "object.centre_form";
 const BAD_PARENT: &str = "object.parent_form";
 const NOT_SETTABLE: &str = "object.not_settable";
 const PLATE_SIZE: &str = "object.plate_size";
+const NO_GROUP: &str = "object.no_group";
 
-const TEXTS: [(&str, &str); 14] = [
+const TEXTS: [(&str, &str); 19] = [
     (NOTHING, "Select a model or group first."),
     (NO_NAME, "A name needs at least one character."),
     (BAD_COLOUR, "A colour is written as #rrggbb."),
@@ -43,6 +46,7 @@ const TEXTS: [(&str, &str); 14] = [
     (BAD_PARENT, "Only a model or a group can be a parent."),
     (NOT_SETTABLE, "This setting cannot be set this way."),
     (PLATE_SIZE, "The plate takes its size from the printer."),
+    (NO_GROUP, "Select a group first."),
     (lay::NO_DIRECTION, "A direction needs a length above zero."),
     (
         lay::HOLES_CHANGED,
@@ -52,6 +56,13 @@ const TEXTS: [(&str, &str); 14] = [
         arrange::CHANGED,
         "A model changed while arranging, so nothing was moved.",
     ),
+    (
+        fill::CHANGED,
+        "A model changed while filling, so no copy was added.",
+    ),
+    (fill::FULL, "The plate is full."),
+    (fill::ADDED_ONE, "{count} copy added."),
+    (fill::ADDED, "{count} copies added."),
     (
         attach::ATTACHED,
         "This model is attached. Change its turn and distance, or detach it.",
@@ -406,7 +417,122 @@ fn group(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), C
     Ok(())
 }
 
-/// Removes the chosen groups. Their contents go to the nearest parent that stays, in place.
+/// Whether a group is among the objects a run gives, or else among the selected ones.
+fn has_group(session: &Session, params: &ParamValues) -> bool {
+    let given = given_objects(params);
+    let ids = if given.is_empty() {
+        session.selection().ids()
+    } else {
+        given
+    };
+    let document = session.editor().document();
+    ids.iter().any(|&id| {
+        document
+            .object(id)
+            .is_some_and(|object| is_kind(object, GROUP))
+    })
+}
+
+/// Offsets whose turn and scale are this near to none, in matrix entries, only shift.
+const ONLY_SHIFT: f64 = 1e-9;
+
+/// The Place steps of `node` that can take over the turn and scale of `offset`, its place in its
+/// parent, with every step's result staying where it is. `None` when `offset` only shifts, or
+/// when the steps cannot: the node is no model or has no Place that is on, a step is frozen, a
+/// Place is another model's too, a step before the first Place depends on where the model stands,
+/// or a tilt would reach a Place after supports.
+fn folding(document: &Document, node: ObjectId, offset: DAffine3) -> Option<Vec<ObjectId>> {
+    let is_model = document
+        .object(node)
+        .is_some_and(|object| is_kind(object, MODEL));
+    if !is_model || offset.matrix3.abs_diff_eq(DMat3::IDENTITY, ONLY_SHIFT) {
+        return None;
+    }
+    let is = |step: ObjectId, setting: &str, value: bool| {
+        document
+            .object(step)
+            .is_some_and(|object| object.value(&name(setting)) == Some(&Value::Bool(value)))
+    };
+    let mut places = Vec::new();
+    for step in scene::steps_of(document, node) {
+        if is(step, "on", false) {
+            continue;
+        }
+        if is(step, "frozen", true) {
+            return None;
+        }
+        let object = document.object(step)?;
+        if is_kind(object, PLACE) {
+            places.push(step);
+        } else if places.is_empty()
+            && let Some(step_type) = GraphMod::step_types().get(object.kind())
+            && let Work::Shape(shape) = step_type.work()
+            && shape.reads(object.values()) != PlacementUse::Nothing
+        {
+            return None;
+        }
+    }
+    let shared = document.objects().any(|other| {
+        other.id() != node
+            && is_kind(other, MODEL)
+            && scene::steps_of(document, other.id())
+                .iter()
+                .any(|step| places.contains(step))
+    });
+    let leans = !keeps_upright(offset)
+        && places
+            .iter()
+            .any(|&step| scene::follows_supports(document, node, step));
+    (!places.is_empty() && !shared && !leans).then_some(places)
+}
+
+/// Writes the turn, scale and shift of `offset` into `places`, the Place steps of a model in their
+/// order, so that with no offset every step leaves the model where it did.
+fn fold(
+    edit: &mut Transaction<'_>,
+    places: &[ObjectId],
+    offset: DAffine3,
+) -> Result<(), CommandError> {
+    let turn = turn_of(offset.matrix3);
+    // Groups scale evenly, so one factor holds the whole scale.
+    let size = size_of(offset.matrix3).x;
+    for (index, &place) in places.iter().enumerate() {
+        let object = edit.document().object(place);
+        let values = object.map_or_else(ParamValues::new, |step| step.values().clone());
+        let vector = |setting: &str| match values.get(&name(setting)) {
+            Some(Value::Point3(vector) | Value::Rotation(vector)) => *vector,
+            _ => DVec3::ZERO,
+        };
+        let angles = vector("turn");
+        let (by, moved) = if index == 0 {
+            // The first Place takes the model from its imported coordinates.
+            let pivot = vector("pivot");
+            for factor in place::FACTORS {
+                let value = match values.get(&name(factor)) {
+                    Some(&Value::Number { value, .. }) => value,
+                    _ => 1.0,
+                };
+                edit.set(place, &name(factor), Value::number(size * value))?;
+            }
+            (
+                turn * turn_matrix(angles),
+                offset.transform_point3(pivot + vector("move")) - pivot,
+            )
+        } else {
+            (
+                turn * turn_matrix(angles) * turn.transpose(),
+                offset.transform_vector3(vector("move")),
+            )
+        };
+        let angles = Value::Rotation(turn_angles(by, angles));
+        edit.set(place, &name("turn"), angles)?;
+        edit.set(place, &name("move"), Value::Point3(moved))?;
+    }
+    Ok(())
+}
+
+/// Removes the chosen groups. Their contents go to the nearest parent that stays, in place. The
+/// turn and scale that a model loses with its groups go into its Place steps where they can.
 fn ungroup(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {
     let nodes = chosen(context, params)?;
     let document = context.session().editor().document();
@@ -418,6 +544,7 @@ fn ungroup(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
                 .is_some_and(|object| is_kind(object, GROUP))
         })
         .collect();
+    let mut folds = Vec::new();
     let links: Vec<Relink> = groups
         .iter()
         .flat_map(|&group| scene::members(document, Some(group)))
@@ -427,12 +554,23 @@ fn ungroup(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
                 link(document, id, "parent")
             })
             .find(|id| !groups.contains(id));
-            relink(context, member, parent)
+            let mut link = relink(context, member, parent);
+            let shapes = context.shapes();
+            let passed = parent.map_or(DAffine3::IDENTITY, |parent| shapes.passed_frame(parent));
+            let offset = passed.inverse() * shapes.start_frame(member);
+            if let Some(places) = folding(document, member, offset) {
+                folds.push((places, offset));
+                link.offset = offset_value(DAffine3::IDENTITY);
+            }
+            link
         })
         .collect();
     let freed: Vec<ObjectId> = links.iter().map(|relink| relink.node).collect();
     context.edit(|edit| {
         apply_links(edit, &links)?;
+        for (places, offset) in &folds {
+            fold(edit, places, *offset)?;
+        }
         for &group in &groups {
             edit.remove(group)?;
         }
@@ -482,7 +620,24 @@ fn transform(
 ) -> Result<(), CommandError> {
     let nodes = chosen(context, params)?;
     let top = topmost(context.session().editor().document(), &nodes);
-    place::transform(context, &top, &top, &how(params)?)
+    let how = how(params)?;
+    let resting = if params.get(&name("keep_on_plate")) == Some(&Value::Bool(true)) {
+        lay::resting(context, &top)?
+    } else {
+        BTreeSet::new()
+    };
+    place::transform_keeping(context, &top, &top, &how, &resting)
+}
+
+/// The `keep_on_plate` setting of a turn or a scale.
+fn keep_setting() -> ParamDef {
+    setting(
+        "keep_on_plate",
+        "Keep on plate",
+        ParamType::Bool,
+        Some(Value::Bool(false)),
+        "A turned or scaled model that stood on the plate stands on it again.",
+    )
 }
 
 /// The `objects` setting of the object commands.
@@ -567,8 +722,13 @@ impl Mod for ObjectMod {
             .with_shortcut(chord("End")),
         )?;
         registrar.command(
-            command("object.copy", "Copy", copy::copy, copy::copy_settings())
-                .with_shortcut(chord("Mod+D")),
+            command(
+                "object.copy",
+                "Duplicate",
+                copy::copy,
+                copy::copy_settings(),
+            )
+            .with_shortcut(chord("Mod+D")),
         )?;
         registrar.command(command(
             "object.separate",
@@ -597,7 +757,11 @@ impl Mod for ObjectMod {
                 ungroup,
                 vec![objects_setting()],
             )
-            .with_shortcut(chord("Mod+Shift+G")),
+            .with_shortcut(chord("Mod+Shift+G"))
+            .with_enabled_because(
+                has_group,
+                QualifiedName::parse(NO_GROUP).expect("a built-in message key is valid"),
+            ),
         )?;
         registrar.command(command(
             "object.set_parent",
@@ -659,11 +823,13 @@ impl Mod for ObjectMod {
                 objects_setting(),
                 place::by_setting(ParamType::Rotation, "About X, then Y, then Z."),
                 place::centre_setting(),
+                keep_setting(),
             ],
         ))?;
         let mut scale = vec![objects_setting()];
         scale.extend(place::factor_settings());
         scale.push(place::centre_setting());
+        scale.push(keep_setting());
         registrar.command(command(
             "object.scale",
             "Scale",

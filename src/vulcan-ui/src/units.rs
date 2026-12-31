@@ -3,7 +3,7 @@
 //!
 //! A project stores angles in radians and factors as plain numbers. The interface shows them in
 //! degrees and percent, and converts back what a person types. It shows every other unit as
-//! stored.
+//! stored, a price as a bare number.
 
 use egui::emath::round_to_decimals;
 use vulcan_graph::Unit;
@@ -24,7 +24,8 @@ fn shown_per_stored(unit: Unit) -> f64 {
         | Unit::Celsius
         | Unit::GramPerMillilitre
         | Unit::Newton
-        | Unit::SquareMillimetre => 1.0,
+        | Unit::SquareMillimetre
+        | Unit::MoneyPerLitre => 1.0,
         Unit::Radian => 180.0 / std::f64::consts::PI,
         Unit::Dimensionless => 100.0,
     }
@@ -53,13 +54,18 @@ pub(crate) fn suffix(unit: Unit) -> &'static str {
         Unit::Newton => "N",
         Unit::SquareMillimetre => "mm²",
         Unit::Dimensionless => "%",
+        Unit::MoneyPerLitre => "",
     }
 }
 
 /// The stored `value` of `unit` as the interface shows it: converted to the display unit, with
-/// its decimals, then a space and the suffix.
+/// its decimals, then a space and the suffix where the unit has one.
 pub(crate) fn display_number(unit: Unit, value: f64) -> String {
     // Adding zero takes the sign off a value that rounds to nothing.
     let shown = round_to_decimals(to_display(unit, value), DECIMALS) + 0.0;
-    format!("{shown:.*} {}", DECIMALS, suffix(unit))
+    let number = format!("{shown:.*}", DECIMALS);
+    match suffix(unit) {
+        "" => number,
+        suffix => format!("{number} {suffix}"),
+    }
 }

@@ -14,7 +14,7 @@ use crate::eval::SavedSupports;
 use crate::scene::{FOLD, MODEL, colour_def, def, link_def, node_def, numbers_def, text_def};
 use crate::{
     Bodies, BodyRole, Catalog, CatalogError, ChoiceOption, KindId, KindSchema, Message,
-    OPTIONS_GROUP, ParamGroup, ParamName, ParamSchema, ParamType, ParamValues, QualifiedName,
+    OPTIONS_GROUP, ParamGroup, ParamName, ParamSchema, ParamType, ParamValues, QualifiedName, Unit,
     Value,
 };
 
@@ -341,6 +341,26 @@ fn common_defs(version: u32) -> Vec<crate::ParamDef> {
             },
             Some(Value::Int(0)),
             "How many of the kept meshes, from the end, are spare pieces.",
+        ),
+        text_def(
+            "kept_facts",
+            "Kept facts",
+            usize::MAX,
+            "The line about the kept result.",
+        ),
+        def(
+            "kept_time",
+            "Kept time",
+            ParamType::Number {
+                unit: Unit::Second,
+                min: 0.0,
+                max: f64::MAX,
+            },
+            Some(Value::Number {
+                value: 0.0,
+                unit: Unit::Second,
+            }),
+            "How long the run that made the kept result took; 0 when not known.",
         ),
     ]
 }

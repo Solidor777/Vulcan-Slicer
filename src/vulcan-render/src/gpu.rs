@@ -33,7 +33,7 @@ use wgpu::util::DeviceExt;
 #[cfg(feature = "profile")]
 use crate::gpu_timer::GpuTimer;
 use crate::screen::ScreenRect;
-use crate::{Camera, GizmoDrawing};
+use crate::{Camera, GizmoDrawing, Palette, Rgb};
 
 pub use blocks::{MeshBlock, block_count, build_block};
 pub use colours::{Colours, LayerColours};
@@ -68,14 +68,8 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The samples per pixel of the drawn picture.
 const SAMPLES: u32 = 4;
 
-/// The colour behind everything.
-const BACKGROUND: [f32; 3] = [0.16, 0.17, 0.19];
-
-/// The colour of a selected object.
-const SELECTED_COLOUR: [f32; 3] = [0.95, 0.65, 0.20];
-
-/// The bytes of the view uniform: the matrix, then seven vectors of four floats.
-const UNIFORM_SIZE: u64 = 176;
+/// The bytes of the view uniform: the matrix, then twelve vectors of four floats.
+const UNIFORM_SIZE: u64 = 256;
 
 /// The graphics memory, in bytes, the meshes of a view may fill before those out of view go.
 pub const MESH_MEMORY_BYTES: u64 = 1 << 30;
@@ -206,6 +200,8 @@ pub struct Scene<'a> {
     pub colours: Colours,
     /// The width of the lines of [`Look::Wire`], in pixels of the picture.
     pub wire_px: f32,
+    /// The colours of everything that is not an object's own.
+    pub palette: Palette,
 }
 
 /// The blocks of one mesh that are on the graphics card.
@@ -258,6 +254,7 @@ struct Drawn {
     light: Light,
     colours: Colours,
     wire_px: f32,
+    palette: Palette,
 }
 
 /// The textures of one picture size.
@@ -461,8 +458,13 @@ pub fn picture(
     read_back(device, queue, view)
 }
 
-/// The instance bytes of `item`.
-fn push_instance(bytes: &mut Vec<u8>, item: &SceneItem, look: Look) {
+/// `colour` in [0, 1].
+fn unit(colour: Rgb) -> [f32; 3] {
+    colour.map(|c| f32::from(c) / 255.0)
+}
+
+/// The instance bytes of `item`, which shows `selected` when it is selected.
+fn push_instance(bytes: &mut Vec<u8>, item: &SceneItem, look: Look, selected: Rgb) {
     let placement = item.placement;
     for column in [
         placement.matrix3.x_axis,
@@ -475,7 +477,7 @@ fn push_instance(bytes: &mut Vec<u8>, item: &SceneItem, look: Look) {
         }
     }
     let base = if item.selected {
-        SELECTED_COLOUR
+        unit(selected)
     } else {
         item.colour
     };
@@ -515,6 +517,13 @@ fn uniform_bytes(camera: &Camera, to_clip: &DMat4, drawn: &Drawn) -> Vec<u8> {
     let forward = camera.axes().0;
     let toward_eye = toward_eye(camera);
     let mut values = to_clip.as_mat4().to_cols_array().to_vec();
+    let palette = &drawn.palette;
+    let colour = |rgb| {
+        let [r, g, b] = unit(rgb);
+        [r, g, b, 1.0]
+    };
+    // Right after the matrix, where the shader of the cut face reads it.
+    values.extend(colour(palette.cut_face));
     values.extend(toward_eye.as_vec4().to_array());
     values.extend(camera.eye.extend(0.0).as_vec4().to_array());
     values.extend(forward.extend(0.0).as_vec4().to_array());
@@ -544,6 +553,9 @@ fn uniform_bytes(camera: &Camera, to_clip: &DMat4, drawn: &Drawn) -> Vec<u8> {
         drawn.wire_px,
         DIMMED_SHARE,
     ]);
+    for rgb in palette.overhang.into_iter().chain(palette.outside) {
+        values.extend(colour(rgb));
+    }
     values.into_iter().flat_map(f32::to_ne_bytes).collect()
 }
 
@@ -945,6 +957,7 @@ impl ViewRenderer {
             light,
             ref colours,
             wire_px,
+            palette,
         } = *scene;
         let size = UVec2::from(size).max(UVec2::ONE);
         let held = self.meshes.len();
@@ -966,6 +979,7 @@ impl ViewRenderer {
                     && drawn.light == light
                     && drawn.colours == *colours
                     && drawn.wire_px == wire_px
+                    && drawn.palette == palette
                     && drawn.items.iter().zip(items).all(|(a, b)| a.same_look(b))
             });
         if !unchanged {
@@ -984,6 +998,7 @@ impl ViewRenderer {
                 light,
                 colours: colours.clone(),
                 wire_px,
+                palette,
             });
         }
         &self.targets.as_ref().expect("set by the first draw").colour
@@ -1010,8 +1025,12 @@ impl ViewRenderer {
             self.bind_group =
                 bind_view(&self.device, &self.bind_layout, &self.uniform, &self.layers);
         }
-        self.overlay
-            .prepare(&self.device, drawn.plate, &drawn.handles);
+        self.overlay.prepare(
+            &self.device,
+            drawn.plate,
+            drawn.palette.grid,
+            &drawn.handles,
+        );
         self.blocks.clear();
         self.markings.clear();
         self.ghosts.clear();
@@ -1029,7 +1048,7 @@ impl ViewRenderer {
         let mut around: Option<Box3> = None;
         let mut instances = Vec::new();
         for (instance, item) in drawn.items.iter().enumerate() {
-            push_instance(&mut instances, item, drawn.look);
+            push_instance(&mut instances, item, drawn.look, drawn.palette.selected);
             let Some(held) = self.meshes.get_mut(&item.mesh.as_ptr().addr()) else {
                 continue;
             };
@@ -1087,7 +1106,7 @@ impl ViewRenderer {
                 })
         });
         let targets = self.targets.as_ref().expect("set above");
-        let [r, g, b] = BACKGROUND.map(f64::from);
+        let [r, g, b] = unit(drawn.palette.background).map(f64::from);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if cap.is_some() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

@@ -13,6 +13,12 @@ use super::*;
 use crate::fixtures::{PanelBench, scratch_dir};
 use crate::lists::issues::kind_colour;
 use crate::preview::PreviewUiMod;
+use crate::theme::{Base, Role, contrast_ratio, stock};
+
+/// The colours of the dark theme's layer picture.
+fn inks() -> Inks {
+    Inks::new(|role| stock(Base::Dark, role))
+}
 
 /// Runs a job command and waits for it.
 fn job(bench: &mut PanelBench, command: &str, settings: &[(&str, Value)]) {
@@ -112,7 +118,7 @@ fn on_saturn(text: &str, layer: u32) -> (PanelBench, Arc<SeenLayer>) {
 
 /// The sides of the edge drawn round the build area, screen points.
 fn build_area(bench: &PanelBench) -> [f32; 2] {
-    let grey = Color32::from_gray(110);
+    let grey = theme::colour(&bench.harness.ctx, Role::Grid);
     let found = bench
         .harness
         .output()
@@ -275,6 +281,39 @@ fn scene(seen: Arc<SeenLayer>, compare: Compare, near: Vec<(i32, Arc<SeenLayer>)
         outlines: [false; 6],
         filter: LayerFilter::None,
         map: false,
+        inks: inks(),
+    }
+}
+
+#[test]
+fn a_layer_stays_black_and_white_in_the_light_theme() {
+    let seen = layer(&[1], Vec::new());
+    let mut scene = scene(seen, Compare::default(), Vec::new());
+    scene.inks = Inks::new(|role| stock(Base::Light, role));
+    let dots = scene.colours();
+    let [uncured_dot, cured_dot] = [dots[0], dots[1]].map(|dot| [dot.r(), dot.g(), dot.b()]);
+    assert_eq!(uncured_dot, [0, 0, 0]);
+    assert_eq!(cured_dot, [255, 255, 255]);
+}
+
+/// The mark of every kind of issue, chosen or not, can be seen on the black or white pixels it
+/// covers, and so can the lines to it on both.
+#[test]
+fn the_mark_of_an_issue_can_be_seen_on_the_layer() {
+    for base in [Base::Dark, Base::Light] {
+        for kind in IssueKind::ALL {
+            let colour = stock(base, theme::issue_role(kind));
+            for chosen in [false, true] {
+                if let Some((under, tint)) = marks::tint(kind, colour, chosen) {
+                    let ratio = contrast_ratio(tint.on(under), under);
+                    assert!(ratio >= 3.0, "{base:?} {kind:?} {chosen}: {ratio}");
+                }
+            }
+            for under in [Color32::BLACK, Color32::WHITE] {
+                let ratio = contrast_ratio(marks::line_colour(colour), under);
+                assert!(ratio >= 3.0, "{base:?} {kind:?} line on {under:?}: {ratio}");
+            }
+        }
     }
 }
 
@@ -286,7 +325,7 @@ fn a_pixel_only_in_the_layer_below_is_blue() {
     };
     let below = layer(&[1, 2], Vec::new());
     let dots = scene(layer(&[2, 3], Vec::new()), compare, vec![(-1, below)]).colours();
-    let blue = Color32::from_rgb(70, 130, 255);
+    let blue = stock(Base::Dark, Role::Below);
     let (white, black) = (Color32::from_gray(255), Color32::from_gray(0));
     assert_eq!(dots[..5], [black, blue, white, white, black]);
 }
@@ -300,7 +339,7 @@ fn a_removed_pixel_is_red() {
         grey: 80,
     };
     let dots = scene(layer(&[1], vec![removed]), Compare::default(), Vec::new()).colours();
-    assert_eq!(dots[8 + 6], Color32::from_rgb(230, 60, 60));
+    assert_eq!(dots[8 + 6], stock(Base::Dark, Role::Removed));
     assert_eq!(dots[8 + 5], Color32::from_gray(0));
     assert_eq!(dots[6], Color32::from_gray(0));
 }
@@ -407,7 +446,7 @@ fn an_issue_is_marked_on_a_mirrored_screen_too() {
     };
     let grey = greys(&seen.runs, part);
     let mut dots: Vec<Color32> = grey.iter().map(|&grey| Color32::from_gray(grey)).collect();
-    marks.colour(&mut dots, &grey, &seen, part);
+    marks.colour(&mut dots, &grey, &seen, part, &inks());
     let marked = dots.iter().filter(|dot| dot.r() > dot.b()).count();
     assert!(marked * 10 > dots.len() * 9, "{marked} of {}", dots.len());
     let inside = corners[0].map(|corner| corner + 5.0);
@@ -490,7 +529,7 @@ fn the_distance_filter_is_brightest_in_the_middle() {
 
 /// How many lines of the colour of an island the panel draws.
 fn island_lines(bench: &PanelBench) -> usize {
-    let colour = kind_colour(IssueKind::Island);
+    let colour = marks::line_colour(kind_colour(&bench.harness.ctx, IssueKind::Island));
     let shapes = &bench.harness.output().shapes;
     shapes
         .iter()
@@ -541,7 +580,7 @@ fn an_issue_smaller_than_a_dot_colours_the_lit_dot() {
     let grey = greys(&seen.runs, part);
     assert!(grey[0] > 0);
     let mut dots = vec![Color32::from_gray(grey[0])];
-    marks.colour(&mut dots, &grey, &seen, part);
+    marks.colour(&mut dots, &grey, &seen, part, &inks());
     assert!(dots[0].r() > dots[0].b(), "{:?}", dots[0]);
 }
 

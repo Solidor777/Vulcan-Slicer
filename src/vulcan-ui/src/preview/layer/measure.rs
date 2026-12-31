@@ -2,7 +2,7 @@
 //! Measuring on the layer picture: the distance between two clicks and the width of the wall a
 //! click is in.
 
-use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke, Ui, vec2};
+use egui::{Align2, FontId, Painter, Pos2, Stroke, Ui, vec2};
 use vulcan_cmd::slice::{LayerRuns, distance_mm, wall_mm};
 use vulcan_cmd::{CommandDef, Registrar, RegistryError};
 
@@ -10,6 +10,7 @@ use super::{Frame, filters};
 use crate::PanelContext;
 use crate::shell_mod::command_id;
 use crate::strings::{Strings, define_texts};
+use crate::theme::{self, Role};
 
 define_texts! {
     enum MeasureText {
@@ -22,9 +23,6 @@ define_texts! {
         Wall => "preview.measured_wall" = "Wall {length} mm",
     }
 }
-
-/// What the measuring lines are drawn in.
-pub(crate) const COLOUR: Color32 = Color32::from_rgb(255, 220, 0);
 
 /// The places clicked, in pixels of the layer as the plate is seen from above.
 #[derive(Debug, Clone, Copy, Default)]
@@ -59,12 +57,13 @@ impl Measure {
             return;
         };
         let from = frame.at(first);
-        painter.circle_filled(from, 3.0, COLOUR);
+        let colour = theme::colour(painter.ctx(), Role::Measure);
+        painter.circle_filled(from, 3.0, colour);
         let told = match self.second {
             Some(second) => {
                 let to = frame.at(second);
-                painter.line_segment([from, to], Stroke::new(1.5, COLOUR));
-                painter.circle_filled(to, 3.0, COLOUR);
+                painter.line_segment([from, to], Stroke::new(1.5, colour));
+                painter.circle_filled(to, 3.0, colour);
                 let length = format!("{:.2}", distance_mm(first, second, pixel_mm));
                 Some((
                     to,
@@ -88,10 +87,12 @@ impl Measure {
 /// Writes `text`, a measured length, beside the place `at`.
 pub(crate) fn tag(painter: &Painter, at: Pos2, text: String) {
     let font = FontId::proportional(13.0);
-    let galley = painter.layout_no_wrap(text, font, COLOUR);
+    let colour = theme::colour(painter.ctx(), Role::Measure);
+    let galley = painter.layout_no_wrap(text, font, colour);
     let area = Align2::LEFT_BOTTOM.anchor_size(at + vec2(6.0, -6.0), galley.size());
-    painter.rect_filled(area.expand(3.0), 2.0, Color32::from_black_alpha(200));
-    painter.galley(area.min, galley, COLOUR);
+    let plate = theme::colour(painter.ctx(), Role::Panel);
+    painter.rect_filled(area.expand(3.0), 2.0, plate);
+    painter.galley(area.min, galley, colour);
 }
 
 /// Registers `preview.measure`.

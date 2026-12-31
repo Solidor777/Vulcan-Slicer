@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
-use glam::{DAffine3, DMat3, DVec3, EulerRot};
+use glam::{DAffine3, DMat3, DQuat, DVec3, EulerRot};
 
 use vulcan_geom::Spot;
 
@@ -101,11 +101,78 @@ pub fn placement(settings: &ParamValues, scale: DVec3, frame: DAffine3) -> DAffi
     DAffine3::from_mat3_translation(linear, translation)
 }
 
+/// The turn about the plate's vertical in the turn `turn`: what is left of it after the smallest
+/// turn that tilts as it does. Source: swing-twist decomposition of a rotation (Dobrowolski,
+/// "Swing-twist decomposition in Clifford algebra", 2015).
+pub fn yaw_of(turn: DMat3) -> DMat3 {
+    turn * tilt_of(turn).transpose()
+}
+
+/// The smallest turn that brings to the plate's vertical the direction that `turn` brings there.
+fn tilt_of(turn: DMat3) -> DMat3 {
+    DMat3::from_quat(DQuat::from_rotation_arc(
+        (turn.transpose() * DVec3::Z).normalize(),
+        DVec3::Z,
+    ))
+}
+
+/// How the frames of a supported model from its first step that stands it on supports are divided,
+/// so that its supports are made for the model as it stands in the end: what the Places after that
+/// step do is one motion, whose tilt and height come before the step, and whose turn about the
+/// plate's vertical and shift across the plate stay after it. Factors stay where they are.
+struct Division {
+    /// The frame that step would receive, and the one the last step leaves.
+    received: DAffine3,
+    end: DAffine3,
+    /// The smallest turn that tilts as the Places after the step do.
+    tilt: DMat3,
+    /// The point of the imported mesh that factors keep still, whose height is the model's.
+    anchor: DVec3,
+}
+
+impl Division {
+    /// `None` when those Places neither tilt nor raise the model.
+    fn of(received: DAffine3, end: DAffine3, anchor: DVec3) -> Option<Division> {
+        let turn = turn_of(end.matrix3) * turn_of(received.matrix3).transpose();
+        let height = end.transform_point3(anchor).z - received.transform_point3(anchor).z;
+        let level = (turn * DVec3::Z).abs_diff_eq(DVec3::Z, UPRIGHT) && height.abs() <= UPRIGHT;
+        (!level).then(|| Division {
+            received,
+            end,
+            tilt: tilt_of(turn),
+            anchor,
+        })
+    }
+
+    /// `frame`, one of those from that step on, with the whole tilt and height of the end.
+    fn apply(&self, frame: DAffine3) -> DAffine3 {
+        let received = turn_of(self.received.matrix3);
+        let yaw = yaw_of(turn_of(frame.matrix3) * received.transpose());
+        let linear = yaw * self.tilt * received * DMat3::from_diagonal(size_of(frame.matrix3));
+        let mut at = frame.transform_point3(self.anchor);
+        at.z = self.end.transform_point3(self.anchor).z;
+        DAffine3::from_mat3_translation(linear, at - linear * self.anchor)
+    }
+}
+
+/// Whether a node that starts at `start` has its up direction on the plate's.
+pub fn keeps_upright(start: DAffine3) -> bool {
+    (start.matrix3 * DVec3::Z)
+        .normalize()
+        .abs_diff_eq(DVec3::Z, UPRIGHT)
+}
+
+/// Directions this near, in each part of a unit vector, are the same.
+const UPRIGHT: f64 = 1e-9;
+
 #[derive(Debug, Clone)]
 struct NodeFrames {
     start: DAffine3,
-    /// The frame before each step of a model.
-    before: BTreeMap<ObjectId, DAffine3>,
+    /// The frames before and after each step of a model.
+    steps: BTreeMap<ObjectId, (DAffine3, DAffine3)>,
+    /// The step before which a divided model turns and rises, and the frames as that step and
+    /// those after it would have them undivided.
+    divided: Option<(ObjectId, BTreeMap<ObjectId, DAffine3>)>,
     end: DAffine3,
     /// The end frame without what attachments raise it by.
     level: DAffine3,
@@ -153,27 +220,37 @@ impl Frames {
             });
         let offset = || base * matrix(&numbers(object, "offset")).unwrap_or(DAffine3::IDENTITY);
         let start = held.map_or_else(offset, |held| held.start);
-        let mut before = BTreeMap::new();
-        let mut end = start;
+        let mut steps = BTreeMap::new();
+        let mut divided = None;
+        let end;
         let is_group = object.kind().name().to_string() == GROUP;
         let passed = if is_group {
             let scale = match object.value(&param("scale")) {
                 Some(Value::Number { value, .. }) => *value,
                 _ => 1.0,
             };
-            end = placement(object.values(), DVec3::splat(scale), start) * start;
+            // The group's own settings are in its parent's coordinates, as its offset is.
+            let own = placement(object.values(), DVec3::splat(scale), DAffine3::IDENTITY);
+            end = start * own;
             end
         } else {
+            // The steps work in the parent's coordinates; where the node stands in its parent
+            // applies last.
+            let mut local = DAffine3::IDENTITY;
             for step in scene::steps_of(document, id) {
-                before.insert(step, end);
-                end = after_step(document, types, step, start, end);
+                let live = live_step(document, types, step, local);
+                steps.insert(step, (start * local, start * live));
+                local = frozen_frame(document, step).unwrap_or(live);
             }
-            // The turn of the end frame, placed so that the reference point of the first step, the
-            // Import, lands where the whole end frame puts it.
-            let import = scene::steps_of(document, id).first().copied();
-            let anchor = import
-                .and_then(|step| document.object(step))
+            end = start * local;
+            // The reference point of the first step, the Import.
+            let anchor = scene::steps_of(document, id)
+                .first()
+                .and_then(|&import| document.object(import))
                 .map_or(DVec3::ZERO, |step| vector(step.values(), "reference_point"));
+            divided = divide(document, id, &mut steps, end, anchor);
+            // The turn of the end frame, placed so that the reference point lands where the whole
+            // end frame puts it.
             let turn = turn_of(end.matrix3);
             let translation = end.transform_point3(anchor) - turn * anchor;
             DAffine3::from_mat3_translation(turn, translation)
@@ -190,7 +267,8 @@ impl Frames {
             id,
             NodeFrames {
                 start,
-                before,
+                steps,
+                divided,
                 end,
                 level,
                 raise_mm,
@@ -205,9 +283,51 @@ impl Frames {
         self.nodes[&node].start
     }
 
-    /// The frame of `model` as `step`, one of its steps, receives it.
+    /// The step of `model` that receives it turned and raised from where the step before leaves
+    /// it, so that its supports are made for the model as it stands in the end.
+    pub fn turns_before(&self, model: ObjectId) -> Option<ObjectId> {
+        let divided = self.nodes[&model].divided.as_ref();
+        divided.map(|&(step, _)| step)
+    }
+
+    /// The plate-to-plate motion that takes what `step` of `model` leaves to where it would be if
+    /// the model's frames were not divided for its supports: none for a step before them.
+    pub fn undivided(&self, model: ObjectId, step: ObjectId) -> DAffine3 {
+        let node = &self.nodes[&model];
+        let whole = node
+            .divided
+            .as_ref()
+            .and_then(|(_, after)| after.get(&step));
+        whole.map_or(DAffine3::IDENTITY, |&whole| {
+            whole * node.steps[&step].1.inverse()
+        })
+    }
+
+    /// The frame of `model` before `step`, one of its steps: that in which the model is drawn while
+    /// the step before is shown.
     pub fn before(&self, model: ObjectId, step: ObjectId) -> DAffine3 {
-        self.nodes[&model].before[&step]
+        self.nodes[&model].steps[&step].0
+    }
+
+    /// The frame in which `step` of `model` receives the shape: [`before`](Frames::before), except
+    /// that the step of [`turns_before`](Frames::turns_before) receives it turned and raised.
+    pub fn received(&self, model: ObjectId, step: ObjectId) -> DAffine3 {
+        let (before, after) = self.nodes[&model].steps[&step];
+        // That step moves nothing itself, so it receives the frame it leaves.
+        if self.turns_before(model) == Some(step) {
+            after
+        } else {
+            before
+        }
+    }
+
+    /// The plate-to-plate matrix with which `step` moves `model` by its settings as they are, also
+    /// when it is frozen: none for a step that leaves it where it is. From
+    /// [`turns_before`](Frames::turns_before) on, a Place only turns about the plate's vertical,
+    /// shifts across the plate and scales.
+    pub fn matrix(&self, model: ObjectId, step: ObjectId) -> DAffine3 {
+        let (before, after) = self.nodes[&model].steps[&step];
+        after * before.inverse()
     }
 
     /// The frame after the last step of `model`.
@@ -227,6 +347,47 @@ impl Frames {
     pub fn passed(&self, node: ObjectId) -> DAffine3 {
         self.nodes[&node].passed
     }
+}
+
+/// Divides the frames of `model`, whose steps have the frames `steps` and end at `end`, from its
+/// first step that is on and stands it on supports. Nothing is divided with a frozen step there or
+/// later: what it keeps cannot be made for another frame.
+fn divide(
+    document: &Document,
+    model: ObjectId,
+    steps: &mut BTreeMap<ObjectId, (DAffine3, DAffine3)>,
+    end: DAffine3,
+    anchor: DVec3,
+) -> Option<(ObjectId, BTreeMap<ObjectId, DAffine3>)> {
+    let chain = scene::steps_of(document, model);
+    let on = |step: ObjectId| {
+        let object = document.object(step);
+        object.is_some_and(|object| object.value(&param("on")) != Some(&Value::Bool(false)))
+    };
+    let first = chain
+        .iter()
+        .position(|&step| on(step) && scene::stands_on_supports(document, step))?;
+    let from = &chain[first..];
+    if from
+        .iter()
+        .any(|&step| frozen_frame(document, step).is_some())
+    {
+        return None;
+    }
+    let division = Division::of(steps[&from[0]].0, end, anchor)?;
+    let mut whole = BTreeMap::new();
+    for &step in from {
+        let (before, after) = steps[&step];
+        // What comes before the first of them is as it is drawn while that is shown.
+        let before = if step == from[0] {
+            before
+        } else {
+            division.apply(before)
+        };
+        steps.insert(step, (before, division.apply(after)));
+        whole.insert(step, after);
+    }
+    Some((from[0], whole))
 }
 
 /// Where a model is held on its parent.
@@ -260,7 +421,7 @@ impl Attachment {
         parent_level: DAffine3,
         raise_mm: f64,
     ) -> Held {
-        let own = end_from(document, types, model, DAffine3::IDENTITY).matrix3;
+        let own = local_end(document, types, model).matrix3;
         let size = size_of(own);
         let level = attached_end(
             parent_level,
@@ -344,43 +505,29 @@ pub fn attached_end(
     DAffine3::from_mat3_translation(linear, place - linear * here.at)
 }
 
-/// The start from which the steps of `model` end with the turn and the place of `end`. Placements
-/// turn from the left, and a frozen step replaces what came before it.
+/// The start, a turn and a shift, from which the steps of `model` end with the turn and the place
+/// of `end`.
 pub fn start_for_end(
     document: &Document,
     types: &StepTypes,
     model: ObjectId,
     end: DAffine3,
 ) -> DAffine3 {
-    // The turns of the steps after the last frozen one, and the turn that one keeps.
-    let (mut later, mut kept) = (DMat3::IDENTITY, DMat3::IDENTITY);
-    let mut frame = DAffine3::IDENTITY;
-    for step in scene::steps_of(document, model) {
-        let next = after_step(document, types, step, DAffine3::IDENTITY, frame);
-        if frozen_frame(document, step).is_some() {
-            (later, kept) = (DMat3::IDENTITY, turn_of(next.matrix3));
-        } else {
-            later = turn_of(next.matrix3) * turn_of(frame.matrix3).transpose() * later;
-        }
-        frame = next;
-    }
-    let turn = later.transpose() * turn_of(end.matrix3) * kept.transpose();
-    // Moving the start moves the end alike.
-    let turned = DAffine3::from_mat3(turn);
-    let reached = end_from(document, types, model, turned);
-    DAffine3::from_mat3_translation(turn, end.translation - reached.translation)
+    let local = local_end(document, types, model);
+    let turn = turn_of(end.matrix3) * turn_of(local.matrix3).transpose();
+    DAffine3::from_mat3_translation(turn, end.translation - turn * local.translation)
 }
 
-/// The frame after the last step of `model` when it starts at `start`.
-fn end_from(document: &Document, types: &StepTypes, model: ObjectId, start: DAffine3) -> DAffine3 {
+/// The frame after the last step of `model` in the coordinates its start is applied to.
+fn local_end(document: &Document, types: &StepTypes, model: ObjectId) -> DAffine3 {
     scene::steps_of(document, model)
         .into_iter()
-        .fold(start, |frame, step| {
-            after_step(document, types, step, start, frame)
+        .fold(DAffine3::IDENTITY, |frame, step| {
+            frozen_frame(document, step).unwrap_or_else(|| live_step(document, types, step, frame))
         })
 }
 
-/// The frame that `step` keeps from its start, when it is on and frozen.
+/// The frame that `step` keeps, relative to the model's start, when it is on and frozen.
 fn frozen_frame(document: &Document, step: ObjectId) -> Option<DAffine3> {
     let object = document.object(step)?;
     let is = |name: &str, value: bool| object.value(&param(name)) == Some(&Value::Bool(value));
@@ -390,14 +537,9 @@ fn frozen_frame(document: &Document, step: ObjectId) -> Option<DAffine3> {
     matrix(&numbers(object, "kept_frames"))
 }
 
-/// The frame after one step of a model that starts at `start` and has reached `frame`.
-fn after_step(
-    document: &Document,
-    types: &StepTypes,
-    step: ObjectId,
-    start: DAffine3,
-    frame: DAffine3,
-) -> DAffine3 {
+/// The frame after one step of a model that has reached `frame`, by the step's settings, both
+/// relative to the model's start.
+fn live_step(document: &Document, types: &StepTypes, step: ObjectId, frame: DAffine3) -> DAffine3 {
     let Some(object) = document.object(step) else {
         return frame;
     };
@@ -406,9 +548,6 @@ fn after_step(
     };
     if object.value(&param("on")) == Some(&Value::Bool(false)) {
         return frame;
-    }
-    if let Some(kept) = frozen_frame(document, step) {
-        return start * kept;
     }
     match step_type.work() {
         Work::Placement(placing) => placing.matrix(object.values(), frame) * frame,

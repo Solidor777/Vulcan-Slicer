@@ -26,13 +26,13 @@ use vulcan_task::{Pool, PoolConfig, Queue, TaskEnd};
 use super::holes::{Target, cast};
 use super::look::layer_colours;
 use super::view::{View3dView, plate_point};
-use super::{Tool, View3dUiMod, facts, lock};
+use super::{Tool, View3dUiMod, lock};
 use crate::control::take_unanswered;
 use crate::fixtures::{CUP, PanelBench, scratch_dir};
 use crate::lists::issues::IssuesPanel;
 use crate::panel_context::plate_of;
 use crate::support::{RePlace, ask_re_place};
-use crate::theme::apply_theme;
+use crate::theme::{Base, Role, Themes, apply_theme, stock};
 use crate::{PanelContext, PanelView, ThemeChoice};
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -528,7 +528,8 @@ fn a_refused_number_stays_with_its_tool_and_selection() {
 #[test]
 fn selecting_a_model_keeps_the_height_of_the_number_row() {
     let (mut bench, ui_mod) = view();
-    apply_theme(&bench.harness.ctx, ThemeChoice::Dark);
+    let themes = Themes::load(&scratch_dir(), Base::Dark);
+    apply_theme(&bench.harness.ctx, &ThemeChoice::Dark, &themes);
     let model = bench.import();
     for tool in [Tool::Move, Tool::Turn, Tool::Scale] {
         lock(&ui_mod.shared).tool = tool;
@@ -1679,11 +1680,11 @@ struct LayerProbe {
 }
 
 impl PanelView for LayerProbe {
-    fn ui(&mut self, _: &mut Ui, cx: &mut PanelContext<'_>) {
+    fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let kind = KindId::parse(scene::PLATE).unwrap();
         let document = cx.session().editor().document();
         let plate = document.objects_of_kind(&kind).next().unwrap().id();
-        *lock(&self.table) = layer_colours(&lock(&self.ui_mod.shared), cx, plate);
+        *lock(&self.table) = layer_colours(&lock(&self.ui_mod.shared), ui.ctx(), cx, plate);
     }
 }
 
@@ -1713,8 +1714,8 @@ fn zones_follow_the_resin() {
     );
 
     let table = lock(&table).clone().expect("zones have colours");
-    let bottom = [90, 140, 255, 255];
-    let transition = [150, 200, 255, 255];
+    let bottom = stock(Base::Dark, Role::Bottom).to_array();
+    let transition = stock(Base::Dark, Role::Transition).to_array();
     assert_eq!(table.colours[..5], [bottom; 5]);
     assert_eq!(table.colours[5..8], [transition; 3]);
     assert_eq!(table.colours[8][3], 0);
@@ -1972,8 +1973,8 @@ fn an_unstable_plate_is_red() {
         engine.balance(plate).is_some()
     });
 
-    assert!(lines_of(&bench, facts::UNSTABLE) > 0);
-    assert_eq!(lines_of(&bench, facts::STABLE), 0);
+    assert!(lines_of(&bench, stock(Base::Dark, Role::Unstable)) > 0);
+    assert_eq!(lines_of(&bench, stock(Base::Dark, Role::Stable)), 0);
 }
 
 #[test]

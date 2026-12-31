@@ -35,7 +35,7 @@ use crate::files::{self, FileMod, Runs, SharedRuns, StepFilesMod};
 use crate::ghosts::HoleGhosts;
 use crate::issues::IssueMod;
 use crate::mesh_facts::{FactStore, MeshFacts};
-use crate::objects::{EditMod, HistoryMod, ObjectMod, SelectMod};
+use crate::objects::{ClipboardMod, EditMod, HistoryMod, ObjectMod, SelectMod};
 use crate::plate::{self, PlateMod};
 use crate::problems::{self, ProblemMod};
 use crate::profiles::{self, ProfileMod, SharedLibrary};
@@ -46,8 +46,8 @@ use crate::steps::{GraphMod, register_kind, register_messages};
 use crate::supports::SupportMod;
 use crate::supports::ghost::Ghosts;
 use crate::{
-    CommandError, CommandId, Fix, JobId, JobKind, JobState, Jobs, Keymap, Mod, Problem, Registrar,
-    Registry, RegistryError, Session, Shapes,
+    CommandError, CommandId, Fix, JobFinish, JobId, JobKind, JobState, Jobs, Keymap, Mod, Problem,
+    Registrar, Registry, RegistryError, Session, Shapes,
 };
 
 #[cfg(test)]
@@ -127,6 +127,10 @@ struct Saving {
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
 
+/// What the evaluator takes in of the session: the project, the document revision, the shown
+/// steps and the templates.
+type Seen = (u64, u64, BTreeMap<ObjectId, ObjectId>, BTreeSet<ObjectId>);
+
 /// One run of the program without its window.
 pub struct Engine {
     pub(crate) session: Session,
@@ -160,8 +164,10 @@ pub struct Engine {
     runs: SharedRuns,
     /// What went wrong in the jobs of the open project, by the command that started each.
     job_problems: Vec<(CommandId, Problem)>,
-    /// The project, document revision and shown steps the evaluator last took in.
-    seen: (u64, u64, BTreeMap<ObjectId, ObjectId>),
+    /// The project, document revision, shown steps and templates the evaluator last took in.
+    seen: Seen,
+    /// Whether the finishes of jobs that change the project wait.
+    held: bool,
     /// The steps and imported mesh of each model the evaluator last took in.
     models: BTreeMap<ObjectId, (Vec<ObjectId>, Option<MeshHash>)>,
     /// What the last started autosave holds.
@@ -223,13 +229,14 @@ impl Engine {
         let step_files = StepFilesMod {
             library: Arc::clone(&library),
         };
-        let built_in: [&dyn Mod; 17] = [
+        let built_in: [&dyn Mod; 18] = [
             &SceneMod,
             &OpsMod,
             &ObjectMod,
             &EditMod,
             &HistoryMod,
             &SelectMod,
+            &ClipboardMod,
             &step_files,
             &GraphMod,
             &CameraMod,
@@ -262,10 +269,7 @@ impl Engine {
                 .unwrap_or(u64::MAX),
         );
         let mut session = Session::new(Arc::clone(&registry));
-        let editor = files::new_editor(
-            registry.catalog(),
-            profiles::lock(&library).picked_machine(),
-        );
+        let editor = files::new_editor(registry.catalog(), &profiles::lock(&library));
         session.set_project(editor, None, Default::default(), Vec::new());
         let saved = save_key(&session, &[]);
         let facts = FactStore::new(Arc::clone(&meshes));
@@ -291,7 +295,8 @@ impl Engine {
             crashed,
             runs,
             job_problems: Vec::new(),
-            seen: (0, 0, BTreeMap::new()),
+            seen: Seen::default(),
+            held: false,
             models: BTreeMap::new(),
             saved,
             saving: None,
@@ -369,6 +374,16 @@ impl Engine {
         Ok(ran)
     }
 
+    /// While `held`, the finishes of ended jobs that change the project wait, so that they do not
+    /// come between the edits of a gesture; their jobs stay running and can be cancelled.
+    /// [`pump`](Engine::pump) runs them, in the order their jobs ended, once they are released.
+    pub fn hold_results(&mut self, held: bool) {
+        self.held = held;
+        if !held && self.jobs.holds_results() {
+            self.wake_at(Instant::now());
+        }
+    }
+
     /// The file the last save of the open project writes, while it has not ended.
     fn pending_save(&self) -> Option<PathBuf> {
         let (id, project, path) = self.save_target.as_ref()?;
@@ -384,78 +399,9 @@ impl Engine {
     pub fn pump(&mut self) -> bool {
         vulcan_prof::scope!(crate::CMD, "engine.pump");
         let mut changed = false;
-        for (id, project, kind, result) in self.jobs.take_ended(&self.pool) {
+        for (id, project, kind, result) in self.jobs.take_ended(&self.pool, self.held) {
             changed = true;
-            let Some(job) = self.jobs.iter().find(|job| job.id == id) else {
-                continue;
-            };
-            let command = job.command.clone();
-            let parts: Vec<Message> = job
-                .parts
-                .iter()
-                .filter_map(|part| part.error.clone())
-                .collect();
-            // A job of a project that is no longer open changes nothing.
-            let current = project == self.session.project();
-            let outcome = match result {
-                Ok(finish) if current => {
-                    let shapes = EngineShapes {
-                        evaluator: &self.evaluator,
-                        models: &self.models,
-                        facts: &self.facts,
-                        pool: &self.pool,
-                        tools: &self.tools,
-                    };
-                    self.session.finish(&command, finish, &shapes)
-                }
-                // An edit of a project that is gone leaves nothing of the job.
-                Ok(_) if matches!(kind, JobKind::Edit | JobKind::Replace) => {
-                    self.jobs.drop_result(id);
-                    continue;
-                }
-                Ok(_) => Ok(()),
-                Err(error) => Err(error),
-            };
-            self.changed();
-            // The file may bring a mesh that steps failed for the lack of, without changing any
-            // setting.
-            if outcome.is_ok() && command.to_string() == files::REPLACE_FILE {
-                self.evaluator.retry();
-                self.facts.retry();
-                let meshes = self.session.editor().document().meshes();
-                if meshes.into_iter().all(|mesh| self.meshes.has(mesh)) {
-                    self.session.forget_missing_meshes();
-                }
-            }
-            let mut problems = parts;
-            match outcome {
-                Ok(()) => {
-                    if current {
-                        self.jobs.say(id, self.session.said());
-                    }
-                    // A command that works again ends what it left to say.
-                    self.job_problems.retain(|(failed, _)| {
-                        *failed != command && !(is_save(failed) && is_save(&command))
-                    });
-                }
-                Err(error) => {
-                    let mut why = error.message();
-                    // A copy that failed may hold an older state, or none.
-                    if is_save(&command) && self.autosave_problem.is_none() {
-                        let text = self.session.registry().text(&why);
-                        why = plain(format!("{text} Your work is safe in the recovery copy."));
-                    }
-                    self.jobs.fail(id, why.clone());
-                    problems.push(why);
-                }
-            }
-            if current {
-                self.job_problems.extend(
-                    problems
-                        .into_iter()
-                        .map(|text| (command.clone(), problem(text, None, None))),
-                );
-            }
+            self.finish(id, project, kind, result);
         }
         if self.evaluator.pump() {
             changed = true;
@@ -483,10 +429,91 @@ impl Engine {
         changed |= self.poll_hole();
         changed |= self.poll_skins();
         changed |= self.attachments.poll();
+        changed |= self.forget_gone_issue();
         changed |= self.autosave();
         self.answer_worker_calls();
         self.answer_waits();
         changed
+    }
+
+    /// Runs the finish of an ended job and records how the job fared.
+    fn finish(
+        &mut self,
+        id: JobId,
+        project: u64,
+        kind: JobKind,
+        result: Result<JobFinish, CommandError>,
+    ) {
+        let Some(job) = self.jobs.iter().find(|job| job.id == id) else {
+            return;
+        };
+        let command = job.command.clone();
+        let parts: Vec<Message> = job
+            .parts
+            .iter()
+            .filter_map(|part| part.error.clone())
+            .collect();
+        // A job of a project that is no longer open changes nothing.
+        let current = project == self.session.project();
+        let outcome = match result {
+            Ok(finish) if current => {
+                let shapes = EngineShapes {
+                    evaluator: &self.evaluator,
+                    models: &self.models,
+                    facts: &self.facts,
+                    pool: &self.pool,
+                    tools: &self.tools,
+                };
+                self.session.finish(&command, finish, &shapes)
+            }
+            // An edit of a project that is gone leaves nothing of the job.
+            Ok(_) if matches!(kind, JobKind::Edit | JobKind::Replace) => {
+                self.jobs.drop_result(id);
+                return;
+            }
+            Ok(_) => Ok(()),
+            Err(error) => Err(error),
+        };
+        self.changed();
+        // The file may bring a mesh that steps failed for the lack of, without changing any
+        // setting.
+        if outcome.is_ok() && command.to_string() == files::REPLACE_FILE {
+            self.evaluator.retry();
+            self.facts.retry();
+            let meshes = self.session.editor().document().meshes();
+            if meshes.into_iter().all(|mesh| self.meshes.has(mesh)) {
+                self.session.forget_missing_meshes();
+            }
+        }
+        let mut problems = parts;
+        match outcome {
+            Ok(()) => {
+                if current {
+                    self.jobs.say(id, self.session.said());
+                }
+                // A command that works again ends what it left to say.
+                self.job_problems.retain(|(failed, _)| {
+                    *failed != command && !(is_save(failed) && is_save(&command))
+                });
+            }
+            Err(error) => {
+                let mut why = error.message();
+                // A copy that failed may hold an older state, or none.
+                if is_save(&command) && self.autosave_problem.is_none() {
+                    let text = self.session.registry().text(&why);
+                    why = plain(format!("{text} Your work is safe in the recovery copy."));
+                }
+                self.jobs.fail(id, why.clone());
+                problems.push(why);
+            }
+        }
+        if current {
+            self.job_problems.extend(
+                problems
+                    .into_iter()
+                    .map(|text| (command.clone(), problem(text, None, None))),
+            );
+        }
     }
 
     /// The open project.
@@ -604,7 +631,7 @@ impl Engine {
         problems.extend(self.broken_meshes());
         problems.extend(self.foreign_resins());
         problems.extend(slice::lock(&self.slices).problems());
-        problems.extend(self.issue_problems());
+        self.offer_move_in(&mut problems);
         problems.extend(
             self.checks
                 .problems(self.session.editor().document(), &self.evaluator),
@@ -1012,11 +1039,16 @@ impl Engine {
         }
     }
 
-    /// Gives the evaluator the document and shown steps when either has changed.
+    /// Gives the evaluator the document, shown steps and templates when any has changed.
     fn sync(&mut self) {
         let project = self.session.project();
         let document = self.session.editor().document();
-        let seen = (project, document.revision(), self.session.shown().clone());
+        let seen: Seen = (
+            project,
+            document.revision(),
+            self.session.shown().clone(),
+            self.session.view_state().templates.clone(),
+        );
         let requests = self.session.take_requests();
         if seen == self.seen && requests.is_empty() {
             return;
@@ -1044,7 +1076,7 @@ impl Engine {
                 other => steps.push(other),
             }
         }
-        self.evaluator.update(document, &seen.2);
+        self.evaluator.update(document, &seen.2, &seen.3);
         for request in steps {
             match request {
                 Request::Stop(model, step) => self.evaluator.stop(model, step),

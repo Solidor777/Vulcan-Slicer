@@ -94,6 +94,20 @@ fn a_panel_that_is_not_installed_leaves_the_rest_of_the_layout() {
 }
 
 #[test]
+fn reveal_brings_a_hidden_panel_to_the_front_of_its_group() {
+    let (_scratch, _path, mut dock) = fresh();
+    dock.toggle(&p("t.objects"));
+    dock.show_panel(&p("t.history"));
+
+    dock.reveal(&p("t.objects"));
+
+    assert!(dock.is_visible(&p("t.objects")));
+    dock.focus_next();
+    dock.focus_next();
+    assert!(dock.visible_panels().contains(&p("t.objects")));
+}
+
+#[test]
 fn an_unusable_file_gives_the_default_and_is_kept() {
     let scratch = scratch_dir();
     let path = scratch.join(LAYOUTS_FILE);

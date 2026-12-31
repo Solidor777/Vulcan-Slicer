@@ -2,6 +2,7 @@
 //! Saving a picture of the view as a PNG file: what the window shows of the view's area, at the
 //! screen's own size.
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -9,7 +10,7 @@ use eframe::egui::{ColorImage, Rect, Ui};
 use egui_inspection::EncodedPng;
 use vulcan_cmd::{
     CommandDef, CommandError, JobKind, JobWork, MessageDef, ParamValues, Registrar, RegistryError,
-    Value,
+    Value, write_beside,
 };
 use vulcan_graph::{Message, ParamDef, ParamType, QualifiedName};
 use vulcan_task::Queue;
@@ -87,7 +88,10 @@ fn write(image: &ColorImage, path: &Path) -> Result<(), CommandError> {
     };
     let png = EncodedPng::from_color_image_scaled(image, 1.0)
         .map_err(|error| failed(error.to_string()))?;
-    std::fs::write(path, png.bytes).map_err(|error| failed(error.to_string()))
+    let refused = |error: io::Error| failed(error.to_string());
+    write_beside(path, refused, |out| {
+        out.write_all(&png.bytes).map_err(refused)
+    })
 }
 
 /// The setting that names the file.

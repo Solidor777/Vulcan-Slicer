@@ -30,6 +30,7 @@ Remove an entry when it is done.
 
 ## Printers and print files
 
+- **Opening files of other slicers has low priority,** as you said on 2026-12-31. What works today stays. Later: a print file another slicer made becomes a model like any other, and print files saved by Photon Workshop for the newest Anycubic printers can be read.
 - **No print file of Vulcan has been tried on a printer yet.** Those for the Photon P1 Max were compared with files of another slicer, those for nine more printers opened with UVtools. Whether the machine names inside them match what other programs write is not checked either; an import that finds no machine of that name keeps the name as it is.
 - **The built-in machines added with the other formats have a layer height range of our own,** 0.01 to 0.2 mm, not the maker's.
 - **A Prusa SL1 lights only the first layer at the full bottom exposure,** by its own program. A job with many bottom layers gets less light at the bottom there than it asks for. The Profiles window says so; whether prints hold on the plate needs the printer.

@@ -234,7 +234,12 @@ fn fill_in_puts_the_cursor_into_the_missing_box() {
         .get_by_role_and_label(Role::DisclosureTriangle, "Movement")
         .click();
     bench.harness.run();
-    assert!(bench.harness.query_by_label("Lift").is_none());
+    assert!(
+        bench
+            .harness
+            .query_by_label("Lift distance stage 1")
+            .is_none()
+    );
     // Too low to show the group without scrolling.
     bench.harness.set_size(egui::vec2(700.0, 250.0));
     bench.harness.run();
@@ -243,7 +248,7 @@ fn fill_in_puts_the_cursor_into_the_missing_box() {
     bench.harness.run();
     let field = bench
         .harness
-        .get_by_role_and_label(Role::SpinButton, "Lift");
+        .get_by_role_and_label(Role::SpinButton, "Lift distance stage 1");
     assert!(field.accesskit_node().is_focused());
     let panel = bench.harness.ctx.content_rect();
     assert!(panel.contains_rect(field.rect()), "{:?}", field.rect());

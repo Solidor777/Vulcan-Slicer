@@ -1303,7 +1303,7 @@ fn all_missing_values_are_named_at_once() {
     let refusal = plate.info().cannot_save.unwrap();
     assert_eq!(
         plate.text(&refusal.why),
-        "My grey has no exposure, bottom exposure, lift."
+        "My grey has no exposure, bottom exposure, lift distance stage 1."
     );
     let setting = ParamName::new("exposure").unwrap();
     assert_eq!(refusal.fix.unwrap().act, FixAct::FillIn { setting });

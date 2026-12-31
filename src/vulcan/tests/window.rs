@@ -925,13 +925,10 @@ fn the_four_tools_answer_the_pointer() {
         "the rider is attached"
     );
 
-    window.click_leftmost("Cut");
+    window.click_leftmost("Cut model");
     window.click_first("base");
-    let cut = window.places("Cut").into_iter();
-    let cut = cut
-        .max_by(|a, b| a[0].total_cmp(&b[0]))
-        .expect("the Cut button");
-    window.click_at(cut, MouseButton::Primary);
+    window.click("Z");
+    window.click("Cut now");
     assert!(window.items("step.cut", "at").len() == 1, "a cut");
 }
 

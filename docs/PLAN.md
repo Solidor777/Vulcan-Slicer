@@ -78,7 +78,6 @@ From the audit you asked for on 2026-12-30: 65 of the 154 printers UVtools knows
 
 - Files for Creality's Halot printers (`.cxdlp`, `.cxdlpv4`): 13 more printers, the most any one family adds. Encrypted files stay out.
 - Light power as a setting of a resin. `.goo` and `.ctb` files get full power today.
-- Print files saved by Photon Workshop for the newest Anycubic printers can be opened.
 - For each kind of file, layers compared pixel by pixel with those of another slicer. Only files for the P1 Max were.
 
 **Done when:** each new kind of file reads back unchanged and opens in UVtools, and the comparison holds for every kind that another slicer here can write.

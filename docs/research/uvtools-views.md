@@ -186,6 +186,8 @@ Names from `MainWindow.axaml.cs:120-178`. The tools were not read beyond their n
 | G-code view and edit | Read the printer's instructions | No |
 | "I printed this file" | Count resin use and screen hours | No, none found |
 
+The owner's decision: Vulcan checks and repairs what it slices itself. A file of another slicer may be opened, and then becomes a model like any other: it is checked and repaired as such, not as a finished print file.
+
 ## Not read
 
 - UVtools: the body of `Controls/LayerModelOrientationCube.cs`; the drawing code of `Controls/LayerMeasure2DOverlayControl.cs` beyond its labels; the bodies of the export functions; the File menu; the GCode, Log and Pixel editor tabs; the dialogs of the tools.
@@ -195,7 +197,6 @@ Names from `MainWindow.axaml.cs:120-178`. The tools were not read beyond their n
 ## Open questions
 
 - Should the force colour mark the pulling part of a layer, or the whole layer with cups drawn stronger?
-- Should Vulcan open sliced files from other slicers to look at and check them?
 
 ## Judgment calls made here
 

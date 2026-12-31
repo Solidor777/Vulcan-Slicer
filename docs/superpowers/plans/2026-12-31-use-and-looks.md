@@ -670,3 +670,27 @@ Approved by the session: today a turn or a scale of a group leaves the moves of 
 | 31 | 10 |
 | 32 | 14, 24 |
 | 34 | 14 |
+
+## Added on 2026-12-31, from the owner's words of that day
+
+The owner's words: "Please ensure that we have parity with UV slicer for our visualizers, such as x ray for problems and coloring parts of the model affected by stronger suction force, and that they look the same or better in the 3d view. I want someone who uses UV tools to find our own slicer just as capable so that they do not have to switch programs." The study is `docs/research/uvtools-views.md`. Approved by the session: each result is a line of that study's list "Missing or weaker".
+
+### Task 26: Problems and forces in the 3D view
+
+- [ ] Colours by pull show each piece of a layer by its own pull, suction cups added to their walls; colours blend; boxes round all cups and traps in x-ray; plate contact with zones, area and a rating; balance in words; a click goes to the layer; height, share and time beside the slider's knob; the parts of a measured distance.
+
+### Task 27: The sliced layers in 3D
+
+- [ ] After slicing, the 3D view can show what will be cured, with its layer steps and what the layer fixes changed. The model's own mesh stays the start.
+
+### Task 28: The rest of the views
+
+- [ ] The layer picture marks a model at the screen's edge and boxes the layer and the whole print; measuring there gives the parts and the angle; the layer table shows lifts, speeds and waits; keys for layers, views and colours in the 3D view; the view can be copied as a picture.
+
+### Added to Task 23
+
+- [ ] While a slice runs, the picture of the layer on the slider is drawn at once. A layer height of 0.025 mm is shown as such.
+
+### Added to Task 24
+
+- [ ] Hover texts a person new to slicing understands. "Remove speck" says what it does.

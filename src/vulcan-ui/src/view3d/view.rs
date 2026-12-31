@@ -1768,7 +1768,9 @@ impl PanelView for View3dView {
                         support: tooling.as_ref(),
                         preview,
                     };
-                    self.view(ui, cx, &content, size);
+                    // In a scope of its own, so that a bar floating over the picture does not move
+                    // what stands beside it.
+                    ui.scope(|ui| self.view(ui, cx, &content, size));
                     // The status bar says what the next click does, and is drawn before the view.
                     let drawing = self.support.drawing_fin();
                     if std::mem::replace(&mut lock(&self.shared).drawing_fin, drawing) != drawing {

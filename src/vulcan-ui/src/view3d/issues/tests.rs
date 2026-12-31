@@ -132,6 +132,20 @@ fn switched_off_only_the_chosen_issue_is_drawn() {
 }
 
 #[test]
+fn the_bar_of_the_chosen_issue_leaves_the_layer_slider_in_its_place() {
+    let (mut bench, ui_mod, cup, _) = view_of_a_cup();
+    ui_mod.set_in_preview(true);
+    settle(&mut bench);
+    let before = bench.harness.get_by_label("Layer").rect();
+
+    bench.run("issue.go_to", &[("key", Value::Text(cup))]);
+    settle(&mut bench);
+
+    bench.harness.get_by_label("Next issue");
+    assert_eq!(bench.harness.get_by_label("Layer").rect(), before);
+}
+
+#[test]
 fn a_click_on_a_mark_seen_through_a_model_chooses_its_issue() {
     let (mut bench, ui_mod, cup, _) = view_of_a_cup();
     // From below, the floor of the cup is in front of the finding in it.

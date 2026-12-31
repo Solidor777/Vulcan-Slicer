@@ -46,19 +46,23 @@ fn layer_box(
     slice: &SliceInfo,
     layer: u32,
     text: &mut Option<String>,
-) {
+) -> bool {
     let mut shown = text.clone().unwrap_or_else(|| (layer + 1).to_string());
     let label = cx.strings().text(View3dText::Layer).to_owned();
     let edit = TextEdit::singleline(&mut shown).desired_width(WIDTH - 8.0);
     let response = ui.add(edit).accessible_name(&label).on_hover_text(label);
     if response.has_focus() {
         *text = Some(shown);
-    } else if let Some(entered) = text.take()
+        return true;
+    }
+    if let Some(entered) = text.take()
         && ui.input(|input| input.key_pressed(Key::Enter))
         && let Some(layer) = typed(&entered, slice.layers, slice.layer_mm)
     {
         show_layer(cx, layer);
+        return true;
     }
+    false
 }
 
 /// Hatches the part of the track `area` with diagonal lines.
@@ -112,7 +116,8 @@ fn notches(ui: &Ui, part: &mut f32) -> i32 {
     })
 }
 
-/// The slider of the `layers` of a slice, with layer `layer` shown.
+/// The slider of the `layers` of a slice, with layer `layer` shown. Says whether the person
+/// took hold of it.
 pub(super) fn show(
     ui: &mut Ui,
     cx: &mut PanelContext<'_>,
@@ -121,10 +126,10 @@ pub(super) fn show(
     text: &mut Option<String>,
     wheel: &mut f32,
     shows_issues: bool,
-) {
+) -> bool {
     ui.vertical(|ui| {
         ui.set_width(WIDTH);
-        layer_box(ui, cx, slice, layer, text);
+        let typing = layer_box(ui, cx, slice, layer, text);
         let size = egui::vec2(WIDTH, ui.available_height());
         let (area, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let track = Rect::from_center_size(area.center(), egui::vec2(TRACK, area.height()));
@@ -187,5 +192,7 @@ pub(super) fn show(
         if let Some(wanted) = wanted.filter(|&wanted| wanted != layer) {
             show_layer(cx, wanted);
         }
-    });
+        typing || wanted.is_some() || response.dragged()
+    })
+    .inner
 }

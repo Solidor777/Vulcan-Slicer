@@ -2,7 +2,7 @@
 //! Measuring on the layer picture: the distance between two clicks and the width of the wall a
 //! click is in.
 
-use egui::{Align2, Color32, FontId, Painter, Stroke, Ui, vec2};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke, Ui, vec2};
 use vulcan_cmd::slice::{LayerRuns, distance_mm, wall_mm};
 use vulcan_cmd::{CommandDef, Registrar, RegistryError};
 
@@ -24,7 +24,7 @@ define_texts! {
 }
 
 /// What the measuring lines are drawn in.
-const COLOUR: Color32 = Color32::from_rgb(255, 220, 0);
+pub(crate) const COLOUR: Color32 = Color32::from_rgb(255, 220, 0);
 
 /// The places clicked, in pixels of the layer as the plate is seen from above.
 #[derive(Debug, Clone, Copy, Default)]
@@ -80,13 +80,18 @@ impl Measure {
             }),
         };
         if let Some((at, text)) = told {
-            let font = FontId::proportional(13.0);
-            let galley = painter.layout_no_wrap(text, font, COLOUR);
-            let area = Align2::LEFT_BOTTOM.anchor_size(at + vec2(6.0, -6.0), galley.size());
-            painter.rect_filled(area.expand(3.0), 2.0, Color32::from_black_alpha(200));
-            painter.galley(area.min, galley, COLOUR);
+            tag(painter, at, text);
         }
     }
+}
+
+/// Writes `text`, a measured length, beside the place `at`.
+pub(crate) fn tag(painter: &Painter, at: Pos2, text: String) {
+    let font = FontId::proportional(13.0);
+    let galley = painter.layout_no_wrap(text, font, COLOUR);
+    let area = Align2::LEFT_BOTTOM.anchor_size(at + vec2(6.0, -6.0), galley.size());
+    painter.rect_filled(area.expand(3.0), 2.0, Color32::from_black_alpha(200));
+    painter.galley(area.min, galley, COLOUR);
 }
 
 /// Registers `preview.measure`.

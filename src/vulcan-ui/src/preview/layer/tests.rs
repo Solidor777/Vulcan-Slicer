@@ -337,9 +337,9 @@ fn the_split_follows_its_line() {
     let line = |bench: &PanelBench| bench.harness.get_by_label("Split line").rect().center();
     let from = line(&bench);
     bench.harness.drag_at(from);
-    bench.harness.run();
+    bench.draw();
     bench.harness.drop_at(from + egui::vec2(100.0, 0.0));
-    bench.harness.run();
+    bench.draw();
     let moved = line(&bench).x - from.x;
     assert!((moved - 100.0).abs() < 1.0, "{moved}");
 }
@@ -372,7 +372,7 @@ fn a_click_on_a_marked_pixel_chooses_the_issue() {
     bench.harness.hover_at(position);
     bench.harness.drag_at(position);
     bench.harness.drop_at(position);
-    bench.harness.run();
+    bench.draw();
     assert_eq!(bench.engine().session().issue(), Some(island.key.as_str()));
     // The picture has moved to it.
     let near = build_area(&bench)[0];
@@ -504,10 +504,10 @@ fn a_hidden_issue_has_no_lines_to_it() {
     let (mut bench, _, island) = island();
     let key = [("key", Value::Text(island.key.clone()))];
     bench.run("issue.go_to", &key);
-    bench.harness.run();
+    bench.draw();
     assert_eq!(island_lines(&bench), 4);
     bench.run("issue.hide", &key);
-    bench.harness.run();
+    bench.draw();
     assert_eq!(bench.engine().session().issue(), Some(island.key.as_str()));
     assert_eq!(island_lines(&bench), 0);
 }

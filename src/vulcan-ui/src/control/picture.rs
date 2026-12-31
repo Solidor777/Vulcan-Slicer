@@ -18,7 +18,7 @@ const WAIT: Duration = Duration::from_secs(5);
 
 /// The part of `image` that covers `rect`, given in points, for an image of `pixels_per_point`
 /// pixels per point. A part that lies outside the image is cut off.
-pub(super) fn crop(image: &ColorImage, rect: Rect, pixels_per_point: f32) -> ColorImage {
+pub(crate) fn crop(image: &ColorImage, rect: Rect, pixels_per_point: f32) -> ColorImage {
     let size = egui::vec2(image.width() as f32, image.height() as f32) / pixels_per_point;
     let inside = rect.intersect(Rect::from_min_size(egui::Pos2::ZERO, size));
     let region = Rect::from_min_max(inside.min, inside.max.max(inside.min));

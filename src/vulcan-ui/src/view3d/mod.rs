@@ -4,6 +4,7 @@
 mod attach;
 mod bars;
 mod colours;
+mod cube;
 mod cut;
 mod drag;
 mod facts;
@@ -11,9 +12,12 @@ mod holes;
 mod issues;
 mod lay;
 mod look;
+mod measure;
 mod menu;
 mod paint;
 mod picture;
+mod play;
+mod save;
 mod scene;
 mod section;
 mod slider;
@@ -22,6 +26,7 @@ mod supports;
 pub(super) mod tests;
 mod view;
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use eframe::egui::{self, Pos2, Rect};
@@ -82,11 +87,13 @@ enum Tool {
     DrainHole,
     /// Painting areas of a model.
     Paint,
+    /// Measuring between two places on the surface.
+    Measure,
 }
 
 impl Tool {
     /// Every tool with its choice id, name and hover text.
-    const ALL: [(Tool, &str, View3dText, View3dText); 9] = [
+    const ALL: [(Tool, &str, View3dText, View3dText); 10] = [
         (
             Tool::Select,
             "select",
@@ -125,6 +132,12 @@ impl Tool {
             "paint",
             View3dText::Paint,
             View3dText::PaintHelp,
+        ),
+        (
+            Tool::Measure,
+            "measure",
+            View3dText::Measure,
+            View3dText::MeasureHelp,
         ),
     ];
 
@@ -249,6 +262,12 @@ enum Request {
     Side(ViewCamera),
     /// Change how the free camera projects.
     Projection { perspective: bool },
+    /// Look from this direction, of length 1, with the free camera.
+    From(DVec3),
+    /// Play the layers or stop, or the other of the two, at a new speed if one is given.
+    Play(Option<bool>, Option<u32>),
+    /// Turn the turntable or stop it, or the other of the two.
+    Turntable(Option<bool>),
 }
 
 /// What the window commands set and the view reads.
@@ -267,6 +286,12 @@ struct Shared {
     /// Whether the view waits for the second end of a fin that is being drawn.
     drawing_fin: bool,
     requests: Vec<Request>,
+    /// What the Measure tool measures.
+    measure: measure::Measure,
+    /// The file a picture of the view is to be saved to.
+    save: Option<PathBuf>,
+    /// The picture that `view.write_picture` is to write.
+    picture: Option<egui::ColorImage>,
     /// The camera, area and cut of the view drawn last.
     drawn: Option<(Camera, Rect, Option<CutPlane>)>,
     /// Whether the Preview workspace shows the view.
@@ -305,6 +330,9 @@ impl Default for Shared {
             add_shape: Shape::Tree,
             drawing_fin: false,
             requests: Vec::new(),
+            measure: measure::Measure::default(),
+            save: None,
+            picture: None,
             drawn: None,
             preview: false,
             support: false,
@@ -450,6 +478,66 @@ fn choice(
     .expect("one parameter in one group")
 }
 
+/// The key of the message that tells a distance measured by `view.measure_between`.
+const MEASURED: &str = "view.measured";
+
+/// Registers `view.measure`, which switches the Measure tool, and `view.measure_between`, which
+/// measures between two places and tells the result.
+fn register_measure(
+    registrar: &mut Registrar<'_>,
+    shared: &Arc<Mutex<Shared>>,
+) -> Result<(), RegistryError> {
+    let key = QualifiedName::parse(MEASURED).expect("a built-in message key is valid");
+    let template = View3dText::Measured.english();
+    registrar.message(MessageDef::new(key.clone(), template))?;
+
+    let held = Arc::clone(shared);
+    let label = View3dText::Measure.english();
+    let id = command_id("view.measure");
+    registrar.command(CommandDef::new(id, label, move |_, _| {
+        let mut shared = lock(&held);
+        shared.tool = if shared.tool == Tool::Measure {
+            Tool::Select
+        } else {
+            Tool::Measure
+        };
+        shared.brush_in = None;
+        shared.other = None;
+        Ok(())
+    }))?;
+
+    let held = Arc::clone(shared);
+    let id = command_id("view.measure_between");
+    let between = CommandDef::new(id, "Measure between", move |context, params| {
+        let place = |id| match params.get(&name(id)) {
+            Some(&Value::Point3(at)) => Some(at),
+            _ => None,
+        };
+        let (Some(from), Some(to)) = (place("from"), place("to")) else {
+            return Ok(());
+        };
+        let mut shared = lock(&held);
+        shared.tool = Tool::Measure;
+        shared.other = None;
+        shared.measure = measure::Measure::between(context.session().project(), from, to);
+        let mut told = vulcan_graph::Message::new(key.clone());
+        for (id, value) in measure::told(from, to) {
+            told = told.with_arg(name(id), Value::Text(value));
+        }
+        context.say(told);
+        Ok(())
+    });
+    let place = |id: &str, label: &str| ParamDef {
+        name: name(id),
+        label: label.to_owned(),
+        help: "A place in the world, millimetres.".to_owned(),
+        ty: ParamType::Point3,
+        default: None,
+    };
+    let places = section::schema(vec![place("from", "From"), place("to", "To")]);
+    registrar.command(between.with_params(places).internal())
+}
+
 fn chosen<'a>(params: &'a vulcan_cmd::ParamValues, id: &str) -> &'a str {
     match params.get(&name(id)) {
         Some(Value::Choice(choice)) => choice,
@@ -543,6 +631,10 @@ impl Mod for View3dUiMod {
         registrar.command(tool)?;
         section::register(registrar, &self.shared)?;
         look::register(registrar, &self.shared)?;
+        register_measure(registrar, &self.shared)?;
+        play::register(registrar, &self.shared)?;
+        cube::register(registrar, &self.shared)?;
+        save::register(registrar, &self.shared)?;
 
         let shared = Arc::clone(&self.shared);
         let id = command_id("view.copy");
@@ -631,7 +723,16 @@ impl UiMod for View3dUiMod {
         registrar.menu_item(VIEW_MORE, &command_id("view.tool"))?;
         registrar.menu_item(VIEW_MORE, &command_id("view.support_tool"))?;
         registrar.menu_item(VIEW_MORE, &command_id("view.section"))?;
-        for command in ["view.look", "view.xray", "view.colours", "view.light"] {
+        for command in [
+            "view.look",
+            "view.xray",
+            "view.colours",
+            "view.light",
+            "view.measure",
+            "view.play",
+            "view.turntable",
+            "view.save_picture",
+        ] {
             registrar.menu_item(VIEW_MORE, &command_id(command))?;
         }
         Ok(())

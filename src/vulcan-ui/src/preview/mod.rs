@@ -10,6 +10,7 @@ mod table;
 
 use std::sync::Arc;
 
+pub(crate) use layer::{MEASURE_COLOUR, measure_tag};
 pub(crate) use peel::{Level, level_starts, levels, peel_limit, told, value_help, value_name};
 pub(crate) use summary::grouped;
 

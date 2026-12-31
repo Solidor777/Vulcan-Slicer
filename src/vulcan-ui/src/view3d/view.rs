@@ -10,6 +10,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
 };
 use glam::{DMat3, DVec2, DVec3};
+use vulcan_cmd::slice::SliceInfo;
 use vulcan_cmd::supports::ghost::GhostAsk;
 use vulcan_cmd::{ParamValues, Value, plate};
 use vulcan_geom::Box3;
@@ -25,6 +26,7 @@ use super::bars::{
     NumberDrag, View3dText, empty_view, how_many, number_bar, step_bar, step_marks, tool_rail,
 };
 use super::colours;
+use super::cube;
 use super::cut::{CutDrag, CutTool, CutView};
 use super::drag::HandleDrag;
 use super::facts::Over;
@@ -32,9 +34,12 @@ use super::holes::HoleTool;
 use super::issues::{IssueMarks, box_lines, chosen_box, issue_items};
 use super::lay::{self, Areas};
 use super::look;
+use super::measure::Measure;
 use super::menu::MenuFor;
 use super::paint::PaintTool;
 use super::picture::{Extra, Hit, Picture, Surroundings};
+use super::play::Motion;
+use super::save::Saving;
 use super::scene::{Bounds, Model, Target, models, plate_size, selected_nodes, target};
 use super::section::{self, Cut, SectionDrag};
 use super::slider;
@@ -76,6 +81,8 @@ struct Content<'a> {
     drilling: bool,
     /// The tool of the Support workspace, while the view is in it.
     support: Option<&'a Tooling>,
+    /// The view is in the Preview workspace.
+    preview: bool,
 }
 
 /// What lies over the picture and takes clicks: the handle of the cross-section and the areas of
@@ -118,6 +125,10 @@ enum Pick {
     Box {
         add: bool,
     },
+    /// A place to measure from or to.
+    Measure,
+    /// The layer at the height of what was double clicked.
+    Layer,
     Pivot,
     /// The menu to open at this point of the screen.
     Menu(Pos2),
@@ -165,6 +176,10 @@ pub(super) struct View3dView {
     layer_text: Option<String>,
     /// The part of a notch of the mouse wheel over the layer slider not yet acted on.
     layer_wheel: f32,
+    /// The layers playing and the turntable.
+    motion: Motion,
+    /// The picture of the view being saved.
+    saving: Option<Saving>,
     /// Whether the view has seen the models of the project since there were none.
     seen_models: bool,
     /// The layer Preview last showed as the top one without being asked for it.
@@ -182,6 +197,35 @@ fn size_of_rect(rect: Rect) -> DVec2 {
 
 /// The share of the view's width or height the framed plate spans.
 const FILL: f64 = 0.9;
+
+/// Whether `event` is a key going down.
+fn is_key_press(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key { pressed: true, .. })
+}
+
+/// The layer of `slice` that the height `z_mm`, millimetres, lies in. A height on the border of
+/// two layers belongs to the lower one, which it is the top of.
+fn layer_at(z_mm: f64, slice: &SliceInfo) -> u32 {
+    let above = (z_mm / slice.layer_mm - 1e-6).ceil().max(1.0) - 1.0;
+    (above as u32).min(slice.layers.saturating_sub(1))
+}
+
+/// `camera` turned to look from the direction `from`, of length 1, at the ball of `radius` about
+/// `centre`.
+fn looking_from(camera: &Camera, from: DVec3, centre: DVec3, radius: f64, aspect: f64) -> Camera {
+    // Straight down or up, +Y or -Y stands for up, as in the Top and Bottom views.
+    let up = if from.truncate().length() > 1e-6 {
+        DVec3::Z
+    } else {
+        DVec3::Y * from.z.signum()
+    };
+    let turned = Camera {
+        eye: camera.target + from,
+        up,
+        ..*camera
+    };
+    vulcan_render::navigate::frame(&turned, centre, radius, aspect)
+}
 
 /// The corners of the plate of size `plate`, in millimetres.
 fn plate_corners(plate: DVec3) -> [DVec3; 4] {
@@ -315,6 +359,8 @@ impl View3dView {
             copies: None,
             layer_text: None,
             layer_wheel: 0.0,
+            motion: Motion::default(),
+            saving: None,
             auto_top: None,
             seen_models: false,
         }
@@ -400,7 +446,9 @@ impl View3dView {
         };
         let held = pose.map_or(self.home, |pose| Camera::from_pose(&pose));
         let now = self.camera.to_pose();
-        if self.drag.is_some() || (self.side == side && now == held.to_pose()) {
+        // A turning camera is kept once it stands.
+        let moving = self.drag.is_some() || self.motion.turning();
+        if moving || (self.side == side && now == held.to_pose()) {
             return;
         }
         let (projection, key, value, unit) = match now.projection {
@@ -446,7 +494,13 @@ impl View3dView {
             })
     }
 
-    fn follow_requests(&mut self, models: &[Model], plate: DVec3, aspect: f64) {
+    fn follow_requests(
+        &mut self,
+        cx: &PanelContext<'_>,
+        models: &[Model],
+        plate: DVec3,
+        aspect: f64,
+    ) {
         let requests = std::mem::take(&mut lock(&self.shared).requests);
         for request in requests {
             let all = matches!(request, Request::FrameAll);
@@ -468,6 +522,16 @@ impl View3dView {
                     self.camera = side_camera(side, centre, radius, aspect).unwrap_or(self.free);
                 }
                 Request::Projection { perspective } => self.project_as(perspective),
+                Request::From(from) => {
+                    self.side = ViewCamera::Free;
+                    self.camera = looking_from(&self.camera, from, centre, radius, aspect);
+                }
+                Request::Play(on, speed) => {
+                    let top = cx.slice().layers.saturating_sub(1);
+                    let layer = cx.session().view_state().layer;
+                    self.motion.play(on, speed, layer, top);
+                }
+                Request::Turntable(on) => self.motion.turn(on),
             }
         }
     }
@@ -572,7 +636,8 @@ impl View3dView {
             | Tool::Cut
             | Tool::Attach
             | Tool::DrainHole
-            | Tool::Paint => return None,
+            | Tool::Paint
+            | Tool::Measure => return None,
             Tool::Move => GizmoMode::Move,
             Tool::Turn => GizmoMode::Turn,
             Tool::Scale => GizmoMode::Scale,
@@ -618,7 +683,8 @@ impl View3dView {
     fn leave_tool(&mut self, ui: &Ui, cx: &mut PanelContext<'_>, tool: Tool) {
         let waiting = lock(&self.shared).other.is_some();
         let attaching = tool == Tool::Attach && self.attacher.waiting();
-        if (waiting || attaching || matches!(tool, Tool::Paint | Tool::LayOnFace))
+        let ends = matches!(tool, Tool::Paint | Tool::LayOnFace | Tool::Measure);
+        if (waiting || attaching || ends)
             && self.drag.is_none()
             && self.menu.is_none()
             && !cx.keys_blocked()
@@ -703,6 +769,8 @@ impl View3dView {
                         .map_or(Drag::Cancelled, |view| {
                             Drag::Cut(Box::new(CutDrag::new(&self.cutter, view, handle, from)))
                         }),
+                    // Measuring is done by clicks.
+                    _ if tool == Tool::Measure => Drag::Cancelled,
                     _ if drilling && self.holes.start_drag() => Drag::Hole,
                     _ if tool == Tool::Attach
                         && self
@@ -884,7 +952,15 @@ impl View3dView {
                     let waiting = lock(&self.shared).other.is_some();
                     let face = lay::under(&over.faces, pos).filter(|_| !waiting);
                     let model = cx.session().selection().primary();
-                    if let (Some(face), Some(view)) = (face, cutting) {
+                    let to_layer = content.preview
+                        && tool == Tool::Select
+                        && !waiting
+                        && response.double_clicked_by(egui::PointerButton::Primary);
+                    if to_layer {
+                        self.wanted = Some((Pick::Layer, ScreenRect::spanning(at, at)));
+                    } else if tool == Tool::Measure && !waiting {
+                        self.wanted = Some((Pick::Measure, ScreenRect::spanning(at, at)));
+                    } else if let (Some(face), Some(view)) = (face, cutting) {
                         let face = &over.faces[face];
                         self.cutter.set(cx, &view, face.middle, face.normal, None);
                     } else if let (Some(face), Some(model)) = (face, model) {
@@ -1028,6 +1104,22 @@ impl View3dView {
                     }
                     select(cx, ids.into_iter().collect());
                 }
+                Some(Pick::Measure) => {
+                    if let Some((_, place)) = first {
+                        let project = cx.session().project();
+                        lock(&self.shared).measure.click(project, place);
+                        ui.ctx().request_repaint();
+                    }
+                }
+                Some(Pick::Layer) => {
+                    let slice = cx.slice();
+                    if let Some((_, place)) = first
+                        && slice.layers > 0
+                        && slice.layer_mm > 0.0
+                    {
+                        section::show_layer(cx, layer_at(place.z, &slice));
+                    }
+                }
                 Some(Pick::Pivot) => {
                     let viewport = size_of_rect(rect);
                     if let Some(Drag::Nav(nav)) = &mut self.drag {
@@ -1054,7 +1146,7 @@ impl View3dView {
         }
         let pointer = ui
             .input(|input| input.pointer.hover_pos())
-            .filter(|pos| rect.contains(*pos));
+            .filter(|pos| rect.contains(*pos) && !cube::area(rect).contains(*pos));
         if pointer.is_none() {
             self.hover = None;
             self.asked = None;
@@ -1087,6 +1179,62 @@ impl View3dView {
         }
     }
 
+    /// Shows the next layer while the layers play, which they do in Preview.
+    fn play(&mut self, ui: &Ui, cx: &mut PanelContext<'_>, preview: bool) {
+        if !self.motion.playing() {
+            return;
+        }
+        let slice = cx.slice();
+        let top = slice.layers.checked_sub(1).filter(|_| preview);
+        let Some(top) = top else {
+            self.motion.stop_play();
+            return;
+        };
+        let time = ui.input(|input| input.time);
+        if let Some(layer) = self.motion.layer(time, top)
+            && layer != cx.session().view_state().layer
+        {
+            section::show_layer(cx, layer);
+        }
+        if self.motion.playing() {
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    /// Turns the camera about `pivot` while the turntable runs. A drag of the view ends it.
+    fn turn(&mut self, ui: &Ui, response: &egui::Response, pivot: DVec3) {
+        if response.dragged() {
+            self.motion.stop_turning();
+        }
+        if !self.motion.turning() {
+            return;
+        }
+        // A button held on the view holds the turntable until it drags or is let go.
+        if response.is_pointer_button_down_on() || self.drag.is_some() {
+            self.motion.hold();
+        } else {
+            self.side = ViewCamera::Free;
+            let time = ui.input(|input| input.time);
+            self.camera = self.motion.turned(time, &self.camera, pivot);
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+    }
+
+    /// Takes the picture of the view `rect` while one is to be saved.
+    fn save(&mut self, ui: &Ui, cx: &mut PanelContext<'_>, rect: Rect) {
+        let frame = ui.ctx().cumulative_pass_nr();
+        if let Some(path) = lock(&self.shared).save.take() {
+            self.saving = Some(Saving::new(path, frame));
+        }
+        let Some(saving) = &mut self.saving else {
+            return;
+        };
+        let ask = saving.due(frame);
+        if !saving.step(ask, ui, cx, rect, &self.shared) {
+            self.saving = None;
+        }
+    }
+
     /// The picture and everything drawn over it.
     fn view(
         &mut self,
@@ -1103,6 +1251,7 @@ impl View3dView {
             cutting,
             drilling,
             support,
+            ..
         } = content;
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         if rect.width() < 1.0 || rect.height() < 1.0 {
@@ -1117,9 +1266,15 @@ impl View3dView {
         self.follow_shape(plate, viewport.x / viewport.y);
         self.follow_session(cx);
         self.show_models_whole(models, plate, viewport);
-        self.follow_requests(models, plate, viewport.x / viewport.y);
+        // A key ends the play, though a shortcut may have taken it already.
+        if ui.input(|input| input.raw.events.iter().any(is_key_press)) {
+            self.motion.stop_play();
+        }
+        self.follow_requests(cx, models, plate, viewport.x / viewport.y);
+        self.play(ui, cx, content.preview);
         let gizmo = cutting.map_or_else(|| Self::gizmo(tool, target), |view| Some(view.gizmo()));
         let around = self.around(models, plate, false);
+        self.turn(ui, &response, around.centre());
         let handle = cut.and_then(|cut| section::Handle::new(cut, &around, &self.camera, rect));
         let (faces, facing) = self.faces(cx, tool, cutting, models, rect);
         let over = Overlay { handle, faces };
@@ -1319,6 +1474,17 @@ impl View3dView {
         } else {
             lay::paint(&painter, &over.faces, hovered);
         }
+        {
+            let mut shared = lock(&self.shared);
+            if tool == Tool::Measure {
+                let project = cx.session().project();
+                let strings = cx.strings();
+                let measure = &shared.measure;
+                measure.paint(project, &painter, &self.camera, rect, strings);
+            } else {
+                shared.measure = Measure::default();
+            }
+        }
         if facing {
             ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
@@ -1412,7 +1578,11 @@ impl View3dView {
             empty_view(ui, cx, rect);
         }
         step_bar(ui, cx, rect);
-        colours::legend(ui, cx, &self.shared, rect);
+        // The legend stands under the cube.
+        let under = rect.with_min_y(cube::area(rect).bottom().min(rect.bottom()));
+        colours::legend(ui, cx, &self.shared, under);
+        cube::show(ui, cx, &self.camera, rect);
+        self.save(ui, cx, rect);
         self.store_camera(cx);
         if let Some((at, on)) = self.menu
             && !menu::show(ui, cx, at, on)
@@ -1426,14 +1596,16 @@ impl PanelView for View3dView {
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let slice = cx.slice();
         let painting = paints_supports(&self.shared, cx.session());
-        let (tool, preview, section, topped, tooling) = {
+        self.motion.follow_frame(ui.ctx().cumulative_pass_nr());
+        let (tool, preview, section, topped, tooling, measuring) = {
             let mut shared = lock(&self.shared);
             if std::mem::take(&mut shared.copy_asked) {
                 self.copies = Some("1".to_owned());
             }
             let section = section::shown(cx, &shared);
+            let measuring = shared.tool == Tool::Measure;
             let tooling = (shared.support && !shared.preview).then(|| Tooling {
-                tool: if painting {
+                tool: if painting || measuring {
                     SupportTool::Select
                 } else {
                     shared.support_tool
@@ -1442,13 +1614,14 @@ impl PanelView for View3dView {
                 shape: shared.add_shape,
             });
             // In the Support workspace the tools of supports take the place of the model's, but
-            // for the brush on a step of supports.
-            let tool = if tooling.is_some() && !painting {
+            // for the brush on a step of supports and for measuring.
+            let tool = if tooling.is_some() && !painting && !measuring {
                 Tool::Select
             } else {
                 shared.tool
             };
-            (tool, shared.preview, section, shared.topped, tooling)
+            let (preview, topped) = (shared.preview, shared.topped);
+            (tool, preview, section, topped, tooling, measuring)
         };
         match &tooling {
             Some(tooling) => {
@@ -1502,7 +1675,8 @@ impl PanelView for View3dView {
             theme::panel(ui, |ui| match &tooling {
                 Some(tooling) => {
                     let tools = SupportTool::ALL.map(|(_, id, label, help, _)| (id, label, help));
-                    let on = if painting { "" } else { tooling.tool.id() };
+                    let brush = painting || measuring;
+                    let on = if brush { "" } else { tooling.tool.id() };
                     tool_rail(ui, cx, "view.support_tool", &tools, on);
                 }
                 None => {
@@ -1592,6 +1766,7 @@ impl PanelView for View3dView {
                         cutting,
                         drilling: tool == Tool::DrainHole,
                         support: tooling.as_ref(),
+                        preview,
                     };
                     self.view(ui, cx, &content, size);
                     // The status bar says what the next click does, and is drawn before the view.
@@ -1600,10 +1775,16 @@ impl PanelView for View3dView {
                         ui.ctx().request_repaint();
                     }
                     if slides {
-                        let typed = &mut self.layer_text;
-                        let shows = lock(&self.shared).show().issues;
-                        let wheel = &mut self.layer_wheel;
-                        slider::show(ui, cx, &slice, layer, typed, wheel, shows);
+                        ui.vertical(|ui| {
+                            ui.set_width(slider::WIDTH);
+                            self.motion.controls(ui, cx);
+                            let typed = &mut self.layer_text;
+                            let shows = lock(&self.shared).show().issues;
+                            let wheel = &mut self.layer_wheel;
+                            if slider::show(ui, cx, &slice, layer, typed, wheel, shows) {
+                                self.motion.stop_play();
+                            }
+                        });
                     }
                 });
             });

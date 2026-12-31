@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
+use eframe::egui;
 use eframe::egui::mutex::RwLock;
 use eframe::egui::{Color32, Event, Key, Modifiers, PointerButton, Pos2, Shape, Ui};
 use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions, WgpuConfiguration};
@@ -17,6 +18,7 @@ use vulcan_cmd::supports::ghost::GhostAsk;
 use vulcan_cmd::{Action, KeyChord, Mod, Value};
 use vulcan_geom::Mesh;
 use vulcan_geom::surface::SurfaceCache;
+use vulcan_geom::view::Projection;
 use vulcan_graph::{KindId, ObjectId, Unit, built_in_name, scene};
 use vulcan_render::{Camera, CutPlane, LayerColours, Look};
 use vulcan_task::{Pool, PoolConfig, Queue, TaskEnd};
@@ -26,7 +28,7 @@ use super::look::layer_colours;
 use super::view::{View3dView, plate_point};
 use super::{Tool, View3dUiMod, facts, lock};
 use crate::control::take_unanswered;
-use crate::fixtures::{CUP, PanelBench};
+use crate::fixtures::{CUP, PanelBench, scratch_dir};
 use crate::lists::issues::IssuesPanel;
 use crate::panel_context::plate_of;
 use crate::support::{RePlace, ask_re_place};
@@ -138,7 +140,7 @@ fn what_preview_cuts_never_reaches_prepare_or_the_project() {
     let (mut bench, ui_mod) = view_with_commands();
     bench.import();
     ui_mod.set_in_preview(true);
-    bench.harness.run();
+    bench.draw();
 
     // With no layer height there is no layer to cut at.
     let cut = lock(&ui_mod.shared).drawn.and_then(|(.., cut)| cut);
@@ -156,7 +158,7 @@ fn a_notch_of_the_wheel_over_the_slider_is_one_layer_and_ten_with_shift() {
     bench
         .harness
         .hover_at(below_box + eframe::egui::vec2(0.0, 100.0));
-    bench.harness.run();
+    bench.draw();
 
     let notch = |bench: &mut PanelBench, up: f32, modifiers| {
         bench.harness.event(eframe::egui::Event::MouseWheel {
@@ -167,7 +169,7 @@ fn a_notch_of_the_wheel_over_the_slider_is_one_layer_and_ten_with_shift() {
             source: eframe::egui::MouseWheelSource::Unknown,
         });
         // The wheel's smoothing, if it is read, has run out by the end.
-        bench.harness.run();
+        bench.draw();
         layer(bench)
     };
     let none = eframe::egui::Modifiers::NONE;
@@ -181,7 +183,7 @@ fn the_slider_and_the_cut_show_the_same_layer() {
     let (mut bench, ui_mod) = view_of_layers();
 
     bench.run("view.layer", &[("layer", Value::Int(5))]);
-    bench.harness.run();
+    bench.draw();
 
     let cut = lock(&ui_mod.shared).drawn.and_then(|(.., cut)| cut);
     let cut = cut.expect("the view is cut in Preview");
@@ -396,7 +398,7 @@ fn a_turn_ring_of_an_earlier_step_turns_the_model_about_its_own_axis() {
     let (mut bench, ui_mod) = view();
     let (model, _) = turned_by_a_later_step(&mut bench, DVec3::ZERO);
     lock(&ui_mod.shared).tool = Tool::Turn;
-    bench.harness.run();
+    bench.draw();
     let screen = |world| {
         ui_mod
             .screen_point(world)
@@ -416,7 +418,7 @@ fn a_turn_ring_of_an_earlier_step_turns_the_model_about_its_own_axis() {
     bench.harness.hover_at(screen(on_ring(0.9)));
     bench.harness.step();
     bench.harness.drop_at(screen(on_ring(0.9)));
-    bench.harness.run();
+    bench.draw();
 
     let after = bench.engine().evaluator().frames().end(model);
     let turned = after.matrix3 * before.end(model).matrix3.inverse();
@@ -433,7 +435,7 @@ fn the_turn_numbers_of_an_earlier_step_are_about_the_axes_on_screen() {
     let first = DVec3::new(20.0_f64.to_radians(), 0.0, 0.0);
     let (model, _) = turned_by_a_later_step(&mut bench, first);
     lock(&ui_mod.shared).tool = Tool::Turn;
-    bench.harness.run();
+    bench.draw();
     let shown = |bench: &PanelBench| fields(bench, "Rotate").map(|field| field.expect("a number"));
     let [x, y, z] = shown(&bench);
     assert!(
@@ -453,7 +455,7 @@ fn the_turn_numbers_of_an_earlier_step_are_about_the_axes_on_screen() {
         bench.harness.step();
     }
     bench.harness.drop_at(start + eframe::egui::vec2(60.0, 0.0));
-    bench.harness.run();
+    bench.draw();
 
     let now = shown(&bench)[1];
     assert!(now > 25.0, "{now}");
@@ -470,7 +472,7 @@ fn a_large_turn_of_an_earlier_step_reads_as_one_number() {
     let (mut bench, ui_mod) = view();
     turned_by_a_later_step(&mut bench, DVec3::new(140.0_f64.to_radians(), 0.0, 0.0));
     lock(&ui_mod.shared).tool = Tool::Turn;
-    bench.harness.run();
+    bench.draw();
     let [x, y, z] = fields(&bench, "Rotate").map(|field| field.expect("a number"));
     assert!(
         x.abs() < 1e-6 && (y - 140.0).abs() < 1e-6 && z.abs() < 1e-6,
@@ -487,7 +489,7 @@ fn a_frozen_later_step_leaves_the_turn_numbers_of_the_step_itself() {
     bench.wait_for_steps();
     bench.run("step.freeze", &[("step", Value::Ref(Some(later)))]);
     lock(&ui_mod.shared).tool = Tool::Turn;
-    bench.harness.run();
+    bench.draw();
     // The frozen step keeps the model where it is, so nothing turns the axes on screen.
     let x = fields(&bench, "Rotate")[0].expect("a number");
     assert!((x - 20.0).abs() < 1e-6, "{x}");
@@ -499,19 +501,19 @@ fn a_refused_number_stays_with_its_tool_and_selection() {
     let other = bench.import();
     let model = bench.import();
     lock(&ui_mod.shared).tool = Tool::Scale;
-    bench.harness.run();
+    bench.draw();
     bench.harness.get_by_label("Scale X").click();
-    bench.harness.run();
+    bench.draw();
     bench
         .harness
         .event(eframe::egui::Event::Text("0".to_owned()));
-    bench.harness.run();
+    bench.draw();
     bench.harness.key_press(eframe::egui::Key::Enter);
-    bench.harness.run();
+    bench.draw();
     assert_eq!(fields(&bench, "Scale")[0], None, "0 is refused");
 
     lock(&ui_mod.shared).tool = Tool::Move;
-    bench.harness.run();
+    bench.draw();
     assert!(
         fields(&bench, "Move")[0].is_some(),
         "Move shows its own value"
@@ -555,7 +557,7 @@ fn showing_a_step_keeps_the_picture_still() {
     assert_eq!(drawn(), before);
 
     bench.harness.get_by_label("Show final").click();
-    bench.harness.run();
+    bench.draw();
     assert!(bench.engine().session().shown().is_empty());
 }
 
@@ -1990,4 +1992,159 @@ fn the_cut_part_needs_a_cut() {
     show(&mut bench, "cut_part");
     let ghost = lock(&ui_mod.shared).drawn.and_then(|(_, _, cut)| cut);
     assert!(ghost.is_some_and(|cut| cut.ghost));
+}
+
+/// Where the view drawn last looks from, seen from what it looks at.
+fn looking_from(ui_mod: &View3dUiMod) -> (DVec3, Projection) {
+    let (camera, ..) = lock(&ui_mod.shared).drawn.expect("the view was drawn");
+    ((camera.eye - camera.target).normalize(), camera.projection)
+}
+
+#[test]
+fn two_clicks_measure_a_known_edge() {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.harness.state_mut().gpu = Some(graphics());
+    let model = bench.import_boxes(&[[[0.0, 0.0, 0.0], [10.0, 20.0, 5.0]]]);
+    bench.wait_for_steps();
+    bench.run("view.measure", &[]);
+    look_from(&mut bench, "top");
+
+    // Two places 9.8 mm apart, just inside an edge of the top face.
+    for x in [0.1, 9.9] {
+        let at = on_screen(&ui_mod, placed(&bench, model, DVec3::new(x, 0.1, 5.0)));
+        click(&mut bench, at);
+        settle(&mut bench);
+    }
+    let measured = lock(&ui_mod.shared).measure;
+    let (first, second) = (measured.first.unwrap(), measured.second.unwrap());
+    let parts = (second - first).abs();
+    assert!(parts.abs_diff_eq(DVec3::new(9.8, 0.0, 0.0), 0.1), "{parts}");
+
+    bench.harness.key_press(egui::Key::Escape);
+    bench.draw();
+    assert_eq!(lock(&ui_mod.shared).tool, Tool::Select);
+    assert_eq!(lock(&ui_mod.shared).measure.first, None);
+
+    // A program is told the distance it measures.
+    let from = ("from", Value::Point3(DVec3::ZERO));
+    let to = ("to", Value::Point3(DVec3::new(3.0, 4.0, 12.0)));
+    bench.run("view.measure_between", &[from, to]);
+    let registry = bench.engine().session().registry();
+    let said = bench.engine().session().said();
+    let said: Vec<String> = said.iter().map(|said| registry.text(said)).collect();
+    assert_eq!(said, ["13.00 mm (x 3.00, y 4.00, z 12.00)"]);
+}
+
+#[test]
+fn play_stops_at_the_top_layer() {
+    let (mut bench, _ui_mod) = view_of_layers();
+    let plate = bench.first_of(scene::PLATE);
+    let top = bench.engine().slice(plate).layers - 1;
+    let layer = |bench: &PanelBench| bench.engine().session().view_state().layer;
+    bench.run("view.layer", &[("layer", Value::Int(0))]);
+    bench.run("view.play", &[("speed", Value::Choice("x50".to_owned()))]);
+    assert_eq!(layer(&bench), 0, "a speed alone starts nothing");
+
+    bench.run("view.play", &[("on", Value::Choice("on".to_owned()))]);
+    for _ in 0..40 {
+        bench.harness.step();
+    }
+    assert_eq!(layer(&bench), top);
+    // The play has ended, so the slider is free again.
+    bench.run("view.layer", &[("layer", Value::Int(1))]);
+    bench.harness.step();
+    bench.harness.step();
+    assert_eq!(layer(&bench), 1);
+}
+
+#[test]
+fn a_face_of_the_cube_sets_the_side() {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.import();
+    let from = Value::Point3(DVec3::new(1.0, -1.0, 1.0));
+    bench.run("view.look_from", &[("from", from)]);
+    let (camera, rect, _) = lock(&ui_mod.shared).drawn.unwrap();
+    let top = super::cube::face_at(&camera, rect, DVec3::Z).expect("the top face shows");
+
+    click(&mut bench, top);
+    settle(&mut bench);
+
+    let (eye, projection) = looking_from(&ui_mod);
+    assert!(eye.abs_diff_eq(DVec3::Z, 1e-6), "{eye}");
+    // A side view, not the free camera turned there.
+    assert!(matches!(projection, Projection::Orthographic { .. }));
+}
+
+#[test]
+fn a_double_click_goes_to_the_layer_at_that_height() {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.harness.state_mut().gpu = Some(graphics());
+    let model = bench.import_boxes(&[[[0.0, 0.0, 0.0], [10.0, 20.0, 5.0]]]);
+    bench.pick_resin();
+    ui_mod.set_in_preview(true);
+    let plate = bench.first_of(scene::PLATE);
+    bench.wait_until("the layers are counted", |engine| {
+        engine.slice(plate).layers > 0
+    });
+    bench.run("view.layer", &[("layer", Value::Int(10))]);
+    look_from(&mut bench, "front");
+
+    // The two clicks may take any time on a busy computer.
+    bench.harness.ctx.options_mut(|options| {
+        options.input_options.max_double_click_delay = 10.0;
+    });
+    let at = on_screen(&ui_mod, placed(&bench, model, DVec3::new(5.0, 0.0, 0.28)));
+    click(&mut bench, at);
+    click(&mut bench, at);
+    settle(&mut bench);
+
+    // With layers of 0.05 mm, the height 0.28 mm is in the sixth.
+    assert_eq!(bench.engine().session().view_state().layer, 5);
+}
+
+#[test]
+fn a_saved_picture_can_be_read_back() {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.import();
+    let folder = scratch_dir();
+    let path = folder.join("view.png");
+    bench.run("view.save_picture", &[("path", Value::Path(path.clone()))]);
+
+    // The bench draws no window, so the test answers the request for its picture: red where
+    // the view is, blue around it.
+    let view = lock(&ui_mod.shared).drawn.unwrap().1;
+    let mut window = egui::ColorImage::filled([700, 700], egui::Color32::BLUE);
+    for y in view.top() as usize..view.bottom() as usize {
+        for x in view.left() as usize..view.right() as usize {
+            window[(x, y)] = egui::Color32::RED;
+        }
+    }
+    let window = Arc::new(window);
+    for _ in 0..10 {
+        bench.harness.step();
+        let output = bench.harness.output().viewport_output.values();
+        let commands: Vec<_> = output
+            .flat_map(|viewport| viewport.commands.clone())
+            .collect();
+        for command in commands {
+            if let egui::ViewportCommand::Screenshot(callback) = command {
+                callback.complete(Arc::clone(&window));
+            }
+        }
+    }
+    bench.wait_until("the picture is written", |_| path.exists());
+    bench.wait_until("the file is whole", Engine::is_settled);
+
+    let bytes = std::fs::read(&path).unwrap();
+    let picture = eframe::icon_data::from_png_bytes(&bytes).expect("a picture");
+    let size = [picture.width as f32, picture.height as f32];
+    assert_eq!(size, [view.width(), view.height()]);
+    assert!(
+        picture
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [255, 0, 0, 255])
+    );
 }

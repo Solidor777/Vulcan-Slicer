@@ -33,6 +33,8 @@ mod measure;
 mod outlines;
 mod rulers;
 
+pub(crate) use self::measure::{COLOUR as MEASURE_COLOUR, tag as measure_tag};
+
 /// Registers the commands of the layer picture.
 pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
     compare::register(registrar)?;

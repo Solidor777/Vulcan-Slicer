@@ -196,7 +196,7 @@ fn a_slice_out_of_date_in_its_layer_height_is_walked_at_its_own_heights() {
     for down in (0..700).step_by(3) {
         let at = below_box + eframe::egui::vec2(0.0, down as f32);
         bench.harness.hover_at(at);
-        bench.harness.run();
+        bench.draw();
         let ticks = bench.harness.query_all_by_label_contains(" mm, layer ");
         told.extend(ticks.filter_map(|tick| tick.accesskit_node().value()));
         if told.iter().any(|text| text.starts_with(&height)) {

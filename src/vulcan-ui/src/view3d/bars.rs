@@ -176,6 +176,21 @@ define_texts! {
         ClickToCut => "view3d.click_to_cut" = "Click the model to cut with",
         ClickToJoin => "view3d.click_to_join" = "Click the model to join",
         ClickToIntersect => "view3d.click_to_intersect" = "Click the model to intersect",
+        Measure => "view3d.measure" = "Measure",
+        MeasureHelp => "view3d.measure_help" = "Click twice for a distance. Escape ends.",
+        /// Placeholders: `length`, `x`, `y`, `z`.
+        Measured => "view3d.measured" = "{length} mm (x {x}, y {y}, z {z})",
+        Play => "view3d.play" = "Play",
+        PlayHelp => "view3d.play_help" = "Moves up through the layers. A key stops it.",
+        SpeedHelp => "view3d.speed_help" = "How fast to play; 1× is 10 layers a second.",
+        Turntable => "view3d.turntable" = "Turntable",
+        SavePicture => "view3d.save_picture" = "Save picture",
+        /// Placeholder: `side`.
+        CubeHelp => "view3d.cube_help" = "Look from: {side}",
+        /// Placeholder: `percent`.
+        Zoom => "view3d.zoom" = "{percent} %",
+        ZoomHelp => "view3d.zoom_help"
+            = "Approximate: at 100 % one millimetre of the model is one on the screen.",
     }
 }
 
@@ -444,7 +459,8 @@ fn numbers(
         | Tool::Cut
         | Tool::Attach
         | Tool::DrainHole
-        | Tool::Paint => return,
+        | Tool::Paint
+        | Tool::Measure => return,
         Tool::Move => (View3dText::Move, Unit::Millimetre, target.moved),
         Tool::Turn => (View3dText::Turn, Unit::Radian, target.turn),
         Tool::Scale => (View3dText::Scale, Unit::Dimensionless, target.scale),
@@ -516,7 +532,8 @@ fn numbers(
         | Tool::Cut
         | Tool::Attach
         | Tool::DrainHole
-        | Tool::Paint => return,
+        | Tool::Paint
+        | Tool::Measure => return,
         Tool::Move => (
             "object.move",
             settings(nodes, vec![("by", Value::Point3(wanted - now))]),

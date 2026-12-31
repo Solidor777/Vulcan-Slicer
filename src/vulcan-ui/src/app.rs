@@ -102,6 +102,7 @@ define_texts! {
         CutHint => "shell.cut_hint" = "Click a face or drag; Ctrl snaps",
         AttachHint => "shell.attach_hint" = "Click the model, then its new place",
         DrainHoleHint => "shell.drain_hole_hint" = "Click to add or choose a hole",
+        MeasureHint => "shell.measure_hint" = "Click two places to measure",
         PaintHint => "shell.paint_hint" = "Drag to paint; Shift erases",
         SelectSupportHint => "shell.select_support_hint" = "Click a support; drag its ends",
         AddSupportHint => "shell.add_support_hint" = "Click the model to add a support there.",
@@ -1130,6 +1131,7 @@ impl ShellApp {
                 Some(ShellText::PaintHint)
             }
             Workspace::Support if re_placing => None,
+            Workspace::Support if self.view.tool() == "measure" => Some(ShellText::MeasureHint),
             Workspace::Prepare => Some(match self.view.tool() {
                 "select" => ShellText::SelectHint,
                 "lay_on_face" => ShellText::FaceHint,
@@ -1137,6 +1139,7 @@ impl ShellApp {
                 "attach" => ShellText::AttachHint,
                 "drain_hole" => ShellText::DrainHoleHint,
                 "paint" => ShellText::PaintHint,
+                "measure" => ShellText::MeasureHint,
                 _ => ShellText::HandleHint,
             }),
             Workspace::Support => Some(match self.view.support_tool() {

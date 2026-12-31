@@ -24,6 +24,8 @@ Load `3d-engine-development:realtime-rendering-3d` for rendering techniques. Loa
 | `view3d/issues.rs` | Issues on the models: the marks of the findings, the box and bar of the chosen one, the click on a mark, the slider ticks and their hover text |
 | `view3d/scene.rs`, `drag.rs`, `bars.rs`, `menu.rs` | What is read from the project, handle drags, tool rail and number bar, right-click menu |
 | `view3d/section.rs`, `slider.rs`, `lay.rs` | `view.section`, `view.layer` and the cut's handle; the layer slider; Lay on face (flat areas of the hull) |
+| `view3d/measure.rs`, `play.rs` | The Measure tool (drawn as the layer picture draws its own, in `preview/layer/measure.rs`); playing the layers and the turntable |
+| `view3d/cube.rs`, `save.rs` | The direction cube with the zoom in %; saving a picture of the view (a screenshot of the window cut to the view, written by a job) |
 | `view3d/cut.rs`, `holes.rs`, `attach.rs`, `paint.rs` | The Cut, Drain hole, Attach and Paint tools, each with its bar. `holes.rs` also has `Caster`, the pointer ray on a worker, which Attach and Paint use |
 | `view3d/supports.rs`, `supports/` | Picking, adding, dragging and bracing supports, their highlights, the ghost, the bar of the Support workspace |
 | `vulcan-ui/src/pictures.rs` | `ViewPictures`: the preview pictures of print files, drawn on a device of its own |
@@ -72,6 +74,7 @@ Tools (models that cut) are drawn faint, and a body with a skin is drawn with `P
 ## Change the view
 
 - A new overlay or drawing: put geometry and pipelines in `vulcan-render`, pass what it shows in `Scene`, and add it to the comparison there that decides whether to redraw. Text and widgets over the picture are egui in `view3d`.
+- What moves by itself runs on the time that passed, asks for a frame only while it runs, and stops when the view was not drawn (`Motion` in `play.rs`).
 - A new view command: add it in `View3dUiMod::register` in the `view` namespace; it leaves a `Request` in the shared state that the view acts on in its next frame. Place it with `menu_item` in `register_ui`, using `sections::VIEW_NAVIGATION`, `VIEW_CAMERA` or `VIEW_MORE`.
 - A new tool: a `Tool` variant and its row in `Tool::ALL`, the handle mode, and what a drag sends in `drag.rs`. A tool that points at the surface has a file of its own and is called from `view.rs` for the press, the click, each frame (`follow`), its bar and `leave`.
 

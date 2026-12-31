@@ -615,3 +615,21 @@ fn the_cut_part_is_faint() {
         "{seen:?}"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn edges_are_drawn_on_direct3d() {
+    let (device, queue) = fixtures::direct3d_device();
+    let mesh = Arc::new(cube());
+    let items = [item(&mesh, DAffine3::IDENTITY)];
+    let handles = GizmoDrawing::default();
+    let shown = Scene {
+        look: Look::Wire,
+        wire_px: 2.0,
+        ..scene(&items, DVec3::ZERO, &handles)
+    };
+    let dots = picture(&device, &queue, &top(), [SIDE, SIDE], &shown);
+    let background = BACKGROUND.map(|c| (c * 255.0).round() as u8);
+    assert_eq!(pixel(&dots, 100, 75), background);
+    assert_eq!(pixel(&dots, 50, 75), [51, 153, 102]);
+}

@@ -135,8 +135,9 @@ fn wire_vs(
     @location(7) flags: u32,
 ) -> WireVertex {
     let placed = place(position, x_axis, y_axis, z_axis, origin, colour, id, flags);
-    var corner = vec3<f32>(0.0);
-    corner[index % 3u] = 1.0;
+    // Written part by part: Direct3D's compiler refuses a write to a computed place of a vector.
+    let at = index % 3u;
+    let corner = vec3<f32>(f32(at == 0u), f32(at == 1u), f32(at == 2u));
     return WireVertex(placed.clip, placed.world, placed.colour, placed.turn, corner, placed.flags);
 }
 

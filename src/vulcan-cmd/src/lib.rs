@@ -65,8 +65,8 @@ pub use shapes::{Fix, FixAct, Problem, SUPPORT_COLOUR, Shapes, model_colour};
 pub use vulcan_graph::{ParamName, ParamValues, Value};
 /// The formats of model files, which the file's ending names.
 pub use vulcan_io::Format;
-/// Moves a file or a folder to the recycle bin.
-pub use vulcan_io::recycle;
+/// Moving a file or a folder to the recycle bin, and writing a file whole or not at all.
+pub use vulcan_io::{recycle, write_beside};
 pub use vulcan_ops::paint_marks;
 /// What the layers of a slice weigh on the film, and how much they change from one to the next.
 pub use vulcan_resin::checks::{Changes, LayerFigure, RiskLevel, changes, risk_level};

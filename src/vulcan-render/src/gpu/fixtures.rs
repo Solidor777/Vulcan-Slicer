@@ -25,6 +25,8 @@ type Gpu = (wgpu::Device, wgpu::Queue);
 /// The devices of a test run.
 struct Devices {
     plain: Gpu,
+    #[cfg(windows)]
+    direct3d: Gpu,
     #[cfg(feature = "profile")]
     timed: Gpu,
 }
@@ -32,6 +34,9 @@ struct Devices {
 /// Opened by the first test that needs one; the others wait until all are open.
 static DEVICES: LazyLock<Devices> = LazyLock::new(|| Devices {
     plain: open(|_| wgpu::Features::empty()),
+    #[cfg(windows)]
+    direct3d: open_on(wgpu::Backends::DX12, false, |_| wgpu::Features::empty())
+        .expect("Windows brings a Direct3D 12 adapter"),
     #[cfg(feature = "profile")]
     timed: open(crate::gpu_timer::timer_features),
 });
@@ -39,6 +44,12 @@ static DEVICES: LazyLock<Devices> = LazyLock::new(|| Devices {
 /// The shared device without extra features.
 pub(crate) fn device() -> Gpu {
     DEVICES.plain.clone()
+}
+
+/// The shared device on Direct3D 12, whose shader compiler refuses code that Vulkan takes.
+#[cfg(windows)]
+pub(crate) fn direct3d_device() -> Gpu {
+    DEVICES.direct3d.clone()
 }
 
 /// The shared device with the features the GPU timer needs, where the adapter has them. Tests
@@ -57,25 +68,30 @@ fn open(features: fn(wgpu::Features) -> wgpu::Features) -> Gpu {
         (wgpu::Backends::GL, false),
         (wgpu::Backends::PRIMARY, true),
     ];
-    for (backends, force_fallback_adapter) in tries {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let options = wgpu::RequestAdapterOptions {
-            force_fallback_adapter,
-            ..wgpu::RequestAdapterOptions::default()
-        };
-        let Ok(adapter) = block_on(instance.request_adapter(&options)) else {
-            continue;
-        };
-        let descriptor = wgpu::DeviceDescriptor {
-            required_features: features(adapter.features()),
-            ..wgpu::DeviceDescriptor::default()
-        };
-        if let Ok(pair) = block_on(adapter.request_device(&descriptor)) {
-            return pair;
-        }
-    }
-    panic!("no GPU adapter; on Linux install the Mesa software Vulkan driver");
+    tries
+        .into_iter()
+        .find_map(|(backends, fallback)| open_on(backends, fallback, features))
+        .expect("no GPU adapter; on Linux install the Mesa software Vulkan driver")
+}
+
+/// Opens a device on the first adapter of `backends`, or on their fallback adapter.
+fn open_on(
+    backends: wgpu::Backends,
+    force_fallback_adapter: bool,
+    features: fn(wgpu::Features) -> wgpu::Features,
+) -> Option<Gpu> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let options = wgpu::RequestAdapterOptions {
+        force_fallback_adapter,
+        ..wgpu::RequestAdapterOptions::default()
+    };
+    let adapter = block_on(instance.request_adapter(&options)).ok()?;
+    let descriptor = wgpu::DeviceDescriptor {
+        required_features: features(adapter.features()),
+        ..wgpu::DeviceDescriptor::default()
+    };
+    block_on(adapter.request_device(&descriptor)).ok()
 }

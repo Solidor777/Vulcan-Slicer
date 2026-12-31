@@ -2138,7 +2138,6 @@ fn a_saved_picture_can_be_read_back() {
         }
     }
     bench.wait_until("the picture is written", |_| path.exists());
-    bench.wait_until("the file is whole", Engine::is_settled);
 
     let bytes = std::fs::read(&path).unwrap();
     let picture = eframe::icon_data::from_png_bytes(&bytes).expect("a picture");

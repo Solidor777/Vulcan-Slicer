@@ -17,6 +17,7 @@ use eframe::egui_wgpu::RenderState;
 use vulcan_cmd::control::server::{RemoteServer, RemoteServerError};
 use vulcan_cmd::control::{ControlHandle, PendingCall, ThemesInfo, control_channel};
 use vulcan_cmd::engine::{Engine, EngineConfig, EngineError, Ran};
+use vulcan_cmd::slice::SliceState;
 use vulcan_cmd::{
     Action, CommandError, CommandId, JobId, JobState, Key, Keymap, Mod, PanelId, Platform,
 };
@@ -49,13 +50,14 @@ use crate::prefs::{self, KeymapOverrides, PREFERENCES_FILE, PREFERENCES_TAG, Pre
 use crate::prefs_window::{PrefsChange, PrefsWindow, RemoteView};
 use crate::preview::{Follow, PreviewUiMod};
 use crate::profiles::{BarAsk, OpenProfiles, ProfilesWindow, plate_bar};
+use crate::properties::slice_step;
 use crate::recovery_ui::{
     DialogAnswer, Offer, RECENT_FILE, RECENT_TAG, RecentFiles, RecoveryDialog, recent_from_json,
     recent_to_json, show_dialog,
 };
 use crate::settings_file::{SETTINGS_VERSION, SettingsFile, SettingsLoad};
 use crate::shape::fills::chosen_fill;
-use crate::shell_mod::{self, Bus, WindowRequest};
+use crate::shell_mod::{self, Bus, CMD_AUTO_SLICE, WindowRequest};
 use crate::shell_ui_mod::ShellUiMod;
 use crate::shortcuts::{plain, press_of, take_escape_claim};
 use crate::status::{self, file_title};
@@ -129,6 +131,9 @@ define_texts! {
 
 /// The inner size a new window opens with, logical pixels.
 const WINDOW_SIZE: [f32; 2] = [1280.0, 800.0];
+
+/// The inner size the window cannot be made smaller than, logical pixels.
+const SMALLEST_WINDOW_SIZE: [f32; 2] = [900.0, 600.0];
 
 /// The window's icon.
 const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/vulcan-slicer-256.png");
@@ -324,6 +329,9 @@ pub struct ShellApp {
     opening: Option<(JobId, CommandId, ParamValues)>,
     /// Asks for the picture of the layer the Preview workspace looks at.
     follow: Follow,
+    /// The project and its revision whose plate was last seen being sliced, or was sliced by
+    /// itself.
+    sliced: Option<(u64, u64)>,
     /// The plate that gets the resin of the import the bar or the Profiles window asked for.
     resin_for: Option<ObjectId>,
     /// The status bar's message.
@@ -478,6 +486,7 @@ impl ShellApp {
             closing: None,
             opening: None,
             follow: Follow::default(),
+            sliced: None,
             resin_for: None,
             message: (!messages.is_empty()).then(|| messages.join(" ")),
             told: BTreeSet::new(),
@@ -529,6 +538,7 @@ impl ShellApp {
             // Closing this way asks what the window's close button asks.
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        self.slice_by_itself(ctx);
         self.tell_ended_jobs();
         self.frame_imports(ctx);
         self.note_project_file();
@@ -729,8 +739,55 @@ impl ShellApp {
                 WindowRequest::Settings => self.settings = Some(PrefsWindow::new()),
                 WindowRequest::Profiles => self.profiles.reveal(),
                 WindowRequest::Quit => self.quitting = true,
+                WindowRequest::AutoSlice(on) => {
+                    self.core.preferences.auto_slice = on;
+                    let body = prefs::to_json(&self.core.preferences);
+                    save_settings(&self.preferences_file, body);
+                }
             }
         }
+    }
+
+    /// Slices the first plate while Preview shows it, the preference is on, every step is worked
+    /// out and no pointer is down: once for each revision of the project, so that a run a person
+    /// stopped, or one that failed, waits for a change. The run leaves the window as it is and
+    /// only its progress is said.
+    fn slice_by_itself(&mut self, ctx: &egui::Context) {
+        let engine = &self.core.engine;
+        if !engine.is_settled() {
+            return;
+        }
+        let document = engine.session().editor().document();
+        let Some((plate, _)) = slice_step(document) else {
+            return;
+        };
+        let revision = (engine.session().project(), document.revision());
+        let info = engine.slice(plate);
+        if info.state == SliceState::Running {
+            self.sliced = Some(revision);
+            return;
+        }
+        if self.dock.workspace() != Workspace::Preview
+            || !self.core.preferences.auto_slice
+            || self.sliced == Some(revision)
+            || info.state == SliceState::Ready
+            || info.cannot_slice.is_some()
+            || ctx.input(|input| input.pointer.any_down())
+        {
+            return;
+        }
+        self.sliced = Some(revision);
+        let command = shell_mod::command_id(CMD_SLICE);
+        let params = ParamValues::from([(built_in_name("plate"), Value::Ref(Some(plate)))]);
+        match self.core.engine.run(&command, &params, None) {
+            // A job that counts as told says nothing in the status bar when it ends.
+            Ok(Ran::Job(job)) => {
+                self.told.insert(job);
+            }
+            Ok(Ran::Done) => {}
+            Err(error) => tracing::warn!(?error, "the plate could not be sliced by itself"),
+        }
+        ctx.request_repaint();
     }
 
     /// Puts a change of the themes into effect, and keeps the choice in the preferences.
@@ -1269,16 +1326,14 @@ impl ShellApp {
         let chosen = chosen.into_iter();
         effects.extend(chosen.map(|command| asks::menu_effect(session, command)));
         let invoke = |command| PanelEffect::Invoke(command, ParamValues::new());
-        if self.dock.workspace() != Workspace::Graph {
-            let view = shell_mod::panel_id(VIEW_PANEL);
-            let mut cx = PanelContext::new(env, &view, PaneFocus::default(), effects);
-            let top = egui::Panel::top("plate_bar");
-            match top.show(ui, |ui| plate_bar(ui, &mut cx)).inner {
-                Some(BarAsk::Profiles(at)) => self.profiles.open(at),
-                Some(BarAsk::ImportResin(plate)) => self.resin_for = Some(plate),
-                Some(BarAsk::Say(words)) => self.message = Some(words),
-                None => {}
-            }
+        let view = shell_mod::panel_id(VIEW_PANEL);
+        let mut cx = PanelContext::new(env, &view, PaneFocus::default(), effects);
+        let top = egui::Panel::top("plate_bar");
+        match top.show(ui, |ui| plate_bar(ui, &mut cx)).inner {
+            Some(BarAsk::Profiles(at)) => self.profiles.open(at),
+            Some(BarAsk::ImportResin(plate)) => self.resin_for = Some(plate),
+            Some(BarAsk::Say(words)) => self.message = Some(words),
+            None => {}
         }
         // The 3D view has the model's tools in Prepare and those of supports in Support.
         // While an item waits for its new place, what a click does is said beside the item.
@@ -1575,6 +1630,10 @@ impl ShellApp {
                 self.invoke_with(&shell_mod::command_id(command), params);
             }
             PrefsChange::Preview(theme) => lock(&self.themes).preview(&theme),
+            PrefsChange::AutoSlice(on) => {
+                let settings = ParamValues::from([(built_in_name("on"), Value::Bool(on))]);
+                self.run(shell_mod::command_id(CMD_AUTO_SLICE), settings, None);
+            }
             // The engine takes the limit when it starts.
             PrefsChange::MemoryLimit(limit) => self.core.preferences.memory_limit_bytes = limit,
             PrefsChange::Bind { chord, action } => self.change_keymap(|keymap, _| {
@@ -2142,7 +2201,8 @@ pub fn run(config: ShellConfig) -> Result<(), ShellError> {
     let title = app.strings().text(Text::AppTitle).to_owned();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title.clone())
-        .with_inner_size(WINDOW_SIZE);
+        .with_inner_size(WINDOW_SIZE)
+        .with_min_inner_size(SMALLEST_WINDOW_SIZE);
     match eframe::icon_data::from_png_bytes(ICON_PNG) {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(error) => tracing::warn!(%error, "the window icon could not be read"),

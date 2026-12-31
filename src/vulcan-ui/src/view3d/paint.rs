@@ -6,12 +6,15 @@
 //! leaves no gap. The tint is worked out on a worker too: the faces near the paint are split as
 //! those of a skin are, and the pieces inside the paint are copied a little above the surface.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Key, Modifiers, Pos2, Ui};
 use glam::{DAffine3, DVec3, Vec3};
-use vulcan_cmd::{ParamValues, Value, paint_marks};
+use vulcan_cmd::{CommandDef, ParamValues, Registrar, RegistryError, Session, Value, paint_marks};
 use vulcan_geom::anchor::Surface;
 use vulcan_geom::paint::{FoundMark, PaintMark, find_paint};
 use vulcan_geom::skin::{Pattern, Skin, SkinSettings, skinned};
@@ -21,12 +24,14 @@ use vulcan_graph::{GestureId, Item, KindId, ObjectId, ParamDef, ParamType, built
 use vulcan_render::{GizmoDrawing, ItemKind};
 use vulcan_task::{Cancelled, Queue, Task, TaskContext, TaskEnd};
 
-use super::bars::View3dText;
+use super::bars::{View3dText, named};
 use super::holes::{Caster, Met, Target, cast, ring, select_model, targets_before};
 use super::picture::Extra;
 use super::scene::Model;
+use super::section::{options, param, schema};
 use super::supports::Sight;
-use super::{command_id, name};
+use super::{Shared, chosen, command_id, lock, name};
+use crate::TextKey;
 use crate::control::input_unanswered;
 use crate::editors::take_cancelled_gestures;
 use crate::graph::name_of;
@@ -49,6 +54,100 @@ const ABOVE_MM: f64 = 0.02;
 
 /// The corners of one round end of the band.
 const DISC_CORNERS: usize = 16;
+
+/// What the brush paints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PaintTarget {
+    Skin,
+    Supports,
+}
+
+impl PaintTarget {
+    /// Every target with its choice id, name, hover text and the kind of its step.
+    pub(super) const ALL: [(PaintTarget, &str, View3dText, View3dText, &str); 2] = [
+        (
+            PaintTarget::Skin,
+            "skin",
+            View3dText::PaintSkin,
+            View3dText::PaintSkinHelp,
+            scene::SKIN,
+        ),
+        (
+            PaintTarget::Supports,
+            "supports",
+            View3dText::PaintSupports,
+            View3dText::PaintSupportsHelp,
+            scene::SUPPORTS,
+        ),
+    ];
+
+    /// The kind of the step this target is painted on.
+    fn kind(self) -> &'static str {
+        match self {
+            PaintTarget::Skin => scene::SKIN,
+            PaintTarget::Supports => scene::SUPPORTS,
+        }
+    }
+}
+
+/// Registers `view.paint_target`, which chooses what the brush paints and selects the step of it
+/// on the selected model.
+pub(super) fn register(
+    registrar: &mut Registrar<'_>,
+    shared: &Arc<Mutex<Shared>>,
+) -> Result<(), RegistryError> {
+    let held = Arc::clone(shared);
+    let id = command_id("view.paint_target");
+    let command = CommandDef::new(id, "Paint target", move |context, params| {
+        let id = chosen(params, "target");
+        let Some((target, ..)) = PaintTarget::ALL
+            .into_iter()
+            .find(|(_, known, ..)| *known == id)
+        else {
+            return Ok(());
+        };
+        lock(&held).paint_target = Some(target);
+        let session = context.session();
+        if let Some(model) = session.selection().primary() {
+            let step = step_for(session, model, target);
+            context.select_step(step);
+        }
+        Ok(())
+    });
+    let ids = PaintTarget::ALL.map(|(_, id, label, ..)| (id, label.english()));
+    let def = param(
+        "target",
+        "Target",
+        options(&ids),
+        Value::Choice(ids[0].0.to_owned()),
+    );
+    registrar.command(command.with_params(schema(vec![def])).internal())
+}
+
+/// The last step of `model` that `target` is painted on.
+pub(super) fn step_for(
+    session: &Session,
+    model: ObjectId,
+    target: PaintTarget,
+) -> Option<ObjectId> {
+    let document = session.editor().document();
+    scene::steps_of(document, model).into_iter().rfind(|&step| {
+        let step = document.object(step);
+        step.is_some_and(|step| step.kind().to_string() == target.kind())
+    })
+}
+
+/// What a selected Skin or Supports step makes the brush paint.
+pub(super) fn selected_target(session: &Session) -> Option<PaintTarget> {
+    let step = session
+        .editor()
+        .document()
+        .object(session.selected_step()?)?;
+    let kind = step.kind().to_string();
+    let mut all = PaintTarget::ALL.into_iter();
+    all.find(|(.., known)| *known == kind)
+        .map(|(target, ..)| target)
+}
 
 /// The model a stroke paints and the step it was found for.
 #[derive(Clone, Copy)]
@@ -112,6 +211,8 @@ type Tinted = Vec<(Arc<Mesh>, DAffine3)>;
 
 /// The Paint tool of one view, and the tint of painted places.
 pub(super) struct PaintTool {
+    /// What the brush was last told to paint.
+    pub(super) target: Option<PaintTarget>,
     size_mm: f64,
     /// The angle of a fill, radians.
     angle: f64,
@@ -130,6 +231,7 @@ pub(super) struct PaintTool {
 impl Default for PaintTool {
     fn default() -> PaintTool {
         PaintTool {
+            target: None,
             size_mm: 5.0,
             angle: 30.0_f64.to_radians(),
             fill: false,
@@ -160,16 +262,30 @@ fn selected_painted(cx: &PanelContext<'_>, model: ObjectId) -> Option<ObjectId> 
     selected.filter(|&step| chain.contains(&step) && holds_paint(cx, step))
 }
 
-/// The step of `model` that is painted: the selected Skin or Supports step, else the last Skin
-/// step; none where painting adds one.
-fn painted_step(cx: &PanelContext<'_>, model: ObjectId) -> Option<ObjectId> {
-    selected_painted(cx, model).or_else(|| {
-        let document = cx.session().editor().document();
-        scene::steps_of(document, model).into_iter().rfind(|&step| {
-            let step = document.object(step);
-            step.is_some_and(|step| step.kind().to_string() == scene::SKIN)
-        })
-    })
+/// What painting `model` writes to: the selected Skin or Supports step, else the last step of
+/// `target`, where a Skin step is added without one. None while nothing can be painted.
+fn painting(
+    cx: &PanelContext<'_>,
+    model: ObjectId,
+    target: Option<PaintTarget>,
+) -> Option<Painting> {
+    let step = match selected_painted(cx, model) {
+        Some(step) => Some(step),
+        None => match target? {
+            PaintTarget::Skin => step_for(cx.session(), model, PaintTarget::Skin),
+            PaintTarget::Supports => Some(step_for(cx.session(), model, PaintTarget::Supports)?),
+        },
+    };
+    Some(Painting { model, step })
+}
+
+/// The step of `model` that is painted; none while nothing is, or where painting adds one.
+fn painted_step(
+    cx: &PanelContext<'_>,
+    model: ObjectId,
+    target: Option<PaintTarget>,
+) -> Option<ObjectId> {
+    painting(cx, model, target).and_then(|painting| painting.step)
 }
 
 fn items<'a>(cx: &PanelContext<'a>, step: ObjectId) -> &'a [Item] {
@@ -181,11 +297,16 @@ fn items<'a>(cx: &PanelContext<'a>, step: ObjectId) -> &'a [Item] {
 }
 
 /// The meshes a ray for painting is cast on: of `only`, or of every model that can be painted.
-fn targets(cx: &PanelContext<'_>, models: &[Model], only: Option<ObjectId>) -> Vec<Target> {
+fn targets(
+    cx: &PanelContext<'_>,
+    models: &[Model],
+    only: Option<ObjectId>,
+    target: Option<PaintTarget>,
+) -> Vec<Target> {
     models
         .iter()
         .filter(|model| !model.faint && only.is_none_or(|only| only == model.id))
-        .flat_map(|model| targets_before(cx, model, painted_step(cx, model.id)))
+        .flat_map(|model| targets_before(cx, model, painted_step(cx, model.id, target)))
         .collect()
 }
 
@@ -268,9 +389,10 @@ impl PaintTool {
         self.keys(ui, cx);
         self.paint(ui, cx, (models, only), sight);
         let wanted = self.clicked.map(|(pos, _)| pos).or(pointer);
+        let target = self.target;
         let current = self
             .caster
-            .ask(cx, sight, wanted, |cx| targets(cx, models, only));
+            .ask(cx, sight, wanted, |cx| targets(cx, models, only, target));
         if let Some(met) = current
             && let Some((_, erase)) = self.clicked.take()
             && let Some(met) = met
@@ -306,9 +428,8 @@ impl PaintTool {
     }
 
     fn filled(&self, cx: &mut PanelContext<'_>, met: Met, erase: bool) {
-        let painting = Painting {
-            model: met.model,
-            step: painted_step(cx, met.model),
+        let Some(painting) = painting(cx, met.model, self.target) else {
+            return;
         };
         select_model(cx, met.model);
         let Spot { at, facing, origin } = met.spot;
@@ -359,15 +480,13 @@ impl PaintTool {
         let apart = stroke.size_mm / 4.0;
         let painted = stroke.spots.len();
         for met in met {
-            let painting = *stroke.on.get_or_insert_with(|| {
-                let painting = Painting {
-                    model: met.model,
-                    step: painted_step(cx, met.model),
-                };
-                select_model(cx, met.model);
-                painting
-            });
-            if met.model != painting.model {
+            if stroke.on.is_none() {
+                stroke.on = painting(cx, met.model, self.target);
+                if stroke.on.is_some() {
+                    select_model(cx, met.model);
+                }
+            }
+            if stroke.on.is_none_or(|painting| painting.model != met.model) {
                 continue;
             }
             let band = self.band.get_or_insert_with(|| Band {
@@ -409,7 +528,7 @@ impl PaintTool {
             let first = stroke.cast_to.is_none();
             stroke.cast_to = way.last().copied();
             let on = stroke.on.map(|painting| painting.model);
-            let targets = targets(cx, models, on.or(only));
+            let targets = targets(cx, models, on.or(only), self.target);
             // Rays stand closer on the screen than the places of the stroke do on the surface.
             let near = self
                 .band
@@ -516,7 +635,7 @@ impl PaintTool {
         let id = cx.session().selection().primary()?;
         let model = models.iter().find(|model| model.id == id)?;
         let step = if on {
-            painted_step(cx, id)
+            painted_step(cx, id, self.target)
         } else {
             selected_painted(cx, id)
         }?;
@@ -564,8 +683,41 @@ impl PaintTool {
         })
     }
 
-    /// The bar: the brush, how it paints and which step it paints.
-    pub(super) fn bar(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
+    /// The bar: what to paint, where `choose` lets that be changed, the brush, how it paints and
+    /// which step it paints.
+    pub(super) fn bar(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut PanelContext<'_>,
+        models: &[Model],
+        choose: bool,
+    ) {
+        let model = cx.session().selection().primary();
+        // Supports are painted on a model that has a step of them: the selected one, else any.
+        let supports = models
+            .iter()
+            .filter(|known| model.is_none_or(|model| model == known.id))
+            .any(|known| step_for(cx.session(), known.id, PaintTarget::Supports).is_some());
+        let lit = self
+            .target
+            .filter(|&target| target == PaintTarget::Skin || supports);
+        if choose {
+            for (target, id, label, help, _) in PaintTarget::ALL {
+                let enabled = target == PaintTarget::Skin || supports;
+                let button =
+                    egui::Button::selectable(lit == Some(target), cx.strings().text(label));
+                let response = ui
+                    .add_enabled(enabled, button)
+                    .on_hover_text(cx.strings().text(help))
+                    .on_disabled_hover_text(cx.strings().text(View3dText::AddSupportsFirst));
+                if response.clicked() {
+                    let values =
+                        ParamValues::from([(name("target"), Value::Choice(id.to_owned()))]);
+                    cx.run_command(command_id("view.paint_target"), values, None);
+                }
+            }
+            ui.separator();
+        }
         if let Some(def) = paint_def(cx, "stroke", "size") {
             let value = number(ui, cx, &def, Value::mm(self.size_mm));
             self.size_mm = value.unwrap_or(self.size_mm);
@@ -582,17 +734,19 @@ impl PaintTool {
             self.angle = number(ui, cx, &def, angle).unwrap_or(self.angle);
         }
         ui.toggle_value(&mut self.erase, strings.text(View3dText::Erase));
-        let model = cx.session().selection().primary();
-        let step = model.and_then(|model| painted_step(cx, model));
+        let painting = model.and_then(|model| painting(cx, model, lit));
+        let step = painting.and_then(|painting| painting.step);
         let painted = step.filter(|&step| !items(cx, step).is_empty());
         let clear = egui::Button::new(strings.text(View3dText::Clear));
         if ui.add_enabled(painted.is_some(), clear).clicked()
-            && let Some(model) = model
+            && let Some(painting) = painting
         {
-            let painting = Painting { model, step };
             run(cx, "shape.clear_paint", painting, ParamValues::new(), None);
         }
-        if model.is_some() {
+        let chosen = lit.is_some() || painting.is_some();
+        if !chosen {
+            ui.label(strings.text(View3dText::ChooseToPaint));
+        } else if painting.is_some() {
             ui.label(match step {
                 Some(step) => strings.format(
                     View3dText::PaintingStep,
@@ -618,17 +772,18 @@ fn paint_def(cx: &PanelContext<'_>, kind: &str, id: &str) -> Option<ParamDef> {
 
 /// A number field of the bar; the number typed or dragged, when there is one.
 fn number(ui: &mut Ui, cx: &mut PanelContext<'_>, def: &ParamDef, value: Value) -> Option<f64> {
-    ui.label(&def.label);
     let env = EditorEnv {
         strings: cx.strings(),
         enabled: true,
     };
-    let typed = ui.push_id(("paint", def.name.as_str()), |ui| {
-        param_field(ui, def, &FieldValue::Single(value), &env)
+    let typed = named(ui, &[&def.label], |ui| {
+        ui.push_id(("paint", def.name.as_str()), |ui| {
+            param_field(ui, def, &FieldValue::Single(value), &env)
+        })
     });
     // The brush is no part of the project, so there is no gesture to take back.
     let _ = take_cancelled_gestures(ui.ctx());
-    match typed.inner?.edit {
+    match typed?.edit {
         ParamEdit::Set(Value::Number { value, .. }) => Some(value),
         _ => None,
     }

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-use eframe::egui::Pos2;
+use eframe::egui::{Pos2, Rect};
 use egui_kittest::kittest::{NodeT, Queryable};
+use glam::{DMat3, DVec2};
 use vulcan_cmd::checks::CheckState;
 use vulcan_cmd::slice::SliceState;
 use vulcan_cmd::{IssueSize, LayerHeights, Value};
-use vulcan_graph::scene;
+use vulcan_graph::{KindId, scene};
+use vulcan_render::{Gizmo, GizmoMode, GizmoSnap, Palette};
 
 use super::*;
 use crate::fixtures::{CUP, PanelBench};
@@ -225,4 +227,57 @@ fn a_slice_out_of_date_in_its_layer_height_is_walked_at_its_own_heights() {
         told.iter().any(|text| text.starts_with(&height)),
         "{height}: {told:?}"
     );
+}
+
+#[test]
+fn the_bar_of_the_chosen_issue_covers_no_handle() {
+    let (mut bench, ui_mod, cup, _) = view_of_a_cup();
+    let kind = KindId::parse(scene::MODEL).unwrap();
+    let document = bench.engine().session().editor().document();
+    let model = document.objects_of_kind(&kind).next().unwrap().id();
+    let objects = Value::RefList(vec![model]);
+    bench.run("select.set", &[("objects", objects)]);
+    bench.run("view.tool", &[("tool", Value::Choice("turn".to_owned()))]);
+    bench.run("issue.go_to", &[("key", Value::Text(cup))]);
+    settle(&mut bench);
+    // From afar the box of the issue is smaller than the handles, which reach below it.
+    let middle = lock(&ui_mod.shared)
+        .drawn
+        .expect("a view is drawn")
+        .1
+        .center();
+    bench.harness.hover_at(middle);
+    for _ in 0..12 {
+        bench.harness.event(eframe::egui::Event::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Line,
+            delta: eframe::egui::vec2(0.0, -3.0),
+            phase: eframe::egui::TouchPhase::Move,
+            modifiers: eframe::egui::Modifiers::NONE,
+            source: eframe::egui::MouseWheelSource::Unknown,
+        });
+        bench.harness.step();
+    }
+    settle(&mut bench);
+
+    let (camera, rect, _) = lock(&ui_mod.shared).drawn.expect("a view is drawn");
+    let size = DVec2::new(rect.width().into(), rect.height().into());
+    let gizmo = Gizmo {
+        mode: GizmoMode::Turn,
+        centre: bench.engine().world_box(model).unwrap().centre(),
+        axes: DMat3::IDENTITY,
+        snap: GizmoSnap::default(),
+    };
+    let handles = gizmo.drawing(&camera, size, None, &Palette::PRINT);
+    let bar = ["Previous issue", "Next issue", "Close"]
+        .map(|label| bench.harness.get_by_label(label).rect())
+        .into_iter()
+        .reduce(Rect::union)
+        .unwrap();
+    for line in handles.lines {
+        for point in [line.from, line.to] {
+            let at = camera.project(point, size).unwrap();
+            let at = rect.min + eframe::egui::vec2(at.x as f32, at.y as f32);
+            assert!(!bar.contains(at), "{bar:?} covers a handle at {at:?}");
+        }
+    }
 }

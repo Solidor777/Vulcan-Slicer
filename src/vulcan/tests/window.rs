@@ -363,12 +363,12 @@ impl Window {
         self.enter("Bottom exposure", "30");
         self.enter("Find a setting", "lift");
         for name in ["Bottom lift", "Lift"] {
-            self.enter(name, "6");
-            self.enter(&format!("{name} speed"), "1");
+            self.enter(&format!("{name} distance stage 1"), "6");
+            self.enter(&format!("{name} speed stage 1"), "1");
         }
         self.enter("Find a setting", "return speed");
-        self.enter("Bottom return speed", "1");
-        self.enter("Return speed", "1");
+        self.enter("Bottom return speed stage 1", "1");
+        self.enter("Return speed stage 1", "1");
         self.click_last("Save");
         self.press("Escape");
         self.click("Resin");
@@ -906,6 +906,7 @@ fn the_four_tools_answer_the_pointer() {
     assert!(window.items("step.holes", "holes") == [1], "a hole");
 
     window.click_leftmost("Paint");
+    window.click("Skin");
     window.click_middle();
     assert!(window.items("step.skin", "paint") == [1], "a stroke");
 

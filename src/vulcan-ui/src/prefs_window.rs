@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The settings window: pages for the theme, the keyboard shortcuts, the memory limit and
-//! control by other programs.
+//! The settings window: pages for the theme, the keyboard shortcuts, slicing, the memory limit
+//! and control by other programs.
 //!
 //! A frame draws the window while the session is borrowed read-only. What the user changed is
 //! returned as data, and the shell applies and saves it after the frame.
@@ -28,6 +28,9 @@ define_texts! {
         Title => "prefs.title" = "Preferences",
         Appearance => "prefs.appearance" = "Appearance",
         Keyboard => "prefs.keyboard" = "Shortcuts",
+        Slicing => "prefs.slicing" = "Slicing",
+        AutoSlice => "prefs.auto_slice" = "Auto slice",
+        AutoSliceHelp => "prefs.auto_slice_help" = "Slices when Preview opens and after each change.",
         Memory => "prefs.memory" = "Memory",
         RemoteControl => "prefs.remote" = "Outside control",
         ThemeSystem => "prefs.theme.system" = "System",
@@ -117,6 +120,8 @@ enum Page {
     Appearance,
     /// The keyboard shortcuts.
     Keyboard,
+    /// Slicing by itself.
+    Slicing,
     /// The memory limit.
     Memory,
     /// Control by other programs; listed only when the program has a remote server.
@@ -124,9 +129,10 @@ enum Page {
 }
 
 /// The pages in the order the list shows them, each with the text of its entry.
-const PAGES: [(Page, PrefsText); 4] = [
+const PAGES: [(Page, PrefsText); 5] = [
     (Page::Appearance, PrefsText::Appearance),
     (Page::Keyboard, PrefsText::Keyboard),
+    (Page::Slicing, PrefsText::Slicing),
     (Page::Memory, PrefsText::Memory),
     (Page::RemoteControl, PrefsText::RemoteControl),
 ];
@@ -152,6 +158,8 @@ pub(crate) enum PrefsChange {
     },
     /// Show these colours without writing the theme's file.
     Preview(Theme),
+    /// Turn slicing by itself on or off.
+    AutoSlice(bool),
     /// Keep results in at most this many bytes; `None` for the default.
     MemoryLimit(Option<u64>),
     /// Bind the chord to the action, taking the chord from any other action that has it.
@@ -303,6 +311,10 @@ impl PrefsWindow {
                                     .show(ui, strings, chosen, themes, &mut answer);
                             }
                             Page::Keyboard => self.keyboard(ui, env, &mut answer),
+                            Page::Slicing => {
+                                let on = preferences.auto_slice;
+                                slicing(ui, env.strings, on, &mut answer);
+                            }
                             Page::Memory => {
                                 let limit = preferences.memory_limit_bytes;
                                 memory(ui, env.strings, limit, &mut answer);
@@ -550,6 +562,16 @@ fn limit_name(registry: &Registry, limit: &KeyLimit) -> String {
             let option = options.find(|option| option.id == *key);
             option.map_or_else(|| key.clone(), |option| option.label.clone())
         }
+    }
+}
+
+/// The slicing page: whether Preview slices by itself.
+fn slicing(ui: &mut egui::Ui, strings: &Strings, on: bool, answer: &mut PrefsAnswer) {
+    let mut set = on;
+    ui.checkbox(&mut set, strings.text(PrefsText::AutoSlice))
+        .on_hover_text(strings.text(PrefsText::AutoSliceHelp));
+    if set != on {
+        answer.changes.push(PrefsChange::AutoSlice(set));
     }
 }
 

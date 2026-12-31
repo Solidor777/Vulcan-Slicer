@@ -21,7 +21,7 @@ use vulcan_support::{Maker, Shape};
 
 use self::fins::{Begun, handle_under};
 use self::kept::{Chosen, Kept, Marked};
-use super::bars::View3dText;
+use super::bars::{View3dText, named};
 use super::picture::{Extra, Hit};
 use super::scene::Model;
 use super::view::plate_point;
@@ -530,18 +530,20 @@ pub(super) fn type_names(cx: &PanelContext<'_>, model: Option<ObjectId>) -> Vec<
 /// A drop-down named `label` that shows `shown`, with `options`; the one newly picked.
 fn drop_down(ui: &mut Ui, label: &str, shown: &str, options: &[String]) -> Option<usize> {
     let mut picked = None;
-    ui.label(label);
-    egui::ComboBox::from_id_salt(label)
-        .selected_text(shown)
-        .show_ui(ui, |ui| {
-            for (index, option) in options.iter().enumerate() {
-                if ui.selectable_label(option == shown, option).clicked() && option != shown {
-                    picked = Some(index);
+    named(ui, &[label], |ui| {
+        let response = egui::ComboBox::from_id_salt(label)
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for (index, option) in options.iter().enumerate() {
+                    if ui.selectable_label(option == shown, option).clicked() && option != shown {
+                        picked = Some(index);
+                    }
                 }
-            }
-        })
-        .response
-        .accessible_name(label);
+            })
+            .response
+            .accessible_name(label);
+        egui::InnerResponse::new((), response)
+    });
     picked
 }
 

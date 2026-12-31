@@ -2,10 +2,14 @@
 //! What stands around the picture: the tool rail, the number bar, the "Showing step" bar and the
 //! empty view.
 
+#[cfg(test)]
+mod tests;
+
 use std::path::Path;
 
+use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, Rect, Ui};
+use eframe::egui::{self, InnerResponse, Rect, Ui};
 use glam::DVec3;
 use vulcan_cmd::{Action, ParamValues, Value};
 use vulcan_graph::frames::{turn_angles, turn_matrix};
@@ -15,9 +19,10 @@ use vulcan_render::{GizmoDrawing, GizmoLine};
 use super::drag::{cancel_drag, centre_value, scale_settings, settings, shown_steps};
 use super::scene::{Target, selected_nodes, text};
 use super::{Tool, command_id, name};
-use crate::editors::take_cancelled_gestures;
+use crate::editors::{show_field, take_cancelled_gestures};
 use crate::invoke::select_all;
 use crate::labels::shortcut_text;
+use crate::palette::PaletteText;
 use crate::strings::{Text, define_texts};
 use crate::theme::{self, Role};
 use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
@@ -77,10 +82,26 @@ define_texts! {
         ClickFinEnd => "view3d.click_fin_end" = "Click where it ends",
         ClickFinMoved => "view3d.click_fin_moved" = "Click the new place of the fin's end",
         Layer => "view3d.layer" = "Layer",
-        Copy => "view3d.copy" = "Copy",
+        Duplicate => "view3d.duplicate" = "Duplicate",
         HowMany => "view3d.how_many" = "How many?",
         Arrange => "view3d.arrange" = "Arrange",
         Turns => "view3d.turns" = "Rotate models",
+        ArrangeHelp => "view3d.arrange_help" = "Places the models on the plate, apart from each other.",
+        ArrangeMore => "view3d.arrange_more" = "Arrange options",
+        ArrangeMoreHelp => "view3d.arrange_more_help" = "Sets how Arrange places the models.",
+        KeepOnPlate => "view3d.keep_on_plate" = "Keep on plate",
+        KeepOnPlateHelp => "view3d.keep_on_plate_help"
+            = "A turned or scaled model that stood on the plate stands on it again.",
+        Width => "view3d.width" = "Width",
+        Depth => "view3d.depth" = "Depth",
+        Height => "view3d.height" = "Height",
+        PaintSkin => "view3d.paint_skin" = "Skin",
+        PaintSkinHelp => "view3d.paint_skin_help" = "Paints where the skin goes.",
+        PaintSupports => "view3d.paint_supports" = "Supports",
+        PaintSupportsHelp => "view3d.paint_supports_help" = "Paints where supports go.",
+        ChooseToPaint => "view3d.choose_to_paint" = "Choose what to paint.",
+        AddSupportsFirst => "view3d.add_supports_first" = "Add supports first.",
+        NothingHollow => "view3d.nothing_hollow" = "Nothing hollow here yet.",
         Section => "view3d.section" = "Cross-section",
         Flip => "view3d.flip" = "Flip",
         FlipHelp => "view3d.flip_help" = "Keeps the other side of the cut.",
@@ -211,6 +232,37 @@ const COUNT_WIDTH: f32 = 48.0;
 /// The width of the column of tool buttons, in logical pixels.
 const RAIL_WIDTH: f32 = 64.0;
 
+/// A control of a wrapping bar with the names before it, which go to the next row together.
+pub(super) fn named<R>(
+    ui: &mut Ui,
+    names: &[&str],
+    control: impl FnOnce(&mut Ui) -> InnerResponse<R>,
+) -> R {
+    // The control's width is known once it has been drawn.
+    let id = ui.scope_id().with(("named", names));
+    let drawn = ui.data(|data| data.get_temp::<f32>(id));
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let gap = ui.spacing().item_spacing.x;
+    let mut width = drawn.unwrap_or(ui.spacing().interact_size.x);
+    for name in names {
+        let ink = ui.visuals().text_color();
+        let galley = ui
+            .painter()
+            .layout_no_wrap((*name).to_owned(), font.clone(), ink);
+        width += galley.size().x + gap;
+    }
+    if width > ui.available_size_before_wrap().x && ui.cursor().left() > ui.max_rect().left() {
+        ui.end_row();
+    }
+    for name in names {
+        ui.label(*name);
+    }
+    let InnerResponse { inner, response } = control(ui);
+    let width = response.rect.width();
+    ui.data_mut(|data| data.insert_temp(id, width));
+    inner
+}
+
 /// The column of tool buttons, all as wide as the column.
 pub(super) fn tool_rail(
     ui: &mut Ui,
@@ -315,6 +367,8 @@ pub(super) struct NumberDrag {
     gesture: GestureId,
     /// The numbers the drag has sent so far.
     sent: DVec3,
+    /// The size at a factor of one when the drag began, millimetres along the axes of the scale.
+    per_mm: Option<DVec3>,
     /// Where the handles stood when the drag began, in world millimetres: the point a turn or a
     /// scale of several models keeps still for the whole drag.
     centre: DVec3,
@@ -329,11 +383,12 @@ pub(super) fn number_bar(
     ui: &mut Ui,
     cx: &mut PanelContext<'_>,
     tool: Tool,
-    target: Option<&Target>,
+    target: Option<(&Target, Option<DVec3>)>,
+    keep_on_plate: bool,
     drag: &mut Option<NumberDrag>,
 ) {
     match target {
-        Some(target) => numbers(ui, cx, tool, target, drag),
+        Some(target) => numbers(ui, cx, tool, target, keep_on_plate, drag),
         // A field that does not show gives the empty row the height of one with fields.
         None => {
             ui.add_visible(false, egui::DragValue::new(&mut 0.0));
@@ -364,17 +419,46 @@ impl ArrangeBar {
         values
     }
 
-    /// The buttons of the bar while no tool shows numbers: Copy and Arrange with its settings.
-    /// Says whether Copy was chosen.
+    /// The buttons of the bar while no tool shows numbers: Duplicate, and Arrange with an arrow
+    /// that opens its settings. Says whether Duplicate was chosen.
     pub(super) fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>, models: bool) -> bool {
         let selected = !selected_nodes(cx.session()).is_empty();
-        let copy = egui::Button::new(cx.strings().text(View3dText::Copy));
-        let copy = ui.add_enabled(selected, copy).clicked();
+        let copy = egui::Button::new(cx.strings().text(View3dText::Duplicate));
+        let copy = ui
+            .add_enabled(selected, copy)
+            .on_hover_text(cx.strings().text(PaletteText::DuplicateHelp))
+            .on_disabled_hover_text(cx.strings().text(View3dText::ChooseModel))
+            .clicked();
+        let help = cx.strings().text(View3dText::ArrangeHelp);
         let arrange = egui::Button::new(cx.strings().text(View3dText::Arrange));
-        let arrange = ui.add_enabled(models, arrange).clicked();
+        let arrange = ui
+            .add_enabled(models, arrange)
+            .on_hover_text(help)
+            .on_disabled_hover_text(help)
+            .clicked();
+        let config =
+            MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let (more, _) = MenuButton::new("⏷")
+            .config(config)
+            .ui(ui, |ui| self.settings_menu(ui, cx, models));
+        more.accessible_name(cx.strings().text(View3dText::ArrangeMore))
+            .on_hover_text(cx.strings().text(View3dText::ArrangeMoreHelp));
+        if arrange {
+            cx.run_command(command_id("plate.arrange"), self.settings(), None);
+        }
+        copy
+    }
+
+    /// The settings of Arrange.
+    fn settings_menu(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>, models: bool) {
         let registry = cx.session().registry();
-        let def = registry.command(&command_id("plate.arrange"));
-        if let Some(gap) = def.and_then(|def| def.params.get(&name("gap"))) {
+        let Some(params) = registry
+            .command(&command_id("plate.arrange"))
+            .map(|def| &def.params)
+        else {
+            return;
+        };
+        if let Some(gap) = params.get(&name("gap")) {
             let unit = Unit::Millimetre;
             let default = match gap.default {
                 Some(Value::Number { value, .. }) => value,
@@ -385,49 +469,54 @@ impl ArrangeBar {
                 strings: cx.strings(),
                 enabled: models,
             };
-            ui.label(&gap.label);
-            let held = FieldValue::Single(Value::Number { value, unit });
-            if let Some(typed) = param_field(ui, gap, &held, &env)
-                && let ParamEdit::Set(Value::Number { value, .. }) = typed.edit
-            {
-                self.gap_mm = Some(value);
-            }
+            ui.horizontal(|ui| {
+                ui.label(&gap.label).on_hover_text(&gap.help);
+                let held = FieldValue::Single(Value::Number { value, unit });
+                let (typed, field) = show_field(ui, gap, &held, &env);
+                field
+                    .on_hover_text(&gap.help)
+                    .on_disabled_hover_text(&gap.help);
+                if let Some(typed) = typed
+                    && let ParamEdit::Set(Value::Number { value, .. }) = typed.edit
+                {
+                    self.gap_mm = Some(value);
+                }
+            });
         }
+        let help = params.get(&name("turns")).map_or("", |def| &def.help);
         let mut turns = !self.fixed;
-        ui.checkbox(&mut turns, cx.strings().text(View3dText::Turns));
+        let label = cx.strings().text(View3dText::Turns);
+        ui.add_enabled(models, egui::Checkbox::new(&mut turns, label))
+            .on_hover_text(help)
+            .on_disabled_hover_text(help);
         self.fixed = !turns;
-        if arrange {
-            cx.run_command(command_id("plate.arrange"), self.settings(), None);
-        }
-        copy
     }
 }
 
-/// The question of Copy in the bar, with the number typed so far. Enter makes the copies. Says
-/// whether the question stays.
+/// The question of Duplicate in the bar, with the number typed so far. Enter makes the copies.
+/// Says whether the question stays.
 pub(super) fn how_many(ui: &mut Ui, cx: &mut PanelContext<'_>, text: &mut String) -> bool {
-    ui.horizontal(|ui| {
-        let question = cx.strings().text(View3dText::HowMany).to_owned();
-        ui.label(&question);
+    let question = cx.strings().text(View3dText::HowMany).to_owned();
+    let response = named(ui, &[&question], |ui| {
         let edit = egui::TextEdit::singleline(text).desired_width(COUNT_WIDTH);
         let response = ui.add(edit).accessible_name(&question);
-        if !response.lost_focus() {
-            // Typing replaces the number the box starts with.
-            if !response.has_focus() {
-                select_all(ui.ctx(), response.id, text);
-                response.request_focus();
-            }
-            return true;
+        InnerResponse::new(response.clone(), response)
+    });
+    if !response.lost_focus() {
+        // Typing replaces the number the box starts with.
+        if !response.has_focus() {
+            select_all(ui.ctx(), response.id, text);
+            response.request_focus();
         }
-        if ui.input(|input| input.key_pressed(egui::Key::Enter))
-            && let Ok(count) = text.trim().parse()
-        {
-            let values = ParamValues::from([(name("count"), Value::Int(count))]);
-            cx.run_command(command_id("object.copy"), values, None);
-        }
-        false
-    })
-    .inner
+        return true;
+    }
+    if ui.input(|input| input.key_pressed(egui::Key::Enter))
+        && let Ok(count) = text.trim().parse()
+    {
+        let values = ParamValues::from([(name("count"), Value::Int(count))]);
+        cx.run_command(command_id("object.copy"), values, None);
+    }
+    false
 }
 
 /// The lines that show where the selected step failed, drawn over the models.
@@ -453,12 +542,14 @@ pub(super) fn step_marks(ctx: &egui::Context, cx: &PanelContext<'_>, drawing: &m
     );
 }
 
-/// The three number fields, the editors of the settings panel.
+/// The number fields, the editors of the settings panel: those of the tool, and with Scale the
+/// size in millimetres, with "Keep on plate" for Rotate and Scale.
 fn numbers(
     ui: &mut Ui,
     cx: &mut PanelContext<'_>,
     tool: Tool,
-    target: &Target,
+    (target, size_mm): (&Target, Option<DVec3>),
+    keep_on_plate: bool,
     drag: &mut Option<NumberDrag>,
 ) {
     let (label, unit, held) = match tool {
@@ -480,6 +571,12 @@ fn numbers(
     // start from what the drag has sent.
     let now = drag.as_ref().map_or(held, |drag| drag.sent);
     let centre = drag.as_ref().map_or(target.centre, |drag| drag.centre);
+    let per_mm = match drag {
+        Some(drag) => drag.per_mm,
+        None => size_mm
+            .filter(|_| tool == Tool::Scale)
+            .map(|size| size / held),
+    };
     let (min, max) = if tool == Tool::Scale {
         (0.0001, 10000.0)
     } else {
@@ -488,7 +585,14 @@ fn numbers(
     let label = cx.strings().text(label).to_owned();
     let mut wanted = now;
     let mut change = None;
-    ui.label(&label);
+    // The factor or number typed for one axis, which a linked scale gives to all three.
+    let mut set = |axis: usize, value: f64, gesture: Option<GestureId>| {
+        wanted[axis] = value;
+        if tool == Tool::Scale && target.linked {
+            wanted = now * (value / now[axis]);
+        }
+        change = Some(gesture);
+    };
     for (axis, (axis_name, full_name)) in [
         ("X", Text::FieldPointX),
         ("Y", Text::FieldPointY),
@@ -497,34 +601,45 @@ fn numbers(
     .into_iter()
     .enumerate()
     {
-        ui.label(axis_name);
-        let def = ParamDef {
-            name: name("value"),
-            label: cx.strings().format(full_name, &[("param", &label)]),
-            help: String::new(),
-            ty: ParamType::Number { unit, min, max },
-            default: None,
-        };
-        let value = FieldValue::Single(Value::Number {
-            value: now[axis],
-            unit,
-        });
-        let env = EditorEnv {
-            strings: cx.strings(),
-            enabled: true,
-        };
+        let names = [label.as_str(), axis_name];
+        let names = if axis == 0 { &names[..] } else { &names[1..] };
+        let full = cx.strings().format(full_name, &[("param", &label)]);
+        let ty = ParamType::Number { unit, min, max };
         // Each field of a tool and selection keeps an id of its own, under which refused text
         // stays.
         let salt = (tool.id(), &target.nodes, axis);
-        let typed = ui.push_id(salt, |ui| param_field(ui, &def, &value, &env));
-        if let Some(typed) = typed.inner
-            && let ParamEdit::Set(Value::Number { value, .. }) = typed.edit
-        {
-            wanted[axis] = value;
-            if tool == Tool::Scale && target.linked {
-                wanted = now * (value / now[axis]);
+        let value = (now[axis], unit);
+        if let Some((value, gesture)) = number(ui, cx, names, (full, ty), value, salt) {
+            set(axis, value, gesture);
+        }
+    }
+    if tool != Tool::Move {
+        let mut on = keep_on_plate;
+        let label = cx.strings().text(View3dText::KeepOnPlate);
+        let help = cx.strings().text(View3dText::KeepOnPlateHelp);
+        if ui.checkbox(&mut on, label).on_hover_text(help).changed() {
+            let values = ParamValues::from([(name("on"), Value::Bool(on))]);
+            cx.run_command(command_id("view.keep_on_plate"), values, None);
+        }
+    }
+    if let Some(per_mm) = per_mm {
+        // Percentages and sizes do not fit one row of a panel beside each other.
+        ui.end_row();
+        let unit = Unit::Millimetre;
+        let sides = [View3dText::Width, View3dText::Depth, View3dText::Height];
+        for (axis, side) in sides.into_iter().enumerate() {
+            let side = cx.strings().text(side).to_owned();
+            let ty = ParamType::Number {
+                unit,
+                min: per_mm[axis] * min,
+                max: per_mm[axis] * max,
+            };
+            let salt = ("size", &target.nodes, axis);
+            let value = (per_mm[axis] * now[axis], unit);
+            let full = (side.clone(), ty);
+            if let Some((value, gesture)) = number(ui, cx, &[&side], full, value, salt) {
+                set(axis, value / per_mm[axis], gesture);
             }
-            change = Some(typed.gesture);
         }
     }
     let Some(gesture) = change else {
@@ -551,10 +666,14 @@ fn numbers(
             let values = vec![
                 ("by", Value::Rotation(turn_angles(turned, DVec3::ZERO))),
                 ("centre", centre_value(nodes, centre)),
+                ("keep_on_plate", Value::Bool(keep_on_plate)),
             ];
             ("object.turn", settings(nodes, values))
         }
-        Tool::Scale => ("object.scale", scale_settings(nodes, wanted / now, centre)),
+        Tool::Scale => (
+            "object.scale",
+            scale_settings(nodes, wanted / now, centre, keep_on_plate),
+        ),
     };
     if let Some(gesture) = gesture {
         let shown = match drag.take().filter(|drag| drag.gesture == gesture) {
@@ -564,11 +683,44 @@ fn numbers(
         *drag = Some(NumberDrag {
             gesture,
             sent: wanted,
+            per_mm,
             centre,
             shown,
         });
     }
     cx.run_command(command_id(command), values, gesture);
+}
+
+/// One number field of the bar behind its names, called `full` to accessibility; the number typed
+/// or dragged and the gesture of the drag, when there is one.
+fn number(
+    ui: &mut Ui,
+    cx: &mut PanelContext<'_>,
+    names: &[&str],
+    (full, ty): (String, ParamType),
+    (value, unit): (f64, Unit),
+    salt: impl std::hash::Hash + std::fmt::Debug,
+) -> Option<(f64, Option<GestureId>)> {
+    let def = ParamDef {
+        name: name("value"),
+        label: full,
+        help: String::new(),
+        ty,
+        default: None,
+    };
+    let value = FieldValue::Single(Value::Number { value, unit });
+    let env = EditorEnv {
+        strings: cx.strings(),
+        enabled: true,
+    };
+    let typed = named(ui, names, |ui| {
+        ui.push_id(salt, |ui| param_field(ui, &def, &value, &env))
+    });
+    let typed = typed?;
+    match typed.edit {
+        ParamEdit::Set(Value::Number { value, .. }) => Some((value, typed.gesture)),
+        _ => None,
+    }
 }
 
 /// The width and the heights, in logical pixels, of the card of an empty view: the card, its

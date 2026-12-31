@@ -2,6 +2,9 @@
 //! What moves by itself: the layers playing and the model turning on the plate. Both go by the
 //! time that passed, and stop when the view is not shown.
 
+#[cfg(test)]
+mod tests;
+
 use std::f64::consts::TAU;
 use std::sync::{Arc, Mutex};
 
@@ -78,8 +81,8 @@ impl Motion {
     }
 
     /// Takes `view.play`: `on` or off, or the other of the two, and a new speed if given. The play
-    /// starts at the lower end `from` where there is one, else at `layer`, and from the top layer
-    /// `top` again at the lowest.
+    /// goes on from `layer`, and from the top layer `top` starts again at the lower end `from`,
+    /// or at the lowest layer without one.
     pub(super) fn play(
         &mut self,
         on: Option<bool>,
@@ -97,9 +100,13 @@ impl Motion {
         if !on {
             self.playing = None;
         } else if self.playing.is_none() {
-            let from = from.unwrap_or(if layer >= top { 0 } else { layer });
+            let at = if layer >= top {
+                from.unwrap_or(0)
+            } else {
+                layer
+            };
             self.playing = Some(Playing {
-                at: from.into(),
+                at: at.into(),
                 last: None,
             });
         }

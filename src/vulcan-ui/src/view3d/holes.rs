@@ -5,6 +5,10 @@
 //! The place under the pointer is found on a worker; the view uses the newest answer and never
 //! waits for one.
 
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui::{self, Pos2, Ui};
@@ -15,12 +19,12 @@ use vulcan_geom::surface::SurfaceCache;
 use vulcan_geom::{Mesh, Spot};
 use vulcan_graph::eval::MeshSource;
 use vulcan_graph::{
-    BodyRole, GestureId, Item, KindId, ObjectId, ParamDef, ParamType, built_in_name, scene,
+    BodyRole, GestureId, Item, KindId, Message, ObjectId, ParamDef, ParamType, built_in_name, scene,
 };
 use vulcan_render::{Camera, CutPlane, GizmoDrawing, GizmoLine, ItemKind, Rgba};
 use vulcan_task::{Queue, Task, TaskContext, TaskEnd};
 
-use super::bars::View3dText;
+use super::bars::{View3dText, named};
 use super::picture::Extra;
 use super::scene::Model;
 use super::supports::{Sight, cut_away};
@@ -29,6 +33,9 @@ use crate::control::input_unanswered;
 use crate::editors::take_cancelled_gestures;
 use crate::theme::{self, Role};
 use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
+
+/// The key of the warning of a hole that meets no cavity.
+const MEETS_NONE: &str = "ops.hole_meets_no_cavity";
 
 /// How far beside a hole's rim the pointer still takes it, in points.
 const RIM_PT: f64 = 6.0;
@@ -310,6 +317,24 @@ fn shape_of(item: &Item) -> Shape {
     }
 }
 
+/// The holes of `model` that meet no cavity, as their steps warn.
+fn holes_meeting_none<'a>(cx: &PanelContext<'a>, model: ObjectId) -> Vec<(ObjectId, &'a Item)> {
+    let mut warned = HashMap::new();
+    holes_of(cx, model)
+        .filter(|(step, item)| {
+            let number = Value::Int(item.number.into());
+            warned
+                .entry(*step)
+                .or_insert_with(|| cx.evaluator().state(model, *step).warnings)
+                .iter()
+                .any(|warning: &Message| {
+                    warning.key().to_string() == MEETS_NONE
+                        && warning.args().get(&name("hole")) == Some(&number)
+                })
+        })
+        .collect()
+}
+
 /// The meshes a hole of `model` is put on: the parts that come into its last Drain holes step,
 /// which have no holes yet.
 fn targets_of(cx: &PanelContext<'_>, model: &Model) -> Vec<Target> {
@@ -505,6 +530,8 @@ pub(super) fn select_model(cx: &mut PanelContext<'_>, model: ObjectId) {
 pub(super) struct Shown {
     /// The drill of the hole the next click makes, where there is a cavity behind it.
     pub(super) extras: Vec<Extra>,
+    /// What to say beside the pointer about the hole under it.
+    pub(super) note: Option<View3dText>,
 }
 
 impl HoleTool {
@@ -707,6 +734,35 @@ impl HoleTool {
                 theme::line_colour(ctx, Role::ChosenMark),
             );
         }
+        // A hole that meets no cavity changes nothing of the picture, so its ring marks it.
+        let pointed = self
+            .caster
+            .newest()
+            .filter(|_| pointer.is_some() && self.drag.is_none())
+            .and_then(|met| hole_at(cx, &sight, &met));
+        let mut note = None;
+        for model in models.iter().filter(|model| !model.faint) {
+            let Some((_, placement)) = model.parts.first() else {
+                continue;
+            };
+            for (step, item) in holes_meeting_none(cx, model.id) {
+                let hole = HoleRef {
+                    model: model.id,
+                    step,
+                    item: item.number,
+                };
+                if pointed == Some(hole) {
+                    note = Some(View3dText::NothingHollow);
+                }
+                let spot = item.values.get(&built_in_name("spot"));
+                if self.chosen != Some(hole)
+                    && let Some(spot) = spot.and_then(Value::as_spot)
+                {
+                    let colour = theme::line_colour(ctx, Role::New);
+                    ring(drawing, placement, spot, shape_of(item).width_mm, colour);
+                }
+            }
+        }
         // Over a hole there is nothing to add: a click chooses it.
         let under = self
             .caster
@@ -717,7 +773,10 @@ impl HoleTool {
             if let Some((model, _)) = self.asked.take() {
                 cx.ask_hole(model, None);
             }
-            return Shown { extras: Vec::new() };
+            return Shown {
+                extras: Vec::new(),
+                note,
+            };
         };
         let ask = HoleAsk {
             spot: met.spot,
@@ -742,7 +801,7 @@ impl HoleTool {
             })
             .into_iter()
             .collect();
-        Shown { extras }
+        Shown { extras, note }
     }
 
     /// What the bar says about the place under the pointer.
@@ -773,16 +832,17 @@ impl HoleTool {
                 "plug" => Value::Bool(shape.plug),
                 _ => continue,
             };
-            ui.label(&def.label);
             let env = EditorEnv {
                 strings: cx.strings(),
                 enabled: true,
             };
             let salt = ("hole", chosen.map(|(hole, _)| hole.item));
-            let typed = ui.push_id(salt, |ui| {
-                param_field(ui, &def, &FieldValue::Single(value.clone()), &env)
+            let typed = named(ui, &[&def.label], |ui| {
+                ui.push_id(salt, |ui| {
+                    param_field(ui, &def, &FieldValue::Single(value.clone()), &env)
+                })
             });
-            let Some(typed) = typed.inner else {
+            let Some(typed) = typed else {
                 continue;
             };
             let ParamEdit::Set(new) = typed.edit else {

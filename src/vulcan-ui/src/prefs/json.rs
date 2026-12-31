@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The preferences as the body of a settings file.
 //!
-//! The body holds `theme`, `keymap`, `navigation`, `remote` and
-//! `memory_limit_bytes`. With an own theme, `own_theme` holds its name and `theme` the stock
-//! theme it starts from. A chord is written as `KeyChord`'s canonical text, and an action as
-//! `command:<id>` or `choice:<id>:<option>`.
+//! The body holds `theme`, `keymap`, `navigation`, `remote`, `memory_limit_bytes` and
+//! `auto_slice`, which is on where it is absent. With an own theme, `own_theme` holds its name and
+//! `theme` the stock theme it starts from. A chord is written as `KeyChord`'s canonical text, and
+//! an action as `command:<id>` or `choice:<id>:<option>`.
 
 use serde_json::json;
 use serde_json::{Map, Value as Json};
@@ -148,6 +148,7 @@ pub(crate) fn to_json(preferences: &Preferences) -> Map<String, Json> {
         navigation,
         remote,
         memory_limit_bytes,
+        auto_slice,
     } = preferences;
     let bound = keymap.bound.iter().map(
         |(chord, action)| json!({ "chord": chord.to_string(), "action": action_text(action) }),
@@ -182,6 +183,7 @@ pub(crate) fn to_json(preferences: &Preferences) -> Map<String, Json> {
         json!({ "on": remote.on, "key": remote.key }),
     );
     body.insert("memory_limit_bytes".to_owned(), json!(memory_limit_bytes));
+    body.insert("auto_slice".to_owned(), Json::from(*auto_slice));
     body
 }
 
@@ -251,9 +253,16 @@ fn memory_limit_from(body: &Map<String, Json>) -> Option<Option<u64>> {
     }
 }
 
+/// Whether slicing by itself is on in `body`: on when the field is absent, and `None` when it
+/// is not a true or false.
+fn auto_slice_from(body: &Map<String, Json>) -> Option<bool> {
+    body.get("auto_slice").map_or(Some(true), Json::as_bool)
+}
+
 /// The preferences in the body of a settings file.
 ///
-/// A field that is absent or has a value outside its set is an error that names the field.
+/// A field that is absent or has a value outside its set is an error that names the field;
+/// `auto_slice` may be absent.
 pub(crate) fn from_json(body: &Map<String, Json>) -> Result<Preferences, String> {
     let refused = |field: &str| format!("the `{field}` field is absent or not a value it allows");
     let (theme, own_base) = theme_from(body).ok_or_else(|| refused("theme"))?;
@@ -264,5 +273,6 @@ pub(crate) fn from_json(body: &Map<String, Json>) -> Result<Preferences, String>
         navigation: navigation_from(body).ok_or_else(|| refused("navigation"))?,
         remote: remote_from(body).ok_or_else(|| refused("remote"))?,
         memory_limit_bytes: memory_limit_from(body).ok_or_else(|| refused("memory_limit_bytes"))?,
+        auto_slice: auto_slice_from(body).ok_or_else(|| refused("auto_slice"))?,
     })
 }

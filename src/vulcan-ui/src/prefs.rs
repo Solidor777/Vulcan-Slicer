@@ -138,11 +138,14 @@ pub struct Preferences {
     /// The most memory results are kept in, in bytes; `None` means a quarter of the computer's
     /// memory.
     pub memory_limit_bytes: Option<u64>,
+    /// Whether the Preview workspace slices the plate by itself when it opens and after each
+    /// change.
+    pub auto_slice: bool,
 }
 
 impl Default for Preferences {
-    /// The system theme, the default keymap and the default navigation, remote control off and a
-    /// quarter of the computer's memory for results.
+    /// The system theme, the default keymap and the default navigation, remote control off, a
+    /// quarter of the computer's memory for results and slicing by itself on.
     fn default() -> Preferences {
         Preferences {
             theme: ThemeChoice::default(),
@@ -151,6 +154,7 @@ impl Default for Preferences {
             navigation: NavigationMap::default(),
             remote: RemotePreferences::default(),
             memory_limit_bytes: None,
+            auto_slice: true,
         }
     }
 }

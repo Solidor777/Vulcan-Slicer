@@ -501,8 +501,9 @@ fn an_incomplete_resin_names_all_it_lacks() {
 
     bench.harness.get_by_label("!");
     bench.harness.get_by_label(
-        "Lacks Layer height, Exposure, Bottom exposure, Bottom lift, Bottom lift speed, \
-         Bottom return speed, Normal lift, Normal lift speed, Normal return speed",
+        "Lacks Layer height, Exposure, Bottom exposure, Bottom lift distance stage 1, \
+         Bottom lift speed stage 1, Bottom return speed stage 1, Normal lift distance stage 1, \
+         Normal lift speed stage 1, Normal return speed stage 1",
     );
 }
 

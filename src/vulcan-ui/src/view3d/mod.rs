@@ -274,6 +274,10 @@ enum Request {
 #[derive(Debug)]
 struct Shared {
     tool: Tool,
+    /// What the brush was last told to paint; none until it is chosen.
+    paint_target: Option<paint::PaintTarget>,
+    /// Whether a turned or scaled model that stood on the plate is to stand on it again.
+    keep_on_plate: bool,
     /// The workspace the tool was started in; `None` until one is shown with it on.
     tool_in: Option<Workspace>,
     /// What the view drawn last has to say in the status bar.
@@ -328,6 +332,8 @@ impl Default for Shared {
     fn default() -> Shared {
         Shared {
             tool: Tool::default(),
+            paint_target: None,
+            keep_on_plate: true,
             tool_in: None,
             told: ViewTold::default(),
             other: None,
@@ -502,6 +508,22 @@ fn choice(
     .expect("one parameter in one group")
 }
 
+/// Registers `view.keep_on_plate`, the switch beside the numbers of Rotate and Scale.
+fn register_keep_on_plate(
+    registrar: &mut Registrar<'_>,
+    shared: &Arc<Mutex<Shared>>,
+) -> Result<(), RegistryError> {
+    let held = Arc::clone(shared);
+    let id = command_id("view.keep_on_plate");
+    let label = View3dText::KeepOnPlate.english();
+    let keep = CommandDef::new(id, label, move |_, params| {
+        lock(&held).keep_on_plate = params.get(&name("on")) == Some(&Value::Bool(true));
+        Ok(())
+    });
+    let on = section::param("on", "On", ParamType::Bool, Value::Bool(true));
+    registrar.command(keep.with_params(section::schema(vec![on])).internal())
+}
+
 /// The key of the message that tells a distance measured by `view.measure_between`.
 const MEASURED: &str = "view.measured";
 
@@ -656,13 +678,15 @@ impl Mod for View3dUiMod {
         section::register(registrar, &self.shared)?;
         look::register(registrar, &self.shared)?;
         register_measure(registrar, &self.shared)?;
+        register_keep_on_plate(registrar, &self.shared)?;
+        paint::register(registrar, &self.shared)?;
         play::register(registrar, &self.shared)?;
         cube::register(registrar, &self.shared)?;
         save::register(registrar, &self.shared)?;
 
         let shared = Arc::clone(&self.shared);
         let id = command_id("view.copy");
-        let label = View3dText::Copy.english();
+        let label = View3dText::Duplicate.english();
         let copy = CommandDef::new(id, label, move |_, _| {
             lock(&shared).copy_asked = true;
             Ok(())

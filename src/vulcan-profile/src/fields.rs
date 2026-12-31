@@ -492,21 +492,17 @@ fn resin_fields() -> Vec<Field> {
         let speed = |name: String, label: &str, help: &str| {
             number(&name, label, Unit::MillimetrePerSecond, 30.0, 0.0, help)
         };
-        for (stage, stage_label, height_help) in [
-            (1, "", "How far the plate rises after a layer."),
-            (
-                2,
-                "second ",
-                "How far the plate lifts. 0 means no second lift.",
-            ),
+        for (stage, distance_help) in [
+            (1, "How far the plate rises first after a layer."),
+            (2, "How far the plate rises next. 0 leaves stage 2 out."),
         ] {
             let name = format!("{prefix}_lift_{stage}");
-            let label = title(&format!("{stage_label}lift"));
-            let distance = number(&name, &label, Unit::Millimetre, 50.0, 0.0, height_help);
+            let label = title(&format!("lift distance stage {stage}"));
+            let distance = number(&name, &label, Unit::Millimetre, 50.0, 0.0, distance_help);
             let speed = speed(
                 format!("{name}_speed"),
-                &format!("{label} speed"),
-                "How fast the plate lifts.",
+                &title(&format!("lift speed stage {stage}")),
+                "How fast the plate rises in this stage.",
             );
             if stage == 1 {
                 movement.extend([distance, speed].map(needed));
@@ -516,14 +512,14 @@ fn resin_fields() -> Vec<Field> {
         }
         let first_down = speed(
             format!("{prefix}_return_1_speed"),
-            &title("return speed"),
-            "How fast the plate comes down; with a second lift, over the first part.",
+            &title("return speed stage 1"),
+            "How fast the plate comes down; with two lift stages, over the first part.",
         );
         movement.push(needed(first_down));
         movement.push(speed(
             format!("{prefix}_return_2_speed"),
-            &title("final return speed"),
-            "Speed over the last part of the way down, after a second lift.",
+            &title("return speed stage 2"),
+            "How fast the plate comes down over the last part, with two lift stages.",
         ));
         for (rest, label, help) in [
             (

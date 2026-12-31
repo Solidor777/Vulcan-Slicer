@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use glam::DVec3;
-use vulcan_cmd::control::{ControlAnswer, ControlReply, ControlRequest, KeysAction, WaitUntil};
+use vulcan_cmd::control::{
+    ControlAnswer, ControlInfo, ControlReply, ControlRequest, KeysAction, WaitUntil,
+};
+use vulcan_cmd::slice::SliceState;
 use vulcan_cmd::{JobState, KeyChord};
 use vulcan_graph::project::value_to_json;
 use vulcan_graph::scene::{EDIT_SUPPORTS, steps_of};
@@ -82,6 +85,11 @@ impl Window {
     fn new(server: Option<Box<dyn RemoteServer>>) -> Window {
         let folder = scratch_dir();
         pick_printer(&folder.join("data"));
+        Window::over(folder, server)
+    }
+
+    /// A window over an engine whose folders lie in `folder`.
+    fn over(folder: ScratchDir, server: Option<Box<dyn RemoteServer>>) -> Window {
         let dirs = AppDirs {
             config: folder.join("config"),
             data: folder.join("data"),
@@ -902,6 +910,7 @@ fn an_empty_plate_says_so_and_a_change_marks_the_slice_old() {
         .get_by_label("Nothing to slice. Add a model in Prepare.");
     window.harness.get_by_label("Go to Prepare");
     window.ready_to_slice();
+    window.edit("app.auto_slice", &[("on", Value::Bool(false))]);
     window.slice();
     window.wait_for_label("Layer 51 of 100");
     let by = Value::Point3(glam::DVec3::X);
@@ -1377,4 +1386,231 @@ fn a_drag_says_its_message_once_at_the_end() {
     window.harness.drop_at(to);
     window.frames();
     assert!(window.app().message.is_some());
+}
+
+impl Window {
+    fn show(&mut self, workspace: &str) {
+        let workspace = Value::Choice(workspace.to_owned());
+        self.edit("workspace.show", &[("workspace", workspace)]);
+    }
+
+    /// The state of the slice of the plate.
+    fn slice_state(&mut self) -> SliceState {
+        let engine = &self.app().core.engine;
+        let (plate, _) = slice_step(engine.session().editor().document()).unwrap();
+        engine.slice(plate).state
+    }
+
+    /// How each slice run fared, oldest first.
+    fn runs(&mut self) -> Vec<JobState> {
+        let jobs = self.app().core.engine.jobs().iter();
+        let mut runs: Vec<_> = jobs
+            .filter(|job| job.command.to_string() == CMD_SLICE)
+            .map(|job| (job.id, job.state.clone()))
+            .collect();
+        runs.sort_by_key(|(id, _)| *id);
+        runs.into_iter().map(|(_, state)| state).collect()
+    }
+
+    fn move_model(&mut self) {
+        self.edit("object.move", &[("by", Value::Point3(DVec3::X))]);
+    }
+}
+
+#[test]
+fn preview_slices_by_itself() {
+    let mut window = Window::new(None);
+    window.ready_to_slice();
+    window.settle();
+    assert_eq!(window.runs(), []);
+    let selected = window.app().session().selection().primary();
+    window.show("preview");
+    window.finish_jobs();
+    assert_eq!(window.slice_state(), SliceState::Ready);
+    assert_eq!(window.app().dock().workspace(), Workspace::Preview);
+    assert_eq!(window.app().session().selection().primary(), selected);
+    assert_eq!(window.app().message, None);
+}
+
+#[test]
+fn a_change_stops_the_run_and_starts_a_new_one() {
+    let mut window = Window::new(None);
+    window.ready_to_slice();
+    window.settle();
+    let id = CommandId::parse("workspace.show").unwrap();
+    let name = ParamName::new("workspace").unwrap();
+    let preview = ParamValues::from([(name, Value::Choice("preview".to_owned()))]);
+    window.app().core.engine.run(&id, &preview, None).unwrap();
+    // One frame at a time: the run is taken in at the start of the next one, so it still runs.
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while window.runs().is_empty() {
+        window.harness.step();
+        assert!(Instant::now() < deadline, "no run started");
+    }
+    window.move_model();
+    window.settle();
+    window.finish_jobs();
+    assert_eq!(window.runs(), [JobState::Cancelled, JobState::Done]);
+    assert_eq!(window.slice_state(), SliceState::Ready);
+}
+
+#[test]
+fn a_failed_slice_is_not_tried_again_until_something_changes() {
+    let mut window = Window::new(None);
+    window.ready_to_slice();
+    window.settle();
+    // A file where the folder of the layers belongs, so that no slice can be written.
+    let slots = std::fs::read_dir(window.folder.join("data").join("recovery")).unwrap();
+    for slot in slots {
+        std::fs::write(slot.unwrap().path().join("slices"), "").unwrap();
+    }
+    window.show("preview");
+    window.finish_jobs();
+    for _ in 0..20 {
+        window.harness.step();
+    }
+    let runs = window.runs();
+    assert_eq!(runs.len(), 1);
+    assert!(matches!(runs[0], JobState::Failed(_)), "{runs:?}");
+    assert_eq!(window.app().message, None);
+    window.move_model();
+    window.settle();
+    window.finish_jobs();
+    assert_eq!(window.runs().len(), 2);
+}
+
+#[test]
+fn with_auto_slice_off_nothing_starts() {
+    let mut window = Window::new(None);
+    window.ready_to_slice();
+    window.edit("app.auto_slice", &[("on", Value::Bool(false))]);
+    window.settle();
+    window.show("preview");
+    window.move_model();
+    window.settle();
+    assert_eq!(window.runs(), []);
+    assert_eq!(window.slice_state(), SliceState::Nothing);
+    window.restart(None);
+    assert!(!window.app().preferences().auto_slice);
+}
+
+#[test]
+fn the_graph_workspace_opens_the_list_of_printers() {
+    let mut window = Window::over(scratch_dir(), None);
+    window.change_project();
+    window.show("graph");
+    assert!(!egui::Popup::is_any_open(&window.harness.ctx));
+    let role = egui::accesskit::Role::Button;
+    let button = window.harness.get_by_role_and_label(role, "Choose printer");
+    button.click();
+    window.frames();
+    assert!(egui::Popup::is_any_open(&window.harness.ctx));
+}
+
+/// The part of the control at `rect` that shows: what of its widget takes input.
+fn shown_part(ctx: &egui::Context, rect: egui::Rect) -> egui::Rect {
+    let found = ctx.viewport(|viewport| {
+        let layers = viewport.prev_pass.widgets.layers();
+        let mut widgets = layers.flat_map(|(_, widgets)| widgets.iter());
+        let near = |other: egui::Rect| {
+            (other.min - rect.min).length() < 0.5 && (other.max - rect.max).length() < 0.5
+        };
+        widgets
+            .find(|widget| near(widget.rect))
+            .map(|widget| widget.interact_rect)
+    });
+    found.unwrap_or(rect)
+}
+
+#[test]
+fn nothing_overlaps_in_the_smallest_window() {
+    let mut window = Window::new(None);
+    window.ready_to_slice();
+    let (plate, _) = slice_step(window.app().session().editor().document()).unwrap();
+    for setting in ["machine", "resin"] {
+        let document = window.app().session().editor().document();
+        let held = document.object(plate).unwrap();
+        let Some(Value::Text(text)) = held.value(&ParamName::new(setting).unwrap()) else {
+            panic!("the plate has no {setting}");
+        };
+        let mut profile = Profile::from_text(text).unwrap();
+        profile.name = format!("A {setting} with a name far too long for the bar of a window");
+        window.edit(
+            "object.set",
+            &[
+                ("objects", Value::RefList(vec![plate])),
+                ("name", Value::Text(setting.to_owned())),
+                ("value", Value::Text(profile.to_text())),
+            ],
+        );
+    }
+    let size = egui::vec2(900.0, 600.0);
+    window.harness.set_size(size);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    for workspace in ["prepare", "support", "preview", "graph"] {
+        window.show(workspace);
+        window.settle();
+        window.finish_jobs();
+        let reply = window.call(ControlRequest::ListControls);
+        let Ok(ControlAnswer::Controls(controls)) = reply else {
+            panic!("{reply:?}");
+        };
+        let rect = |control: &ControlInfo| {
+            let [x, y, width, height] = control.rect.map(|value| value as f32);
+            egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, height))
+        };
+        let (panels, controls): (Vec<_>, Vec<_>) =
+            controls.iter().partition(|control| control.kind == "panel");
+        let mut shown: Vec<(Option<usize>, egui::Rect, &str)> = Vec::new();
+        for control in controls {
+            let whole = rect(control);
+            let name = &control.name;
+            assert!(
+                whole.left() >= 0.0 && whole.right() <= size.x,
+                "{workspace}: {name} lies outside at {whole:?}"
+            );
+            let part = shown_part(&window.harness.ctx, whole);
+            // A control scrolled out of its panel shows no part.
+            if !part.is_positive() {
+                continue;
+            }
+            let panel = panels
+                .iter()
+                .position(|panel| rect(panel).contains(part.center()));
+            match panel.map(|at| rect(panels[at])) {
+                Some(panel) => assert!(
+                    whole.left() >= panel.left() - 1.0 && whole.right() <= panel.right() + 1.0,
+                    "{workspace}: {name} at {whole:?} is cut off by its panel {panel:?}"
+                ),
+                None => assert!(
+                    screen.contains_rect(whole),
+                    "{workspace}: {name} lies outside at {whole:?}"
+                ),
+            }
+            for &(other_panel, other, other_name) in &shown {
+                let shared = part.intersect(other);
+                // A node of the graph, its tick box and its ports lie on one another.
+                let node = name.ends_with("solid") && other_name.ends_with("solid");
+                let held = workspace == "graph" && node;
+                assert!(
+                    held || other_panel != panel || shared.width() <= 1.0 || shared.height() <= 1.0,
+                    "{workspace}: {name} and {other_name} overlap"
+                );
+            }
+            shown.push((panel, part, name));
+        }
+        // The bar keeps its buttons in the row of its lists.
+        let row = |name: &str| {
+            let found = shown.iter().find(|(_, _, other)| *other == name);
+            found.map(|(_, rect, _)| rect.center().y)
+        };
+        let lists = row("Printer").expect("the bar shows");
+        for button in ["Resin", "Slice", "Save"] {
+            let at = row(button).expect("the bar shows it whole");
+            assert!(
+                (at - lists).abs() < 4.0,
+                "{workspace}: {button} left the row"
+            );
+        }
+    }
 }

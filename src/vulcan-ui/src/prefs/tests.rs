@@ -57,6 +57,7 @@ fn preferences_save_to_their_file_and_load_back() {
             key: Some("k1".into()),
         },
         memory_limit_bytes: Some(1 << 30),
+        auto_slice: false,
     };
     let scratch = scratch_dir();
     let path = scratch.join(PREFERENCES_FILE);
@@ -102,7 +103,8 @@ fn the_default_body_has_the_documented_shape() {
             "orbit_side_switches_free": false
         },
         "remote": { "on": false, "key": null },
-        "memory_limit_bytes": null
+        "memory_limit_bytes": null,
+        "auto_slice": true
     });
     assert_eq!(
         serde_json::Value::Object(to_json(&Preferences::default())),
@@ -122,11 +124,20 @@ fn bad_fields_are_refused_by_name() {
         ("navigation", serde_json::json!({})),
         ("remote", serde_json::json!("yes")),
         ("memory_limit_bytes", serde_json::json!(-1)),
+        ("auto_slice", serde_json::json!("yes")),
     ] {
         let mut body = to_json(&Preferences::default());
         body.insert(field.to_owned(), value);
         assert!(from_json(&body).unwrap_err().contains(field), "{field}");
     }
+}
+
+/// A file without the field slices by itself.
+#[test]
+fn a_file_without_auto_slice_has_it_on() {
+    let mut body = to_json(&Preferences::default());
+    body.remove("auto_slice");
+    assert!(from_json(&body).unwrap().auto_slice);
 }
 
 /// The overrides hold only what differs from the defaults, applying them to the defaults gives

@@ -129,3 +129,11 @@ fn the_lower_end_stops_at_the_upper() {
     bench.run("view.layer", &[("layer", Value::Int(60))]);
     assert_eq!(shown(&bench), (60, Some(60)));
 }
+
+#[test]
+fn both_knobs_of_the_layer_slider_have_names() {
+    let (bench, _ui_mod) = preview();
+
+    bench.harness.get_by_label("Layer knob");
+    bench.harness.get_by_label("From layer knob");
+}

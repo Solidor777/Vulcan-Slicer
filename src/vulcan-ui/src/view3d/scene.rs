@@ -73,6 +73,24 @@ impl Bounds {
             .1
     }
 
+    /// The width, depth and height of `parts` along the axes of the first one's mesh, in
+    /// millimetres.
+    pub(super) fn size(&mut self, parts: &[(Arc<Mesh>, DAffine3)]) -> Option<DVec3> {
+        let (_, first) = parts.first()?;
+        let back = first.inverse();
+        let local = parts
+            .iter()
+            .filter_map(|(mesh, placement)| Some(self.of(mesh)?.transformed(&(back * *placement))))
+            .reduce(Box3::union)?;
+        let axes = first.matrix3;
+        let lengths = DVec3::new(
+            axes.x_axis.length(),
+            axes.y_axis.length(),
+            axes.z_axis.length(),
+        );
+        Some(local.size() * lengths)
+    }
+
     /// A box around `parts` as they stand, which may be larger than them when they are turned.
     pub(super) fn around(&mut self, parts: &Parts) -> Option<Box3> {
         parts

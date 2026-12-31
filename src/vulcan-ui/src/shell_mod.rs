@@ -35,11 +35,17 @@ pub(crate) const CMD_PROFILES: &str = "app.profiles";
 /// The command that closes the window, after the questions that closing asks.
 pub(crate) const CMD_QUIT: &str = "app.quit";
 
+/// The command that turns slicing by itself on or off.
+pub(crate) const CMD_AUTO_SLICE: &str = "app.auto_slice";
+
 /// The command that gives the panel focus to the next panel.
 pub(crate) const CMD_FOCUS_NEXT: &str = "app.focus_next_panel";
 
 /// The panel of the settings of the selected objects and step.
 pub(crate) const PANEL_PROPERTIES: &str = "app.properties";
+
+/// The name of the switch of `app.auto_slice`.
+const PARAM_ON: &str = "on";
 
 /// The name of the choice of `workspace.show`.
 const PARAM_WORKSPACE: &str = "workspace";
@@ -83,6 +89,8 @@ pub(crate) enum WindowRequest {
     Settings,
     /// Open the Profiles window.
     Profiles,
+    /// Turn slicing by itself on or off.
+    AutoSlice(bool),
     /// Close the window.
     Quit,
 }
@@ -237,12 +245,45 @@ impl Mod for AppMod {
         ))?;
         let quit = request(&self.0, CMD_QUIT, "Quit", WindowRequest::Quit);
         registrar.command(quit)?;
+        registrar.command(auto_slice(&self.0))?;
         registrar.panel(PanelDef {
             id: panel_id(PANEL_PROPERTIES),
             label: "Settings".to_owned(),
             default_dock: DockSide::Right,
         })
     }
+}
+
+/// The command that turns slicing by itself on or off. It is internal: a person ticks it in the
+/// preferences.
+fn auto_slice(bus: &Bus) -> CommandDef {
+    let bus = bus.clone();
+    let name = ParamName::new(PARAM_ON).expect("a built-in name is valid");
+    let params = ParamSchema::new(vec![ParamDef {
+        name: name.clone(),
+        label: "On".to_owned(),
+        help: "Whether Preview slices by itself.".to_owned(),
+        ty: ParamType::Bool,
+        default: None,
+    }])
+    .and_then(|schema| {
+        schema.with_groups(vec![ParamGroup {
+            id: QualifiedName::parse("app.auto_slice_switch").expect("the group id is qualified"),
+            label: "Auto slice".to_owned(),
+            params: vec![name.clone()],
+        }])
+    })
+    .expect("one parameter in one group");
+    let command = CommandDef::new(
+        command_id(CMD_AUTO_SLICE),
+        "Auto slice",
+        move |_, params: &ParamValues| {
+            let on = params.get(&name) == Some(&Value::Bool(true));
+            bus.post(WindowRequest::AutoSlice(on));
+            Ok(())
+        },
+    );
+    command.with_params(params).internal()
 }
 
 /// A command that posts `request` to `bus`.

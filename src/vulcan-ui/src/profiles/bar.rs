@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The bar above the 3D view: the plate's machine and resin, and slicing and saving.
+//! The bar under the menus: the plate's machine and resin, and slicing and saving.
 
 use egui::{Button, ComboBox, Id, PopupCloseBehavior, Ui};
 use vulcan_cmd::plate::{PlateProfile, changes, machine, picked_resin};
@@ -30,6 +30,9 @@ const ASK_PRINTER: &str = "profiles.ask_printer";
 
 /// Where the window keeps that the list of resins is to open.
 const ASK_RESIN: &str = "profiles.ask_resin";
+
+/// Where the window keeps how wide the bar is apart from its two drop-downs, points.
+const BESIDE_LISTS: &str = "profiles.beside_lists";
 
 /// Asks the bar to open its list of printers.
 pub(crate) fn ask_printer(ctx: &egui::Context) {
@@ -64,14 +67,21 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk
     let info = cx.slice();
     let strings = cx.strings();
     let mut open = None;
+    // The two drop-downs share what the rest of the bar leaves, as the last pass measured it,
+    // so that the buttons stay in the row; a name too long for its share is cut short.
+    let beside = Id::unique(BESIDE_LISTS);
+    let taken: f32 = ui.data(|data| data.get_temp(beside)).unwrap_or_default();
+    let share = ((ui.available_width() - taken) / 2.0).max(ui.spacing().combo_width);
     ui.horizontal(|ui| {
         let of = printer.as_ref();
         let held = machine.as_deref();
-        if picker(ui, cx, plate, PlateProfile::Machine, held, of) == Some(Entry::Open) {
+        let (asked, printer_width) = picker(ui, cx, plate, PlateProfile::Machine, held, of, share);
+        if asked == Some(Entry::Open) {
             let name = machine.clone().unwrap_or_else(|| first_listed(cx));
             open = Some(BarAsk::Profiles(OpenProfiles::Show(Kind::Machine, name)));
         }
-        let asked = picker(ui, cx, plate, PlateProfile::Resin, resin.as_deref(), of);
+        let held = resin.as_deref();
+        let (asked, resin_width) = picker(ui, cx, plate, PlateProfile::Resin, held, of, share);
         if let Some(hint) = &start {
             warning_mark(ui, Some(hint));
         }
@@ -128,6 +138,11 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk
                 invoke(cx, command);
             }
         }
+        let now = ui.min_rect().width() - printer_width - resin_width;
+        if (now - taken).abs() > 0.5 {
+            ui.data_mut(|data| data.insert_temp(beside, now));
+            ui.ctx().request_repaint();
+        }
     });
     open
 }
@@ -169,8 +184,9 @@ enum Entry {
     Open,
 }
 
-/// The drop-down of one kind. Choosing a profile gives it to the plate; choosing another entry
-/// returns it. Resins that name a machine other than `machine` are listed apart from the rest.
+/// The drop-down of one kind, at most `share` points wide, and its width. Choosing a profile
+/// gives it to the plate; choosing another entry returns it. Resins that name a machine other than
+/// `machine` are listed apart from the rest.
 fn picker(
     ui: &mut Ui,
     cx: &mut PanelContext<'_>,
@@ -178,7 +194,8 @@ fn picker(
     held: PlateProfile,
     picked: Option<&str>,
     machine: Option<&Profile>,
-) -> Option<Entry> {
+    share: f32,
+) -> (Option<Entry>, f32) {
     let strings = cx.strings();
     let kind = held.kind();
     let (label, command) = match held {
@@ -202,12 +219,15 @@ fn picker(
     let mut chosen = None;
     let mut listed = None;
     let mut entry = None;
-    let mut drop_down = ComboBox::from_id_salt(command).selected_text(match (picked, held) {
+    let shown = match (picked, held) {
         (Some(name), PlateProfile::Machine) => printer_name(name),
         (Some(name), PlateProfile::Resin) => name.to_owned(),
         (None, PlateProfile::Machine) => strings.text(ProfileText::ChoosePrinter).to_owned(),
         (None, PlateProfile::Resin) => strings.text(ProfileText::ChooseResin).to_owned(),
-    });
+    };
+    let mut drop_down = ComboBox::from_id_salt(command)
+        .selected_text(shown.as_str())
+        .truncate();
     if held == PlateProfile::Machine {
         // A click in the search field keeps the list open; choosing closes it. The list scrolls
         // by itself, so the drop-down is high enough never to.
@@ -215,56 +235,61 @@ fn picker(
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .height(LIST_HEIGHT * 2.0);
     }
-    let response = drop_down
-        .show_ui(ui, |ui| {
-            ui.set_width(LIST_WIDTH);
-            let mut choice = |ui: &mut Ui, profile: &Profile| {
-                let selected = picked == Some(profile.name.as_str());
-                // Choosing the resin already named takes its saved values into the project.
-                if resin_entry(ui, strings, profile, machine, selected).clicked() {
-                    chosen = Some(profile.name.clone());
-                }
-            };
-            match held {
-                PlateProfile::Machine => {
-                    let id = Id::unique("plate_machines");
-                    if let Some(name) = machine_list(ui, cx, id, picked, true, LIST_HEIGHT) {
-                        listed = Some(name).filter(|name| picked != Some(name.as_str()));
-                        ui.close();
-                    }
-                }
-                PlateProfile::Resin => {
-                    for profile in &names {
-                        choice(ui, profile);
-                    }
-                }
+    let contents = |ui: &mut Ui| {
+        ui.set_width(LIST_WIDTH);
+        let mut choice = |ui: &mut Ui, profile: &Profile| {
+            let selected = picked == Some(profile.name.as_str());
+            // Choosing the resin already named takes its saved values into the project.
+            if resin_entry(ui, strings, profile, machine, selected).clicked() {
+                chosen = Some(profile.name.clone());
             }
-            if !others.is_empty() {
-                ui.separator();
-                ui.weak(strings.text(ProfileText::ForOtherMachines));
-                for profile in &others {
-                    choice(ui, profile);
-                }
-            }
-            ui.separator();
-            let entries: &[(Entry, ProfileText)] = match held {
-                PlateProfile::Machine => &[(Entry::Open, ProfileText::Open)],
-                PlateProfile::Resin => &[
-                    (Entry::Import, ProfileText::ImportResin),
-                    (Entry::New, ProfileText::NewResin),
-                    (Entry::Open, ProfileText::Open),
-                ],
-            };
-            for &(wanted, text) in entries {
-                if ui.button(strings.text(text)).clicked() {
-                    entry = Some(wanted);
+        };
+        match held {
+            PlateProfile::Machine => {
+                let id = Id::unique("plate_machines");
+                if let Some(name) = machine_list(ui, cx, id, picked, true, LIST_HEIGHT) {
+                    listed = Some(name).filter(|name| picked != Some(name.as_str()));
                     ui.close();
                 }
             }
+            PlateProfile::Resin => {
+                for profile in &names {
+                    choice(ui, profile);
+                }
+            }
+        }
+        if !others.is_empty() {
+            ui.separator();
+            ui.weak(strings.text(ProfileText::ForOtherMachines));
+            for profile in &others {
+                choice(ui, profile);
+            }
+        }
+        ui.separator();
+        let entries: &[(Entry, ProfileText)] = match held {
+            PlateProfile::Machine => &[(Entry::Open, ProfileText::Open)],
+            PlateProfile::Resin => &[
+                (Entry::Import, ProfileText::ImportResin),
+                (Entry::New, ProfileText::NewResin),
+                (Entry::Open, ProfileText::Open),
+            ],
+        };
+        for &(wanted, text) in entries {
+            if ui.button(strings.text(text)).clicked() {
+                entry = Some(wanted);
+                ui.close();
+            }
+        }
+    };
+    let response = ui
+        .scope(|ui| {
+            ui.set_max_width(share);
+            drop_down.show_ui(ui, contents).response
         })
-        .response
+        .inner
         .labelled_by(label.id)
-        .accessible_name(name);
+        .accessible_name(name)
+        .on_hover_text(shown);
     let list = match held {
         PlateProfile::Machine => ASK_PRINTER,
         PlateProfile::Resin => ASK_RESIN,
@@ -280,5 +305,5 @@ fn picker(
         ];
         run(cx, command, settings);
     }
-    entry
+    (entry, response.rect.width())
 }

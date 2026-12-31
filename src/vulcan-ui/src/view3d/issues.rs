@@ -15,6 +15,7 @@ use vulcan_graph::ObjectId;
 use vulcan_render::{GizmoLine, ItemKind, Rgba};
 use vulcan_task::{Queue, Task, TaskEnd};
 
+use super::cube;
 use super::holes::{Target, cast};
 use super::picture::{Extra, Hit};
 use super::supports::Sight;
@@ -233,27 +234,38 @@ fn free_of(view: Rect, taken: f32) -> Rect {
     view.with_min_y((view.top() + taken).min(view.bottom()))
 }
 
-/// Where the bar of the size `size` stands in the view `view`: under the box on the screen, else
-/// above it or beside it, wherever it stays inside the view and off the box; at the bottom of the
-/// view when the box leaves no such place or is not on the screen.
-fn bar_place(view: Rect, around: Option<Rect>, size: Vec2) -> Pos2 {
+/// Where the bar of the size `size` stands in the view `view`, off every one of `keep_off`: under
+/// the box on the screen, else above it or beside it; then the same places of what it keeps off;
+/// then the bottom or a corner of the view. It stays inside the view, and lies over the box only
+/// where no place is off it.
+fn bar_place(view: Rect, around: Option<Rect>, keep_off: &[Rect], size: Vec2) -> Pos2 {
     let last = (view.max - size).max(view.min);
     let inside = |at: Pos2| at.clamp(view.min, last);
     let bottom = inside(egui::pos2(view.center().x - size.x / 2.0, last.y - GAP));
-    let Some(around) = around else {
-        return bottom;
+    let beside = |of: Rect| {
+        let middle = of.center() - size / 2.0;
+        [
+            egui::pos2(middle.x, of.bottom() + GAP),
+            egui::pos2(middle.x, of.top() - GAP - size.y),
+            egui::pos2(of.right() + GAP, middle.y),
+            egui::pos2(of.left() - GAP - size.x, middle.y),
+        ]
     };
-    let middle = around.center() - size / 2.0;
-    let places = [
-        egui::pos2(middle.x, around.bottom() + GAP),
-        egui::pos2(middle.x, around.top() - GAP - size.y),
-        egui::pos2(around.right() + GAP, middle.y),
-        egui::pos2(around.left() - GAP - size.x, middle.y),
-    ];
-    places
-        .into_iter()
+    let places: Vec<Pos2> = around
+        .iter()
+        .chain(keep_off)
+        .flat_map(|&of| beside(of))
+        .chain([bottom, egui::pos2(view.left(), last.y), last, view.min])
         .map(inside)
-        .find(|&at| !Rect::from_min_size(at, size).intersects(around))
+        .collect();
+    let off = |at: Pos2, of: &Rect| !Rect::from_min_size(at, size).intersects(*of);
+    let clear = |at: &&Pos2| keep_off.iter().all(|of| off(**at, of));
+    places
+        .iter()
+        .filter(clear)
+        .find(|&&at| around.is_none_or(|around| off(at, &around)))
+        .or_else(|| places.iter().find(clear))
+        .copied()
         .unwrap_or(bottom)
 }
 
@@ -368,7 +380,7 @@ impl IssueMarks {
 
     /// The bar of the chosen `issue`, whose box is `bounds`: its name and size, the buttons that
     /// mend it, the arrows to the issues before and after it and the button that closes it. It
-    /// keeps off the top `taken` points of the view.
+    /// keeps off the top `taken` points of the view, the view cube and the `handles` of a tool.
     pub(super) fn bar(
         &mut self,
         ui: &mut Ui,
@@ -376,10 +388,13 @@ impl IssueMarks {
         sight: Sight,
         issue: &Issue,
         bounds: Box3,
-        taken: f32,
+        (taken, handles): (f32, Option<Rect>),
     ) {
         let view = free_of(sight.rect, taken);
-        let at = bar_place(view, on_screen(&sight, bounds), self.bar);
+        let keep_off: Vec<Rect> = std::iter::once(cube::area(sight.rect))
+            .chain(handles)
+            .collect();
+        let at = bar_place(view, on_screen(&sight, bounds), &keep_off, self.bar);
         // The bar takes the clicks on it, which would else reach the model behind it.
         let builder = egui::UiBuilder::new()
             .max_rect(Rect::from_min_max(at, sight.rect.max.max(at)))

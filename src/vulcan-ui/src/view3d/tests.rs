@@ -71,7 +71,7 @@ fn view() -> (PanelBench, View3dUiMod) {
 }
 
 /// Where the point `at` of the mesh of `model` is in the plate, in millimetres.
-fn placed(bench: &PanelBench, model: ObjectId, at: DVec3) -> DVec3 {
+pub(super) fn placed(bench: &PanelBench, model: ObjectId, at: DVec3) -> DVec3 {
     let frames = bench.engine().evaluator().frames();
     frames.end(model).transform_point3(at)
 }
@@ -398,6 +398,8 @@ fn a_turn_ring_of_an_earlier_step_turns_the_model_about_its_own_axis() {
     let (mut bench, ui_mod) = view();
     let (model, _) = turned_by_a_later_step(&mut bench, DVec3::ZERO);
     lock(&ui_mod.shared).tool = Tool::Turn;
+    // The model turns about its centre, which keeping it on the plate would raise.
+    lock(&ui_mod.shared).keep_on_plate = false;
     bench.draw();
     let screen = |world| {
         ui_mod
@@ -563,7 +565,7 @@ fn showing_a_step_keeps_the_picture_still() {
 }
 
 /// Draws frame after frame until `done`, which `what` names.
-fn frames_until(bench: &mut PanelBench, what: &str, done: impl Fn(&Engine) -> bool) {
+pub(super) fn frames_until(bench: &mut PanelBench, what: &str, done: impl Fn(&Engine) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(300);
     while !done(bench.engine()) {
         assert!(Instant::now() < deadline, "{what}");
@@ -618,7 +620,7 @@ pub(super) fn on_screen(ui_mod: &View3dUiMod, world: DVec3) -> Pos2 {
 }
 
 /// Drags the primary button from `from` to `to` over a few frames.
-fn drag(bench: &mut PanelBench, from: Pos2, to: Pos2) {
+pub(super) fn drag(bench: &mut PanelBench, from: Pos2, to: Pos2) {
     bench.harness.drag_at(from);
     bench.harness.step();
     bench.harness.hover_at(from.lerp(to, 0.5));
@@ -836,7 +838,7 @@ fn what_the_cross_section_takes_away_is_neither_picked_nor_given_a_support() {
 }
 
 /// Whether a text holding `words` is painted.
-fn painted(bench: &PanelBench, words: &str) -> bool {
+pub(super) fn painted(bench: &PanelBench, words: &str) -> bool {
     fn holds(shape: &Shape, words: &str) -> bool {
         match shape {
             Shape::Text(text) => text.galley.text().contains(words),
@@ -1006,7 +1008,7 @@ pub(super) fn click_until(
 }
 
 /// The steps of `model` of the kind `kind`.
-fn steps_of_kind(engine: &Engine, model: ObjectId, kind: &str) -> Vec<ObjectId> {
+pub(super) fn steps_of_kind(engine: &Engine, model: ObjectId, kind: &str) -> Vec<ObjectId> {
     let document = engine.session().editor().document();
     scene::steps_of(document, model)
         .into_iter()
@@ -1287,7 +1289,7 @@ fn items_of(engine: &Engine, object: ObjectId, id: &str) -> Vec<vulcan_graph::It
 }
 
 /// The paint items of the Skin step of `model`, when it has one.
-fn strokes(engine: &Engine, model: ObjectId) -> Vec<vulcan_graph::Item> {
+pub(super) fn strokes(engine: &Engine, model: ObjectId) -> Vec<vulcan_graph::Item> {
     let skins = steps_of_kind(engine, model, scene::SKIN);
     skins
         .into_iter()
@@ -1309,13 +1311,13 @@ fn places(item: &vulcan_graph::Item) -> Vec<(DVec3, DVec3)> {
         .collect()
 }
 
-fn pick_tool(bench: &mut PanelBench, tool: &str) {
+pub(super) fn pick_tool(bench: &mut PanelBench, tool: &str) {
     bench.run("view.tool", &[("tool", Value::Choice(tool.to_owned()))]);
     bench.draw();
 }
 
 /// Drags the brush over the front face of the tetrahedron, 5 mm along X, and waits for the stroke.
-fn paint_across(bench: &mut PanelBench, ui_mod: &View3dUiMod, model: ObjectId) {
+pub(super) fn paint_across(bench: &mut PanelBench, ui_mod: &View3dUiMod, model: ObjectId) {
     // Seen from afar, 5 mm are shorter than what tells a drag from a click.
     bench.run("select.set", &[("objects", Value::RefList(vec![model]))]);
     bench.run("view.frame", &[]);
@@ -1361,6 +1363,8 @@ fn a_drag_is_one_stroke() {
     let model = bench.import();
     bench.wait_for_steps();
     pick_tool(&mut bench, "paint");
+    let skin = Value::Choice("skin".to_owned());
+    bench.run("view.paint_target", &[("target", skin)]);
     let erases = |item: &vulcan_graph::Item| item.values.get(&built_in_name("erase")).cloned();
 
     paint_across(&mut bench, &ui_mod, model);
@@ -1388,6 +1392,8 @@ fn painting_the_far_side_needs_a_look_at_it() {
     bench.run("object.scale", &[objects, ("y", Value::number(0.02))]);
     bench.wait_for_steps();
     pick_tool(&mut bench, "paint");
+    let skin = Value::Choice("skin".to_owned());
+    bench.run("view.paint_target", &[("target", skin)]);
 
     paint_across(&mut bench, &ui_mod, model);
     let made = strokes(bench.engine(), model);

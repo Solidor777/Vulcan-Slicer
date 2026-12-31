@@ -5,7 +5,7 @@
 
 use eframe::egui::{
     self, EventFilter, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextEdit,
-    Ui,
+    Ui, WidgetInfo,
 };
 use vulcan_cmd::slice::SliceInfo;
 
@@ -36,6 +36,8 @@ const HATCH: f32 = 5.0;
 define_texts! {
     enum SliderText {
         FromLayer => "view3d.from_layer" = "From layer",
+        LayerKnob => "view3d.layer_knob" = "Layer knob",
+        FromKnob => "view3d.from_knob" = "From layer knob",
     }
 }
 
@@ -249,6 +251,14 @@ impl Slider {
             ];
             let (lower_knob, lower_steps) = knob(ui, ids[0], lower);
             let (upper_knob, upper_steps) = knob(ui, ids[1], upper);
+            for (knob, text, at) in [
+                (&lower_knob, SliderText::FromKnob, low),
+                (&upper_knob, SliderText::LayerKnob, layer),
+            ] {
+                let label = cx.strings().text(text);
+                let number = f64::from(at) + 1.0;
+                knob.widget_info(|| WidgetInfo::slider(true, number, label));
+            }
             for (rect, knob) in [(lower, &lower_knob), (upper, &upper_knob)] {
                 painter.rect_filled(rect, 2.0, ui.visuals().strong_text_color());
                 if knob.has_focus() {

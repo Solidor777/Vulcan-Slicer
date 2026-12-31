@@ -39,7 +39,7 @@ use super::lay::{self, Areas};
 use super::look;
 use super::measure::Measure;
 use super::menu::MenuFor;
-use super::paint::PaintTool;
+use super::paint::{PaintTool, selected_target};
 use super::picture::{Extra, Hit, Picture, Surroundings};
 use super::play::Motion;
 use super::save::Saving;
@@ -55,6 +55,12 @@ use crate::panel_context::{plate_of, right_clicked};
 use crate::support::{asked_re_place, shown_model};
 use crate::theme::{self, Role};
 use crate::{NavAction, PanelContext, PanelView, Text, WheelAction};
+
+/// The room above the bar for the focus frame of what stands in its first row, in points.
+const FOCUS_ROOM: f32 = 2.0;
+
+/// The room beside the letters of the Cut tool's sides that the issue's bar leaves, in points.
+const LETTER_ROOM: f32 = 10.0;
 
 /// The zoom factor per point of wheel travel, as its natural logarithm.
 const WHEEL_ZOOM: f64 = 0.002;
@@ -245,6 +251,23 @@ fn looking_from(camera: &Camera, from: DVec3, centre: DVec3, radius: f64, aspect
         ..*camera
     };
     vulcan_render::navigate::frame(&turned, centre, radius, aspect)
+}
+
+/// The box on the screen of the view `rect` round what `drawing` shows; none when it is empty.
+fn screen_box(drawing: &GizmoDrawing, camera: &Camera, rect: Rect) -> Option<Rect> {
+    let lines = drawing.lines.iter().flat_map(|line| [line.from, line.to]);
+    let corners = drawing
+        .triangles
+        .iter()
+        .flat_map(|triangle| triangle.corners);
+    let viewport = size_of_rect(rect);
+    let mut around = Rect::NOTHING;
+    for point in lines.chain(corners) {
+        if let Some(at) = camera.project(point, viewport) {
+            around.extend_with(rect.min + egui::vec2(at.x as f32, at.y as f32));
+        }
+    }
+    around.is_positive().then_some(around)
 }
 
 /// The corners of the plate of size `plate`, in millimetres.
@@ -835,7 +858,9 @@ impl View3dView {
                         }
                     }
                     (Some((gizmo, handle)), Some(target)) => {
-                        Drag::Handle(Box::new(HandleDrag::new(gizmo, handle, from, target, cx)))
+                        let keep = lock(&self.shared).keep_on_plate;
+                        let held = (target, keep);
+                        Drag::Handle(Box::new(HandleDrag::new(gizmo, handle, from, held, cx)))
                     }
                     _ => match handle.and_then(|handle| handle.press(press)) {
                         Some(drag) => Drag::Section(drag),
@@ -1350,6 +1375,7 @@ impl View3dView {
         let mut handles = gizmo.map_or_else(GizmoDrawing::default, |gizmo| {
             gizmo.drawing(&self.camera, viewport, highlighted, &palette)
         });
+        let grips = gizmo.and_then(|_| screen_box(&handles, &self.camera, rect));
         step_marks(ui.ctx(), cx, &mut handles);
         let list = cx.issues();
         let shows = lock(&self.shared).show().issues;
@@ -1403,11 +1429,13 @@ impl View3dView {
         } else {
             Vec::new()
         };
+        let mut hole_note = None;
         if drilling {
             let at = ui.input(|input| input.pointer.hover_pos());
             let at =
                 at.filter(|at| rect.contains(*at) && matches!(self.drag, None | Some(Drag::Hole)));
             let shown = self.holes.follow(ui, cx, models, sight, at, &mut handles);
+            hole_note = shown.note;
             // In x-ray the drill of a hole shows in full, as the other markings do.
             let xray = choices.look == Look::Xray;
             extras.extend(shown.extras.into_iter().map(|extra| Extra {
@@ -1622,6 +1650,12 @@ impl View3dView {
                     text(pos + egui::vec2(14.0, 14.0), Align2::LEFT_TOP, &why);
                 }
             }
+            (None, Some(pos)) if rect.contains(pos) && hole_note.is_some() => {
+                if let Some(note) = hole_note {
+                    let note = cx.strings().text(note);
+                    text(pos + egui::vec2(14.0, 14.0), Align2::LEFT_TOP, note);
+                }
+            }
             (None, Some(pos)) if rect.contains(pos) => {
                 // The tools of supports work on one model, whose name would cover them.
                 let worked_on = content.support.and_then(|_| shown_model(cx.session()));
@@ -1649,7 +1683,12 @@ impl View3dView {
                 0.0
             };
             let taken = step_height.max(row);
-            self.marks.bar(ui, cx, sight, issue, bounds, taken);
+            let letters = cutting.and_then(|view| view.letters(&self.camera, rect));
+            let grips = letters.into_iter().flatten().fold(grips, |grips, (at, _)| {
+                let letter = Rect::from_center_size(at, egui::Vec2::splat(2.0 * LETTER_ROOM));
+                Some(grips.map_or(letter, |grips| grips.union(letter)))
+            });
+            self.marks.bar(ui, cx, sight, issue, bounds, (taken, grips));
         }
         // The legend stands under the cube.
         let under = rect.with_min_y(cube::area(rect).bottom().min(rect.bottom()));
@@ -1697,6 +1736,14 @@ impl PanelView for View3dView {
             (tool, preview, section, opened, tooling, measuring)
         };
         self.tool = tool;
+        {
+            // A selected Skin or Supports step is a choice of what to paint.
+            let mut shared = lock(&self.shared);
+            if let Some(target) = selected_target(cx.session()) {
+                shared.paint_target = Some(target);
+            }
+            self.painter.target = shared.paint_target;
+        }
         match &tooling {
             Some(tooling) => {
                 self.escape(ui, cx);
@@ -1797,50 +1844,82 @@ impl PanelView for View3dView {
                     }
                     _ => false,
                 };
-                if let Some(copies) = &mut self.copies {
-                    if !how_many(ui, cx, copies) {
-                        self.copies = None;
+                // Scale shows the size of what is selected.
+                let size_mm = target.as_ref().and_then(|target| match target.nodes[..] {
+                    [only] if models.iter().any(|model| model.id == only) => models
+                        .iter()
+                        .find(|model| model.id == only)
+                        .and_then(|model| self.bounds.size(&model.parts[..model.own])),
+                    _ => target
+                        .nodes
+                        .iter()
+                        .filter_map(|&node| cx.world_box(node))
+                        .reduce(Box3::union)
+                        .map(|around| around.size()),
+                });
+                ui.add_space(FOCUS_ROOM);
+                // In a narrow panel the bar takes a second row rather than lose a control.
+                ui.horizontal_wrapped(|ui| {
+                    // What is about the view stands first, so that it stays where it is.
+                    section::section_switch(ui, cx, section);
+                    look::bar(ui, cx, &self.shared, cut.is_some());
+                    ui.separator();
+                    section::axis_choice(ui, cx, section, &self.shared);
+                    // The numbers of a transform have rows of their own, as many with a model
+                    // chosen as without, so that choosing one does not move the picture.
+                    let numbered = matches!(tool, Tool::Move | Tool::Turn | Tool::Scale);
+                    if numbered && self.copies.is_none() && other.is_none() {
+                        ui.end_row();
                     }
-                } else {
-                    // In a narrow panel the bar takes a second row rather than lose a control.
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some((_, hint)) = other {
-                            ui.label(cx.strings().text(hint));
-                        } else if unchosen {
-                            ui.label(cx.strings().text(View3dText::ChooseModel));
-                        } else if tool == Tool::Cut {
-                            if let Some(view) = &cutting {
-                                self.cutter.bar(ui, cx, view);
-                            }
-                        } else if tool == Tool::DrainHole {
-                            self.holes.bar(ui, cx);
-                        } else if tool == Tool::Attach {
-                            self.attacher.bar(ui, cx);
-                        } else if tool == Tool::Paint {
-                            self.painter.bar(ui, cx);
-                        } else if let Some(tooling) = &tooling {
-                            let next = self.support.bar(ui, cx, &models, tooling);
-                            let mut shared = lock(&self.shared);
-                            shared.add_type = next.type_name;
-                            shared.add_shape = next.shape;
-                        } else if !matches!(tool, Tool::Move | Tool::Turn | Tool::Scale) {
-                            // Nothing is copied or arranged in Preview.
-                            if !preview {
-                                // The bar draws on a copy, so no lock is held while it does.
-                                let mut arrange = lock(&self.shared).arrange;
-                                let copy = arrange.show(ui, cx, !models.is_empty());
-                                lock(&self.shared).arrange = arrange;
-                                if copy {
-                                    self.copies = Some("1".to_owned());
-                                }
-                            }
-                        } else {
-                            number_bar(ui, cx, tool, target.as_ref(), &mut self.number);
+                    if let Some(copies) = &mut self.copies {
+                        if !how_many(ui, cx, copies) {
+                            self.copies = None;
                         }
-                        section::axis_choice(ui, cx, section, &self.shared);
-                        look::bar(ui, cx, &self.shared, cut.is_some());
-                    });
-                }
+                    } else if let Some((_, hint)) = other {
+                        ui.label(cx.strings().text(hint));
+                    } else if unchosen {
+                        ui.label(cx.strings().text(View3dText::ChooseModel));
+                        if numbered {
+                            // As high as the rows of numbers that a chosen model fills.
+                            number_bar(ui, cx, tool, None, false, &mut self.number);
+                            if tool == Tool::Scale {
+                                ui.end_row();
+                                number_bar(ui, cx, tool, None, false, &mut self.number);
+                            }
+                        }
+                    } else if tool == Tool::Cut {
+                        if let Some(view) = &cutting {
+                            self.cutter.bar(ui, cx, view);
+                        }
+                    } else if tool == Tool::DrainHole {
+                        self.holes.bar(ui, cx);
+                    } else if tool == Tool::Attach {
+                        self.attacher.bar(ui, cx);
+                    } else if tool == Tool::Paint {
+                        // The Support workspace paints supports only.
+                        self.painter.bar(ui, cx, &models, tooling.is_none());
+                    } else if let Some(tooling) = &tooling {
+                        let next = self.support.bar(ui, cx, &models, tooling);
+                        let mut shared = lock(&self.shared);
+                        shared.add_type = next.type_name;
+                        shared.add_shape = next.shape;
+                    } else if !matches!(tool, Tool::Move | Tool::Turn | Tool::Scale) {
+                        // Nothing is copied or arranged in Preview.
+                        if !preview {
+                            // The bar draws on a copy, so no lock is held while it does.
+                            let mut arrange = lock(&self.shared).arrange;
+                            let copy = arrange.show(ui, cx, !models.is_empty());
+                            lock(&self.shared).arrange = arrange;
+                            if copy {
+                                self.copies = Some("1".to_owned());
+                            }
+                        }
+                    } else {
+                        let keep = lock(&self.shared).keep_on_plate;
+                        let target = target.as_ref().map(|target| (target, size_mm));
+                        number_bar(ui, cx, tool, target, keep, &mut self.number);
+                    }
+                });
                 let slides = preview && slice.layers > 0 && slice.layer_mm > 0.0;
                 ui.horizontal_top(|ui| {
                     let mut size = ui.available_size();

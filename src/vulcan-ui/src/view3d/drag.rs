@@ -2,6 +2,9 @@
 //! A drag of one handle: one gesture of `object.move`, `object.turn` or `object.scale`, sent as
 //! the steps from what has been sent to where the pointer is.
 
+#[cfg(test)]
+mod tests;
+
 use glam::{DMat3, DVec2, DVec3};
 use vulcan_cmd::{ParamValues, Value};
 use vulcan_graph::frames::turn_angles;
@@ -24,6 +27,8 @@ pub(super) struct HandleDrag {
     gesture: GestureId,
     nodes: Vec<ObjectId>,
     linked: bool,
+    /// Whether a turned or scaled model that stood on the plate is to stand on it again.
+    keep_on_plate: bool,
     moved: DVec3,
     turned: DMat3,
     scaled: DVec3,
@@ -63,7 +68,12 @@ pub(super) fn centre_value(nodes: &[ObjectId], centre: DVec3) -> Value {
     Value::List(numbers)
 }
 
-pub(super) fn scale_settings(nodes: &[ObjectId], factors: DVec3, centre: DVec3) -> ParamValues {
+pub(super) fn scale_settings(
+    nodes: &[ObjectId],
+    factors: DVec3,
+    centre: DVec3,
+    keep_on_plate: bool,
+) -> ParamValues {
     settings(
         nodes,
         vec![
@@ -71,6 +81,7 @@ pub(super) fn scale_settings(nodes: &[ObjectId], factors: DVec3, centre: DVec3) 
             ("y", Value::number(factors.y)),
             ("z", Value::number(factors.z)),
             ("centre", centre_value(nodes, centre)),
+            ("keep_on_plate", Value::Bool(keep_on_plate)),
         ],
     )
 }
@@ -80,7 +91,7 @@ impl HandleDrag {
         gizmo: Gizmo,
         handle: Handle,
         from: DVec2,
-        target: &Target,
+        (target, keep_on_plate): (&Target, bool),
         cx: &PanelContext<'_>,
     ) -> HandleDrag {
         HandleDrag {
@@ -91,6 +102,7 @@ impl HandleDrag {
             gesture: GestureId::fresh(),
             nodes: target.nodes.clone(),
             linked: target.linked,
+            keep_on_plate,
             moved: DVec3::ZERO,
             turned: DMat3::IDENTITY,
             scaled: DVec3::ONE,
@@ -141,6 +153,7 @@ impl HandleDrag {
                     let values = vec![
                         ("by", Value::Rotation(by)),
                         ("centre", centre_value(&self.nodes, centre)),
+                        ("keep_on_plate", Value::Bool(self.keep_on_plate)),
                     ];
                     let command = command_id("object.turn");
                     cx.run_command(command, settings(&self.nodes, values), Some(self.gesture));
@@ -160,7 +173,7 @@ impl HandleDrag {
                 if (by - DVec3::ONE).length() > LEAST {
                     self.scaled = total;
                     let command = command_id("object.scale");
-                    let values = scale_settings(&self.nodes, by, centre);
+                    let values = scale_settings(&self.nodes, by, centre, self.keep_on_plate);
                     cx.run_command(command, values, Some(self.gesture));
                 }
             }

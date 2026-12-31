@@ -25,6 +25,8 @@ Remove an entry when it is done.
 - **Parts that cut holes in a 3MF or AMF file are not used.** The import says how many. The Subtract step could take them.
 - **Copies are exported as separate meshes,** so a 3MF file does not keep that they are copies.
 - **A profile brought back by a failed move to the recycle bin** shows again at the next start.
+- **A model colour changed after slicing leaves the old colour in the pictures of the Summary.** The saved file has the new one.
+- **The issue checks take about 1.2 times as long as before the kinds overhang, bounds and height joined them.**
 
 ## Printers and print files
 
@@ -67,6 +69,10 @@ Remove an entry when it is done.
 - **Supports after a frozen step can be marked as made by an older version** though nothing they depend on changed. They stay as they are until "Update" is pressed.
 - **Two identical supported models can end up with the same supports** when only one of them was worked out again after an update.
 - **"Support" lifts a model whose Supports step is switched off.** The support itself is added, but the Edit supports step then holds the model 5 mm above the plate. Keeping it down needs a lift setting on Edit supports, or the button must switch the step on again.
+- **A sharp spike that stands on the plate can be listed as an island** at the layer where it first holds enough cured pixels.
+- **Two issues of one kind nearer than 0.1 mm to each other share a key but for a number,** so the choice or a hidden one can pass to its neighbour after a new check.
+- **"Support" on an island can leave an overhang on the same block,** which shows in the next check.
+- **"Attach" joins an island only to a piece straight below it with at most two empty layers between,** as UVtools does.
 
 ## Support fins
 
@@ -88,6 +94,12 @@ Remove an entry when it is done.
 - **With shape Fin, the hint of "Fin to fin" speaks of tips.**
 - **The handles of a fin do not light up under the pointer,** and one hidden by the model gives no sign that it can be taken.
 - **The mark "not in file" also stands on resin settings that a format holds in changed form,** such as rests added into one pause.
+- **A resin trap smaller than one dot of the screen is not coloured in the layer picture** until it is zoomed in. The list names it.
+- **With "Skip empty" on and empty layers near the plate, the colours by layer kind and the lift bands of the peel graph sit a few layers off.** Only a model that floats above the plate meets this.
+- **A model file that cannot be read while slicing is reported as "Could not save",** though nothing was being saved.
+- **"Drain" on a shut hollow can turn it into a suction cup,** since one hole lets the resin out but no air in below it. The next check lists the cup with its own remedy.
+- **The peel graph and its colours are estimates.** They are not calibrated for any printer or resin.
+- **X-ray has been timed on one strong graphics card only** (0.7 ms a picture with 2.2 million triangles).
 
 ## Outside control
 

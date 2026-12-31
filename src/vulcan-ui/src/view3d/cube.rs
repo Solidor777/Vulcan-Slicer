@@ -165,8 +165,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut PanelContext<'_>, camera: &Camera, rect
             .iter()
             .fold(egui::Vec2::ZERO, |sum, at| sum + at.to_vec2());
         let size = cell.corners[0].distance(cell.corners[2]);
-        // A face seen almost edge on has no room for its name.
-        if size > 24.0 && cell.corners[1].distance(cell.corners[3]) > 24.0 {
+        // A face seen almost edge on has no room for its name. Seen from a corner of the cube the
+        // shorter diagonal is 22 points.
+        if size > 18.0 && cell.corners[1].distance(cell.corners[3]) > 18.0 {
             painter.text(
                 (sum / 4.0).to_pos2(),
                 Align2::CENTER_CENTER,

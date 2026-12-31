@@ -9,6 +9,7 @@ use super::bars::View3dText;
 use super::issues::{tick_layer, tick_text, ticks};
 use super::section::show_layer;
 use crate::PanelContext;
+use crate::lists::issues::kind_colour;
 
 /// The width of the slider, in logical pixels.
 pub(super) const WIDTH: f32 = 56.0;
@@ -152,13 +153,8 @@ pub(super) fn show(
             let height = track.height();
             for (above, kind) in ticks(&list, view, heights, slice.layers, height) {
                 let at = track.bottom() - above - 0.5;
-                let [red, green, blue] = kind.colour().map(|part| (part * 255.0).round() as u8);
                 let across = egui::Rangef::new(track.right() + 2.0, track.right() + 2.0 + TICK);
-                painter.hline(
-                    across,
-                    at,
-                    Stroke::new(2.0, Color32::from_rgb(red, green, blue)),
-                );
+                painter.hline(across, at, Stroke::new(2.0, kind_colour(kind)));
             }
             let pointed = response.hover_pos().and_then(|pos| {
                 let above = track.bottom() - pos.y;

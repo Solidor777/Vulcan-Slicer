@@ -1231,7 +1231,11 @@ fn changing_a_repair_makes_the_slice_out_of_date() {
         plate.slice();
         plate.set_step(step, setting, value);
         plate.settle();
-        assert_eq!(plate.out_of_date(), "the repairs were changed", "{setting}");
+        assert_eq!(
+            plate.out_of_date(),
+            "the layer fixes were changed",
+            "{setting}"
+        );
     }
 }
 

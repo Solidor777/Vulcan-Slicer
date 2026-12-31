@@ -19,6 +19,7 @@ use self::marks::Marks;
 use self::measure::Measure;
 use self::outlines::Traced;
 use super::summary::{TimeLeft, grouped, state_line};
+use crate::lists::issues::kind_colour;
 use crate::panel_context::follow_focus;
 use crate::properties::slice_step;
 use crate::shell_mod::command_id;
@@ -47,7 +48,6 @@ define_texts! {
     enum LayerText {
         /// Placeholders: `number`, `count`.
         Heading => "preview.layer_of" = "Layer {number} of {count}",
-        /// Placeholders: `height`, `area`.
         /// Placeholders: `height`, `area`, `width`, `depth`, `zoom`.
         Measures => "preview.measures"
             = "Z {height} mm   {area} mm²   {width} × {depth} mm   {zoom} %",
@@ -843,7 +843,7 @@ impl LayerPanel {
             let [[x0, y0], [x1, y1]] = scene.marks().box_px(issue, seen.runs.height());
             let around = Rect::from_two_pos(at(x0, y0), at(x1, y1));
             let middle = around.center();
-            let stroke = Stroke::new(1.0, marks::colour_of(issue.kind));
+            let stroke = Stroke::new(1.0, kind_colour(issue.kind));
             for [from, to] in [
                 [egui::pos2(rect.left(), middle.y), around.left_center()],
                 [around.right_center(), egui::pos2(rect.right(), middle.y)],

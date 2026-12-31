@@ -3,8 +3,8 @@
 //! The figures of each layer, and how they change from one layer to the next.
 //!
 //! Algorithm: the change of area, the shift of the middle, sudden growth, and a risk that weighs
-//! each change against the largest of the same print. Source: translated from UVtools
-//! (AGPL-3.0), `LayerMechanicalAnalysis.cs`. Chosen because it needs only the area and the
+//! each change against the 95th percentile of the changes of the same print. Source: translated
+//! from UVtools (AGPL-3.0), `LayerMechanicalAnalysis.cs`. Chosen because it needs only the area and the
 //! middle of each layer.
 
 #[cfg(test)]

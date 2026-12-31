@@ -72,9 +72,10 @@ fn start(
             vulcan_prof::scope!(crate::CMD, "shape.fill_hollow");
             // A cancelled job's error is dropped with it.
             let walls = Walls::of(&bodies, &surfaces, task).map_err(|_| refusal(NO_WALL))?;
-            // A height is counted from a wall below; a recess of the underside is filled whole.
+            // The step counts from the wall below; a recess of the underside is filled whole.
             let (wall, height) = match walls.entry(at, DVec3::NEG_Z) {
-                Some(floor) => (floor, asked_height),
+                Some(floor) if asked_height > 0.0 => (floor, asked_height + at.z - floor.at.z),
+                Some(floor) => (floor, 0.0),
                 None => {
                     let ceiling = walls.entry(at, DVec3::Z);
                     (ceiling.ok_or_else(|| refusal(NO_WALL))?, 0.0)
@@ -120,8 +121,8 @@ pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryErro
             "Height",
             height,
             Some(Value::mm(0.0)),
-            "How far above the wall below the hollow is filled. 0 fills a shut hollow, or a recess \
-             in the underside, whole.",
+            "How far above the place the hollow is filled. 0 fills a shut hollow, or a recess in \
+             the underside, whole.",
         ),
     ];
     let surfaces: Arc<SurfaceCache> = Arc::default();

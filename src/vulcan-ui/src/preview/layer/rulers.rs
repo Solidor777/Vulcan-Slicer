@@ -4,6 +4,7 @@
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
 use vulcan_cmd::slice::SeenLayer;
 
+use super::super::round_step;
 use super::{Frame, Part, Turn, greys};
 use crate::strings::define_texts;
 
@@ -24,15 +25,6 @@ const BAR_ROOM: f64 = 80.0;
 pub(super) const MAP_SIDE: u32 = 160;
 /// The room between the map and the picture's corner, points.
 const MAP_GAP: f32 = 8.0;
-
-/// The least of 1, 2 or 5 times a power of ten that is at least `least`.
-pub(super) fn round_step(least: f64) -> f64 {
-    let ten = 10.0_f64.powf(least.log10().floor());
-    let times = [1.0, 2.0, 5.0]
-        .into_iter()
-        .find(|times| times * ten >= least);
-    times.unwrap_or(10.0) * ten
-}
 
 /// Draws the ruler along the top, the one down the left side and the scale bar of a plate of
 /// `layer` pixels of `pixel_mm`.

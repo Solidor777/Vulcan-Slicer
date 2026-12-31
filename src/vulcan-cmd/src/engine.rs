@@ -471,20 +471,14 @@ impl Engine {
             self.refresh_checks();
         }
         changed |= slice::lock(&self.slices).poll(&self.jobs, &self.pool);
-        changed |= self.checks.poll(&Sources {
+        let sources = Sources {
             document: self.session.editor().document(),
             evaluator: &self.evaluator,
             pool: &self.pool,
             meshes: &self.meshes,
-        });
-        {
-            changed |= self.balances.poll(&Sources {
-                document: self.session.editor().document(),
-                evaluator: &self.evaluator,
-                pool: &self.pool,
-                meshes: &self.meshes,
-            });
-        }
+        };
+        changed |= self.checks.poll(&sources);
+        changed |= self.balances.poll(&sources);
         changed |= self.poll_ghost();
         changed |= self.poll_hole();
         changed |= self.poll_skins();

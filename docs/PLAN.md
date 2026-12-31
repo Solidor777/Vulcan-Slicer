@@ -12,18 +12,6 @@ Rules for every milestone:
 - We walk through its design together, then a task-by-task plan is written for that milestone only.
 - Copied code gets its `docs/PROVENANCE.md` line in the same commit.
 
-## Milestone 5b: Print checks, repairs and views
-
-The design is `docs/superpowers/specs/2026-12-30-print-checks-and-views-design.md`, the plan `docs/superpowers/plans/2026-12-30-print-checks-and-views.md`. (Your words of 2026-12-30.)
-
-- One list of all that can spoil a print: islands, overhangs, resin traps, suction cups, touching bounds, print height, empty layers. Each with its remedies.
-- Three repairs of the layers, off at the start: remove specks, join gaps, skip empty layers.
-- X-ray and wireframe. Issues, supports and holes stand out in them.
-- A graph of the peel force of each layer, and the model in its colours.
-- The other views of UVtools: comparisons, outlines, rulers and measuring in the layer picture; colours by overhang and layer kind, balance, box, play and turntable in the 3D view; a table and one picture of all layers.
-
-**Done when:** each of the seven kinds is found on a model made for it, each remedy works and can be undone in the window, a file without repairs is the same byte for byte as before, and x-ray draws 2.2 million triangles in 33 ms or less.
-
 ## Milestone 6: Use and looks
 
 You asked for this before the work on filament. It needs no printer. Where each point comes from stands in brackets.

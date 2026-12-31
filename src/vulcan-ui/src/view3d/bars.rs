@@ -204,7 +204,7 @@ const MARK: Rgba = Rgba([255, 60, 200, 255]);
 const COUNT_WIDTH: f32 = 48.0;
 
 /// The width of the column of tool buttons, in logical pixels.
-const RAIL_WIDTH: f32 = 52.0;
+const RAIL_WIDTH: f32 = 64.0;
 
 /// The column of tool buttons, all as wide as the column.
 pub(super) fn tool_rail(

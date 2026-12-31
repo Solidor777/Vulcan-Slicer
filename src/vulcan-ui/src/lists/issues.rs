@@ -162,6 +162,12 @@ fn button_help(key: &str) -> IssueText {
     }
 }
 
+/// The colour of the kind of an issue.
+pub(crate) fn kind_colour(kind: IssueKind) -> egui::Color32 {
+    let [red, green, blue] = kind.colour().map(|channel| (channel * 255.0).round() as u8);
+    egui::Color32::from_rgb(red, green, blue)
+}
+
 /// How large an issue is, with its unit.
 pub(crate) fn size_text(size: &IssueSize) -> String {
     let decimals = |value: f64, whole_from: f64| {
@@ -470,8 +476,12 @@ fn row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, issue: &Issue, chosen: bool
         || strings.text(IssueText::None).to_owned(),
         |model| text_of(document, model, "name").to_owned(),
     );
-    // Layers are counted from 1 for a person.
-    let layers = match &issue.layers {
+    // Layers are counted from 1 for a person, and as the layer views count them.
+    let shown = issue
+        .layers
+        .as_ref()
+        .map(|layers| cx.layer_heights().shown_range(layers));
+    let layers = match &shown {
         None => strings.text(IssueText::None).to_owned(),
         Some(layers) if layers.len() == 1 => {
             let layer = (layers.start + 1).to_string();
@@ -519,9 +529,8 @@ fn row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, issue: &Issue, chosen: bool
         ui.set_min_height(height);
         ui.style_mut().interaction.selectable_labels = false;
         let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-        let [red, green, blue] = issue.kind.colour().map(|part| (part * 255.0).round() as u8);
-        let colour = egui::Color32::from_rgb(red, green, blue);
-        ui.painter().circle_filled(dot.center(), 4.0, colour);
+        ui.painter()
+            .circle_filled(dot.center(), 4.0, kind_colour(issue.kind));
         let estimate = matches!(issue.size, IssueSize::ForceN(_));
         let size_help = if issue.strong {
             Some(IssueText::StrongHelp)

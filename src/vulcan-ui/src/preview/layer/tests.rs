@@ -11,6 +11,7 @@ use vulcan_graph::{KindId, ObjectId, Value};
 
 use super::*;
 use crate::fixtures::{PanelBench, scratch_dir};
+use crate::lists::issues::kind_colour;
 use crate::preview::PreviewUiMod;
 
 /// Runs a job command and waits for it.
@@ -489,7 +490,7 @@ fn the_distance_filter_is_brightest_in_the_middle() {
 
 /// How many lines of the colour of an island the panel draws.
 fn island_lines(bench: &PanelBench) -> usize {
-    let colour = marks::colour_of(IssueKind::Island);
+    let colour = kind_colour(IssueKind::Island);
     let shapes = &bench.harness.output().shapes;
     shapes
         .iter()

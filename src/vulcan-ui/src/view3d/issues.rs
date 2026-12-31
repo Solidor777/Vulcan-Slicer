@@ -80,20 +80,9 @@ pub(super) fn chosen_box(issue: &Issue, layer_mm: f64) -> Box3 {
     }
 }
 
-fn corners(bounds: Box3) -> [DVec3; 8] {
-    std::array::from_fn(|corner| {
-        let pick = |bit: usize, low: f64, high: f64| if corner & bit == 0 { low } else { high };
-        DVec3::new(
-            pick(1, bounds.min.x, bounds.max.x),
-            pick(2, bounds.min.y, bounds.max.y),
-            pick(4, bounds.min.z, bounds.max.z),
-        )
-    })
-}
-
 /// The twelve edges of `bounds`, as lines drawn over everything.
 pub(super) fn box_lines(bounds: Box3) -> impl Iterator<Item = GizmoLine> {
-    let corners = corners(bounds);
+    let corners = bounds.corners();
     // An edge joins two corners that differ along one axis.
     (0..8).flat_map(move |from: usize| {
         let along = [1, 2, 4].into_iter().filter(move |bit| from & bit == 0);
@@ -258,7 +247,7 @@ fn bar_place(view: Rect, around: Option<Rect>, size: Vec2) -> Pos2 {
 /// The box on the screen round the corners of `bounds`; none when a corner is behind the camera.
 fn on_screen(sight: &Sight, bounds: Box3) -> Option<Rect> {
     let mut around = Rect::NOTHING;
-    for corner in corners(bounds) {
+    for corner in bounds.corners() {
         let at = sight.camera.project(corner, sight.viewport())?;
         around.extend_with(sight.rect.min + egui::vec2(at.x as f32, at.y as f32));
     }

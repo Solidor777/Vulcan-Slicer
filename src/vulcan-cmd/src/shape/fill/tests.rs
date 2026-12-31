@@ -45,3 +45,19 @@ fn a_cup_on_the_plate_can_be_filled() {
     press(&mut scene, &found[0], "shape.fill_hollow");
     assert_eq!(issues_of(&mut scene, plate, IssueKind::Cup), []);
 }
+
+#[test]
+fn filling_a_wide_cup_ends_the_issue() {
+    // A hollow with a floor of its own that is open at the top.
+    let core = (Vec3::new(24.0, 24.0, 10.0), DVec3::new(0.0, 0.0, 2.02));
+    let (mut scene, block, plate) = checked("fill-wide", Vec3::new(30.0, 30.0, 10.0), &[core]);
+    let found = issues_of(&mut scene, plate, IssueKind::Cup);
+    assert_eq!((found.len(), found[0].model), (1, Some(block)));
+    press(&mut scene, &found[0], "shape.fill_hollow");
+    assert_eq!(issues_of(&mut scene, plate, IssueKind::Cup), []);
+    let info = scene
+        .engine
+        .evaluator()
+        .state(block, scene.step(block, scene::FILL));
+    assert_eq!(info.warnings, []);
+}

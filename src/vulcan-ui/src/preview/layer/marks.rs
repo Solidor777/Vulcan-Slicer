@@ -8,6 +8,7 @@ use vulcan_cmd::slice::{LayerRuns, PixelRun, Run, SeenLayer};
 use vulcan_cmd::{Issue, IssueKind, IssueList, LayerHeights};
 
 use super::{Part, Turn, greys, scales};
+use crate::lists::issues::kind_colour;
 
 /// What removed and added pixels are shown in.
 const REMOVED: Color32 = Color32::from_rgb(230, 60, 60);
@@ -18,12 +19,6 @@ const OTHER_SHARE: f32 = 0.5;
 /// The least width and depth of what an issue's mark is made of, millimetres. Places this close
 /// meet every part of it.
 const MARK_MM: f64 = 0.2;
-
-/// The colour of the kind of an issue.
-pub(super) fn colour_of(kind: IssueKind) -> Color32 {
-    let [red, green, blue] = kind.colour().map(|channel| (channel * 255.0).round() as u8);
-    Color32::from_rgb(red, green, blue)
-}
 
 /// Colours the dots of `part` under which the fixes removed or added a pixel of `seen`.
 pub(super) fn repairs(dots: &mut [Color32], seen: &SeenLayer, part: Part) {
@@ -142,7 +137,7 @@ impl<'a> Marks<'a> {
             } else {
                 OTHER_SHARE
             };
-            let colour = colour_of(issue.kind);
+            let colour = kind_colour(issue.kind);
             // A dot is lit by any cured pixel under it, so a mark of what cures is looked for all
             // over the dot, and one of what stays liquid in its middle, as a dark dot is all dark.
             let places: [u32; 2] = match issue.kind {

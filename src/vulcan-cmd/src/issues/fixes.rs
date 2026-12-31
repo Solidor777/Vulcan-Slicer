@@ -59,6 +59,9 @@ pub(super) fn bounds_fixes(
     fixes
 }
 
+/// How far past the middle of the last layer of a cup its fill reaches, as a share of a layer.
+const PAST_MIDDLE: f64 = 0.01;
+
 /// The button that shrinks `model` until it fits.
 pub(super) fn scale_to_fit(model: ObjectId) -> Fix {
     run(SCALE, "object.scale_to_fit", on_model(model))
@@ -161,12 +164,12 @@ pub(super) fn layer_fixes(
         }
         IssueKind::Overhang => vec![support()],
         IssueKind::Cup => {
-            // A layer short of the whole height, so that the fill stays under the rim, whose
-            // height is known only to a layer.
-            let layers = find.layers.end - find.layers.start - 1;
+            // Just past the middle of the last layer, where that layer is read: lower, and it
+            // stays a closed ring; higher, and the fill can stand over the rim.
+            let last = to_world.transform_vector3(find.high - find.low).z;
             vec![
                 run(VENT, "shape.vent", of_model(find.low)),
-                fill(f64::from(layers) * layer_mm),
+                fill(last + PAST_MIDDLE * layer_mm),
             ]
         }
         IssueKind::Trap => {

@@ -1319,6 +1319,10 @@ fn pick_tool(bench: &mut PanelBench, tool: &str) {
 
 /// Drags the brush over the front face of the tetrahedron, 5 mm along X, and waits for the stroke.
 fn paint_across(bench: &mut PanelBench, ui_mod: &View3dUiMod, model: ObjectId) {
+    // Seen from afar, 5 mm are shorter than what tells a drag from a click.
+    bench.run("select.set", &[("objects", Value::RefList(vec![model]))]);
+    bench.run("view.frame", &[]);
+    settle(bench);
     let from = on_screen(ui_mod, placed(bench, model, DVec3::new(1.0, 0.0, 2.0)));
     let to = on_screen(ui_mod, placed(bench, model, DVec3::new(6.0, 0.0, 2.0)));
     drag(bench, from, to);

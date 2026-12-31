@@ -94,6 +94,15 @@ type Panel = (
     fn() -> Box<dyn PanelView>,
 );
 
+/// The least of 1, 2 or 5 times a power of ten that is at least `least`.
+fn round_step(least: f64) -> f64 {
+    let ten = 10.0_f64.powf(least.log10().floor());
+    let times = [1.0, 2.0, 5.0]
+        .into_iter()
+        .find(|times| times * ten >= least);
+    times.unwrap_or(10.0) * ten
+}
+
 const PANELS: [Panel; 4] = [
     ("preview.layer", "Layer", DockSide::Left, || {
         Box::<layer::LayerPanel>::default()

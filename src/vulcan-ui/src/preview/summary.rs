@@ -57,7 +57,7 @@ define_texts! {
             = "An estimate, not calibrated for your printer.",
         /// Placeholders: `name`, `layer`, `force`.
         Cup => "preview.cup"
-            = "{name}: cup at layer {layer}, ~{force} N",
+            = "{name}: cup at layer {layer}, ~{force}",
         CupHelp => "preview.cup_help"
             = "A suction cup; the force is an estimate, not calibrated for your printer.",
         Show => "preview.show_layer" = "Show",
@@ -275,12 +275,13 @@ fn cups(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
     let strings = cx.strings();
     let document = cx.session().editor().document();
     let list = cx.issues();
+    let heights = cx.layer_heights();
     for cup in &list.issues {
-        let (Some(model), Some(at_layer), IssueSize::ForceN(force_n)) =
-            (cup.model, cup.layer, cup.size)
+        let (Some(model), Some(counted), IssueSize::ForceN(_)) = (cup.model, cup.layer, &cup.size)
         else {
             continue;
         };
+        let at_layer = heights.shown(counted);
         if cup.hidden {
             continue;
         }
@@ -292,7 +293,7 @@ fn cups(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
             _ => "",
         };
         let layer = grouped(u64::from(at_layer) + 1);
-        let force = format!("{force_n:.0}");
+        let force = size_text(&cup.size);
         let args = [
             ("name", called),
             ("layer", layer.as_str()),

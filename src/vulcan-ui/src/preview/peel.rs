@@ -19,6 +19,7 @@ use vulcan_cmd::{
 };
 use vulcan_graph::{Document, ObjectId, Value, built_in_name as name};
 
+use super::round_step;
 use super::summary::{SummaryText, TimeLeft, grouped, state_line};
 use crate::lists::issues::size_text;
 use crate::panel_context::{follow_focus, plate_of};
@@ -282,16 +283,6 @@ fn bands(
                 && figures[layer].area_mm2 > SHORT_LIFT_SHARE * most
         }),
     ]
-}
-
-/// The lowest round step, 1, 2 or 5 times a power of ten, that is at least `least`.
-fn round_step(least: f64) -> f64 {
-    let power = 10f64.powf(least.log10().floor());
-    [1.0, 2.0, 5.0]
-        .into_iter()
-        .map(|by| by * power)
-        .find(|&step| step >= least)
-        .unwrap_or(10.0 * power)
 }
 
 /// The name of `value`.

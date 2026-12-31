@@ -33,7 +33,7 @@ Where reports disagree, the design document holds the decision.
 | blender | f0e5cc322b7db46af1ebbfea0ffecbaa04959c52 |
 | zimengxiong/pancakeslicer | 703a3680f53aa2ab9114c4e8872f96ba36942a13 |
 | sn4k3/UVtools | 56aa4622a3b6d5f413853ac95762675ca30e4290 (print file forms) |
-| sn4k3/UVtools | 7793720ba646e36269a8b441dc0f35333fac9e69 (exposure-zones.md) |
+| sn4k3/UVtools | 7793720ba646e36269a8b441dc0f35333fac9e69 (exposure-zones.md, and the checks, repairs and views built from it) |
 | vvvlladimir/Encrust | 47b062e85194ca59650fcbbeedf2f1d7c7034636 (scratch clone, removed) |
 | prusa3d/sl1/sla-fw (gitlab.com) | 410b115cd4d00f857bf6c3d2653be9c0489d7220 (read online; the printer program of the Prusa SL1) |
 | connorslade/mslicer | 83cfcda62b0392e6dec52408bf9976a86db21e9a (scratch clone, removed) |

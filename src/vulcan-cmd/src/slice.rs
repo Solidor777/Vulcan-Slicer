@@ -144,7 +144,7 @@ const TEXTS: [(&str, &str); 33] = [
     (ANTI_ALIASING, "the anti-aliasing was changed"),
     (MACHINE, "the printer was changed"),
     (RESIN, "the resin was changed"),
-    (REPAIRS, "the repairs were changed"),
+    (REPAIRS, "the layer fixes were changed"),
     (FILL_IN, "Fill in"),
     (AGAIN, "Slice again"),
     (START, "Slice now"),

@@ -325,6 +325,8 @@ pub struct Session {
     selection: Selection,
     /// The selected step.
     selected_step: Option<ObjectId>,
+    /// The steps of the last paste, while nothing has been chosen since.
+    pasted: Vec<ObjectId>,
     /// The camera poses, shown steps and open folds.
     view: ViewState,
     /// The chosen supports.
@@ -380,6 +382,7 @@ impl Session {
             results: Vec::new(),
             selection: Selection::new(),
             selected_step: None,
+            pasted: Vec::new(),
             view: ViewState::default(),
             supports: SupportSelection::default(),
             issue: None,
@@ -444,6 +447,7 @@ impl Session {
         self.results = Vec::new();
         self.selection = Selection::new();
         self.selected_step = None;
+        self.pasted.clear();
         self.view = view;
         self.supports = SupportSelection::default();
         self.issue = None;
@@ -688,18 +692,25 @@ impl Session {
         &self.view.cameras
     }
 
+    /// The steps that the last paste made, while nothing has been chosen since.
+    pub fn pasted_steps(&self) -> &[ObjectId] {
+        &self.pasted
+    }
+
     /// Selects `selection`, without the ids of objects the project does not hold. No step stays
     /// selected: what was selected last is these objects.
     pub fn set_selection(&mut self, selection: Selection) {
         self.choose_in_stead(&selection);
         self.selection = selection;
         self.selected_step = None;
+        self.pasted.clear();
         self.prune();
     }
 
     /// Selects the step `step`, or none.
     pub fn select_step(&mut self, step: Option<ObjectId>) {
         self.selected_step = step;
+        self.pasted.clear();
         self.prune();
     }
 
@@ -869,6 +880,9 @@ impl Session {
     /// Applies what a successful run asked to change.
     fn take_changes(&mut self, changes: SessionChanges) {
         self.said = changes.said;
+        if changes.selection.is_some() || changes.selected_step.is_some() {
+            self.pasted = changes.pasted;
+        }
         if let Some(selection) = changes.selection {
             self.choose_in_stead(&selection);
             self.selection = selection;

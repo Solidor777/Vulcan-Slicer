@@ -524,6 +524,17 @@ impl HoleTool {
         }
     }
 
+    /// Whether a hole is chosen.
+    pub(super) fn has_chosen(&self) -> bool {
+        self.chosen.is_some()
+    }
+
+    /// Chooses no hole.
+    pub(super) fn unchoose(&mut self) {
+        self.chosen = None;
+        self.unsaid = true;
+    }
+
     /// A click of the picture at `pos`, acted on once its ray is cast.
     pub(super) fn click(&mut self, pos: Pos2) {
         self.clicked = Some(pos);

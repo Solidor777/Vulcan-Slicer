@@ -1143,13 +1143,9 @@ fn the_cut_tool_makes_and_moves_one_step() {
     bench.wait_for_steps();
     bench.run("view.tool", &[("tool", Value::Choice("cut".to_owned()))]);
     bench.draw();
-    // The tool rail has a button of the same name; that of the bar stands right of it.
-    let button = bench
-        .harness
-        .get_all_by_label("Cut")
-        .map(|node| node.rect())
-        .max_by(|a, b| a.left().total_cmp(&b.left()))
-        .expect("the bar has a Cut button");
+    bench.harness.get_by_label("Z").click();
+    bench.draw();
+    let button = bench.harness.get_by_label("Cut now").rect();
     click_until(&mut bench, button.center(), "a cut is made", |engine| {
         !steps_of_kind(engine, model, scene::CUT).is_empty()
     });
@@ -2027,8 +2023,11 @@ fn two_clicks_measure_a_known_edge() {
 
     bench.harness.key_press(egui::Key::Escape);
     bench.draw();
-    assert_eq!(lock(&ui_mod.shared).tool, Tool::Select);
+    assert_eq!(lock(&ui_mod.shared).tool, Tool::Measure);
     assert_eq!(lock(&ui_mod.shared).measure.first, None);
+    bench.harness.key_press(egui::Key::Escape);
+    bench.draw();
+    assert_eq!(lock(&ui_mod.shared).tool, Tool::Select);
 
     // A program is told the distance it measures.
     let from = ("from", Value::Point3(DVec3::ZERO));

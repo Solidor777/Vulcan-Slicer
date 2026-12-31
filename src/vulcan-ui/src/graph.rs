@@ -210,7 +210,9 @@ impl PanelView for GraphView {
         let folds = session.open_folds();
         let level = level::build(cx, self.model, folds, &self.closed_groups);
         if self.model.is_some() {
-            self.canvas.mark_new(&level, cx.session().selected_step());
+            let session = cx.session();
+            self.canvas
+                .mark_pasted(&level, session.pasted_steps(), session.selected_step());
         }
         canvas::show(self, ui, cx, &level);
         let mut shared = lock(&self.shared);

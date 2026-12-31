@@ -185,7 +185,8 @@ fn set_cut(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(),
     if let Some(first) = first {
         if !keeps_both(keep) {
             removed = Some(Removal::of(context, others));
-        } else if !keeps_both(was) && others.is_empty() {
+        } else if others.is_empty() && changes.iter().any(|(id, _)| *id == "keep") {
+            // Both sides chosen makes the other half, also anew when it was deleted.
             made = Some(SpareModel::of(context, first, OTHER_HALF)?);
         }
     }
@@ -231,9 +232,9 @@ fn keep_type() -> ParamType {
     };
     ParamType::Choice {
         options: vec![
-            option("this", "This side"),
-            option("other", "Other side"),
-            option("both", "Both"),
+            option("this", "Keep A"),
+            option("other", "Keep B"),
+            option("both", "Keep both"),
         ],
     }
 }

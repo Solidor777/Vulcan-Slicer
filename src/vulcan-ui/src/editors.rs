@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use egui::color_picker::{Alpha, color_edit_button_srgba, color_picker_color32};
 use egui::emath::round_to_decimals;
+use egui::text::{CCursor, CCursorRange};
 use egui::{Checkbox, Color32, ComboBox, DragValue, Id, Key, Response, TextEdit, Ui};
 use glam::DVec3;
 use vulcan_graph::{Catalog, ChoiceOption, GestureId, Object, ParamDef, ParamType, Unit, Value};
@@ -534,8 +535,21 @@ fn parse_whole(text: &str) -> Option<f64> {
     evaluate_whole(text).ok().map(|whole| whole as f64)
 }
 
+/// Chooses all the text of the number box of `response` when it is clicked, so that typing
+/// replaces the number, also in a box that already has the keyboard focus.
+fn choose_all_on_click(ui: &Ui, response: &Response) {
+    if response.clicked() && holds_focus(response) {
+        let mut state = TextEdit::load_state(ui.ctx(), response.id).unwrap_or_default();
+        // The text field shortens the range to the text it holds.
+        let all = CCursorRange::two(CCursor::new(0), CCursor::new(usize::MAX));
+        state.cursor.set_char_range(Some(all));
+        state.store(ui.ctx(), response.id);
+    }
+}
+
 /// Runs `parse` on `text` and records `text` in `refused` when it gives `None`, except for
-/// the mixed-value dash, which the field shows in place of a number and which is not typed text.
+/// an emptied box, which keeps its value, and for the mixed-value dash, which the field shows in
+/// place of a number and which is not typed text.
 fn parse_recording(
     text: &str,
     parse: &dyn Fn(&str) -> Option<f64>,
@@ -543,7 +557,7 @@ fn parse_recording(
     mixed_text: Option<&str>,
 ) -> Option<f64> {
     let parsed = parse(text);
-    if parsed.is_none() && mixed_text != Some(text.trim()) {
+    if parsed.is_none() && !text.trim().is_empty() && mixed_text != Some(text.trim()) {
         *refused.borrow_mut() = Some(text.to_owned());
     }
     parsed
@@ -589,16 +603,19 @@ fn refused_field(
         .desired_width(0.0)
         .min_size(ui.spacing().interact_size);
     let response = ui.add(edit);
+    choose_all_on_click(ui, &response);
     let escaped = ui.input(|input| input.key_pressed(Key::Escape));
     if escaped && (holds_focus(&response) || response.lost_focus()) {
         ui.data_mut(|data| data.remove_temp::<String>(id));
         return (None, response);
     }
-    if response.lost_focus()
-        && let Some(number) = parse(&text)
-    {
-        ui.data_mut(|data| data.remove_temp::<String>(id));
-        return (Some(number), response);
+    if response.lost_focus() {
+        let number = parse(&text);
+        // An emptied box gives its old value back.
+        if number.is_some() || text.trim().is_empty() {
+            ui.data_mut(|data| data.remove_temp::<String>(id));
+            return (number, response);
+        }
     }
     ui.data_mut(|data| data.insert_temp(id, text));
     (None, response)
@@ -687,6 +704,7 @@ fn drag_number(
         })
         .custom_parser(|text| parse_recording(text, &parse, &refused, mixed_text));
     let response = ui.add_enabled(!look.closed, field);
+    choose_all_on_click(ui, &response);
     remember_refusal(ui, id, &refused);
     let differs = display != round_to_decimals(old, DECIMALS);
     let gesture = track_gesture(ui, &response);
@@ -789,6 +807,7 @@ fn int_editor(
         field = field.custom_formatter(|_, _| mixed_text.to_owned());
     }
     let response = ui.add(field);
+    choose_all_on_click(ui, &response);
     remember_refusal(ui, id, &refused);
     let gesture = track_gesture(ui, &response);
     let change = (response.changed() && (mixed || number != old)).then_some(ParamChange {

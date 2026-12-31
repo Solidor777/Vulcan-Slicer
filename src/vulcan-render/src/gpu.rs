@@ -133,6 +133,10 @@ pub enum ItemKind {
     Finding,
 }
 
+/// The `SceneItem::object` of a faint item that a pick passes over, so that it keeps nothing
+/// behind it from being picked.
+pub const UNPICKED: u32 = u32::MAX - 1;
+
 /// The share of its colour a dimmed item keeps.
 const DIMMED_SHARE: f32 = 0.55;
 
@@ -1281,11 +1285,17 @@ impl ViewRenderer {
                 self.instances.as_ref(),
                 &self.blocks,
             );
+            let picked: Vec<_> = self
+                .faint
+                .iter()
+                .filter(|(_, instance)| drawn.items[*instance as usize].object != UNPICKED)
+                .cloned()
+                .collect();
             paint_blocks(
                 &mut pass,
                 &self.pick_pipeline,
                 self.instances.as_ref(),
-                &self.faint,
+                &picked,
             );
             #[cfg(feature = "profile")]
             if let Some(scope) = scope {

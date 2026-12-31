@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use vulcan_cmd::{Fix, Problem};
 use vulcan_graph::eval::{StepInfo, StepState};
-use vulcan_graph::{Document, ObjectId, Value, scene};
+use vulcan_graph::{ObjectId, Value, scene};
 
 use super::problems::fix_button;
 use super::{
@@ -14,10 +14,14 @@ use super::{
     refusal_at_pointer, row_menu, run, select, switch, text_of, value,
 };
 use crate::asks::addable_kinds;
+use crate::labels::{step_hint, step_name};
 use crate::panel_context::{follow_focus, scrolled_rows};
 use crate::support::{older_text, work_again_button};
 use crate::theme::Role;
 use crate::{Icon, PanelContext, PanelView, Strings, Text, labels, theme};
+
+#[cfg(test)]
+mod tests;
 
 /// What the right-click menu of a row offers.
 const ROW_MENU: [&str; 8] = [
@@ -36,8 +40,18 @@ const NUMBER_WIDTH: f32 = 14.0;
 const SLOT_WIDTH: f32 = 18.0;
 const TIME_WIDTH: f32 = 44.0;
 
-/// The columns of `SLOT_WIDTH` after the time: three switches, the warning and the state.
-const SWITCHES: f32 = 5.0;
+/// The columns of `SLOT_WIDTH` after the name that every row has: three switches and the warning.
+const SWITCHES: f32 = 4.0;
+
+/// The least width of the name of a row. A narrower panel first leaves out the time, then draws
+/// the state mark over the icon.
+const NAME_WIDTH: f32 = 90.0;
+
+/// The gap between the columns of a row.
+const COLUMN_GAP: f32 = 2.0;
+
+/// The size of the state mark drawn over the icon, and of the box that holds it.
+const BADGE_SIZE: f32 = 9.0;
 
 /// How long a step runs before its row shows a spinner, in seconds.
 const BUSY_AFTER_S: f64 = 0.3;
@@ -161,6 +175,7 @@ impl StepsPanel {
         let args = [("number", number_text.as_str())];
         let mut indent = 0.0;
         let head = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = COLUMN_GAP;
             let left = ui.cursor().left();
             let grip = ui.add(
                 egui::Label::new(icon_text(glyph::GRIP).weak())
@@ -174,22 +189,51 @@ impl StepsPanel {
                 ui.label(&number_text);
             });
             let import = is_kind(document, step, scene::IMPORT);
-            cell(ui, SLOT_WIDTH, egui::Align::Center, |ui| {
+            let icon = cell(ui, SLOT_WIDTH, egui::Align::Center, |ui| {
                 ui.label(icon_text(if import { Icon::OPEN } else { Icon::CUBE }));
+                ui.max_rect()
             });
             let selected = session.selected_step() == Some(step);
             // The name takes what is left, so that the columns after it line up in every row.
-            let gap = ui.spacing().item_spacing.x;
-            let columns = TIME_WIDTH + SWITCHES * (SLOT_WIDTH + gap) + gap;
-            let room = (ui.available_width() - columns).max(SLOT_WIDTH);
+            let slot = SLOT_WIDTH + COLUMN_GAP;
+            let free = ui.available_width() - SWITCHES * slot - COLUMN_GAP;
+            let timed = free - slot - TIME_WIDTH - COLUMN_GAP >= NAME_WIDTH;
+            let badged = free - slot < NAME_WIDTH;
+            let mut room = free;
+            if !badged {
+                room -= slot;
+            }
+            if timed {
+                room -= TIME_WIDTH + COLUMN_GAP;
+            }
+            let room = room.max(NAME_WIDTH);
             indent = ui.cursor().left() - left;
+            let catalog = session.editor().catalog();
+            let name = step_name(document, catalog, cx.strings(), step);
+            // A step that takes less than a millisecond has no time worth naming.
+            let worth_naming = |time: &Duration| *time >= Duration::from_millis(1);
+            let time = info.time.filter(worth_naming).map(|time| {
+                let (key, amount) = if time < Duration::from_secs(1) {
+                    (ListText::Milliseconds, time.as_millis().to_string())
+                } else {
+                    (ListText::Seconds, format!("{:.1}", time.as_secs_f64()))
+                };
+                cx.strings().format(key, &[("time", &amount)])
+            });
+            let hint = step_hint(document, cx.strings(), step);
+            let hover: Vec<&str> = hint.into_iter().chain(time.as_deref()).collect();
             let response = cell(ui, room, egui::Align::Min, |ui| {
                 ui.add(
-                    egui::Button::selectable(selected, step_name(document, cx, step))
+                    egui::Button::selectable(selected, name)
                         .truncate()
                         .sense(egui::Sense::click_and_drag()),
                 )
             });
+            let response = if hover.is_empty() {
+                response
+            } else {
+                response.on_hover_text(hover.join("\n"))
+            };
             follow_focus(&response);
             response.dnd_set_drag_payload(Dragged(step));
             if response.clicked() {
@@ -199,22 +243,18 @@ impl StepsPanel {
                 select(cx, vec![model], Some(step));
             }
             row_menu(&response, cx, &ROW_MENU);
-            cell(ui, TIME_WIDTH, egui::Align::Max, |ui| {
-                // A step that takes less than a millisecond has no time worth naming.
-                let worth_naming = |time: &Duration| *time >= Duration::from_millis(1);
-                if let Some(time) = info.time.filter(worth_naming) {
-                    let (key, amount) = if time < Duration::from_secs(1) {
-                        (ListText::Milliseconds, time.as_millis().to_string())
-                    } else {
-                        (ListText::Seconds, format!("{:.1}", time.as_secs_f64()))
-                    };
-                    ui.weak(cx.strings().format(key, &[("time", &amount)]));
-                }
-            });
+            if timed {
+                cell(ui, TIME_WIDTH, egui::Align::Max, |ui| {
+                    if let Some(time) = &time {
+                        ui.weak(time);
+                    }
+                });
+            }
             let hovered = ui.rect_contains_pointer(egui::Rect::from_x_y_ranges(
                 ui.clip_rect().x_range(),
                 ui.min_rect().y_range(),
-            )) || response.has_focus();
+            )) || response.has_focus()
+                || selected;
 
             let on = value(document, step, "on") != Some(&Value::Bool(false));
             let key = if on {
@@ -261,7 +301,26 @@ impl StepsPanel {
                 run(cx, "step.show", &settings);
             }
 
-            self.state_mark(ui, cx, step, &info);
+            cell(ui, SLOT_WIDTH, egui::Align::Center, |ui| {
+                warning_mark(ui, cx.strings(), &info);
+            });
+            if badged {
+                let size = egui::Vec2::splat(BADGE_SIZE);
+                let corner = egui::Rect::from_min_size(icon.max - size, size);
+                let layout = egui::Layout::centered_and_justified(egui::Direction::LeftToRight);
+                let builder = egui::UiBuilder::new().max_rect(corner).layout(layout);
+                let ui = &mut ui.new_child(builder);
+                for font in ui.style_mut().text_styles.values_mut() {
+                    font.size = BADGE_SIZE;
+                }
+                ui.spacing_mut().interact_size = size;
+                self.state_mark(ui, cx, step, &info, BADGE_SIZE);
+            } else {
+                cell(ui, SLOT_WIDTH, egui::Align::Center, |ui| {
+                    let side = ui.spacing().interact_size.y;
+                    self.state_mark(ui, cx, step, &info, side);
+                });
+            }
         });
         let line = ui.horizontal(|ui| {
             // A long result is cut rather than widen the panel; the whole text shows on hover.
@@ -275,7 +334,10 @@ impl StepsPanel {
                 StepState::WaitingFor(from) => {
                     let at = chain.iter().position(|id| id == from);
                     let at = at.map_or_else(
-                        || step_name(document, cx, *from),
+                        || {
+                            let catalog = cx.session().editor().catalog();
+                            step_name(document, catalog, cx.strings(), *from)
+                        },
                         |index| (index + 1).to_string(),
                     );
                     ui.weak(cx.strings().format(Text::WaitingForStep, &[("step", &at)]));
@@ -323,19 +385,17 @@ impl StepsPanel {
         rect
     }
 
-    /// The glyph for where the step's result stands, and one for its warnings.
+    /// The glyph for where the step's result stands; a spinner `side` across while it runs.
     fn state_mark(
         &mut self,
         ui: &mut egui::Ui,
         cx: &PanelContext<'_>,
         step: ObjectId,
         info: &StepInfo,
+        side: f32,
     ) {
         let strings = cx.strings();
         let weak = ui.visuals().weak_text_color();
-        cell(ui, SLOT_WIDTH, egui::Align::Center, |ui| {
-            warning_mark(ui, strings, info);
-        });
         if !matches!(info.state, StepState::Running { .. }) {
             self.running_since.remove(&step);
         }
@@ -353,13 +413,11 @@ impl StepsPanel {
                 let since = *self.running_since.entry(step).or_insert(now);
                 if now - since >= BUSY_AFTER_S {
                     let word = strings.text(ListText::Busy);
-                    cell(ui, SLOT_WIDTH, egui::Align::Center, |ui| {
-                        let response = ui.add(egui::Spinner::new());
-                        response.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, word)
-                        });
-                        response.on_hover_text(word);
+                    let response = ui.add(egui::Spinner::new().size(side));
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, word)
                     });
+                    response.on_hover_text(word);
                 } else {
                     let left = Duration::from_secs_f64(BUSY_AFTER_S - (now - since));
                     ui.ctx().request_repaint_after(left);
@@ -367,9 +425,7 @@ impl StepsPanel {
                 return;
             }
         };
-        cell(ui, SLOT_WIDTH, egui::Align::Center, |ui| {
-            mark(ui, icon, strings.text(word), colour);
-        });
+        mark(ui, icon, strings.text(word), colour);
     }
 }
 
@@ -405,22 +461,6 @@ fn cell<R>(
         add(ui)
     })
     .inner
-}
-
-/// The step's own name, else the name of its type.
-fn step_name(document: &Document, cx: &PanelContext<'_>, step: ObjectId) -> String {
-    let label = text_of(document, step, "label");
-    if !label.is_empty() {
-        return label.to_owned();
-    }
-    let catalog = cx.session().editor().catalog();
-    document
-        .object(step)
-        .and_then(|object| catalog.kind(object.kind()))
-        .map_or_else(
-            || cx.strings().text(ListText::Unknown).to_owned(),
-            |kind| kind.label.clone(),
-        )
 }
 
 /// The button that offers every step type that takes the result of another.

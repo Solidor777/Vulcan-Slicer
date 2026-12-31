@@ -429,6 +429,7 @@ fn step_node(
     if frozen {
         notes.push(strings.text(GraphText::Frozen).to_owned());
     }
+    notes.extend(labels::step_hint(document(cx), strings, id).map(str::to_owned));
     let inputs: Vec<ParamName> = inputs(cx, object)
         .into_iter()
         .map(|(name, _)| name)
@@ -438,7 +439,7 @@ fn step_node(
         shape: Shape::Step,
         members: vec![id],
         fold: reference(object, "fold"),
-        name: name_of(cx.session(), id),
+        name: labels::step_name(document(cx), cx.session().editor().catalog(), strings, id),
         facts,
         notes,
         warned,

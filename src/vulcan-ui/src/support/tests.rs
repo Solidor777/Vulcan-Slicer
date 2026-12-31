@@ -90,6 +90,29 @@ fn the_fields_of_a_card_stay_inside_a_narrow_panel() {
 }
 
 #[test]
+fn the_rules_fit_a_narrow_panel() {
+    let (mut bench, _) = supported();
+    for width in [140.0, 170.0] {
+        bench.harness.set_size(egui::vec2(width, 1600.0));
+        bench.draw();
+        bench.draw();
+        for name in ["Lift", "Raft thickness", "Braces from", "Layer read"] {
+            let label = bench
+                .harness
+                .get_by_role_and_label(egui::accesskit::Role::Label, name)
+                .rect();
+            let field = bench
+                .harness
+                .get_by_role_and_label(egui::accesskit::Role::SpinButton, name)
+                .rect();
+            assert!(label.right() <= width, "{name} at {width}: {label:?}");
+            assert!(field.right() <= width, "{name} at {width}: {field:?}");
+            assert!(field.top() >= label.bottom(), "{name} at {width}");
+        }
+    }
+}
+
+#[test]
 fn a_card_changes_its_rule() {
     let (mut bench, step) = supported();
     let third = "Rule 3: Medium tree on overhangs from 45°";

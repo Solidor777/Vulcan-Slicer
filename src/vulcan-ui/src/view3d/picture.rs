@@ -13,8 +13,8 @@ use vulcan_graph::ObjectId;
 use vulcan_render::screen::ScreenRect;
 use vulcan_render::{
     Camera, Colours, CutPlane, GizmoDrawing, ItemKind, LayerColours, Light, Look,
-    MESH_MEMORY_BYTES, MeshBlock, Palette, PickHit, Scene, SceneItem, ViewRenderer, WireBlock,
-    block_count, build_block, build_wire,
+    MESH_MEMORY_BYTES, MeshBlock, Palette, PickHit, Scene, SceneItem, UNPICKED, ViewRenderer,
+    WireBlock, block_count, build_block, build_wire,
 };
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
@@ -25,9 +25,6 @@ mod tests;
 
 /// How far the colour of the model under the pointer goes toward white, from 0 to 1.
 const HOVER_LIFT: f32 = 0.35;
-
-/// The object number of a template, which stands for no model, so that a pick of it says nothing.
-const NO_MODEL: u32 = u32::MAX - 1;
 
 /// A small mesh drawn over the models: a highlight or a ghost.
 pub(super) struct Extra {
@@ -204,7 +201,7 @@ impl Picture {
         }
         let wanted: Vec<SceneItem> = models
             .iter()
-            .flat_map(|model| items(&model.look, 0).chain(items(&model.templates, NO_MODEL)))
+            .flat_map(|model| items(&model.look, 0).chain(items(&model.templates, UNPICKED)))
             .chain(extras.iter().cloned())
             .collect();
         let blocks = self.renderer.missing_blocks(&wanted);
@@ -324,7 +321,7 @@ impl Picture {
                     .iter()
                     .map(|(mesh, _)| (model.id, ItemKind::Faint, Arc::clone(mesh))),
             );
-            drawn.extend(items(&model.templates, NO_MODEL).map(|item| SceneItem {
+            drawn.extend(items(&model.templates, UNPICKED).map(|item| SceneItem {
                 kind: ItemKind::Faint,
                 colour: model.colour.unwrap_or(scene.model_colour),
                 ..item

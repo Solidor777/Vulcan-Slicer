@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use glam::DVec3;
 use vulcan_cmd::control::{ControlAnswer, ControlReply, ControlRequest, KeysAction, WaitUntil};
 use vulcan_cmd::{JobState, KeyChord};
 use vulcan_graph::project::value_to_json;
@@ -1248,6 +1249,17 @@ fn the_save_dialog_offers_the_machines_ending() {
 }
 
 #[test]
+fn the_graph_workspace_shows_the_issues() {
+    let mut window = Window::new(None);
+    let graph = Value::Choice("graph".to_owned());
+
+    window.run("workspace.show", &[("workspace", graph)]);
+
+    let issues = PanelId::parse("lists.issues").unwrap();
+    assert!(window.app().dock().visible_panels().contains(&issues));
+}
+
+#[test]
 fn a_saved_layout_with_the_old_list_opens() {
     let folder = scratch_dir();
     let path = folder.join(LAYOUTS_FILE);
@@ -1262,4 +1274,107 @@ fn a_saved_layout_with_the_old_list_opens() {
     assert!(messages.is_empty(), "{messages:?}");
     assert!(!dock.visible_panels().contains(&old_list));
     assert!(dock.is_visible(&PanelId::parse("lists.issues").unwrap()));
+}
+
+/// Presses the primary button at `from` and takes the pointer to `to` with the button still down.
+fn start_drag(window: &mut Window, from: egui::Pos2, to: egui::Pos2) {
+    window.harness.drag_at(from);
+    window.harness.step();
+    window.harness.hover_at(from.lerp(to, 0.5));
+    window.harness.step();
+    window.harness.hover_at(to);
+    window.harness.step();
+}
+
+#[test]
+fn a_tool_ends_when_preview_opens() {
+    let mut window = Window::new(None);
+    window.change_project();
+    window.edit("view.tool", &[("tool", Value::Choice("move".to_owned()))]);
+    assert_eq!(window.app().tool(), "move");
+
+    for workspace in ["preview", "prepare"] {
+        let workspace = Value::Choice(workspace.to_owned());
+        window.edit("workspace.show", &[("workspace", workspace)]);
+        assert_eq!(window.app().tool(), "select");
+    }
+}
+
+#[test]
+fn a_cancelled_drag_lets_the_results_through() {
+    let mut window = Window::new(None);
+    window.change_project();
+    let model = window.app().session().selection().primary().unwrap();
+    let frame = window.app().core.engine.evaluator().frames().end(model);
+    let on_model = frame.transform_point3(DVec3::splat(2.0));
+    let on_plate = window.app().view.screen_point(on_model).unwrap();
+    // The Select tool draws a box with this drag.
+    start_drag(&mut window, on_plate, on_plate + egui::vec2(60.0, 40.0));
+
+    let paths = Value::List(vec![Value::Path(window.solid())]);
+    window.edit(CMD_IMPORT, &[("paths", paths)]);
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(5));
+        window.harness.step();
+    }
+    assert_eq!(window.models(), 1, "the import waits for the drag");
+
+    window.harness.key_press(egui::Key::Escape);
+    window.finish_jobs();
+    assert_eq!(window.models(), 2);
+}
+
+#[test]
+fn a_drag_says_its_message_once_at_the_end() {
+    let mut window = Window::new(None);
+    let [block, other, cutter] = [(), (), ()].map(|()| {
+        window.change_project();
+        window.app().session().selection().primary().unwrap()
+    });
+    window.settle();
+    let origin = |window: &mut Window, model| {
+        let frames = window.app().core.engine.evaluator().frames();
+        frames.end(model).transform_point3(DVec3::ZERO)
+    };
+    for (model, offset) in [
+        (other, DVec3::new(3.0, 0.0, 0.0)),
+        (cutter, DVec3::splat(2.0)),
+    ] {
+        let by = origin(&mut window, block) - origin(&mut window, model) + offset;
+        let objects = ("objects", Value::RefList(vec![model]));
+        window.edit("object.move", &[objects, ("by", Value::Point3(by))]);
+    }
+    for model in [block, other] {
+        let link = |model| Value::Ref(Some(model));
+        window.edit(
+            "shape.subtract",
+            &[("model", link(model)), ("with", link(cutter))],
+        );
+        window.settle();
+    }
+    window.edit("select.set", &[("objects", Value::RefList(vec![block]))]);
+    window.edit("view.tool", &[("tool", Value::Choice("move".to_owned()))]);
+    // The model stands clear of the tool rail and the bars.
+    window.edit("view.frame", &[]);
+    window.settle();
+    window.app().message = None;
+
+    let start = origin(&mut window, block);
+    let centre = start + DVec3::splat(5.0);
+    let screen = |window: &mut Window, at| window.app().view.screen_point(at).unwrap();
+    let along = screen(&mut window, centre + DVec3::X);
+    let millimetre = f64::from(along.distance(screen(&mut window, centre)));
+    // The X arrow is 90 points long.
+    let grab = centre + DVec3::X * (60.0 / millimetre);
+    let from = screen(&mut window, grab);
+    let to = screen(&mut window, grab + DVec3::X * 5.0);
+    start_drag(&mut window, from, to);
+    window.frames();
+    let moved = origin(&mut window, block);
+    assert!(moved.x > start.x, "the drag moves the model: {moved}");
+    assert_eq!(window.app().message, None);
+
+    window.harness.drop_at(to);
+    window.frames();
+    assert!(window.app().message.is_some());
 }

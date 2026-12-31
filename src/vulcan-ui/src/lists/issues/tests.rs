@@ -157,8 +157,8 @@ fn without_a_resin_the_list_offers_to_choose_one() {
     bench.harness.get_by_label("Choose resin");
 }
 
-#[test]
-fn a_step_that_failed_stands_in_the_issue_list_with_its_fix() {
+/// The panel over a model with a step that failed, in a project that has no issue.
+fn failed_step() -> PanelBench {
     let folder = scratch_dir();
     let path = folder.join("open.stl");
     // A tetrahedron that lacks one face.
@@ -202,6 +202,12 @@ fn a_step_that_failed_stands_in_the_issue_list_with_its_fix() {
                 .iter()
                 .any(|found| found.step == Some(step))
     });
+    bench
+}
+
+#[test]
+fn a_step_that_failed_stands_in_the_issue_list_with_its_fix() {
+    let bench = failed_step();
 
     let row = bench
         .harness
@@ -209,6 +215,20 @@ fn a_step_that_failed_stands_in_the_issue_list_with_its_fix() {
         .rect();
     let fix = bench.harness.get_by_label("Rebuild").rect();
     assert!(fix.y_range().contains(row.center().y), "{fix:?} {row:?}");
+}
+
+#[test]
+fn with_a_kind_chosen_and_no_issue_left_the_problem_and_the_choice_stay() {
+    let mut bench = failed_step();
+
+    bench.run(
+        "issue.show_kind",
+        &[("kind", Value::Choice("island".to_owned()))],
+    );
+    bench.draw();
+
+    bench.harness.get_by_label("Rebuild");
+    bench.harness.get_by_label("Kind: Island");
 }
 
 #[test]

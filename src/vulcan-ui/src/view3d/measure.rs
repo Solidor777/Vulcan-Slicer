@@ -48,6 +48,11 @@ impl Measure {
         }
     }
 
+    /// Whether a place of project `project` has been taken.
+    pub(super) fn begun(&self, project: u64) -> bool {
+        self.project == project && self.first.is_some()
+    }
+
     /// The distance between two places of project `project`.
     pub(super) fn between(project: u64, first: DVec3, second: DVec3) -> Measure {
         Measure {

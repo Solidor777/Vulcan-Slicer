@@ -332,6 +332,33 @@ fn a_folded_node_is_pasted_onto_another_model() {
 }
 
 #[test]
+fn a_cut_takes_no_step_that_was_only_added_while_the_graph_was_away() {
+    let mut window = Window::new();
+    let a = window.import("a.stl");
+    let show = |window: &mut Window, workspace: &str| {
+        let workspace = Value::Choice(workspace.to_owned());
+        window.run("workspace.show", &[("workspace", workspace)]);
+    };
+    show(&mut window, "graph");
+    window.menu("a", "Open");
+    show(&mut window, "prepare");
+    for kind in ["step.hollow", "step.repair", "step.skin"] {
+        let kind = Value::Text(kind.to_owned());
+        window.run(
+            "step.add",
+            &[("model", Value::Ref(Some(a))), ("kind", kind)],
+        );
+    }
+    show(&mut window, "graph");
+
+    window.press(egui::Event::Cut);
+
+    let after = window.kinds(a);
+    let kinds: Vec<&str> = after.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(kinds, ["import", "place", "hollow", "repair"]);
+}
+
+#[test]
 fn each_kind_of_step_has_its_own_icon() {
     let mut bench = PanelBench::new(Box::new(GraphView::default()));
     let model = bench.import_boxes(&[[[0.0; 3], [20.0; 3]]]);

@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use eframe::egui::{self, Pos2, Rect};
 
-use self::bars::View3dText;
+pub(crate) use self::bars::View3dText;
 pub(crate) use self::holes::{HoleRef, keep_picked_hole, pick_hole, picked_hole};
 pub(crate) use self::supports::spot_value;
 use crate::TextKey;
@@ -274,8 +274,10 @@ enum Request {
 #[derive(Debug)]
 struct Shared {
     tool: Tool,
-    /// The workspace the brush was started in; `None` until one is shown with it on.
-    brush_in: Option<Workspace>,
+    /// The workspace the tool was started in; `None` until one is shown with it on.
+    tool_in: Option<Workspace>,
+    /// What the view drawn last has to say in the status bar.
+    told: ViewTold,
     /// The model the wait for another one was started for, and the way the next click on another
     /// model combines the two.
     other: Option<(ObjectId, Combine)>,
@@ -326,7 +328,8 @@ impl Default for Shared {
     fn default() -> Shared {
         Shared {
             tool: Tool::default(),
-            brush_in: None,
+            tool_in: None,
+            told: ViewTold::default(),
             other: None,
             support_tool: SupportTool::default(),
             add_type: "Medium".to_owned(),
@@ -363,6 +366,17 @@ impl Default for Shared {
     }
 }
 
+/// What of the view's state the status bar words its hint by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ViewTold {
+    /// Escape has a step to take back.
+    pub(crate) back: bool,
+    /// The tool works on a chosen model and none is chosen.
+    pub(crate) unchosen: bool,
+    /// The Cut tool has a plane.
+    pub(crate) plane: bool,
+}
+
 /// The 3D view as a mod of the engine, which holds its panel and window commands, and of the
 /// window, which holds its view. Clones share the active tool and the view drawn last.
 #[derive(Clone, Debug, Default)]
@@ -383,13 +397,18 @@ impl View3dUiMod {
         lock(&self.shared).support = support;
     }
 
-    /// Ends the brush when `shown` is not the workspace it was started in. A brush just turned on
+    /// Ends the tool when `shown` is not the workspace it was started in. A tool just turned on
     /// belongs to the workspace shown next, since what turns it on may show that workspace first.
-    pub(crate) fn keep_brush(&self, shown: Workspace) {
+    pub(crate) fn keep_tool(&self, shown: Workspace) {
         let mut shared = lock(&self.shared);
-        if shared.tool == Tool::Paint && *shared.brush_in.get_or_insert(shown) != shown {
+        if shared.tool != Tool::Select && *shared.tool_in.get_or_insert(shown) != shown {
             shared.tool = Tool::Select;
         }
+    }
+
+    /// What the view drawn last says in the status bar.
+    pub(crate) fn told(&self) -> ViewTold {
+        lock(&self.shared).told
     }
 
     /// The settings Arrange runs with: those last set in the bar of the view.
@@ -506,7 +525,7 @@ fn register_measure(
         } else {
             Tool::Measure
         };
-        shared.brush_in = None;
+        shared.tool_in = None;
         shared.other = None;
         Ok(())
     }))?;
@@ -564,7 +583,7 @@ impl Mod for View3dUiMod {
             if let Some((tool, ..)) = Tool::ALL.into_iter().find(|(_, known, ..)| *known == id) {
                 let mut shared = lock(&shared);
                 shared.tool = tool;
-                shared.brush_in = None;
+                shared.tool_in = None;
                 shared.other = None;
             }
             Ok(())

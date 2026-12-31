@@ -692,3 +692,38 @@ fn a_text_survives_a_switch_to_another_program() {
         .collect();
     assert_eq!(changes, [&ParamEdit::Set(Value::Text("Pair".to_owned()))]);
 }
+
+/// A box that the program gave the keyboard focus has its text unselected, so a click into it
+/// must choose the text for typing to replace it.
+#[test]
+fn typing_into_a_clicked_box_replaces_its_number() {
+    let value = FieldValue::Single(Value::mm(0.0));
+    let mut harness = harness_following(width_def(), value, true);
+    harness.run();
+    harness.get_by_label("Width").focus();
+    harness.run();
+    harness.get_by_label("Width").click();
+    harness.run();
+    harness.event(egui::Event::Text("8".to_owned()));
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let value = harness.state().value.clone();
+    assert_eq!(value, FieldValue::Single(Value::mm(8.0)));
+}
+
+#[test]
+fn an_emptied_box_keeps_its_value() {
+    let value = FieldValue::Single(Value::mm(5.0));
+    let mut harness = harness_following(width_def(), value, true);
+    harness.run();
+    harness.get_by_label("Width").click();
+    harness.run();
+    harness.key_press(egui::Key::Delete);
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().changes.is_empty());
+    // The box is a number box again, not a text field that shows what was refused.
+    let (role, text) = role_and_text(&harness, "Width");
+    assert_eq!(role, egui::accesskit::Role::SpinButton);
+    assert_eq!(text, "5.00 mm");
+}

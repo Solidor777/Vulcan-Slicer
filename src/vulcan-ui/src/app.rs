@@ -62,10 +62,10 @@ use crate::status::{self, file_title};
 use crate::strings::define_texts;
 use crate::support::{SupportUiMod, supports_line};
 use crate::theme::{CMD_CHOOSE, SharedThemes, ThemeMod, Themes, apply_theme, lock, themes_info};
-use crate::view3d::{HoleRef, keep_picked_hole};
+use crate::view3d::{HoleRef, View3dText, keep_picked_hole};
 use crate::{
-    GraphUiMod, ListsUiMod, PanelContext, Strings, Text, ThemeChoice, UiMod, UiRegistry,
-    UiRegistryError, View3dUiMod,
+    GraphUiMod, ListsUiMod, NavAction, NavigationMap, PanelContext, PointerButton, Strings, Text,
+    ThemeChoice, UiMod, UiRegistry, UiRegistryError, View3dUiMod,
 };
 
 #[cfg(test)]
@@ -96,15 +96,23 @@ define_texts! {
         StillRunning => "shell.still_running" = "{name} is still running. Closing stops it.",
         CloseAnyway => "shell.close_anyway" = "Close anyway",
         PickerOpen => "shell.picker_open" = "Close the open file window first.",
-        SelectHint => "shell.select_hint" = "Click a model to select it.",
-        PickOtherHint => "shell.pick_other_hint" = "Click the other model (Esc cancels)",
-        HandleHint => "shell.handle_hint" = "Drag a handle; Ctrl snaps, Esc cancels",
+        /// Placeholders: `turn`, `move`.
+        SelectHint => "shell.select_hint"
+            = "Click a model, or drag a box. {turn} button turns, {move} button moves.",
+        ButtonLeft => "shell.button_left" = "Left",
+        ButtonMiddle => "shell.button_middle" = "Middle",
+        ButtonRight => "shell.button_right" = "Right",
+        /// Placeholder: `hint`.
+        EscapeBack => "shell.escape_back" = "{hint} Escape: back",
+        PickOtherHint => "shell.pick_other_hint" = "Click the other model.",
+        HandleHint => "shell.handle_hint" = "Drag a handle; Ctrl snaps.",
         FaceHint => "shell.face_hint" = "Click a flat area to put it on the plate.",
-        CutHint => "shell.cut_hint" = "Click a face or drag; Ctrl snaps",
-        AttachHint => "shell.attach_hint" = "Click the model, then its new place",
-        DrainHoleHint => "shell.drain_hole_hint" = "Click to add or choose a hole",
-        MeasureHint => "shell.measure_hint" = "Click two places to measure",
-        PaintHint => "shell.paint_hint" = "Drag to paint; Shift erases",
+        CutPlaneHint => "shell.cut_plane_hint" = "Click a face to set the plane.",
+        CutHint => "shell.cut_hint" = "Click a face or drag; Ctrl snaps.",
+        AttachHint => "shell.attach_hint" = "Click the model, then its new place.",
+        DrainHoleHint => "shell.drain_hole_hint" = "Click to add or choose a hole.",
+        MeasureHint => "shell.measure_hint" = "Click two places to measure.",
+        PaintHint => "shell.paint_hint" = "Drag to paint; Shift erases.",
         SelectSupportHint => "shell.select_support_hint" = "Click a support; drag its ends",
         AddSupportHint => "shell.add_support_hint" = "Click the model to add a support there.",
         BraceHint => "shell.brace_hint" = "Click two supports to brace",
@@ -320,6 +328,8 @@ pub struct ShellApp {
     resin_for: Option<ObjectId>,
     /// The status bar's message.
     message: Option<String>,
+    /// What the last command of a drag said, shown once the drag is over.
+    drag_said: Option<Option<String>>,
     /// The message of the save that failed last.
     failed_save: Option<String>,
     /// The failed jobs already told in the status bar.
@@ -462,6 +472,7 @@ impl ShellApp {
             framing: Vec::new(),
             copied: None,
             failed_save: None,
+            drag_said: None,
             quitting: false,
             recovery,
             closing: None,
@@ -550,7 +561,7 @@ impl ShellApp {
         }
         self.take_requests(&ctx);
         self.keep_re_place(&ctx);
-        self.view.keep_brush(self.dock.workspace());
+        self.view.keep_tool(self.dock.workspace());
         let preview = self.dock.workspace() == Workspace::Preview;
         self.view.set_in_preview(preview);
         self.view
@@ -558,7 +569,22 @@ impl ShellApp {
         if preview && self.follow.look(&mut self.core.engine) {
             ctx.request_repaint();
         }
+        self.hold_results_while_dragging(&ctx);
         if self.quitting {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Keeps the results of jobs waiting while the pointer is down in a drag, so that none comes
+    /// between its edits. What the last edit of a drag said is shown once the drag is over. The
+    /// drag is read from the toolkit each frame, so every way it can end releases the results.
+    fn hold_results_while_dragging(&mut self, ctx: &egui::Context) {
+        let held =
+            ctx.input(|input| input.pointer.any_down() && input.pointer.latest_pos().is_some());
+        let dragging = held && ctx.dragged_id().is_some();
+        self.core.engine.hold_results(dragging);
+        if !dragging && let Some(said) = self.drag_said.take() {
+            self.message = said;
             ctx.request_repaint();
         }
     }
@@ -745,6 +771,7 @@ impl ShellApp {
             }
             PanelEffect::Invoke(command, given) => self.invoke_with(&command, given),
             PanelEffect::CancelGesture(gesture) => {
+                self.drag_said = None;
                 self.core.engine.cancel_gesture(gesture);
             }
             PanelEffect::CancelJob(id) => {
@@ -793,13 +820,19 @@ impl ShellApp {
         params: ParamValues,
         gesture: Option<vulcan_graph::GestureId>,
     ) {
+        let in_gesture = gesture.is_some();
         match self.core.engine.run(&command, &params, gesture) {
             // What a finished command said takes the message place.
             Ok(Ran::Done) => {
                 let strings = &self.core.strings;
                 let said = self.core.engine.session().said().iter();
                 let said: Vec<String> = said.map(|said| strings.message(said)).collect();
-                self.message = (!said.is_empty()).then(|| said.join(" "));
+                let said = (!said.is_empty()).then(|| said.join(" "));
+                if in_gesture {
+                    self.drag_said = Some(said);
+                } else {
+                    self.message = said;
+                }
                 if ["clipboard.copy", "clipboard.cut"].contains(&command.to_string().as_str()) {
                     self.copied = self.core.engine.session().clip_text();
                 }
@@ -829,7 +862,10 @@ impl ShellApp {
                     CommandId::parse(CMD_SAVE_AS).expect("a built-in command id is valid");
                 self.invoke(&save_as);
             }
-            Err(error) => self.message = Some(self.core.strings.message(&error.message())),
+            Err(error) => {
+                self.drag_said = None;
+                self.message = Some(self.core.strings.message(&error.message()));
+            }
         }
     }
 
@@ -1247,6 +1283,7 @@ impl ShellApp {
         // The 3D view has the model's tools in Prepare and those of supports in Support.
         // While an item waits for its new place, what a click does is said beside the item.
         let re_placing = crate::support::asked_re_place(ui.ctx()).is_some();
+        let told = self.view.told();
         let hint = match self.dock.workspace() {
             _ if self.view.picking() => Some(ShellText::PickOtherHint),
             Workspace::Support if self.view.paints_supports(env.session()) => {
@@ -1257,6 +1294,7 @@ impl ShellApp {
             Workspace::Prepare => Some(match self.view.tool() {
                 "select" => ShellText::SelectHint,
                 "lay_on_face" => ShellText::FaceHint,
+                "cut" if !told.plane => ShellText::CutPlaneHint,
                 "cut" => ShellText::CutHint,
                 "attach" => ShellText::AttachHint,
                 "drain_hole" => ShellText::DrainHoleHint,
@@ -1273,10 +1311,24 @@ impl ShellApp {
             Workspace::Graph => None,
         };
         // With the Add tool drawing fins, the status bar says what the bar of the tool says.
+        let unchosen =
+            told.unchosen && self.dock.workspace() == Workspace::Prepare && !self.view.picking();
         let hint = match self.view.fin_hint(ui.ctx()) {
-            Some(fin) if hint == Some(ShellText::AddSupportHint) => Some(env.strings.text(fin)),
-            _ => hint.map(|text| env.strings.text(text)),
+            Some(fin) if hint == Some(ShellText::AddSupportHint) => {
+                Some(env.strings.text(fin).to_owned())
+            }
+            _ if unchosen => Some(env.strings.text(View3dText::ChooseModel).to_owned()),
+            _ => hint.map(|text| match text {
+                ShellText::SelectHint => select_hint(env.strings, env.navigation),
+                _ => env.strings.text(text).to_owned(),
+            }),
         };
+        let hint = hint.map(|hint| match told.back {
+            true => env
+                .strings
+                .format(ShellText::EscapeBack, &[("hint", &hint)]),
+            false => hint,
+        });
         let supports = (self.dock.workspace() == Workspace::Support)
             .then(|| supports_line(env))
             .flatten();
@@ -1284,7 +1336,7 @@ impl ShellApp {
             supports: supports.as_deref(),
             message: self.message.as_deref(),
             offer_save_as: self.message.is_some() && self.message == self.failed_save,
-            hint,
+            hint: hint.as_deref(),
         };
         let clicked = egui::Panel::bottom("status_bar")
             .show(ui, |ui| {
@@ -1913,6 +1965,22 @@ impl ShellApp {
     }
 }
 
+/// The hint of the Select tool, with the buttons that `navigation` turns and moves the view by.
+fn select_hint(strings: &Strings, navigation: &NavigationMap) -> String {
+    let button = |action| {
+        let button = navigation.gesture(action).map(|gesture| gesture.button);
+        let text = match button {
+            Some(PointerButton::Primary) => ShellText::ButtonLeft,
+            Some(PointerButton::Middle) => ShellText::ButtonMiddle,
+            _ => ShellText::ButtonRight,
+        };
+        strings.text(text)
+    };
+    let moves = button(NavAction::Pan).to_lowercase();
+    let turns = button(NavAction::Orbit);
+    strings.format(ShellText::SelectHint, &[("turn", turns), ("move", &moves)])
+}
+
 /// Brings the window back when it is minimized, which is the one change made to its state.
 fn restore(ctx: &egui::Context) {
     if ctx.input(|input| input.viewport().minimized) == Some(true) {
@@ -1990,7 +2058,7 @@ fn default_slots() -> [Slots; 4] {
         ]],
         shares: [0.0, 0.74, 0.26],
     };
-    let mut with_peel = with_issues;
+    let mut with_peel = with_issues.clone();
     with_peel.insert(1, panel("preview.peel"));
     let preview = Slots {
         left: vec![vec![panel("preview.layer")]],
@@ -2005,7 +2073,7 @@ fn default_slots() -> [Slots; 4] {
     let graph = Slots {
         left: vec![vec![panel(VIEW_PANEL)]],
         centre: vec![panel("graph.view")],
-        bottom,
+        bottom: with_issues.clone(),
         right: vec![vec![panel(shell_mod::PANEL_PROPERTIES)]],
         shares: [0.26, 0.48, 0.26],
     };

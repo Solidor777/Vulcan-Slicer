@@ -20,6 +20,7 @@ pub use gizmo::{
 };
 pub use gpu::{
     Colours, CutPlane, ItemKind, LayerColours, Light, Look, MESH_MEMORY_BYTES, MeshBlock, PickHit,
-    Scene, SceneItem, ViewRenderer, WireBlock, block_count, build_block, build_wire, picture,
+    Scene, SceneItem, UNPICKED, ViewRenderer, WireBlock, block_count, build_block, build_wire,
+    picture,
 };
 pub use palette::{Palette, Rgb};

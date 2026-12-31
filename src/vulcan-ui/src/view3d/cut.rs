@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The Cut tool: a plane over the selected model with an arrow along its direction and two
 //! rings that tilt it, and the bar that cuts there. While a Cut step is selected the same
-//! handles change that step.
+//! handles change that step. A cut that is not made yet has no plane until one is set.
 
-use eframe::egui::Ui;
+#[cfg(test)]
+mod tests;
+
+use eframe::egui::{self, Pos2, Rect, Ui, vec2};
 use glam::{DAffine3, DMat3, DVec2, DVec3};
 use vulcan_cmd::{ParamValues, Value};
 use vulcan_graph::eval::MeshSource;
@@ -17,12 +20,24 @@ use super::scene::{Model, Parts};
 use super::{command_id, name};
 use crate::PanelContext;
 
-/// Every choice of what is kept, with its id and its name.
-const KEEPS: [(&str, View3dText); 3] = [
-    ("this", View3dText::KeepThis),
-    ("other", View3dText::KeepOther),
-    ("both", View3dText::KeepBoth),
+/// Every choice of what is kept, with its id, its name and its hover text. The side kept by
+/// `this` is marked A, that of `other` B.
+const KEEPS: [(&str, View3dText, View3dText); 3] = [
+    ("this", View3dText::KeepThis, View3dText::KeepThisHelp),
+    ("other", View3dText::KeepOther, View3dText::KeepOtherHelp),
+    ("both", View3dText::KeepBoth, View3dText::KeepBothHelp),
 ];
+
+/// Every button that sets the plane across an axis of the world.
+const AXES: [(DVec3, View3dText, View3dText); 3] = [
+    (DVec3::X, View3dText::AxisX, View3dText::PlaneXHelp),
+    (DVec3::Y, View3dText::AxisY, View3dText::PlaneYHelp),
+    (DVec3::Z, View3dText::AxisZ, View3dText::PlaneZHelp),
+];
+
+/// How far from the plane the letters of its sides stand, and beside its arrow, in points.
+const LETTER_PT: f32 = 40.0;
+const BESIDE_PT: f32 = 22.0;
 
 /// The plane of a cut that is not made yet, in the model's imported coordinates, so that it
 /// stays on the model while that moves.
@@ -59,6 +74,11 @@ pub(super) struct CutView {
     /// A point of the plane and its unit direction, in world coordinates.
     at: DVec3,
     normal: DVec3,
+    /// Whether there is a plane: without one, `at` and `normal` are only where the buttons of
+    /// the axes start.
+    set: bool,
+    /// The middle of the box around the model, in world coordinates.
+    middle: DVec3,
     keep: &'static str,
 }
 
@@ -125,6 +145,11 @@ impl CutTool {
         self.held = None;
     }
 
+    /// Whether a plane is set over `model` for a cut that is not made yet.
+    pub(super) fn holds(&self, model: ObjectId) -> bool {
+        self.held.is_some_and(|held| held.model == model)
+    }
+
     /// The plane to show for the selected model. A selected Cut step also makes `models` show what
     /// comes into it. `middle` gives the middle of the box around a model's parts.
     pub(super) fn follow(
@@ -142,7 +167,7 @@ impl CutTool {
                 _ => default,
             };
             let keep = match object.value(&name("keep")) {
-                Some(Value::Choice(keep)) => KEEPS.iter().find(|(id, _)| id == keep),
+                Some(Value::Choice(keep)) => KEEPS.iter().find(|(id, ..)| id == keep),
                 _ => None,
             };
             let (at, normal) = (point("at", DVec3::ZERO), point("normal", DVec3::Z));
@@ -158,32 +183,34 @@ impl CutTool {
                 model.supports = None;
             }
             let frame = model.parts.first()?.1;
+            self.held = None;
             return Some(CutView {
                 model: first,
                 step: Some(step),
                 frame,
                 at: frame.transform_point3(at),
                 normal: to_world(&frame, normal),
-                keep: keep.map_or("both", |(id, _)| id),
+                set: true,
+                middle: middle(&model.parts)?,
+                keep: keep.map_or("both", |(id, ..)| id),
             });
         }
         let model = models.iter().find(|model| model.id == selected)?;
         let frame = model.parts.first()?.1;
-        let held = match self.held.filter(|held| held.model == selected) {
-            Some(held) => held,
-            None => Held {
-                model: selected,
-                at: frame.inverse().transform_point3(middle(&model.parts)?),
-                normal: to_imported(&frame, DVec3::Z),
-            },
-        };
-        self.held = Some(held);
+        let middle = middle(&model.parts)?;
+        let held = self.held.filter(|held| held.model == selected);
+        let (at, normal) = held.map_or((middle, DVec3::Z), |held| {
+            let at = frame.transform_point3(held.at);
+            (at, to_world(&frame, held.normal))
+        });
         Some(CutView {
             model: selected,
             step: None,
             frame,
-            at: frame.transform_point3(held.at),
-            normal: to_world(&frame, held.normal),
+            at,
+            normal,
+            set: held.is_some(),
+            middle,
             keep: self.keep,
         })
     }
@@ -220,12 +247,19 @@ impl CutTool {
         }
     }
 
-    /// The bar: which side is kept and, for a cut not made yet, the button that makes it.
+    /// The bar: the planes across the axes, which side is kept and, for a cut not made yet, the
+    /// button that makes it.
     pub(super) fn bar(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>, view: &CutView) {
-        ui.label(cx.strings().text(View3dText::Keep));
-        for (id, label) in KEEPS {
-            let label = cx.strings().text(label);
-            if ui.selectable_label(view.keep == id, label).clicked() && view.keep != id {
+        for (axis, label, help) in AXES {
+            let button = ui.button(cx.strings().text(label));
+            if button.on_hover_text(cx.strings().text(help)).clicked() {
+                self.set(cx, view, view.middle, axis, None);
+            }
+        }
+        ui.separator();
+        for (id, label, help) in KEEPS {
+            let choice = ui.selectable_label(view.keep == id, cx.strings().text(label));
+            if choice.on_hover_text(cx.strings().text(help)).clicked() {
                 match view.step {
                     Some(step) => {
                         let keep = Value::List(vec![Value::Choice(id.to_owned())]);
@@ -236,7 +270,15 @@ impl CutTool {
                 }
             }
         }
-        if view.step.is_none() && ui.button(cx.strings().text(View3dText::CutNow)).clicked() {
+        if view.step.is_some() {
+            return;
+        }
+        let button = egui::Button::new(cx.strings().text(View3dText::CutNow));
+        let button = ui.add_enabled(view.set, button);
+        if button
+            .on_hover_text(cx.strings().text(View3dText::CutNowHelp))
+            .clicked()
+        {
             let inverse = view.frame.inverse();
             let values = ParamValues::from([
                 (name("model"), Value::Ref(Some(view.model))),
@@ -270,25 +312,51 @@ impl CutView {
         self.model
     }
 
+    /// Whether there is a plane.
+    pub(super) fn is_set(&self) -> bool {
+        self.set
+    }
+
     /// The plane as it cuts the picture.
-    pub(super) fn plane(&self) -> CutPlane {
-        CutPlane {
+    pub(super) fn plane(&self) -> Option<CutPlane> {
+        self.set.then_some(CutPlane {
             normal: self.normal,
             at: self.at,
             slab_mm: None,
             ghost: false,
-        }
+        })
     }
 
     /// The handles: the arrow along the plane's direction and the rings that tilt it.
-    pub(super) fn gizmo(&self) -> Gizmo {
+    pub(super) fn gizmo(&self) -> Option<Gizmo> {
         let across = self.normal.any_orthonormal_vector();
-        Gizmo {
+        self.set.then_some(Gizmo {
             mode: GizmoMode::Plane,
             centre: self.at,
             axes: DMat3::from_cols(across, self.normal.cross(across), self.normal),
             snap: GizmoSnap::default(),
+        })
+    }
+
+    /// Where the letters of the two sides stand on the screen, for a plane seen by `camera` in
+    /// `rect`: on each side of the plane along its direction, beside the arrow.
+    pub(super) fn letters(&self, camera: &Camera, rect: Rect) -> Option<[(Pos2, View3dText); 2]> {
+        if !self.set {
+            return None;
         }
+        let viewport = DVec2::new(rect.width().into(), rect.height().into());
+        let step = camera.pixel_size_at(self.at, viewport) * f64::from(LETTER_PT);
+        let from = camera.project(self.at, viewport)?;
+        let to = camera.project(self.at + self.normal * step, viewport)?;
+        let along = (to - from).normalize_or(DVec2::X);
+        let at = rect.min + vec2(from.x as f32, from.y as f32);
+        let along = vec2(along.x as f32, along.y as f32);
+        let beside = along.rot90() * BESIDE_PT;
+        // The side `this` keeps is the one the direction points away from.
+        Some([
+            (at - along * LETTER_PT + beside, View3dText::SideA),
+            (at + along * LETTER_PT + beside, View3dText::SideB),
+        ])
     }
 }
 
@@ -310,14 +378,19 @@ pub(super) struct CutDrag {
 
 impl CutDrag {
     /// The handles where the drag has taken them.
-    pub(super) fn shown(&self) -> Gizmo {
+    pub(super) fn shown(&self) -> Option<Gizmo> {
         self.now.gizmo()
     }
 
-    pub(super) fn new(tool: &CutTool, view: CutView, handle: Handle, from: DVec2) -> CutDrag {
+    pub(super) fn new(
+        tool: &CutTool,
+        view: CutView,
+        (gizmo, handle): (Gizmo, Handle),
+        from: DVec2,
+    ) -> CutDrag {
         CutDrag {
             start: view,
-            gizmo: view.gizmo(),
+            gizmo,
             handle,
             from,
             gesture: GestureId::fresh(),

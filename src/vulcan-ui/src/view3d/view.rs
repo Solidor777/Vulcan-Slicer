@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The view of the panel: the camera, the mouse in the picture and what is drawn over it.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::BTreeSet;
 use std::f64::consts::FRAC_PI_4;
 use std::sync::{Arc, Mutex};
@@ -44,7 +47,9 @@ use super::scene::{Bounds, Model, Target, models, plate_size, selected_nodes, ta
 use super::section::{self, Cut, SectionDrag};
 use super::slider::{self, Slider};
 use super::supports::{Sight, SupportDrag, SupportView, Tooling};
-use super::{Request, Shared, SupportTool, Tool, command_id, lock, menu, name, paints_supports};
+use super::{
+    Request, Shared, SupportTool, Tool, ViewTold, command_id, lock, menu, name, paints_supports,
+};
 use crate::control::input_unanswered;
 use crate::panel_context::{plate_of, right_clicked};
 use crate::support::{asked_re_place, shown_model};
@@ -114,6 +119,23 @@ enum Drag {
     Cancelled,
 }
 
+/// One step Escape takes back.
+#[derive(Clone, Copy)]
+enum Back {
+    /// The wait for another model.
+    Wait,
+    /// The plane of the Cut tool.
+    Plane,
+    /// The first click of an attachment.
+    Attach,
+    /// The places measured between.
+    Measure,
+    /// The chosen drain hole.
+    Hole,
+    /// The tool itself.
+    Tool,
+}
+
 /// What a pick was asked for.
 #[derive(Clone, Copy, PartialEq)]
 enum Pick {
@@ -136,6 +158,8 @@ enum Pick {
 
 pub(super) struct View3dView {
     shared: Arc<Mutex<Shared>>,
+    /// The tool of the frame being drawn.
+    tool: Tool,
     camera: Camera,
     side: ViewCamera,
     /// The free camera while a side camera is looked through.
@@ -329,6 +353,7 @@ impl View3dView {
     pub(super) fn new(shared: Arc<Mutex<Shared>>) -> View3dView {
         View3dView {
             shared,
+            tool: Tool::Select,
             camera: Camera::fixed(),
             side: ViewCamera::Free,
             free: Camera::fixed(),
@@ -673,30 +698,54 @@ impl View3dView {
         }
     }
 
-    /// Leaves on Esc the wait for another model, else the first click of an attachment, else the
-    /// lay on face tool or the brush.
-    fn leave_tool(&mut self, ui: &Ui, cx: &mut PanelContext<'_>, tool: Tool) {
-        let waiting = lock(&self.shared).other.is_some();
-        let attaching = tool == Tool::Attach && self.attacher.waiting();
-        let ends = matches!(tool, Tool::Paint | Tool::LayOnFace | Tool::Measure);
-        if (waiting || attaching || ends)
-            && self.drag.is_none()
+    /// What Escape takes back next: what was last set, else the tool.
+    fn step_back(&self, cx: &PanelContext<'_>) -> Option<Back> {
+        let shared = lock(&self.shared);
+        if shared.other.is_some() {
+            return Some(Back::Wait);
+        }
+        let model = cx.session().selection().primary();
+        let project = cx.session().project();
+        Some(match self.tool {
+            Tool::Select => return None,
+            Tool::Cut if model.is_some_and(|model| self.cutter.holds(model)) => Back::Plane,
+            Tool::Attach if self.attacher.waiting() => Back::Attach,
+            Tool::Measure if shared.measure.begun(project) => Back::Measure,
+            Tool::DrainHole if self.holes.has_chosen() => Back::Hole,
+            _ => Back::Tool,
+        })
+    }
+
+    /// Takes one step back. True when there was a step to take back.
+    fn back(&mut self, cx: &mut PanelContext<'_>) -> bool {
+        let Some(step) = self.step_back(cx) else {
+            return false;
+        };
+        match step {
+            Back::Wait => lock(&self.shared).other = None,
+            Back::Plane => self.cutter.leave(),
+            Back::Attach => self.attacher.leave(),
+            Back::Measure => lock(&self.shared).measure = Measure::default(),
+            Back::Hole => self.holes.unchoose(),
+            Back::Tool => {
+                let select = Value::Choice(Tool::Select.id().to_owned());
+                let settings = ParamValues::from([(name("tool"), select)]);
+                cx.run_command(command_id("view.tool"), settings, None);
+            }
+        }
+        true
+    }
+
+    /// Steps back on an Esc that no drag, menu or field takes.
+    fn escape(&mut self, ui: &Ui, cx: &mut PanelContext<'_>) {
+        let pressed = self.drag.is_none()
             && self.menu.is_none()
             && !cx.keys_blocked()
             && !ui.ctx().text_edit_focused()
-            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
-        {
-            if waiting {
-                lock(&self.shared).other = None;
-                return;
-            }
-            if attaching {
-                self.attacher.leave();
-                return;
-            }
-            let select = Value::Choice(Tool::Select.id().to_owned());
-            let settings = ParamValues::from([(name("tool"), select)]);
-            cx.run_command(command_id("view.tool"), settings, None);
+            && ui.input(|input| input.modifiers.is_none() && input.key_pressed(Key::Escape));
+        if pressed && self.back(cx) {
+            ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+            ui.ctx().request_repaint();
         }
     }
 
@@ -760,10 +809,12 @@ impl View3dView {
                 let held =
                     gizmo.and_then(|gizmo| Some((gizmo, gizmo.hit(&self.camera, viewport, from)?)));
                 self.drag = Some(match (held, target) {
-                    (Some((_, handle)), _) if cutting.is_some() => cutting
-                        .map_or(Drag::Cancelled, |view| {
-                            Drag::Cut(Box::new(CutDrag::new(&self.cutter, view, handle, from)))
-                        }),
+                    (Some((_, handle)), _) if cutting.is_some() => {
+                        cutting.zip(gizmo).map_or(Drag::Cancelled, |(view, gizmo)| {
+                            let held = (gizmo, handle);
+                            Drag::Cut(Box::new(CutDrag::new(&self.cutter, view, held, from)))
+                        })
+                    }
                     // Measuring is done by clicks.
                     _ if tool == Tool::Measure => Drag::Cancelled,
                     _ if drilling && self.holes.start_drag() => Drag::Hole,
@@ -1265,7 +1316,7 @@ impl View3dView {
         }
         self.follow_requests(cx, models, plate, viewport.x / viewport.y);
         self.play(ui, cx, content.preview);
-        let gizmo = cutting.map_or_else(|| Self::gizmo(tool, target), |view| Some(view.gizmo()));
+        let gizmo = cutting.map_or_else(|| Self::gizmo(tool, target), |view| view.gizmo());
         let around = self.around(models, plate, false);
         self.turn(ui, &response, around.centre());
         let handle = cut.and_then(|cut| section::Handle::new(cut, &around, &self.camera, rect));
@@ -1274,7 +1325,7 @@ impl View3dView {
         let choices = *lock(&self.shared).choices();
         let plane = cutting.map_or_else(
             || cut.map(|cut| cut.ranged(choices.section_plane(cut.plane()))),
-            |view| Some(view.plane()),
+            |view| view.plane(),
         );
         self.plane = plane;
         self.interact(ui, cx, &response, gizmo, content, &over);
@@ -1286,7 +1337,7 @@ impl View3dView {
 
         let (gizmo, highlighted) = match &self.drag {
             Some(Drag::Handle(drag)) => (Some(drag.gizmo()), Some(drag.handle)),
-            Some(Drag::Cut(drag)) => (Some(drag.shown()), Some(drag.handle)),
+            Some(Drag::Cut(drag)) => (drag.shown(), Some(drag.handle)),
             _ => {
                 let at = ui.input(|input| input.pointer.hover_pos());
                 let under = gizmo
@@ -1482,6 +1533,11 @@ impl View3dView {
         } else {
             lay::paint(&painter, &over.faces, hovered);
         }
+        if let Some(letters) = cutting.and_then(|view| view.letters(&self.camera, rect)) {
+            for (at, letter) in letters {
+                text(at, Align2::CENTER_CENTER, cx.strings().text(letter));
+            }
+        }
         {
             let mut shared = lock(&self.shared);
             if tool == Tool::Measure {
@@ -1640,16 +1696,17 @@ impl PanelView for View3dView {
             let (preview, opened) = (shared.preview, shared.opened);
             (tool, preview, section, opened, tooling, measuring)
         };
+        self.tool = tool;
         match &tooling {
             Some(tooling) => {
-                self.leave_tool(ui, cx, tool);
+                self.escape(ui, cx);
                 if self.drag.is_none() && self.menu.is_none() {
                     self.support.leave(ui, cx, tooling.tool);
                 }
             }
             None => {
                 self.support.cancel();
-                self.leave_tool(ui, cx, tool);
+                self.escape(ui, cx);
             }
         }
         let view = cx.session().view_state();
@@ -1690,6 +1747,7 @@ impl PanelView for View3dView {
         // The Cut tool's plane takes the place of the cross-section.
         let section = section.filter(|_| tool != Tool::Cut);
         let cut = section.and_then(|held| Cut::new(held, layer, from, preview, &slice));
+        let (mut unchosen, mut plane_set) = (false, false);
         ui.horizontal_top(|ui| {
             theme::panel(ui, |ui| match &tooling {
                 Some(tooling) => {
@@ -1731,6 +1789,14 @@ impl PanelView for View3dView {
                 if selected_nodes(cx.session()).is_empty() {
                     self.copies = None;
                 }
+                plane_set = cutting.is_some_and(|view| view.is_set());
+                unchosen = match tool {
+                    Tool::Move | Tool::Turn | Tool::Scale => target.is_none(),
+                    Tool::Cut | Tool::DrainHole | Tool::Attach => {
+                        !models.iter().any(|model| Some(model.id) == selected)
+                    }
+                    _ => false,
+                };
                 if let Some(copies) = &mut self.copies {
                     if !how_many(ui, cx, copies) {
                         self.copies = None;
@@ -1740,8 +1806,12 @@ impl PanelView for View3dView {
                     ui.horizontal_wrapped(|ui| {
                         if let Some((_, hint)) = other {
                             ui.label(cx.strings().text(hint));
-                        } else if let Some(view) = &cutting {
-                            self.cutter.bar(ui, cx, view);
+                        } else if unchosen {
+                            ui.label(cx.strings().text(View3dText::ChooseModel));
+                        } else if tool == Tool::Cut {
+                            if let Some(view) = &cutting {
+                                self.cutter.bar(ui, cx, view);
+                            }
                         } else if tool == Tool::DrainHole {
                             self.holes.bar(ui, cx);
                         } else if tool == Tool::Attach {
@@ -1809,5 +1879,14 @@ impl PanelView for View3dView {
                 });
             });
         });
+        // The status bar is drawn before the view, so it takes these in the next frame.
+        let told = ViewTold {
+            back: self.step_back(cx).is_some(),
+            unchosen,
+            plane: plane_set,
+        };
+        if std::mem::replace(&mut lock(&self.shared).told, told) != told {
+            ui.ctx().request_repaint();
+        }
     }
 }

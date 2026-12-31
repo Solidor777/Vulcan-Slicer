@@ -305,15 +305,17 @@ fn paste_steps(
         .iter()
         .map(|step| spare_of(context, model, step, &mut taken))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut last = after;
+    let mut pasted = Vec::new();
     edit_keeping(context, &BTreeSet::from([model]), |edit| {
-        last = insert_steps(edit, model, after, copied, spares)?;
+        pasted = insert_steps(edit, model, after, copied, spares)?;
         Ok(())
     })?;
+    let last = pasted.last().copied().unwrap_or(after);
     if shown == Some(after) {
         context.show_step(model, Some(last));
     }
     context.select_step(Some(last));
+    context.paste_made(pasted);
     Ok(())
 }
 
@@ -350,7 +352,7 @@ fn move_places(value: &mut Value, marks: &BTreeMap<u32, u32>) {
 }
 
 /// Inserts the steps and folds of `copied` anew behind `after` in the chain of `model`, each
-/// with its model of spare pieces from `spares`, and returns the last of the steps. A pasted
+/// with its model of spare pieces from `spares`, and returns the steps in their order. A pasted
 /// step is not frozen, turns and scales about the middle of `model`, and has its places on the
 /// surfaces of the steps pasted before it.
 fn insert_steps(
@@ -359,7 +361,7 @@ fn insert_steps(
     after: ObjectId,
     copied: &StepClip,
     spares: Vec<Option<SpareModel>>,
-) -> Result<ObjectId, CommandError> {
+) -> Result<Vec<ObjectId>, CommandError> {
     let middle = import_middle(edit.document(), model);
     // The mark each copied step had, and the one its pasted step has.
     let mut marks = BTreeMap::new();
@@ -368,6 +370,7 @@ fn insert_steps(
         let new = edit.insert(fold.kind(), fold.values().clone())?;
         folds.insert(fold.id(), new);
     }
+    let mut made = Vec::new();
     let mut last = after;
     for (record, spare) in copied.steps.iter().zip(spares) {
         let mut values = record.values().clone();
@@ -409,10 +412,11 @@ fn insert_steps(
         if old != 0 {
             marks.insert(old, new);
         }
+        made.push(step);
         last = step;
     }
     scene::remove_empty_folds(edit)?;
-    Ok(last)
+    Ok(made)
 }
 
 /// Copies the chosen nodes to the clip and removes what it took, but the cutters that cut models

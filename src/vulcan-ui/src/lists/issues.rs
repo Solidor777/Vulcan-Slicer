@@ -303,7 +303,8 @@ impl IssuesPanel {
                 _ => None,
             })
             .collect();
-        if !list.issues.is_empty() {
+        // A chosen kind stays in sight, so that it can be changed back.
+        if !list.issues.is_empty() || cx.session().issue_view().kind.is_some() {
             head(ui, cx, &list, &issues);
         }
         if rows.is_empty() {

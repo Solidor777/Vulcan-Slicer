@@ -34,7 +34,7 @@ use crate::strings::define_texts;
 use crate::support::{edit_list, rule_cards};
 use crate::theme::{self, PANEL_MARGIN};
 use crate::units::{DECIMALS, display_number, suffix, to_display};
-use crate::{Icon, PanelContext, PanelView, Strings, Text};
+use crate::{Icon, PanelContext, PanelView, Strings, Text, labels};
 
 #[cfg(test)]
 mod tests;
@@ -290,11 +290,16 @@ const ARROW_WIDTH: f32 = 24.0;
 /// The largest share of the panel's width the names of the settings take.
 const LABEL_SHARE: f32 = 0.45;
 
+/// A form narrower than this puts each field under its name.
+const STACKED_BELOW: f32 = 200.0;
+
 /// The widths of the two columns of the form, in logical pixels.
 #[derive(Clone, Copy)]
 struct Columns {
     label: f32,
     field: f32,
+    /// Whether each field stands under its name, for a form too narrow to hold both in a row.
+    stacked: bool,
 }
 
 impl Columns {
@@ -315,10 +320,21 @@ impl Columns {
             })
             .fold(0.0_f32, f32::max);
         let available = ui.available_width();
+        if available < STACKED_BELOW {
+            return Columns {
+                label: available,
+                field: available,
+                stacked: true,
+            };
+        }
         let label = widest.ceil().min(available * LABEL_SHARE);
         let gaps = 2.0 * ui.spacing().item_spacing.x;
         let field = (available - label - gaps - ARROW_WIDTH).max(0.0);
-        Columns { label, field }
+        Columns {
+            label,
+            field,
+            stacked: false,
+        }
     }
 }
 
@@ -373,19 +389,29 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
     };
     let catalog = session.registry().catalog();
     let kind = catalog.kind(first.kind());
-    let title = if objects.len() == 1 {
+    let step_title = match existing[..] {
+        [step] if first.kind().to_string().starts_with("step.") => Some(step),
+        _ => None,
+    };
+    let title = if let Some(step) = step_title {
+        labels::step_name(document, catalog, strings, step)
+    } else if objects.len() == 1 {
         kind.map_or_else(|| first.kind().to_string(), |schema| schema.label.clone())
     } else {
         let count = objects.len().to_string();
         strings.format(Text::PropertiesObjects, &[("count", &count)])
     };
+    let hint = step_title.and_then(|step| labels::step_hint(document, strings, step));
     if let [step] = existing[..]
         && let Some((plate, slice)) = slice_step(document)
         && step == slice
     {
         changes_line(ui, cx, plate, step);
     }
-    ui.heading(title);
+    let heading = ui.heading(title);
+    if let Some(hint) = hint {
+        heading.on_hover_text(hint);
+    }
     // A Supports step shows its rules as cards above its other settings.
     let supports = match existing[..] {
         [step] if kind_is(first, SUPPORTS) => model_of(document, step).map(|model| (model, step)),
@@ -563,7 +589,7 @@ pub(crate) fn setting_rows(
                             cx.run_command(writer.command(), settings, gesture);
                         }
                     };
-                ui.horizontal_top(|ui| {
+                let row = |ui: &mut egui::Ui| {
                     let height = ui.spacing().interact_size.y;
                     let mut text = egui::RichText::new(shown_name(strings, def));
                     if default.is_some() {
@@ -636,7 +662,12 @@ pub(crate) fn setting_rows(
                             write(cx, ParamEdit::Set(default.clone()), None);
                         }
                     }
-                });
+                };
+                if columns.stacked {
+                    ui.vertical(row);
+                } else {
+                    ui.horizontal_top(row);
+                }
             }
         };
         if headed && slice.is_some() {

@@ -55,8 +55,8 @@ pub(super) struct Canvas {
     pub(super) drag: Option<Drag>,
     /// The steps selected along with the selected one.
     pub(super) marked: BTreeSet<ObjectId>,
-    /// The steps of the level as last drawn.
-    known: BTreeSet<ObjectId>,
+    /// The steps of the paste seen last.
+    pasted: Vec<ObjectId>,
     /// When each running node was first seen running.
     running_since: BTreeMap<ObjectId, f64>,
 }
@@ -104,20 +104,22 @@ impl Canvas {
         }
     }
 
-    /// Marks the steps that are new in `level` when the selected one is among them, as after a
-    /// paste.
-    pub(super) fn mark_new(&mut self, level: &Level, selected: Option<ObjectId>) {
-        let steps: BTreeSet<ObjectId> = level
-            .nodes
-            .iter()
-            .filter(|node| node.shape != Shape::OnPlate)
-            .flat_map(|node| node.members.iter().copied())
-            .collect();
-        let new: BTreeSet<ObjectId> = steps.difference(&self.known).copied().collect();
-        if !self.known.is_empty() && selected.is_some_and(|step| new.contains(&step)) {
-            self.marked = new;
+    /// Marks the steps of a paste, once, when they are all in `level` and the selected step is
+    /// one of them.
+    pub(super) fn mark_pasted(
+        &mut self,
+        level: &Level,
+        pasted: &[ObjectId],
+        selected: Option<ObjectId>,
+    ) {
+        if pasted == self.pasted {
+            return;
         }
-        self.known = steps;
+        self.pasted = pasted.to_vec();
+        let here = |step| level.nodes.iter().any(|node| node.members.contains(step));
+        if selected.is_some_and(|step| pasted.contains(&step)) && pasted.iter().all(here) {
+            self.marked = pasted.iter().copied().collect();
+        }
     }
 
     /// Frames the whole graph again once the layout that follows this frame is there.

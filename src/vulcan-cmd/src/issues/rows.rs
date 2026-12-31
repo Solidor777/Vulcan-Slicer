@@ -38,18 +38,17 @@ pub(super) fn folded(issue: &Issue, view: IssueView) -> bool {
 
 impl IssueList {
     /// The issues that have a row of their own, as they stand in the list: the strong ones, then
-    /// the others in the order `view` has. Where problems are listed, the issues of `told`, each a
-    /// model and a kind, are left out: a problem of the model tells of them.
+    /// the others in the order `view` has. The issues of `told`, each a model and a kind, are
+    /// left out: a problem of the model tells of them.
     pub(super) fn stepped(
         &self,
         view: IssueView,
         told: &BTreeSet<(ObjectId, IssueKind)>,
     ) -> Vec<&Issue> {
         let is_told = |issue: &Issue| {
-            view.kind.is_none()
-                && issue
-                    .model
-                    .is_some_and(|model| told.contains(&(model, issue.kind)))
+            issue
+                .model
+                .is_some_and(|model| told.contains(&(model, issue.kind)))
         };
         let mut rows = self.rows(view);
         rows.retain(|issue| !is_told(issue) && !folded(issue, view));
@@ -61,15 +60,12 @@ impl IssueList {
 impl Engine {
     /// The list of what is wrong with the project and `plate`, as it is shown: the problems, those
     /// that keep a step or the slice from working first, then the issues, and last the small
-    /// overhangs as one row. A list of one kind of issue holds no problems.
+    /// overhangs as one row. The problems are listed whatever kind of issue `view` shows.
     pub fn list_rows(&self, plate: ObjectId) -> Vec<ListRow> {
         vulcan_prof::scope!(crate::CMD, "issues.rows");
         let view = self.session().issue_view();
         let list = self.issues(plate);
-        let mut problems = match view.kind {
-            None => self.problems(),
-            Some(_) => Vec::new(),
-        };
+        let mut problems = self.problems();
         problems.sort_by_key(|problem| !self.blocks(problem));
         let mut rows: Vec<ListRow> = problems.into_iter().map(ListRow::Problem).collect();
         let told = self.told(plate, &list);

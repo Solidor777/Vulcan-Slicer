@@ -309,6 +309,8 @@ pub(crate) struct SessionChanges {
     pub(crate) selection: Option<Selection>,
     /// The new selected step.
     pub(crate) selected_step: Option<Option<ObjectId>>,
+    /// The steps the run pasted.
+    pub(crate) pasted: Vec<ObjectId>,
     /// The new view state.
     pub(crate) view: Option<ViewState>,
     /// The steps to show, each as a model and the step or none, in the order asked.
@@ -440,6 +442,11 @@ impl<'a> CommandContext<'a> {
     /// Sets the selected step, or none, after the run. A later call replaces an earlier one.
     pub fn select_step(&mut self, step: Option<ObjectId>) {
         self.changes.selected_step = Some(step);
+    }
+
+    /// Names `steps` as those the run pasted.
+    pub(crate) fn paste_made(&mut self, steps: Vec<ObjectId>) {
+        self.changes.pasted = steps;
     }
 
     /// Makes `model` show `step` after the run, or show as usual with `None`.

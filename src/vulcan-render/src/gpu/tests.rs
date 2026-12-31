@@ -371,6 +371,29 @@ fn a_mesh_out_of_view_goes_when_memory_is_short() {
 }
 
 #[test]
+fn a_template_does_not_keep_a_pick_from_the_model_behind() {
+    let (device, queue) = fixtures::device();
+    let mut renderer = ViewRenderer::new(&device, &queue, MESH_MEMORY_BYTES);
+    let mesh = Arc::new(cube());
+    let above = DAffine3::from_translation(dvec3(0.0, 0.0, 150.0));
+    let items = [
+        item(&mesh, DAffine3::IDENTITY),
+        SceneItem {
+            object: UNPICKED,
+            kind: ItemKind::Faint,
+            ..item(&mesh, above)
+        },
+    ];
+    fill(&mut renderer, &items);
+    let handles = GizmoDrawing::default();
+    renderer.draw(&top(), [SIDE, SIDE], &scene(&items, DVec3::ZERO, &handles));
+
+    let hits = pick(&mut renderer, dvec2(100.0, 100.0));
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].object, 0);
+}
+
+#[test]
 fn glass_shows_what_is_behind() {
     let (device, queue) = fixtures::device();
     let mesh = Arc::new(cube());
@@ -646,7 +669,7 @@ fn edges_are_drawn_on_direct3d() {
         ..scene(&items, DVec3::ZERO, &handles)
     };
     let dots = picture(&device, &queue, &top(), [SIDE, SIDE], &shown);
-    let background = BACKGROUND.map(|c| (c * 255.0).round() as u8);
+    let background = Palette::PRINT.background;
     assert_eq!(pixel(&dots, 100, 75), background);
     assert_eq!(pixel(&dots, 50, 75), [51, 153, 102]);
 }

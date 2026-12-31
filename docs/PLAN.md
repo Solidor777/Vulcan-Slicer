@@ -55,7 +55,7 @@ You asked for this before the work on filament. It needs no printer. Where each 
 **Done when:**
 
 - You copy the stock dark theme, change a colour, and see every panel, the graph and the 3D view follow at once. After a restart the theme is still there.
-- In both stock themes all text and marks can be read: contrast of at least 4.5 for text and 3 for marks, measured.
+- In both stock themes all text and marks can be read: contrast of at least 4.5 for text and 3 for marks to their background, and a clear colour distance to the grey of a model for marks painted on it, measured.
 - A person or agent new to the program gets from a model file to a saved resin print file with nothing but the window, and never needs the graph.
 - You fold three steps of one model into a node, paste it onto another model, and it works there with the same settings. A step switched to template is seen faintly while you change a later one.
 - Each fault above is gone when you try it in the window, and the list of the walk has no open entry.

@@ -41,9 +41,9 @@ A value that several places share is one role: today the view's background is wr
 ### Marks that can be told apart
 
 - Paint on a selected model is violet, no longer orange like the selection.
-- An island is yellow, and "stable" of the balance mark is green: a fault and a good state no longer share a colour.
+- An island is yellow, a dark one in the light theme, and "stable" of the balance mark is green: a fault and a good state no longer share a colour.
 - A suction cup has one blue in every view.
-- In both stock themes a text has a contrast of at least 4.5 to its background, and a mark at least 3 to the view's background and to the grey of a model without a colour. A test measures this over the table. Source of the measure: WCAG 2, already used for the focus outline.
+- In both stock themes a text has a contrast of at least 4.5 to its background, and a mark at least 3 to the view's background (WCAG 2, already used for the focus outline). No colour reaches 3 both to a dark background and to the grey of a model, so a mark that is painted on a model differs from that grey by a measured colour distance instead (OKLab, at least 0.10). A test measures both over the table.
 - Colour is never the only sign: every mark that has a meaning also has its name in a list, a legend or a hover text.
 
 ### Where it lives
@@ -88,7 +88,7 @@ A newcomer made a resin, was told that it was saved, and could not save a print 
 - Paint asks what to paint before the first stroke; its bar begins with "Skin" or "Supports".
 - Rotate and Move with nothing chosen say "Choose a model first."
 - A tool of Prepare ends when Preview opens.
-- Scale shows the size in the unit of the project beside the percentage.
+- Scale shows the size in millimetres beside the percentage.
 - Dragging on empty ground draws a selection box. The status line names the buttons that turn and move the view.
 - A drain hole is marked where it was clicked, also on a solid model.
 
@@ -115,7 +115,7 @@ A newcomer made a resin, was told that it was saved, and could not save a print 
 
 | Seen | Why it stays |
 |---|---|
-| Two "Place" steps once a model has supports | The first turns the model before its supports are made, the second moves it with them. Joined, each move would make all supports anew. They get two names instead: "Turn" and "Move". |
+| Two "Place" steps once a model has supports | The first turns the model before its supports are made, the second moves it with them. Joined, each move would make all supports anew. They get two names instead: "Tilt and size" and "Position". |
 
 ## 3. The graph and speed
 

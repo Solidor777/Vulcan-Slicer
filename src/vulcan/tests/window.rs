@@ -440,7 +440,7 @@ fn from_a_file_to_a_saved_print_file() {
     window.press("A");
     window.press("Mod+R");
 
-    let ControlAnswer::Slice(slice, _) = window.run_tool("read_slice", json!({})) else {
+    let ControlAnswer::Slice(slice, ..) = window.run_tool("read_slice", json!({})) else {
         panic!("the slice is read");
     };
     assert_eq!(slice.layers, 200);

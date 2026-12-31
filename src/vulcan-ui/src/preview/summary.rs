@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Where the slice stands, with the button that leads on, and what printing it takes.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use vulcan_cmd::slice::{Refusal, SliceInfo, SliceState};
-use vulcan_cmd::{IssueSize, JobId, JobState};
+use vulcan_cmd::slice::{PreviewPicture, PrintPart, Refusal, RepairSum, SliceInfo, SliceState};
+use vulcan_cmd::{IssueSize, JobId, JobState, SummaryPage};
 use vulcan_graph::{Message, Value, built_in_name as name};
 
+use super::all_layers::AllLayersView;
+use super::peel::go_to;
+use super::table;
+use crate::lists::issues::size_text;
 use crate::lists::problems::fix_button;
 use crate::panel_context::scrolled_rows;
 use crate::shell_mod::{CMD_WORKSPACE, command_id};
 use crate::strings::define_texts;
 use crate::theme;
-use crate::{PanelContext, PanelView};
+use crate::{PanelContext, PanelView, Strings};
 
 define_texts! {
     pub(super) enum SummaryText {
@@ -56,8 +61,48 @@ define_texts! {
         CupHelp => "preview.cup_help"
             = "A suction cup; the force is an estimate, not calibrated for your printer.",
         Show => "preview.show_layer" = "Show",
+        ShowHelp => "preview.show_layer_help" = "Goes to this layer.",
+        OneSpeck => "preview.one_speck" = "1 speck removed",
+        /// Placeholder: `count`.
+        Specks => "preview.specks" = "{count} specks removed",
+        OneGap => "preview.one_gap" = "1 gap closed",
+        /// Placeholder: `count`.
+        Gaps => "preview.gaps" = "{count} gaps closed",
+        OneSkipped => "preview.one_skipped" = "1 layer skipped",
+        /// Placeholder: `count`.
+        Skipped => "preview.skipped" = "{count} layers skipped",
+        ChangedHelp => "preview.changed_help" = "What the layer fixes changed in this slice.",
+        FirstHelp => "preview.first_changed_help" = "Goes to the first layer that was changed.",
+        Smallest => "preview.smallest" = "Smallest",
+        /// Placeholders: `layer`, `area`.
+        SmallestHelp => "preview.smallest_help"
+            = "Goes to the layer that cures least, layer {layer}: {area}.",
+        Largest => "preview.largest" = "Largest",
+        /// Placeholders: `layer`, `area`.
+        LargestHelp => "preview.largest_help"
+            = "Goes to the layer that cures most, layer {layer}: {area}.",
+        /// Placeholder: `part`.
+        ToThisLayer => "preview.to_this_layer" = "To this layer: {part}",
+        ToThisLayerHelp => "preview.to_this_layer_help"
+            = "Time and resin up to and with the layer on show.",
+        /// Placeholder: `part`.
+        Left => "preview.left" = "Left: {part}",
+        LeftHelp => "preview.left_help" = "Time and resin above the layer on show.",
+        /// Placeholders: `width`, `height`.
+        PictureHelp => "preview.picture_help"
+            = "A picture in the print file, {width} \u{d7} {height}.",
+        Table => "preview.table" = "Table",
+        TableHelp => "preview.table_help" = "Height, area, pull and time of every layer.",
+        AllLayers => "preview.all_layers" = "All layers",
+        AllLayersHelp => "preview.all_layers_help"
+            = "One picture of the print: brighter is cured in more layers.",
+        Back => "preview.back" = "Back",
+        BackHelp => "preview.back_help" = "Back to the summary.",
     }
 }
+
+/// The most height a picture of the print file is shown with, points.
+const PICTURE_HEIGHT: f32 = 100.0;
 
 /// How long until the share shown is read again while the plate is sliced.
 const PROGRESS_PERIOD: Duration = Duration::from_millis(100);
@@ -215,10 +260,12 @@ fn shown_layer(
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.label(text).on_hover_text(cx.strings().text(help));
-        if ui.button(cx.strings().text(SummaryText::Show)).clicked() {
-            let settings = [(name("layer"), Value::Int(layer.into()))];
-            let settings = settings.into_iter().collect();
-            cx.run_command(command_id("view.layer"), settings, None);
+        let button = ui.button(cx.strings().text(SummaryText::Show));
+        if button
+            .on_hover_text(cx.strings().text(SummaryText::ShowHelp))
+            .clicked()
+        {
+            go_to(cx, layer as usize);
         }
     });
 }
@@ -256,81 +303,284 @@ fn cups(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
     }
 }
 
-/// What printing the slice takes, what it leaves out and why it cannot be saved.
-pub(super) struct SummaryPanel;
+/// What printing the slice takes, what it leaves out and why it cannot be saved, or in its place
+/// the table of the layers or the picture of all of them.
+#[derive(Default)]
+pub(super) struct SummaryPanel {
+    /// The pictures of the print file as they are drawn, with what they were made from.
+    pictures: Option<(Arc<Vec<PreviewPicture>>, Vec<egui::TextureHandle>)>,
+    all_layers: AllLayersView,
+}
 
 impl PanelView for SummaryPanel {
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
-        theme::panel(ui, |ui| scrolled_rows(ui, |ui| summary(ui, cx)));
+        theme::panel(ui, |ui| {
+            let page = cx.session().summary_page();
+            if page == SummaryPage::Summary {
+                scrolled_rows(ui, |ui| self.summary(ui, cx));
+                return;
+            }
+            let strings = cx.strings();
+            let back = ui.button(strings.text(SummaryText::Back));
+            if back
+                .on_hover_text(strings.text(SummaryText::BackHelp))
+                .clicked()
+            {
+                show_page(cx, SummaryPage::Summary);
+            }
+            let info = cx.slice();
+            if info.figures.is_empty() {
+                ui.weak(strings.text(SummaryText::NoNumbers));
+            } else if page == SummaryPage::Table {
+                table::show(ui, cx, &info);
+            } else {
+                self.all_layers.show(ui, cx);
+            }
+        });
     }
 }
 
-fn summary(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
-    let info = cx.slice();
-    let strings = cx.strings();
-    match &info.numbers {
-        Some(numbers) => {
-            if let Some(seconds) = numbers.time_s {
-                let total = (seconds / 60.0).round().max(1.0) as u64;
-                let minutes = (total % 60).to_string();
-                // Where the printer's own moves are left out, the time is a lower bound.
-                let (within, beyond) = if numbers.at_least {
-                    (SummaryText::AtLeastMinutes, SummaryText::AtLeastHours)
-                } else {
-                    (SummaryText::AboutMinutes, SummaryText::AboutHours)
-                };
-                ui.label(if total < 60 {
-                    strings.format(within, &[("minutes", &minutes)])
-                } else {
-                    let hours = grouped(total / 60);
-                    let args = [("hours", hours.as_str()), ("minutes", &minutes)];
-                    strings.format(beyond, &args)
-                });
-            }
-            let ml = amount(numbers.resin_ml);
-            ui.label(strings.format(SummaryText::Millilitres, &[("amount", &ml)]));
-            if let Some(grams) = numbers.weight_g {
-                let grams = amount(grams);
-                ui.label(strings.format(SummaryText::Grams, &[("amount", &grams)]));
-            }
-            ui.label(if info.layers == 1 {
-                strings.text(SummaryText::OneLayer).to_owned()
+/// Shows `page` in the panel through `preview.summary_shows`.
+fn show_page(cx: &mut PanelContext<'_>, page: SummaryPage) {
+    let choice = Value::Choice(page.choice_id().to_owned());
+    let settings = [(name("page"), choice)].into_iter().collect();
+    cx.run_command(command_id("preview.summary_shows"), settings, None);
+}
+
+/// About how long `seconds` of printing are; a lower bound where `at_least`.
+fn about(strings: &Strings, seconds: f64, at_least: bool) -> String {
+    let total = (seconds / 60.0).round().max(1.0) as u64;
+    let minutes = (total % 60).to_string();
+    let (within, beyond) = if at_least {
+        (SummaryText::AtLeastMinutes, SummaryText::AtLeastHours)
+    } else {
+        (SummaryText::AboutMinutes, SummaryText::AboutHours)
+    };
+    if total < 60 {
+        strings.format(within, &[("minutes", &minutes)])
+    } else {
+        let hours = grouped(total / 60);
+        let args = [("hours", hours.as_str()), ("minutes", &minutes)];
+        strings.format(beyond, &args)
+    }
+}
+
+/// An amount of resin in millilitres.
+fn millilitres(strings: &Strings, ml: f64) -> String {
+    strings.format(SummaryText::Millilitres, &[("amount", &amount(ml))])
+}
+
+/// The changes of the layer fixes in one line; none when they changed nothing.
+fn changed(strings: &Strings, repaired: RepairSum) -> Option<String> {
+    let kinds = [
+        (repaired.specks, SummaryText::OneSpeck, SummaryText::Specks),
+        (repaired.joins, SummaryText::OneGap, SummaryText::Gaps),
+        (
+            repaired.skipped,
+            SummaryText::OneSkipped,
+            SummaryText::Skipped,
+        ),
+    ];
+    let told: Vec<String> = kinds
+        .into_iter()
+        .filter(|&(count, ..)| count > 0)
+        .map(|(count, one, many)| {
+            if count == 1 {
+                strings.text(one).to_owned()
             } else {
-                let count = grouped(u64::from(info.layers));
-                strings.format(SummaryText::Layers, &[("count", &count)])
-            });
+                let count = grouped(u64::from(count));
+                strings.format(many, &[("count", &count)])
+            }
+        })
+        .collect();
+    (!told.is_empty()).then(|| told.join(", "))
+}
+
+/// The buttons to the layers that cure least and most.
+fn extremes(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, info: &SliceInfo) {
+    let strings = cx.strings();
+    let cured = || {
+        let areas = info.figures.iter().map(|figure| figure.area_mm2);
+        areas.enumerate().filter(|&(_, area)| area > 0.0)
+    };
+    let smallest = cured().min_by(|a, b| a.1.total_cmp(&b.1));
+    // Reversed, so that the lowest of several alike is taken.
+    let largest = cured().min_by(|a, b| b.1.total_cmp(&a.1));
+    ui.horizontal_wrapped(|ui| {
+        for (found, label, help) in [
+            (smallest, SummaryText::Smallest, SummaryText::SmallestHelp),
+            (largest, SummaryText::Largest, SummaryText::LargestHelp),
+        ] {
+            let Some((layer, area_mm2)) = found else {
+                continue;
+            };
+            let number = grouped(layer as u64 + 1);
+            let area = size_text(&IssueSize::AreaMm2(area_mm2));
+            let args = [("layer", number.as_str()), ("area", area.as_str())];
+            let button = ui.button(strings.text(label));
+            if button.on_hover_text(strings.format(help, &args)).clicked() {
+                go_to(cx, layer);
+            }
         }
-        None => {
-            ui.weak(strings.text(SummaryText::NoNumbers));
-        }
-    }
-    match info.beside {
-        0 => {}
-        1 => {
-            ui.label(strings.text(SummaryText::OneBeside));
-        }
-        count => {
-            let count = count.to_string();
-            ui.label(strings.format(SummaryText::Beside, &[("count", &count)]));
-        }
-    }
-    if let Some(peel) = info
+    });
+}
+
+/// What the print takes up to the layer on show, and what it still takes after it.
+fn parts(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, info: &SliceInfo) {
+    let strings = cx.strings();
+    let last = info.figures.len().saturating_sub(1) as u32;
+    let layer = cx.session().view_state().layer.min(last);
+    let at_least = info
         .numbers
         .as_ref()
-        .and_then(|numbers| numbers.peel.as_ref())
-    {
-        // Layers are counted from 1 for a person.
-        let layer = grouped(u64::from(peel.layer) + 1);
-        let force = format!("{:.0}", peel.force_n);
-        let args = [("layer", layer.as_str()), ("force", force.as_str())];
-        let text = strings.format(SummaryText::StrongestPull, &args);
-        shown_layer(ui, cx, &text, SummaryText::StrongestPullHelp, peel.layer);
+        .is_some_and(|numbers| numbers.at_least);
+    let told = |part: PrintPart| {
+        let ml = millilitres(strings, part.resin_ml);
+        match part.time_s {
+            // Nothing is left after the top layer, which is not rounded up to a minute.
+            Some(seconds) if seconds > 0.0 => {
+                format!("{}, {ml}", about(strings, seconds, at_least))
+            }
+            _ => ml,
+        }
+    };
+    let [done, left] = info.parts(layer);
+    for (part, text, help) in [
+        (done, SummaryText::ToThisLayer, SummaryText::ToThisLayerHelp),
+        (left, SummaryText::Left, SummaryText::LeftHelp),
+    ] {
+        ui.label(strings.format(text, &[("part", &told(part))]))
+            .on_hover_text(strings.text(help));
     }
-    cups(ui, cx);
-    // In every other state the line over the layer says what to do.
-    if info.state == SliceState::Ready
-        && let Some(why) = &info.cannot_save
-    {
-        refusal(ui, cx, why);
+}
+
+impl SummaryPanel {
+    fn summary(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+        let info = cx.slice();
+        let strings = cx.strings();
+        match &info.numbers {
+            Some(numbers) => {
+                // Where the printer's own moves are left out, the time is a lower bound.
+                if let Some(seconds) = numbers.time_s {
+                    ui.label(about(strings, seconds, numbers.at_least));
+                }
+                ui.label(millilitres(strings, numbers.resin_ml));
+                if let Some(grams) = numbers.weight_g {
+                    let grams = amount(grams);
+                    ui.label(strings.format(SummaryText::Grams, &[("amount", &grams)]));
+                }
+                ui.label(if info.layers == 1 {
+                    strings.text(SummaryText::OneLayer).to_owned()
+                } else {
+                    let count = grouped(u64::from(info.layers));
+                    strings.format(SummaryText::Layers, &[("count", &count)])
+                });
+            }
+            None => {
+                ui.weak(strings.text(SummaryText::NoNumbers));
+            }
+        }
+        match info.beside {
+            0 => {}
+            1 => {
+                ui.label(strings.text(SummaryText::OneBeside));
+            }
+            count => {
+                let count = count.to_string();
+                ui.label(strings.format(SummaryText::Beside, &[("count", &count)]));
+            }
+        }
+        if let Some(peel) = info
+            .numbers
+            .as_ref()
+            .and_then(|numbers| numbers.peel.as_ref())
+        {
+            // Layers are counted from 1 for a person.
+            let layer = grouped(u64::from(peel.layer) + 1);
+            let force = format!("{:.0}", peel.force_n);
+            let args = [("layer", layer.as_str()), ("force", force.as_str())];
+            let text = strings.format(SummaryText::StrongestPull, &args);
+            shown_layer(ui, cx, &text, SummaryText::StrongestPullHelp, peel.layer);
+        }
+        cups(ui, cx);
+        if !info.figures.is_empty() {
+            if let Some(text) = changed(strings, info.repaired) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(text)
+                        .on_hover_text(strings.text(SummaryText::ChangedHelp));
+                    if let Some(first) = info.repaired.first {
+                        let button = ui.button(strings.text(SummaryText::Show));
+                        if button
+                            .on_hover_text(strings.text(SummaryText::FirstHelp))
+                            .clicked()
+                        {
+                            go_to(cx, first as usize);
+                        }
+                    }
+                });
+            }
+            extremes(ui, cx, &info);
+            parts(ui, cx, &info);
+            self.pictures(ui, cx, &info.pictures);
+            ui.horizontal_wrapped(|ui| {
+                for (page, label, help) in [
+                    (
+                        SummaryPage::Table,
+                        SummaryText::Table,
+                        SummaryText::TableHelp,
+                    ),
+                    (
+                        SummaryPage::AllLayers,
+                        SummaryText::AllLayers,
+                        SummaryText::AllLayersHelp,
+                    ),
+                ] {
+                    let button = ui.button(strings.text(label));
+                    if button.on_hover_text(strings.text(help)).clicked() {
+                        show_page(cx, page);
+                    }
+                }
+            });
+        }
+        // In every other state the line over the layer says what to do.
+        if info.state == SliceState::Ready
+            && let Some(why) = &info.cannot_save
+        {
+            refusal(ui, cx, why);
+        }
+    }
+
+    /// The pictures of the print file, side by side.
+    fn pictures(
+        &mut self,
+        ui: &mut egui::Ui,
+        cx: &PanelContext<'_>,
+        pictures: &Arc<Vec<PreviewPicture>>,
+    ) {
+        let drawn = self
+            .pictures
+            .take()
+            .filter(|(of, _)| Arc::ptr_eq(of, pictures));
+        let (_, textures) = self.pictures.insert(drawn.unwrap_or_else(|| {
+            let textures = pictures.iter().map(|picture| {
+                let size = picture.size.map(|side| side as usize);
+                let image = egui::ColorImage::from_rgba_unmultiplied(size, &picture.rgba);
+                ui.ctx()
+                    .load_texture("print.picture", image, egui::TextureOptions::LINEAR)
+            });
+            (Arc::clone(pictures), textures.collect())
+        }));
+        let strings = cx.strings();
+        ui.horizontal_wrapped(|ui| {
+            for (texture, picture) in textures.iter().zip(pictures.iter()) {
+                let [width, height] = picture.size.map(|side| side.to_string());
+                let args = [("width", width.as_str()), ("height", height.as_str())];
+                let help = strings.format(SummaryText::PictureHelp, &args);
+                let image = egui::Image::new(texture)
+                    .max_size(egui::vec2(ui.available_width(), PICTURE_HEIGHT))
+                    .alt_text(help.clone());
+                ui.add(image).on_hover_text(help);
+            }
+        });
     }
 }

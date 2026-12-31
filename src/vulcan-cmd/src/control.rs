@@ -25,7 +25,9 @@ use vulcan_profile::Profile;
 use crate::issues::IssueList;
 use crate::slice::SliceInfo;
 use crate::supports::read::SupportsInfo;
-use crate::{CommandId, IssueView, JobInfo, KeyChord, Modifiers, PanelId, Problem, Registry};
+use crate::{
+    CommandId, IssueView, JobInfo, KeyChord, LayerView, Modifiers, PanelId, Problem, Registry,
+};
 
 pub mod json;
 pub mod server;
@@ -310,7 +312,7 @@ pub enum ControlAnswer {
         resins: Vec<Profile>,
     },
     /// The answer to `ControlRequest::ReadSlice`.
-    Slice(Box<SliceInfo>, Texts),
+    Slice(Box<SliceInfo>, Texts, LayerView),
     /// The answer to `ControlRequest::ReadIssues`.
     Issues(Arc<IssueList>, Texts, IssueView),
     /// The answer to `ControlRequest::FindSpot`; none where the ray meets no model.

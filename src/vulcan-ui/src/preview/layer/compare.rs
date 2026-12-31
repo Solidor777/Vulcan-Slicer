@@ -2,11 +2,10 @@
 //! Comparing the layer looked at with those below and above it: the command that chooses how, the
 //! menu of the choices and the colours of the dots.
 
-use std::cell::Cell;
-
 use egui::containers::menu::MenuButton;
 use egui::{Color32, Ui};
-use vulcan_cmd::{CommandDef, ParamValues, Registrar, RegistryError};
+pub(super) use vulcan_cmd::LayerCompare as With;
+use vulcan_cmd::{CommandDef, LayerView, ParamValues, Registrar, RegistryError};
 use vulcan_graph::{ChoiceOption, ParamDef, ParamSchema, ParamType, Value, built_in_name as name};
 
 use crate::PanelContext;
@@ -57,28 +56,15 @@ const BELOW: Color32 = Color32::from_rgb(70, 130, 255);
 const ABOVE: Color32 = Color32::from_rgb(255, 150, 50);
 const SHARED: Color32 = Color32::from_rgb(60, 200, 90);
 
-/// What the layer is compared with.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum With {
-    #[default]
-    Nothing,
-    Below,
-    Above,
-    Both,
-    Shared,
-    Onion,
-    Split,
-}
-
-/// Every choice of `preview.compare`, with its id and name.
-const WITHS: [(With, &str, &str); 7] = [
-    (With::Nothing, "none", "Off"),
-    (With::Below, "below", "Below"),
-    (With::Above, "above", "Above"),
-    (With::Both, "both", "Both"),
-    (With::Shared, "shared", "Shared"),
-    (With::Onion, "onion", "Onion skin"),
-    (With::Split, "split", "Split"),
+/// Every choice of `preview.compare`, with its name.
+const WITHS: [(With, &str); 7] = [
+    (With::Nothing, "Off"),
+    (With::Below, "Below"),
+    (With::Above, "Above"),
+    (With::Both, "Both"),
+    (With::Shared, "Shared"),
+    (With::Onion, "Onion skin"),
+    (With::Split, "Split"),
 ];
 
 /// The entries of the menu: what each compares with, its number of layers, name and hover text.
@@ -131,20 +117,13 @@ pub(super) struct Compare {
     pub(super) layers: i32,
 }
 
-thread_local! {
-    /// The comparison chosen in the window of this thread, which runs both its commands and its
-    /// panels.
-    static CHOSEN: Cell<Compare> = const {
-        Cell::new(Compare {
-            with: With::Nothing,
-            layers: 0,
-        })
-    };
-}
-
 impl Compare {
-    pub(super) fn chosen() -> Compare {
-        CHOSEN.get()
+    /// The comparison `view` chooses.
+    pub(super) fn of(view: LayerView) -> Compare {
+        Compare {
+            with: view.compare,
+            layers: view.compare_layers,
+        }
     }
 
     /// The layers that are compared with, counted from the one looked at, the nearest first.
@@ -199,8 +178,8 @@ impl Compare {
 pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
     let options = WITHS
         .iter()
-        .map(|&(_, id, label)| ChoiceOption {
-            id: id.to_owned(),
+        .map(|&(with, label)| ChoiceOption {
+            id: with.choice_id().to_owned(),
             label: label.to_owned(),
         })
         .collect();
@@ -232,17 +211,21 @@ pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryErro
     let command = CommandDef::new(
         command_id("preview.compare"),
         text_of(CompareText::Command),
-        |_, params| {
+        |context, params| {
             let wanted = params.get(&name("with"));
             let layers = match params.get(&name("layers")) {
                 Some(&Value::Int(layers)) => layers as i32,
                 _ => 0,
             };
-            if let Some(&(with, ..)) = WITHS
-                .iter()
-                .find(|(_, id, _)| matches!(wanted, Some(Value::Choice(wanted)) if wanted == id))
-            {
-                CHOSEN.set(Compare { with, layers });
+            if let Some(&(with, _)) = WITHS.iter().find(
+                |(with, _)| matches!(wanted, Some(Value::Choice(wanted)) if wanted == with.choice_id()),
+            ) {
+                let session = context.session();
+                session.choose_layer_view(LayerView {
+                    compare: with,
+                    compare_layers: layers,
+                    ..session.layer_view()
+                });
             }
             Ok(())
         },
@@ -257,7 +240,7 @@ fn text_of(text: CompareText) -> &'static str {
 
 /// The "Compare" button with its menu. It is lit while something is compared.
 pub(super) fn menu(ui: &mut Ui, cx: &mut PanelContext<'_>) {
-    let chosen = Compare::chosen();
+    let chosen = Compare::of(cx.session().layer_view());
     let button = egui::Button::new(cx.strings().text(CompareText::Compare))
         .selected(chosen.with != With::Nothing);
     let help = cx.strings().text(CompareText::CompareHelp);
@@ -269,12 +252,8 @@ pub(super) fn menu(ui: &mut Ui, cx: &mut PanelContext<'_>) {
                 .selectable_label(on, cx.strings().text(text))
                 .on_hover_text(cx.strings().text(help));
             if response.clicked() {
-                let id = WITHS
-                    .iter()
-                    .find(|(known, ..)| *known == with)
-                    .map_or("none", |&(_, id, _)| id);
                 let values = ParamValues::from([
-                    (name("with"), Value::Choice(id.to_owned())),
+                    (name("with"), Value::Choice(with.choice_id().to_owned())),
                     (name("layers"), Value::Int(i64::from(layers))),
                 ]);
                 cx.run_command(command_id("preview.compare"), values, None);

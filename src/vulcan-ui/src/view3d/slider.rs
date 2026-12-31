@@ -6,6 +6,7 @@ use eframe::egui::{self, Color32, Key, Pos2, Rect, Sense, Stroke, TextEdit, Ui};
 use vulcan_cmd::slice::SliceInfo;
 
 use super::bars::View3dText;
+use super::issues::{tick_layer, tick_text, ticks};
 use super::section::show_layer;
 use crate::PanelContext;
 
@@ -15,6 +16,9 @@ pub(super) const WIDTH: f32 = 56.0;
 /// The width of the track and the height of its knob, in logical pixels.
 const TRACK: f32 = 16.0;
 const KNOB: f32 = 6.0;
+
+/// How long the line of a tick is, in logical pixels.
+const TICK: f32 = 8.0;
 
 /// The width of the line that marks the sliced layers, in logical pixels.
 const LINE: f32 = 4.0;
@@ -116,6 +120,7 @@ pub(super) fn show(
     layer: u32,
     text: &mut Option<String>,
     wheel: &mut f32,
+    shows_issues: bool,
 ) {
     ui.vertical(|ui| {
         ui.set_width(WIDTH);
@@ -134,6 +139,29 @@ pub(super) fn show(
         for done in &slice.done {
             let part = Rect::from_x_y_ranges(line, y(done.end as f32)..=y(done.start as f32));
             painter.rect_filled(part, 0.0, ui.visuals().selection.bg_fill);
+        }
+        if shows_issues && slice.layers > 0 {
+            let list = cx.issues();
+            let view = cx.session().issue_view();
+            let height = track.height();
+            for (above, kind) in ticks(&list, view, slice.layers, height) {
+                let at = track.bottom() - above - 0.5;
+                let [red, green, blue] = kind.colour().map(|part| (part * 255.0).round() as u8);
+                let across = egui::Rangef::new(track.right() + 2.0, track.right() + 2.0 + TICK);
+                painter.hline(
+                    across,
+                    at,
+                    Stroke::new(2.0, Color32::from_rgb(red, green, blue)),
+                );
+            }
+            let pointed = response.hover_pos().and_then(|pos| {
+                let above = track.bottom() - pos.y;
+                tick_layer(&list, view, slice.layers, height, above)
+            });
+            if let Some(layer) = pointed {
+                let text = tick_text(cx, slice, layer);
+                response.clone().on_hover_text_at_pointer(text);
+            }
         }
         let knob = Rect::from_center_size(
             Pos2::new(track.center().x, y(layer as f32 + 0.5)),

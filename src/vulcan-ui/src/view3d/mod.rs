@@ -6,6 +6,7 @@ mod bars;
 mod cut;
 mod drag;
 mod holes;
+mod issues;
 mod lay;
 mod look;
 mod menu;
@@ -16,7 +17,7 @@ mod section;
 mod slider;
 mod supports;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod view;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -286,6 +287,9 @@ struct Shared {
     /// The models the view drew last see-through.
     #[cfg(test)]
     faint: Vec<vulcan_graph::ObjectId>,
+    /// How many findings and lines of the chosen issue's box the view drew last.
+    #[cfg(test)]
+    issues_drawn: [usize; 2],
 }
 
 impl Default for Shared {
@@ -318,6 +322,8 @@ impl Default for Shared {
             arrange: bars::ArrangeBar::default(),
             #[cfg(test)]
             faint: Vec::new(),
+            #[cfg(test)]
+            issues_drawn: [0; 2],
         }
     }
 }

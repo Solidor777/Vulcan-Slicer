@@ -116,14 +116,187 @@ impl PeelValue {
     }
 }
 
-/// What a command chose among the supports, the issues and the values of the layers, held until
-/// it has succeeded.
+/// What the Summary panel shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SummaryPage {
+    /// The numbers of the print.
+    #[default]
+    Summary,
+    /// The table of the layers.
+    Table,
+    /// The picture of all layers.
+    AllLayers,
+}
+
+impl SummaryPage {
+    /// Every page.
+    pub const ALL: [SummaryPage; 3] = [
+        SummaryPage::Summary,
+        SummaryPage::Table,
+        SummaryPage::AllLayers,
+    ];
+
+    /// The page's choice in `preview.summary_shows`.
+    pub fn choice_id(self) -> &'static str {
+        match self {
+            SummaryPage::Summary => "summary",
+            SummaryPage::Table => "table",
+            SummaryPage::AllLayers => "all_layers",
+        }
+    }
+}
+
+/// What the layer picture compares the layer looked at with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LayerCompare {
+    /// Nothing: the layer is shown alone.
+    #[default]
+    Nothing,
+    /// The layer below.
+    Below,
+    /// The layer above.
+    Above,
+    /// The layers below and above.
+    Both,
+    /// What the layer and both its neighbours cure.
+    Shared,
+    /// Several layers below and above, fainter the further they are.
+    Onion,
+    /// Another layer beside this one.
+    Split,
+}
+
+impl LayerCompare {
+    /// The comparison's choice in `preview.compare`.
+    pub fn choice_id(self) -> &'static str {
+        match self {
+            LayerCompare::Nothing => "none",
+            LayerCompare::Below => "below",
+            LayerCompare::Above => "above",
+            LayerCompare::Both => "both",
+            LayerCompare::Shared => "shared",
+            LayerCompare::Onion => "onion",
+            LayerCompare::Split => "split",
+        }
+    }
+}
+
+/// An outline the layer picture draws over the layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerOutline {
+    /// A box round each piece.
+    Bounds,
+    /// The border of each piece.
+    Pieces,
+    /// The border of each hollow.
+    Hollows,
+    /// The middle of each piece.
+    Middles,
+    /// The smallest circle round each piece.
+    Circles,
+    /// Triangles that fill each piece.
+    Triangles,
+}
+
+impl LayerOutline {
+    /// Every outline, in the order of the discriminants.
+    pub const ALL: [LayerOutline; 6] = [
+        LayerOutline::Bounds,
+        LayerOutline::Pieces,
+        LayerOutline::Hollows,
+        LayerOutline::Middles,
+        LayerOutline::Circles,
+        LayerOutline::Triangles,
+    ];
+
+    /// The outline's choice in `preview.outlines`.
+    pub fn choice_id(self) -> &'static str {
+        match self {
+            LayerOutline::Bounds => "bounds",
+            LayerOutline::Pieces => "pieces",
+            LayerOutline::Hollows => "hollows",
+            LayerOutline::Middles => "middles",
+            LayerOutline::Circles => "circles",
+            LayerOutline::Triangles => "triangles",
+        }
+    }
+}
+
+/// What the layer picture shows in place of the greys of the layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LayerFilter {
+    /// The greys as they are.
+    #[default]
+    None,
+    /// The pixels at the borders.
+    Edges,
+    /// How far each pixel is from the border.
+    Distance,
+    /// The middle lines of the pieces.
+    Skeleton,
+}
+
+impl LayerFilter {
+    /// Every filter.
+    pub const ALL: [LayerFilter; 4] = [
+        LayerFilter::None,
+        LayerFilter::Edges,
+        LayerFilter::Distance,
+        LayerFilter::Skeleton,
+    ];
+
+    /// The filter's choice in `preview.filter`.
+    pub fn choice_id(self) -> &'static str {
+        match self {
+            LayerFilter::None => "none",
+            LayerFilter::Edges => "edges",
+            LayerFilter::Distance => "distance",
+            LayerFilter::Skeleton => "skeleton",
+        }
+    }
+}
+
+/// How the layer picture shows a layer. All of it starts off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayerView {
+    /// What the layer is compared with.
+    pub compare: LayerCompare,
+    /// The layers of an onion skin, the one looked at among them, or the offset of the other
+    /// layer of a split; 0 for the usual one.
+    pub compare_layers: i32,
+    /// Which outlines are drawn, in the order of [`LayerOutline::ALL`].
+    pub outlines: [bool; 6],
+    /// What is shown in place of the greys.
+    pub filter: LayerFilter,
+    /// Whether the picture is turned a quarter clockwise.
+    pub turned: bool,
+    /// Whether the picture is flipped left to right, after any turn.
+    pub flipped: bool,
+    /// Whether rulers and a scale bar are drawn.
+    pub rulers: bool,
+    /// Whether the map of the whole layer is drawn.
+    pub map: bool,
+    /// Whether clicks measure.
+    pub measuring: bool,
+}
+
+impl LayerView {
+    /// Whether `outline` is drawn.
+    pub fn shows(self, outline: LayerOutline) -> bool {
+        self.outlines[outline as usize]
+    }
+}
+
+/// What a command chose among the supports, the issues, the values of the layers and the view of
+/// the layer picture, held until it has succeeded.
 #[derive(Debug, Default)]
 struct Chosen {
     supports: Option<SupportSelection>,
     issue: Option<(String, usize)>,
     issue_view: Option<IssueView>,
     peel_value: Option<PeelValue>,
+    summary_page: Option<SummaryPage>,
+    layer_view: Option<LayerView>,
 }
 
 /// One open project and what is done with it.
@@ -157,6 +330,10 @@ pub struct Session {
     issue_view: IssueView,
     /// The value of the layers that is shown.
     peel_value: PeelValue,
+    /// What the Summary panel shows.
+    summary_page: SummaryPage,
+    /// How the layer picture shows a layer.
+    layer_view: LayerView,
     /// The issues of the plate, as the engine gave them to the command that is running.
     found_issues: Arc<IssueList>,
     /// What the running command chose.
@@ -197,6 +374,8 @@ impl Session {
             issue: None,
             issue_view: IssueView::default(),
             peel_value: PeelValue::default(),
+            summary_page: SummaryPage::default(),
+            layer_view: LayerView::default(),
             found_issues: Arc::new(IssueList {
                 state: CheckState::NoPrinter,
                 issues: Vec::new(),
@@ -294,6 +473,28 @@ impl Session {
         chosen.peel_value = Some(value);
     }
 
+    /// What the Summary panel shows.
+    pub fn summary_page(&self) -> SummaryPage {
+        self.summary_page
+    }
+
+    /// Shows `page` in the Summary panel once the running command has succeeded.
+    pub fn choose_summary_page(&self, page: SummaryPage) {
+        let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        chosen.summary_page = Some(page);
+    }
+
+    /// How the layer picture shows a layer.
+    pub fn layer_view(&self) -> LayerView {
+        self.layer_view
+    }
+
+    /// Shows the layer as `view` says once the running command has succeeded.
+    pub fn choose_layer_view(&self, view: LayerView) {
+        let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        chosen.layer_view = Some(view);
+    }
+
     /// Chooses the supports `supports` once the running command has succeeded.
     pub(crate) fn choose_supports(&self, supports: SupportSelection) {
         let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
@@ -320,6 +521,8 @@ impl Session {
             self.issue = chosen.issue.or_else(|| self.issue.take());
             self.issue_view = chosen.issue_view.unwrap_or(self.issue_view);
             self.peel_value = chosen.peel_value.unwrap_or(self.peel_value);
+            self.summary_page = chosen.summary_page.unwrap_or(self.summary_page);
+            self.layer_view = chosen.layer_view.unwrap_or(self.layer_view);
         }
     }
 

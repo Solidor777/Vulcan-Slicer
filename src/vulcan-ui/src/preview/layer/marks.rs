@@ -7,7 +7,7 @@ use glam::DVec2;
 use vulcan_cmd::slice::{LayerRuns, PixelRun, Run, SeenLayer};
 use vulcan_cmd::{Issue, IssueKind, IssueList};
 
-use super::{Part, greys, scales};
+use super::{Part, Turn, greys, scales};
 
 /// What removed and added pixels are shown in.
 const REMOVED: Color32 = Color32::from_rgb(230, 60, 60);
@@ -15,6 +15,9 @@ const ADDED: Color32 = Color32::from_rgb(60, 200, 90);
 /// How much of its kind's colour a pixel of the chosen issue takes, and one of another.
 const CHOSEN_SHARE: f32 = 0.9;
 const OTHER_SHARE: f32 = 0.5;
+/// The least width and depth of what an issue's mark is made of, millimetres. Places this close
+/// meet every part of it.
+const MARK_MM: f64 = 0.2;
 
 /// The colour of the kind of an issue.
 pub(super) fn colour_of(kind: IssueKind) -> Color32 {
@@ -137,12 +140,32 @@ impl<'a> Marks<'a> {
                 OTHER_SHARE
             };
             let colour = colour_of(issue.kind);
+            // A dot is lit by any cured pixel under it, so a mark of what cures is looked for all
+            // over the dot, and one of what stays liquid in its middle, as a dark dot is all dark.
+            let places: [u32; 2] = match issue.kind {
+                IssueKind::Island | IssueKind::Overhang => [0, 1].map(|axis| {
+                    (self.pixel_mm[axis] / scale[axis] / MARK_MM)
+                        .ceil()
+                        .max(1.0) as u32
+                }),
+                _ => [1; 2],
+            };
+            let held = |dot: [usize; 2], lit: bool| {
+                (0..places[0]).any(|i| {
+                    (0..places[1]).any(|j| {
+                        let inside = [i, j];
+                        let at = [0, 1].map(|axis| {
+                            let share = (f64::from(inside[axis]) + 0.5) / f64::from(places[axis]);
+                            part.from[axis] + (dot[axis] as f64 + share) / scale[axis]
+                        });
+                        self.marks(issue, seen.index, rows, at, lit)
+                    })
+                })
+            };
             for y in down {
                 for x in across.clone() {
-                    let at = [x, y].map(|dot| dot as f64 + 0.5);
-                    let at = [0, 1].map(|axis| part.from[axis] + at[axis] / scale[axis]);
                     let dot = y * width + x;
-                    if self.marks(issue, seen.index, rows, at, grey[dot] > 0) {
+                    if held([x, y], grey[dot] > 0) {
                         dots[dot] = dots[dot].lerp_to_gamma(colour, share);
                     }
                 }
@@ -160,6 +183,7 @@ impl<'a> Marks<'a> {
             tall: 1.0,
             size: [1, 1],
             mirrored,
+            turn: Turn::default(),
         };
         let lit = greys(&seen.runs, one)[0] > 0;
         let centre = pixel.map(|px| px + 0.5);

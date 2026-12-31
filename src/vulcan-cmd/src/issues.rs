@@ -113,7 +113,8 @@ pub struct Issue {
     /// The layers it is on, counted from 0 at the plate; none for a model against the edge.
     pub layers: Option<Range<u32>>,
     /// The layer of the print that shows it best, counted from 0: where a cup pulls hardest, else
-    /// the first it is on. Layers that the slice leaves out below it are not counted.
+    /// the first it is on. It counts the layers of the models, those the slice leaves out too, as
+    /// `layers` and the layer a view shows do.
     pub layer: Option<u32>,
     /// A place of it, world millimetres.
     pub at: DVec3,
@@ -214,9 +215,6 @@ impl Engine {
         // Where the slice leaves empty layers out, the print has none.
         if state == CheckState::Ready && !skips_empty {
             self.empty_layers(plate, &models, &mut issues);
-        }
-        if skips_empty {
-            count_printed(&models, &mut issues);
         }
         issues.sort_by(|a, b| {
             let lowest = |issue: &Issue| issue.layers.as_ref().map(|layers| layers.start);
@@ -489,23 +487,6 @@ pub(crate) fn hidden_keys(document: &Document, plate: ObjectId) -> BTreeSet<&str
             _ => None,
         })
         .collect()
-}
-
-/// Counts the layer of each issue as the print does, which has only the layers that one of
-/// `models` cures something on.
-fn count_printed(models: &[(ObjectId, &Held)], issues: &mut [Issue]) {
-    let highest = issues.iter().filter_map(|issue| issue.layer).max();
-    let mut printed = 0;
-    let below: Vec<u32> = (0..highest.map_or(0, |highest| highest + 1))
-        .map(|layer| {
-            let before = printed;
-            printed += u32::from(lit(models, layer as usize));
-            before
-        })
-        .collect();
-    for issue in issues {
-        issue.layer = issue.layer.map(|layer| below[layer as usize]);
-    }
 }
 
 /// Numbers the keys of `issues` that repeat, from 2 on, so that each names one issue.

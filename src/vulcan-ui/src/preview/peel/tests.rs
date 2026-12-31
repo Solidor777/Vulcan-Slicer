@@ -47,6 +47,16 @@ fn a_peak_survives_when_layers_outnumber_points() {
 }
 
 #[test]
+fn a_pull_is_red_only_near_the_limit_of_the_printer() {
+    let figures = [flat(100.0, 8.0), flat(100.0, 28.0)];
+    let changes = changes(&figures);
+    let of = |limit| levels(PeelValue::Pull, &figures, &changes, limit);
+    assert_eq!(of(Some(30.0)), [Level::Middle, Level::Top]);
+    assert_eq!(of(Some(200.0)), [Level::Low, Level::Low]);
+    assert_eq!(of(None), [Level::Middle, Level::Top]);
+}
+
+#[test]
 fn a_click_goes_to_the_layer() {
     let mut bench = boxed();
     bench.run("slice.run", &[]);

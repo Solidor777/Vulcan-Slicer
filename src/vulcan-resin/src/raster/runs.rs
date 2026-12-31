@@ -71,7 +71,7 @@ impl LayerRuns {
     }
 
     /// The box round the lit pixels: the first column and row, then one past the last of each.
-    pub(crate) fn lit_bounds(&self) -> Option<[[u32; 2]; 2]> {
+    pub fn lit_bounds(&self) -> Option<[[u32; 2]; 2]> {
         let width = self.width;
         let mut bounds: Option<[[u32; 2]; 2]> = None;
         let mut at = 0;

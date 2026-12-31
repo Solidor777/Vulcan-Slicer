@@ -25,11 +25,15 @@ use vulcan_graph::{
 use vulcan_io::MeshStore;
 use vulcan_profile::file_endings;
 use vulcan_resin::checks::LayerFigure;
-use vulcan_resin::estimate::{print_time_s, resin_ml};
+use vulcan_resin::estimate::{layer_times_s, resin_ml};
 use vulcan_resin::print::{Format, Layers, layer_png, narrowed};
 use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
+/// The borders of the pieces of a [`SeenLayer`] and what is measured on them.
+pub use vulcan_resin::checks::{Cured, PieceOutline, borders, cure, outlines, triangles};
+/// A picture of the plate as a print file shows it.
+pub use vulcan_resin::print::Picture as PreviewPicture;
 /// What the pixels of a [`SeenLayer`] are made of.
 pub use vulcan_resin::raster::{LayerRuns, Run};
 /// What the layer fixes changed on a [`SeenLayer`].
@@ -54,6 +58,8 @@ use crate::{
 const PICTURES_KEPT: usize = 8;
 /// The most layers beside the one looked at that are held for comparing it with them.
 const NEAR_KEPT: usize = 7;
+/// The most dots along the longer side of the picture of all layers.
+const ALL_LAYERS_SIDE: u32 = 1024;
 
 const RUN: &str = "slice.run";
 const SAVE: &str = "slice.save";
@@ -218,8 +224,68 @@ pub struct SliceInfo {
     pub gaps: Vec<LayerGaps>,
     /// What each layer of the last slice cures, from the bottom up, as the fixes left it.
     pub figures: Arc<Vec<LayerFigure>>,
+    /// The height of one layer of `figures`, millimetres. It differs from `layer_mm` from a change
+    /// of the layer height until the plate is sliced again.
+    pub figures_layer_mm: f64,
     /// What the layer fixes changed in the last slice.
     pub repaired: RepairSum,
+    /// How long each layer of `figures` takes with the values in use now; none for a layer that
+    /// is left out of the print file. Empty while a needed value is missing.
+    pub times: Arc<Vec<Option<LayerTime>>>,
+    /// The pictures of the plate that the print file of the last slice carries, as they were when
+    /// it was sliced.
+    pub pictures: Arc<Vec<PreviewPicture>>,
+}
+
+/// How long one layer takes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerTime {
+    /// The whole of the layer, its exposure with the rests and moves, seconds.
+    pub time_s: f64,
+    /// How long it is lit, seconds.
+    pub exposure_s: f64,
+}
+
+/// What some of the layers of a slice take.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PrintPart {
+    /// About how long they take to print, seconds; none while a needed value is missing.
+    pub time_s: Option<f64>,
+    /// The resin they cure, millilitres.
+    pub resin_ml: f64,
+}
+
+impl SliceInfo {
+    /// What the layers up to and with layer `layer` of `figures`, counted from 0, take, and then
+    /// what the layers above it take.
+    pub fn parts(&self, layer: u32) -> [PrintPart; 2] {
+        let at = self.figures.len().min(layer as usize + 1);
+        let part = |range: Range<usize>| {
+            let times = self
+                .times
+                .get(range.clone())
+                .filter(|_| !self.times.is_empty());
+            let area_mm2: f64 = self.figures[range].iter().map(|f| f.area_mm2).sum();
+            PrintPart {
+                // A sum over no layers is -0.0; adding 0.0 makes it 0.
+                time_s: times
+                    .map(|times| times.iter().flatten().map(|of| of.time_s).sum::<f64>() + 0.0),
+                resin_ml: area_mm2 * self.figures_layer_mm / 1000.0 + 0.0,
+            }
+        };
+        [part(0..at), part(at..self.figures.len())]
+    }
+}
+
+/// One picture of all the layers of a slice: in how many of them each square of the screen is
+/// cured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllLayers {
+    /// Squares across and along.
+    pub size: [u32; 2],
+    /// For each square, row by row as the plate is seen from above with its far edge first, the
+    /// share of the layers of the print file that cure it: 0 for none, 255 for all.
+    pub share: Vec<u8>,
 }
 
 /// What printing a slice takes, with the values in use now.
@@ -254,6 +320,13 @@ pub struct Peel {
 /// `longest_side` of them along the longer side of the layer. A pixel takes the brightest one
 /// under it.
 fn squared(runs: &LayerRuns, pixel_mm: [f64; 2], longest_side: u32) -> LayerRuns {
+    let (size, greys) = square_greys(runs, pixel_mm, longest_side);
+    let dots = greys.into_iter().map(|grey| Run { length: 1, grey });
+    LayerRuns::from_runs(size[0], size[1], dots)
+}
+
+/// The size and the greys, row by row, of what [`squared`] gives.
+fn square_greys(runs: &LayerRuns, pixel_mm: [f64; 2], longest_side: u32) -> ([u32; 2], Vec<u8>) {
     let size_mm = [
         f64::from(runs.width()) * pixel_mm[0],
         f64::from(runs.height()) * pixel_mm[1],
@@ -261,9 +334,7 @@ fn squared(runs: &LayerRuns, pixel_mm: [f64; 2], longest_side: u32) -> LayerRuns
     let dot_mm = size_mm[0].max(size_mm[1]) / f64::from(longest_side);
     let size = size_mm.map(|side| (side / dot_mm).round().max(1.0) as u32);
     let step = pixel_mm.map(|pixel| dot_mm / pixel);
-    let greys = runs.picture([0.0, 0.0], step, size);
-    let dots = greys.into_iter().map(|grey| Run { length: 1, grey });
-    LayerRuns::from_runs(size[0], size[1], dots)
+    (size, runs.picture([0.0, 0.0], step, size))
 }
 
 /// The peel of the layers of `figures`, from the bottom, on a machine with the limit `limit_n`,
@@ -356,6 +427,8 @@ struct Made {
     /// What the fixes changed, by layer.
     repairs: BTreeMap<u32, LayerRepair>,
     repaired: RepairSum,
+    all_layers: Arc<AllLayers>,
+    pictures: Arc<Vec<PreviewPicture>>,
     /// Keeps the file of `layers`.
     _file: LayerPath,
 }
@@ -598,22 +671,47 @@ impl PlateSlice {
         self.now.incomplete.clone()
     }
 
-    fn numbers(&self) -> Option<SliceNumbers> {
-        let made = self.made.as_ref()?;
-        let settings = self.now.print.as_ref()?;
+    /// What printing the last slice takes, and how long each of its layers takes.
+    fn numbers(&self) -> (Option<SliceNumbers>, Vec<Option<LayerTime>>) {
+        let (Some(made), Some(settings)) = (&self.made, &self.now.print) else {
+            return (None, Vec::new());
+        };
         let count = made.layers.facts.len() as u32;
         let ml = resin_ml(&made.layers.facts, made.prepared.layer_mm);
-        Some(SliceNumbers {
-            time_s: self
-                .now
-                .incomplete
-                .is_none()
-                .then(|| print_time_s(&narrowed(settings).settings, count)),
+        let complete = self
+            .now
+            .incomplete
+            .is_none()
+            .then(|| narrowed(settings).settings);
+        let file_times = complete.as_ref().map(|of| layer_times_s(of, count));
+        let times = match (&complete, &file_times) {
+            (Some(of), Some(file_times)) => {
+                // The layers of the file are those of the plate without the skipped ones.
+                let mut in_file = (0..).zip(file_times);
+                (0..made.figures.len() as u32)
+                    .map(|layer| {
+                        let skipped = made
+                            .repairs
+                            .get(&layer)
+                            .is_some_and(|repair| repair.skipped);
+                        let (index, &time_s) = (!skipped).then(|| in_file.next()).flatten()?;
+                        Some(LayerTime {
+                            time_s,
+                            exposure_s: of.exposure_of_layer_s(index),
+                        })
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let numbers = SliceNumbers {
+            time_s: file_times.map(|times| times.iter().sum()),
             at_least: settings.file.format == Format::Sl1,
             resin_ml: ml,
             weight_g: (settings.density_g_ml > 0.0).then_some(ml * settings.density_g_ml),
             peel: peel(&made.figures, self.now.peel_limit_n),
-        })
+        };
+        (Some(numbers), times)
     }
 
     /// What a layer is looked at in: what is being sliced, else what was sliced, unless slicing
@@ -975,7 +1073,10 @@ impl Slices {
                 left_out: Vec::new(),
                 gaps: Vec::new(),
                 figures: Arc::default(),
+                figures_layer_mm: 0.0,
                 repaired: RepairSum::default(),
+                times: Arc::default(),
+                pictures: Arc::default(),
             };
         };
         let state = held.state();
@@ -986,6 +1087,7 @@ impl Slices {
             (None, SliceState::Ready | SliceState::OutOfDate { .. }) => layers,
             _ => 0,
         };
+        let (numbers, times) = held.numbers();
         SliceInfo {
             layers,
             layer_mm,
@@ -1002,7 +1104,7 @@ impl Slices {
                 .err()
                 .map(|refusal| (**refusal).clone()),
             cannot_save: held.cannot_save(plate),
-            numbers: held.numbers(),
+            numbers,
             ending: held.now.ending.clone(),
             tried: held.now.tried,
             left_out: held
@@ -1017,10 +1119,19 @@ impl Slices {
                 .made
                 .as_ref()
                 .map_or_else(Arc::default, |made| Arc::clone(&made.figures)),
+            figures_layer_mm: held
+                .made
+                .as_ref()
+                .map_or(0.0, |made| made.prepared.layer_mm),
             repaired: held
                 .made
                 .as_ref()
                 .map_or_else(RepairSum::default, |made| made.repaired),
+            times: Arc::new(times),
+            pictures: held
+                .made
+                .as_ref()
+                .map_or_else(Arc::default, |made| Arc::clone(&made.pictures)),
             state,
         }
     }
@@ -1037,6 +1148,13 @@ impl Engine {
     /// What is known about the slice of `plate`.
     pub fn slice(&self, plate: ObjectId) -> SliceInfo {
         lock(&self.slices).info(plate)
+    }
+
+    /// The picture of all layers of the last slice of `plate`; none before it is sliced.
+    pub fn all_layers(&self, plate: ObjectId) -> Option<Arc<AllLayers>> {
+        let slices = lock(&self.slices);
+        let made = slices.plates.get(&plate)?.made.as_ref()?;
+        Some(Arc::clone(&made.all_layers))
     }
 
     /// Asks for the picture of layer `layer` of `plate`, counted from 0; a layer above the top

@@ -12,6 +12,7 @@ mod figures;
 pub use figures::{Changes, LayerFigure, RiskLevel, changes, risk_level};
 mod cups;
 mod extent;
+mod outline;
 mod overhangs;
 mod pieces;
 mod pockets;
@@ -22,6 +23,7 @@ use std::ops::Range;
 
 pub use cups::Cup;
 pub use extent::{CellRun, Cells, Extent};
+pub use outline::{PieceOutline, borders, outlines, triangles};
 pub use overhangs::{Beyond, Overhang};
 pub use pieces::{Cured, cure};
 pub use pockets::Pocket;

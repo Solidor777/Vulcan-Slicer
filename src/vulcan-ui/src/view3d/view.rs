@@ -11,7 +11,7 @@ use eframe::egui::{
 };
 use glam::{DMat3, DVec2, DVec3};
 use vulcan_cmd::supports::ghost::GhostAsk;
-use vulcan_cmd::{ParamValues, Value};
+use vulcan_cmd::{ParamValues, Value, plate};
 use vulcan_geom::Box3;
 use vulcan_geom::view::{CameraPose, Projection, ViewCamera};
 use vulcan_graph::{ObjectId, Unit, scene};
@@ -27,6 +27,7 @@ use super::bars::{
 use super::cut::{CutDrag, CutTool, CutView};
 use super::drag::HandleDrag;
 use super::holes::HoleTool;
+use super::issues::{IssueMarks, box_lines, chosen_box, issue_items};
 use super::lay::{self, Areas};
 use super::look;
 use super::menu::MenuFor;
@@ -35,10 +36,10 @@ use super::picture::{Extra, Hit, Picture, Surroundings};
 use super::scene::{Bounds, Model, Target, models, plate_size, selected_nodes, target};
 use super::section::{self, Cut, SectionDrag};
 use super::slider;
-use super::supports::{self, Sight, SupportDrag, SupportView, Tooling};
+use super::supports::{Sight, SupportDrag, SupportView, Tooling};
 use super::{Request, Shared, SupportTool, Tool, command_id, lock, menu, name, paints_supports};
 use crate::control::input_unanswered;
-use crate::panel_context::right_clicked;
+use crate::panel_context::{plate_of, right_clicked};
 use crate::support::{asked_re_place, shown_model};
 use crate::theme;
 use crate::{NavAction, PanelContext, PanelView, Text, WheelAction};
@@ -152,6 +153,8 @@ pub(super) struct View3dView {
     holes: HoleTool,
     attacher: AttachTool,
     painter: PaintTool,
+    /// The issues on the models: the click that chooses one and the bar of the chosen one.
+    marks: IssueMarks,
     /// The flat areas of the lay on face tool.
     areas: Areas,
     /// The number being typed while the bar asks how many copies to make.
@@ -301,6 +304,7 @@ impl View3dView {
             holes: HoleTool::default(),
             attacher: AttachTool::default(),
             painter: PaintTool::default(),
+            marks: IssueMarks::default(),
             asked: None,
             number: None,
             stored: None,
@@ -891,10 +895,17 @@ impl View3dView {
                         self.painter.click(pos, modifiers.shift);
                     } else {
                         let toggle = modifiers.command;
-                        if let Some(tooling) = support
+                        // A click that may choose an issue first looks for one along its ray.
+                        let chooses = !toggle && !waiting && self.chooses_issues(support);
+                        let list = cx.issues();
+                        let rows = list.rows(cx.session().issue_view());
+                        let sight = self.sight(rect);
+                        if chooses && self.marks.click(cx, sight, pos, &rows) {
+                            ui.ctx().request_repaint();
+                        } else if let Some(tooling) = support
                             && self.picture.is_none()
                         {
-                            let seen = (self.sight(rect), models, tooling);
+                            let seen = (sight, models, tooling);
                             self.support.click(ui, cx, seen, pos, None, toggle);
                         } else {
                             let pick = Pick::Click { toggle, at: pos };
@@ -917,6 +928,12 @@ impl View3dView {
                 _ => self.ask_menu(pos, rect),
             }
         }
+    }
+
+    /// Whether a click may choose an issue: they show on a picture and the tool selects.
+    fn chooses_issues(&self, support: Option<&Tooling>) -> bool {
+        let selects = support.is_none_or(|held| held.tool == SupportTool::Select);
+        selects && self.picture.is_some() && lock(&self.shared).show().issues
     }
 
     fn sight(&self, rect: Rect) -> Sight {
@@ -965,6 +982,7 @@ impl View3dView {
         support: Option<&Tooling>,
     ) {
         let sight = self.sight(rect);
+        let chooses = self.chooses_issues(support);
         let Some(picture) = &mut self.picture else {
             return;
         };
@@ -980,16 +998,28 @@ impl View3dView {
                 Some(Pick::Click { .. }) if lock(&self.shared).other.is_some() => {
                     Self::combine(&self.shared, cx, first.map(|(id, _)| id));
                 }
-                Some(Pick::Click { toggle, at }) => match support {
-                    Some(tooling) => {
+                Some(Pick::Click { toggle, at }) => {
+                    let issue = (chooses && !toggle)
+                        .then(|| {
+                            let through = lock(&self.shared).look() == Look::Xray;
+                            let list = cx.issues();
+                            let rows = list.rows(cx.session().issue_view());
+                            let plate = plate_size(cx.session().editor().document());
+                            let hit = hits.first();
+                            self.marks.under(sight, at, hit, through, &rows, plate)
+                        })
+                        .flatten();
+                    if let Some(key) = issue {
+                        let values = ParamValues::from([(name("key"), Value::Text(key))]);
+                        cx.run_command(command_id("issue.go_to"), values, None);
+                    } else if let Some(tooling) = support {
                         let seen = (sight, models, tooling);
                         self.support.click(ui, cx, seen, at, hits.first(), toggle);
-                    }
-                    None => {
+                    } else {
                         let ids = after_click(selection, first.map(|(id, _)| id), toggle);
                         select(cx, ids);
                     }
-                },
+                }
                 Some(Pick::Box { add }) => {
                     let mut ids: BTreeSet<ObjectId> = hits.iter().map(|hit| hit.model).collect();
                     if add {
@@ -1120,6 +1150,20 @@ impl View3dView {
             gizmo.drawing(&self.camera, viewport, highlighted)
         });
         step_marks(cx, &mut handles);
+        let list = cx.issues();
+        let shows = lock(&self.shared).show().issues;
+        let rows = list.rows(cx.session().issue_view());
+        let chosen = cx.session().issue().filter(|_| shows);
+        let chosen = chosen.and_then(|key| rows.iter().copied().find(|issue| issue.key == key));
+        let chosen = chosen.map(|issue| {
+            let session = cx.session();
+            let settings = plate::print_settings(session.editor().document(), plate_of(session));
+            let layer_mm = settings.map_or(0.0, |print| print.layer_mm);
+            (issue, chosen_box(issue, layer_mm))
+        });
+        if let Some((_, bounds)) = chosen {
+            handles.lines.extend(box_lines(bounds));
+        }
 
         let painter = ui.painter_at(rect);
         let text = |at: Pos2, align: Align2, words: &str| {
@@ -1192,6 +1236,17 @@ impl View3dView {
             self.painter.leave();
         }
         extras.extend(self.painter.shown(ui, cx, models, tool == Tool::Paint));
+        if shows {
+            extras.extend(issue_items(&list, cx.session().issue_view()));
+        }
+        #[cfg(test)]
+        {
+            let findings = extras
+                .iter()
+                .filter(|extra| extra.kind == ItemKind::Finding);
+            let lines = chosen.map_or(0, |(_, bounds)| box_lines(bounds).count());
+            lock(&self.shared).issues_drawn = [findings.count(), lines];
+        }
         if let Some(state) = cx.gpu() {
             let picture = self.picture.get_or_insert_with(|| Picture::new(state));
             let scale = ui.ctx().pixels_per_point();
@@ -1230,12 +1285,23 @@ impl View3dView {
                 words,
             );
         }
+        if let Some(pos) = self.marks.answer() {
+            let at = point(pos, rect);
+            let pick = Pick::Click {
+                toggle: false,
+                at: pos,
+            };
+            self.wanted = Some((pick, ScreenRect::spanning(at, at)));
+        }
+        if self.marks.waits() {
+            ui.ctx().request_repaint();
+            input_unanswered(ui.ctx());
+        }
         self.pick(ui, cx, rect, models, support);
         if support.is_some() {
             if self.support.waits() {
                 input_unanswered(ui.ctx());
             }
-            supports::mark_islands(&painter, cx, sight);
             let handles =
                 tool != Tool::Paint && support.is_some_and(|held| held.tool == SupportTool::Select);
             self.support
@@ -1266,6 +1332,9 @@ impl View3dView {
                 words,
             );
             ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
+        if let Some((issue, bounds)) = chosen {
+            self.marks.bar(ui, cx, sight, issue, bounds);
         }
         let pointer = ui.input(|input| input.pointer.hover_pos());
         let refused = self.support.refusal(pointer);
@@ -1513,7 +1582,9 @@ impl PanelView for View3dView {
                     }
                     if slides {
                         let typed = &mut self.layer_text;
-                        slider::show(ui, cx, &slice, layer, typed, &mut self.layer_wheel);
+                        let shows = lock(&self.shared).show().issues;
+                        let wheel = &mut self.layer_wheel;
+                        slider::show(ui, cx, &slice, layer, typed, wheel, shows);
                     }
                 });
             });

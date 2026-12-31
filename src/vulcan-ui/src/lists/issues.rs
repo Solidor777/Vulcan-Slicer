@@ -184,7 +184,12 @@ pub(crate) fn size_text(size: &IssueSize) -> String {
 
 /// Draws the buttons that mend `issue`, each with what it does on hover and named after its
 /// action and the `row` it belongs to.
-fn issue_buttons(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, issue: &Issue, row: &str) {
+pub(crate) fn issue_buttons(
+    ui: &mut egui::Ui,
+    cx: &mut PanelContext<'_>,
+    issue: &Issue,
+    row: &str,
+) {
     for fix in &issue.fixes {
         let strings = cx.strings();
         let help = strings.text(button_help(&fix.label.key().to_string()));
@@ -316,22 +321,32 @@ impl IssuesPanel {
     }
 }
 
+/// The arrow to the issue after the chosen one, or to the one before it.
+pub(crate) fn step_arrow(
+    ui: &mut egui::Ui,
+    cx: &mut PanelContext<'_>,
+    forward: bool,
+    enabled: bool,
+) {
+    let (icon, name) = if forward {
+        (glyph::CHEVRON_RIGHT, IssueText::Next)
+    } else {
+        (glyph::CHEVRON_LEFT, IssueText::Previous)
+    };
+    let name = cx.strings().text(name);
+    let button = ui.add_enabled(enabled, egui::Button::new(icon_text(icon)));
+    if button.on_hover_text(name).accessible_name(name).clicked() {
+        go_on(cx, forward);
+    }
+}
+
 /// The arrows, the place in the list, the kind, the order, the hidden ones and Support all.
 fn head(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, list: &IssueList, rows: &[&Issue]) {
     let strings = cx.strings();
     let chosen = cx.session().issue();
     let view = cx.session().issue_view();
     ui.horizontal_wrapped(|ui| {
-        let arrow = |ui: &mut egui::Ui, icon, name: IssueText| {
-            let name = strings.text(name);
-            ui.add_enabled(!rows.is_empty(), egui::Button::new(icon_text(icon)))
-                .on_hover_text(name)
-                .accessible_name(name)
-                .clicked()
-        };
-        if arrow(ui, glyph::CHEVRON_LEFT, IssueText::Previous) {
-            go_on(cx, false);
-        }
+        step_arrow(ui, cx, false, !rows.is_empty());
         let at = rows
             .iter()
             .position(|issue| Some(issue.key.as_str()) == chosen);
@@ -342,9 +357,7 @@ fn head(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, list: &IssueList, rows: &[
         let count = rows.len().to_string();
         let args = [("at", at.as_str()), ("count", count.as_str())];
         ui.label(strings.format(IssueText::Position, &args));
-        if arrow(ui, glyph::CHEVRON_RIGHT, IssueText::Next) {
-            go_on(cx, true);
-        }
+        step_arrow(ui, cx, true, !rows.is_empty());
         let kind_text =
             |kind: Option<IssueKind>| strings.text(kind.map_or(IssueText::All, kind_name));
         let shown = [("kind", kind_text(view.kind))];

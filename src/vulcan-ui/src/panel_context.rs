@@ -13,7 +13,7 @@ use glam::DAffine3;
 use vulcan_cmd::engine::Engine;
 use vulcan_cmd::ghosts::{HoleAsk, HoleGhost};
 use vulcan_cmd::slice::LostEdit;
-use vulcan_cmd::slice::{SeenLayer, SliceInfo};
+use vulcan_cmd::slice::{AllLayers, SeenLayer, SliceInfo};
 use vulcan_cmd::supports::ghost::{Ghost, GhostAsk};
 use vulcan_cmd::{
     CommandId, IssueList, JobId, Jobs, MeshFacts, PanelId, Platform, Problem, Session,
@@ -242,6 +242,11 @@ impl<'a> PanelContext<'a> {
     /// What is known about the slice of the project's plate.
     pub fn slice(&self) -> SliceInfo {
         self.env.engine.slice(self.plate())
+    }
+
+    /// The picture of all layers of the last slice of the project's plate.
+    pub(crate) fn all_layers(&self) -> Option<Arc<AllLayers>> {
+        self.env.engine.all_layers(self.plate())
     }
 
     /// The last picture of a layer of the project's plate that was asked for and is drawn.

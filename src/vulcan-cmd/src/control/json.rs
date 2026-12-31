@@ -27,12 +27,12 @@ use super::{
     KeysAction, MouseAction, MouseButton, ObjectChanges, ObjectFilter, Place, ProjectState,
     ResultInfo, StepKindInfo, Texts, ToolInfo, WaitUntil,
 };
-use crate::IssueView;
 use crate::checks::CheckState;
 use crate::issues::{Issue, IssueKind, IssueList, IssueSize};
-use crate::slice::{Refusal, SliceInfo, SliceState};
+use crate::slice::{LayerTime, Refusal, SliceInfo, SliceState};
 use crate::supports::read::{FinInfo, SupportsInfo, TipInfo};
 use crate::{CommandId, Fix, FixAct, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem};
+use crate::{IssueView, LayerOutline, LayerView};
 use vulcan_resin::checks::{LayerFigure, changes};
 use vulcan_support::{EditResult, EditState, LostWhy, Maker, NoStand, Shape};
 
@@ -280,7 +280,7 @@ pub fn functions() -> Vec<FunctionDef> {
         },
         FunctionDef {
             name: "read_slice",
-            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, the ending of the machine's print files, the resin settings they cannot hold, tried (whether files for this printer have been compared with those of another program; false means they are untested), why it cannot be sliced or saved, and repaired: the specks removed, gaps closed and empty layers left out by the layer fixes of the last slice, with the first layer they changed. With figures, each layer of that slice, from the lowest, has its area_mm2, its pull_n, its area_percent and shift_mm against the layer below and its risk, and growth lists the layers that grow suddenly.",
+            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, the ending of the machine's print files, the resin settings they cannot hold, tried (whether files for this printer have been compared with those of another program; false means they are untested), why it cannot be sliced or saved, and repaired: the specks removed, gaps closed and empty layers left out by the layer fixes of the last slice, with the first layer they changed. view says how the layer picture shows a layer: compare, compare_layers, outlines, filter, turned, flipped, rulers, map and measuring. With figures, each layer of that slice, from the lowest, has its area_mm2, its pull_n, its area_percent and shift_mm against the layer below, its risk, and its time_s and exposure_s (null for a layer left out of the file; empty while a resin value is missing), and growth lists the layers that grow suddenly.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1150,7 +1150,7 @@ fn fix_json(fix: &Fix, texts: &Texts) -> Json {
 }
 
 /// The slice of a plate as JSON. Layers are counted from 0, and a range ends past its last one.
-fn slice_json(slice: &SliceInfo, texts: &Texts) -> Json {
+fn slice_json(slice: &SliceInfo, texts: &Texts, view: LayerView) -> Json {
     let state = match &slice.state {
         SliceState::Nothing => json!("nothing"),
         SliceState::Running => json!("running"),
@@ -1199,15 +1199,34 @@ fn slice_json(slice: &SliceInfo, texts: &Texts) -> Json {
             "skipped": slice.repaired.skipped,
             "first": slice.repaired.first,
         },
+        "view": view_json(view),
     });
     if !slice.figures.is_empty() {
-        out["figures"] = figures_json(&slice.figures);
+        out["figures"] = figures_json(&slice.figures, &slice.times);
     }
     out
 }
 
-/// What each layer cures, from the lowest up, and how it differs from the one below, as JSON.
-fn figures_json(figures: &[LayerFigure]) -> Json {
+/// How the layer picture shows a layer, as JSON.
+fn view_json(view: LayerView) -> Json {
+    let outlines = LayerOutline::ALL.into_iter();
+    let outlines = outlines.filter(|&outline| view.shows(outline));
+    json!({
+        "compare": view.compare.choice_id(),
+        "compare_layers": view.compare_layers,
+        "outlines": outlines.map(LayerOutline::choice_id).collect::<Vec<_>>(),
+        "filter": view.filter.choice_id(),
+        "turned": view.turned,
+        "flipped": view.flipped,
+        "rulers": view.rulers,
+        "map": view.map,
+        "measuring": view.measuring,
+    })
+}
+
+/// What each layer cures, from the lowest up, how it differs from the one below and how long it
+/// takes, as JSON. A layer that is left out of the print file has no times.
+fn figures_json(figures: &[LayerFigure], times: &[Option<LayerTime>]) -> Json {
     let changes = changes(figures);
     let of = |value: fn(&LayerFigure) -> f64| figures.iter().map(value).collect::<Vec<_>>();
     json!({
@@ -1217,6 +1236,8 @@ fn figures_json(figures: &[LayerFigure]) -> Json {
         "shift_mm": changes.shift_mm,
         "risk": changes.risk,
         "growth": changes.growth,
+        "time_s": times.iter().map(|of| of.map(|of| of.time_s)).collect::<Vec<_>>(),
+        "exposure_s": times.iter().map(|of| of.map(|of| of.exposure_s)).collect::<Vec<_>>(),
     })
 }
 
@@ -1521,7 +1542,7 @@ impl ControlAnswer {
                 "machines": machines.iter().map(profile_json).collect::<Vec<_>>(),
                 "resins": resins.iter().map(profile_json).collect::<Vec<_>>(),
             }),
-            ControlAnswer::Slice(slice, texts) => slice_json(slice, texts),
+            ControlAnswer::Slice(slice, texts, view) => slice_json(slice, texts, *view),
             ControlAnswer::Issues(list, texts, view) => issues_json(list, texts, *view),
             ControlAnswer::Spot(spot) => json!({ "spot": spot.map(spot_json) }),
             ControlAnswer::Supports(info) => supports_json(info),

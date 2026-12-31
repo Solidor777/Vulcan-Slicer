@@ -7,13 +7,15 @@ use std::sync::Arc;
 use egui::{Color32, CursorIcon, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
 use vulcan_cmd::plate::machine;
 use vulcan_cmd::slice::{LayerRuns, SeenLayer};
-use vulcan_cmd::{IssueList, ParamValues, Registrar, RegistryError};
+use vulcan_cmd::{IssueList, LayerFilter, LayerView, ParamValues, Registrar, RegistryError};
 use vulcan_graph::{Value, built_in_name as name};
 use vulcan_profile::MachineValues;
 use vulcan_task::{Queue, Task, TaskEnd};
 
 use self::compare::{Compare, With};
 use self::marks::Marks;
+use self::measure::Measure;
+use self::outlines::Traced;
 use super::summary::{TimeLeft, grouped, state_line};
 use crate::panel_context::follow_focus;
 use crate::properties::slice_step;
@@ -23,11 +25,18 @@ use crate::theme;
 use crate::{PanelContext, PanelView};
 
 mod compare;
+mod filters;
 mod marks;
+mod measure;
+mod outlines;
+mod rulers;
 
-/// Registers the command of the layer picture.
+/// Registers the commands of the layer picture.
 pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
-    compare::register(registrar)
+    compare::register(registrar)?;
+    outlines::register(registrar)?;
+    filters::register(registrar)?;
+    measure::register(registrar)
 }
 
 define_texts! {
@@ -35,9 +44,15 @@ define_texts! {
         /// Placeholders: `number`, `count`.
         Heading => "preview.layer_of" = "Layer {number} of {count}",
         /// Placeholders: `height`, `area`.
-        Measures => "preview.measures" = "Z {height} mm   {area} mm²",
+        /// Placeholders: `height`, `area`, `width`, `depth`, `zoom`.
+        Measures => "preview.measures"
+            = "Z {height} mm   {area} mm²   {width} × {depth} mm   {zoom} %",
+        /// Placeholders: `x`, `y`, `grey`.
+        Place => "preview.place" = "X {x}  Y {y} mm   grey {grey}",
         Fit => "preview.fit" = "Fit",
+        FitHelp => "preview.fit_help" = "Shows the whole layer.",
         Actual => "preview.actual" = "1:1",
+        ActualHelp => "preview.actual_help" = "One screen pixel to a printer pixel.",
         Picture => "preview.picture" = "Layer picture",
         SplitLine => "preview.split_line" = "Split line",
         SplitLineHelp => "preview.split_line_help" = "Drag to move the split.",
@@ -76,6 +91,118 @@ struct Part {
     size: [u32; 2],
     /// Whether the machine's screen is mirrored, which the picture turns back.
     mirrored: bool,
+    /// How the picture is turned on the screen.
+    turn: Turn,
+}
+
+/// How the picture is turned and flipped against the layer. It changes the view only.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Turn {
+    /// A quarter clockwise.
+    turned: bool,
+    /// Left to right, after the turn.
+    flipped: bool,
+}
+
+impl Turn {
+    fn of(view: LayerView) -> Turn {
+        Turn {
+            turned: view.turned,
+            flipped: view.flipped,
+        }
+    }
+
+    /// A step along the layer as a step on the screen.
+    fn screen(self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let [x, y] = if self.turned { [-y, x] } else { [x, y] };
+        [if self.flipped { -x } else { x }, y]
+    }
+
+    /// A step on the screen as a step along the layer.
+    fn layer(self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let x = if self.flipped { -x } else { x };
+        if self.turned { [y, -x] } else { [x, y] }
+    }
+
+    /// Width and height on the screen as along the layer, and the other way round.
+    fn sides<T>(self, [width, height]: [T; 2]) -> [T; 2] {
+        if self.turned {
+            [height, width]
+        } else {
+            [width, height]
+        }
+    }
+
+    /// The dots of a picture of `size` along the layer, row by row, as the screen shows them,
+    /// with its size there.
+    fn image(self, dots: Vec<Color32>, size: [u32; 2]) -> (Vec<Color32>, [u32; 2]) {
+        if self == Turn::default() {
+            return (dots, size);
+        }
+        let shown = self.sides(size);
+        let turned = (0..shown[1])
+            .flat_map(|row| (0..shown[0]).map(move |column| [column, row]))
+            .map(|at| {
+                let off =
+                    [0, 1].map(|axis| f64::from(at[axis]) + 0.5 - f64::from(shown[axis]) / 2.0);
+                let off = self.layer(off);
+                let [column, row] =
+                    [0, 1].map(|axis| (off[axis] + f64::from(size[axis]) / 2.0) as usize);
+                dots[row * size[0] as usize + column]
+            })
+            .collect();
+        (turned, shown)
+    }
+}
+
+/// Where the places of a layer stand on the screen.
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    part: Part,
+    /// The picture on the screen, points.
+    rect: Rect,
+    /// Screen pixels per point.
+    ppp: f64,
+}
+
+impl Frame {
+    /// Where `place`, in pixels of the layer as the plate is seen from above, is on the screen.
+    fn at(self, place: [f64; 2]) -> Pos2 {
+        let scale = scales(self.part.zoom, self.part.tall);
+        let off = [0, 1].map(|axis| {
+            (place[axis] - self.part.from[axis]) * scale[axis]
+                - f64::from(self.part.size[axis]) / 2.0
+        });
+        let [x, y] = self
+            .part
+            .turn
+            .screen(off)
+            .map(|off| (off / self.ppp) as f32);
+        self.rect.min + self.half() + egui::vec2(x, y)
+    }
+
+    /// The place of the layer under the screen point `at`.
+    fn place(self, at: Pos2) -> [f64; 2] {
+        let off = at - (self.rect.min + self.half());
+        let off = self
+            .part
+            .turn
+            .layer([off.x, off.y].map(|off| f64::from(off) * self.ppp));
+        let scale = scales(self.part.zoom, self.part.tall);
+        [0, 1].map(|axis| {
+            self.part.from[axis] + (off[axis] + f64::from(self.part.size[axis]) / 2.0) / scale[axis]
+        })
+    }
+
+    /// From the picture's corner to the middle of its dots, points.
+    fn half(self) -> Vec2 {
+        let [x, y] = self
+            .part
+            .turn
+            .sides(self.part.size)
+            .map(|side| (f64::from(side) / 2.0 / self.ppp) as f32);
+        egui::vec2(x, y)
+    }
 }
 
 /// Screen pixels per printer pixel across and down, at the zoom `zoom` across, for pixels `tall`
@@ -87,15 +214,26 @@ fn scales(zoom: f64, tall: f64) -> [f64; 2] {
 /// The grey bytes of `part` of a layer, row by row, as the plate is seen from above.
 fn greys(runs: &LayerRuns, part: Part) -> Vec<u8> {
     let step = scales(part.zoom, part.tall).map(f64::recip);
-    let mut from = part.from;
+    read(runs, part.mirrored, part.from, step, part.size)
+}
+
+/// `size` greys of a layer from the pixel `from`, `step` pixels apart, row by row, as the plate
+/// is seen from above.
+fn read(
+    runs: &LayerRuns,
+    mirrored: bool,
+    mut from: [f64; 2],
+    step: [f64; 2],
+    size: [u32; 2],
+) -> Vec<u8> {
     // A mirrored screen holds the layer flipped along X: the flipped part of it is read and each
     // row turned around.
-    if part.mirrored {
-        from[0] = f64::from(runs.width()) - from[0] - f64::from(part.size[0]) * step[0];
+    if mirrored {
+        from[0] = f64::from(runs.width()) - from[0] - f64::from(size[0]) * step[0];
     }
-    let mut grey = runs.picture(from, step, part.size);
-    if part.mirrored {
-        for row in grey.chunks_exact_mut(part.size[0] as usize) {
+    let mut grey = runs.picture(from, step, size);
+    if mirrored {
+        for row in grey.chunks_exact_mut(size[0] as usize) {
             row.reverse();
         }
     }
@@ -118,6 +256,11 @@ struct Scene {
     chosen: Option<String>,
     pixel_mm: [f64; 2],
     part: Part,
+    /// Which outlines are drawn.
+    outlines: [bool; 6],
+    filter: LayerFilter,
+    /// Whether the map is drawn.
+    map: bool,
 }
 
 impl Scene {
@@ -145,13 +288,25 @@ impl Scene {
             && self.chosen == other.chosen
             && self.pixel_mm == other.pixel_mm
             && self.part == other.part
+            && self.outlines == other.outlines
+            && self.filter == other.filter
+            && self.map == other.map
     }
 
-    /// The colours of the dots, row by row: the greys of the layer, then the comparison, then what
-    /// the fixes changed, then the issues. Right of a split line, the other layer of the split.
+    /// The greys shown for `seen`, whose own are `grey`.
+    fn shown(&self, seen: &SeenLayer, grey: &[u8]) -> Vec<Color32> {
+        let filtered = (self.filter != LayerFilter::None)
+            .then(|| filters::filtered(seen, self.part, self.filter, self.pixel_mm));
+        let shown = filtered.as_deref().unwrap_or(grey);
+        shown.iter().map(|&grey| Color32::from_gray(grey)).collect()
+    }
+
+    /// The colours of the dots, row by row as the screen shows them: the greys of the layer, then
+    /// the comparison, then what the fixes changed, then the issues. Right of a split line, the
+    /// other layer of the split.
     fn colours(&self) -> Vec<Color32> {
         let grey = greys(&self.seen.runs, self.part);
-        let mut dots: Vec<Color32> = grey.iter().map(|&grey| Color32::from_gray(grey)).collect();
+        let mut dots = self.shown(&self.seen, &grey);
         let others: Vec<(i32, Vec<u8>)> = self
             .near
             .iter()
@@ -161,18 +316,18 @@ impl Scene {
         self.compare.colour(&mut dots, &grey, &others);
         marks::repairs(&mut dots, &self.seen, self.part);
         self.marks().colour(&mut dots, &grey, &self.seen, self.part);
+        let (mut dots, size) = self.part.turn.image(dots, self.part.size);
         if self.compare.with != With::Split {
             return dots;
         }
-        let width = self.part.size[0] as usize;
+        let width = size[0] as usize;
         let split = (self.split as usize).min(width);
         let other = self.near.first().map(|(_, layer)| {
             let grey = greys(&layer.runs, self.part);
-            let mut dots: Vec<Color32> =
-                grey.iter().map(|&grey| Color32::from_gray(grey)).collect();
+            let mut dots = self.shown(layer, &grey);
             marks::repairs(&mut dots, layer, self.part);
             self.marks().colour(&mut dots, &grey, layer, self.part);
-            dots
+            self.part.turn.image(dots, self.part.size).0
         });
         // Below the plate and above the top there is nothing; a layer still being drawn leaves
         // this one in its place.
@@ -220,6 +375,7 @@ impl Look {
             tall,
             size: dots.map(|side| side as u32),
             mirrored,
+            turn: Turn::default(),
         }
     }
 
@@ -242,16 +398,59 @@ impl Look {
     }
 }
 
-/// A texture with what it shows.
+/// A texture with what it shows, and what was worked out with it.
 struct Drawn {
     of: Scene,
     texture: egui::TextureHandle,
+    map: Option<egui::TextureHandle>,
+    triangles: Vec<[[f64; 2]; 3]>,
+}
+
+/// What a worker makes of a [`Scene`].
+struct Made {
+    image: egui::ColorImage,
+    map: Option<egui::ColorImage>,
+    /// The borders of the layer, while an outline is drawn.
+    traced: Option<Arc<Traced>>,
+    triangles: Vec<[[f64; 2]; 3]>,
 }
 
 /// A picture being made on a worker.
 struct Drawing {
     of: Scene,
-    task: Task<egui::ColorImage>,
+    task: Task<Made>,
+}
+
+/// Makes the pictures of `scene`, with the borders `traced` where they are of its layer.
+fn make(scene: &Scene, traced: Option<Arc<Traced>>) -> Made {
+    vulcan_prof::scope!(crate::prof::UI, "layer_picture");
+    let part = scene.part;
+    let size = part.turn.sides(part.size).map(|side| side as usize);
+    let image = egui::ColorImage::new(size, scene.colours());
+    let map = scene
+        .map
+        .then(|| rulers::map_image(&scene.seen, part.mirrored, part.tall, part.turn));
+    let traced = scene.outlines.contains(&true).then(|| {
+        traced
+            .filter(|traced| Arc::ptr_eq(&traced.of, &scene.seen))
+            .unwrap_or_else(|| {
+                Arc::new(Traced::new(
+                    Arc::clone(&scene.seen),
+                    part.mirrored,
+                    scene.pixel_mm,
+                ))
+            })
+    });
+    let triangles = traced
+        .as_ref()
+        .filter(|_| scene.outlines[vulcan_cmd::LayerOutline::Triangles as usize])
+        .map_or_else(Vec::new, |traced| traced.triangles(part));
+    Made {
+        image,
+        map,
+        traced,
+        triangles,
+    }
 }
 
 /// The view of the layer picture.
@@ -267,6 +466,11 @@ pub(super) struct LayerPanel {
     moved_to: Option<String>,
     /// The layer and the offsets the layers compared with were last asked for.
     asked: Option<(Arc<SeenLayer>, Vec<i32>)>,
+    /// The borders of the layer outlined last.
+    traced: Option<Arc<Traced>>,
+    measure: Measure,
+    /// The height the rows under the picture took last, points.
+    below: Option<f32>,
 }
 
 impl Default for LayerPanel {
@@ -279,6 +483,9 @@ impl Default for LayerPanel {
             split: 0.5,
             moved_to: None,
             asked: None,
+            traced: None,
+            measure: Measure::default(),
+            below: None,
         }
     }
 }
@@ -302,29 +509,60 @@ impl LayerPanel {
         let count = grouped(u64::from(info.layers));
         let args = [("number", number.as_str()), ("count", &count)];
         ui.strong(strings.format(LayerText::Heading, &args));
-        let below = 2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y);
+        let two_rows = 2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y);
+        let below = self.below.unwrap_or(two_rows).max(two_rows);
         let height = (ui.available_height() - below).max(LEAST_HEIGHT);
         let size = egui::vec2(ui.available_width(), height);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        self.picture(ui, cx, rect, response, &seen, info.layers);
+        let (zoom, hovered) = self.picture(ui, cx, rect, response, &seen, info.layers);
         // The layer is looked at through its middle; its number counts up to its top.
         let number = f64::from(seen.index);
         let height = format!("{:.2}", seen.z_mm * (number + 1.0) / (number + 0.5));
         let area = grouped(seen.area_mm2.round() as u64);
-        let args = [("height", height.as_str()), ("area", &area)];
-        ui.label(strings.format(LayerText::Measures, &args));
-        ui.horizontal(|ui| {
-            if ui.button(strings.text(LayerText::Fit)).clicked() {
+        let pixel_mm = pixel_mm(cx);
+        let bounds = seen.runs.lit_bounds().map_or([0.0; 2], |[first, past]| {
+            [0, 1].map(|axis| f64::from(past[axis] - first[axis]) * pixel_mm[axis])
+        });
+        let [width, depth] = bounds.map(|side| format!("{side:.2}"));
+        let zoom = format!("{:.0}", zoom * 100.0);
+        let args = [
+            ("height", height.as_str()),
+            ("area", &area),
+            ("width", &width),
+            ("depth", &depth),
+            ("zoom", &zoom),
+        ];
+        let mut line = strings.format(LayerText::Measures, &args);
+        if let Some(([x, y], grey)) = hovered {
+            let (x, y, grey) = (format!("{x:.2}"), format!("{y:.2}"), grey.to_string());
+            let args = [("x", x.as_str()), ("y", &y), ("grey", &grey)];
+            line = format!("{}   {line}", strings.format(LayerText::Place, &args));
+        }
+        let strings = cx.strings().clone();
+        let top = ui.cursor().top();
+        ui.add(egui::Label::new(line).truncate());
+        ui.horizontal_wrapped(|ui| {
+            let fit = ui
+                .button(strings.text(LayerText::Fit))
+                .on_hover_text(strings.text(LayerText::FitHelp));
+            if fit.clicked() {
                 self.look = None;
                 ui.ctx().request_repaint();
             }
-            if ui.button(strings.text(LayerText::Actual)).clicked() {
+            let actual = ui
+                .button(strings.text(LayerText::Actual))
+                .on_hover_text(strings.text(LayerText::ActualHelp));
+            if actual.clicked() {
                 let centre = self.look.map_or_else(|| middle(&seen), |look| look.centre);
                 self.look = Some(Look { zoom: 1.0, centre });
                 ui.ctx().request_repaint();
             }
             compare::menu(ui, cx);
+            outlines::menu(ui, cx);
+            filters::menu(ui, cx);
+            measure::button(ui, cx);
         });
+        self.below = Some(ui.cursor().top() - top);
     }
 
     /// Asks for the layers compared with and gives those that are drawn, each with its offset.
@@ -352,7 +590,8 @@ impl LayerPanel {
         near
     }
 
-    /// Takes the wheel, drags and keys, then draws the part of the layer they lead to.
+    /// Takes the wheel, drags and keys, then draws the part of the layer they lead to. Gives the
+    /// zoom, and the place in millimetres and the grey under the pointer.
     fn picture(
         &mut self,
         ui: &mut egui::Ui,
@@ -361,20 +600,20 @@ impl LayerPanel {
         response: egui::Response,
         seen: &Arc<SeenLayer>,
         layers: u32,
-    ) {
+    ) -> (f64, Option<([f64; 2], u8)>) {
         let response = response.accessible_name(cx.strings().text(LayerText::Picture));
         let ppp = f64::from(ui.ctx().pixels_per_point());
         let dots =
             [rect.width(), rect.height()].map(|side| (f64::from(side) * ppp).round().max(1.0));
         let layer = [seen.runs.width(), seen.runs.height()].map(f64::from);
-        let document = cx.session().editor().document();
-        let machine = slice_step(document)
-            .and_then(|(plate, _)| machine(document, plate))
-            .map(|machine| MachineValues::of(&machine));
-        let mirrored = machine.as_ref().is_some_and(|machine| machine.mirrored);
-        let pixel_mm = machine.map_or([1.0; 2], |machine| machine.pixel_mm());
+        let mirrored = screen_of(cx).is_some_and(|machine| machine.mirrored);
+        let pixel_mm = pixel_mm(cx);
         let tall = pixel_mm[1] / pixel_mm[0];
-        let fit = (dots[0] / layer[0]).min(dots[1] / (layer[1] * tall));
+        let view = cx.session().layer_view();
+        let turn = Turn::of(view);
+        // The picture's sides as they lie along the layer.
+        let along = turn.sides(dots);
+        let fit = (along[0] / layer[0]).min(along[1] / (layer[1] * tall));
         let range = [fit.min(1.0), fit.max(MAX_ZOOM)];
         let fitted = Look {
             zoom: fit,
@@ -397,7 +636,7 @@ impl LayerPanel {
             };
             let [first, past] = marks.box_px(issue, seen.runs.height());
             let [wide, long] = [0, 1].map(|axis| (past[axis] - first[axis]) * (1.0 + ISSUE_ROOM));
-            let zoom = (dots[0] / wide).min(dots[1] / (long * tall));
+            let zoom = (along[0] / wide).min(along[1] / (long * tall));
             self.look = Some(Look {
                 zoom: zoom.clamp(range[0], range[1]),
                 centre: [0, 1].map(|axis| (first[axis] + past[axis]) / 2.0),
@@ -406,11 +645,9 @@ impl LayerPanel {
         }
         let mut look = self.look.unwrap_or(fitted);
         let mut moved = false;
-        let off = |at: Pos2| {
-            let off = at - rect.center();
-            [off.x, off.y].map(|off| f64::from(off) * ppp)
-        };
-        let screen = |by: Vec2| [by.x, by.y].map(|by| f64::from(by) * ppp);
+        // Steps on the screen as steps along the layer, in screen pixels.
+        let screen = |by: Vec2| turn.layer([by.x, by.y].map(|by| f64::from(by) * ppp));
+        let off = |at: Pos2| screen(at - rect.center());
 
         if response.hovered() {
             let (scroll, pinch, at) = ui.input(|input| {
@@ -431,11 +668,21 @@ impl LayerPanel {
             response.request_focus();
         }
         follow_focus(&response);
+        if !view.measuring {
+            self.measure = Measure::default();
+        } else if (response.has_focus() || response.hovered())
+            && !cx.keys_blocked()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            cx.run_command(command_id("preview.measure"), ParamValues::default(), None);
+        }
         if response.has_focus() && !cx.keys_blocked() {
-            // The arrows pan here and do not move the focus to another widget.
+            // The arrows pan here and do not move the focus to another widget, and Escape ends
+            // the measuring before it takes the focus away.
             let filter = egui::EventFilter {
                 horizontal_arrows: true,
                 vertical_arrows: true,
+                escape: view.measuring,
                 ..egui::EventFilter::default()
             };
             ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, filter));
@@ -474,9 +721,25 @@ impl LayerPanel {
             self.look = Some(look);
         }
 
-        let part = look.part(dots, tall, mirrored);
+        let mut part = Part {
+            turn,
+            ..look.part(along, tall, mirrored)
+        };
+        // The map moves the picture before it is drawn.
+        let dragged = view
+            .map
+            .then(|| self.map(ui, cx, rect, response.id, turn, layer));
+        if let Some(dragged) = dragged.flatten() {
+            look.centre = dragged;
+            self.look = Some(look);
+            part = Part {
+                turn,
+                ..look.part(along, tall, mirrored)
+            };
+        }
         let scale = scales(part.zoom, tall);
-        let compare = Compare::chosen();
+        let frame = Frame { part, rect, ppp };
+        let compare = Compare::of(view);
         let near = self.near(ui.ctx(), cx, seen, compare.offsets());
         let split_line = (compare.with == With::Split).then(|| {
             let x = rect.left() + rect.width() * self.split;
@@ -504,15 +767,22 @@ impl LayerPanel {
             chosen,
             pixel_mm,
             part,
+            outlines: view.outlines,
+            filter: view.filter,
+            map: view.map,
         };
         if response.clicked()
+            && view.measuring
             && let Some(at) = response.interact_pointer_pos()
         {
-            let dot = screen(at - rect.min);
-            let place = [0, 1].map(|axis| part.from[axis] + dot[axis] / scale[axis]);
+            self.measure.click(frame.place(at));
+        } else if response.clicked()
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            let place = frame.place(at);
             let marks = scene.marks();
             let found = scene
-                .layer_at(dot[0])
+                .layer_at(f64::from(at.x - rect.left()) * ppp)
                 .and_then(|layer| marks.at(layer, place, mirrored));
             if let Some(issue) = found.filter(|issue| scene.chosen.as_ref() != Some(&issue.key)) {
                 let key = ParamValues::from([(name("key"), Value::Text(issue.key.clone()))]);
@@ -523,19 +793,20 @@ impl LayerPanel {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
         // Where a printer pixel's near corner is on the screen.
-        let at = |x: f64, y: f64| {
-            let shift = [(x - part.from[0]) * scale[0], (y - part.from[1]) * scale[1]]
-                .map(|by| (by / ppp) as f32);
-            rect.min + egui::vec2(shift[0], shift[1])
-        };
-        if let Some(drawn) = &self.drawn {
-            // Until the picture of this part comes, the last one is moved and scaled to it.
+        let at = |x: f64, y: f64| frame.at([x, y]);
+        // Until the picture of this part comes, the last one is moved and scaled to it. One
+        // turned another way cannot be.
+        if let Some(drawn) = self
+            .drawn
+            .as_ref()
+            .filter(|drawn| drawn.of.part.turn == turn)
+        {
             let shown = drawn.of.part;
             let across_down = scales(shown.zoom, shown.tall);
             let [width, height] =
                 [0, 1].map(|axis| f64::from(shown.size[axis]) / across_down[axis]);
             let [x, y] = shown.from;
-            let area = Rect::from_min_max(at(x, y), at(x + width, y + height));
+            let area = Rect::from_two_pos(at(x, y), at(x + width, y + height));
             let whole = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
             let tint = if seen.old {
                 Color32::from_gray(OLD_TINT)
@@ -547,18 +818,28 @@ impl LayerPanel {
         if part.zoom >= GRID_ZOOM {
             let stroke = Stroke::new(1.0 / ppp as f32, Color32::from_white_alpha(40));
             let shown = [0, 1].map(|axis| {
-                let past = part.from[axis] + dots[axis] / scale[axis];
+                let past = part.from[axis] + f64::from(part.size[axis]) / scale[axis];
                 part.from[axis].max(0.0).ceil() as u32..=past.min(layer[axis]).max(0.0) as u32
             });
-            let (first, last) = (at(0.0, 0.0), at(layer[0], layer[1]));
             for column in shown[0].clone() {
-                let x = at(f64::from(column), 0.0).x;
-                painter.vline(x, first.y..=last.y, stroke);
+                let x = f64::from(column);
+                painter.line_segment([at(x, 0.0), at(x, layer[1])], stroke);
             }
             for row in shown[1].clone() {
-                let y = at(0.0, f64::from(row)).y;
-                painter.hline(first.x..=last.x, y, stroke);
+                let y = f64::from(row);
+                painter.line_segment([at(0.0, y), at(layer[0], y)], stroke);
             }
+        }
+        if let Some(traced) = self
+            .traced
+            .as_ref()
+            .filter(|traced| Arc::ptr_eq(&traced.of, seen))
+        {
+            let triangles = self
+                .drawn
+                .as_ref()
+                .map_or(&[][..], |drawn| &drawn.triangles);
+            traced.paint(&painter, frame, view.outlines, triangles);
         }
         if let Some(x) = split_line {
             let stroke = Stroke::new(1.0, Color32::from_gray(200));
@@ -568,11 +849,12 @@ impl LayerPanel {
         let pointed = scene.issues.issues.iter().find(|issue| {
             let here = issue.layers.as_ref();
             Some(&issue.key) == scene.chosen.as_ref()
+                && !issue.hidden
                 && here.is_none_or(|layers| layers.contains(&seen.index))
         });
         if let Some(issue) = pointed {
             let [[x0, y0], [x1, y1]] = scene.marks().box_px(issue, seen.runs.height());
-            let around = Rect::from_min_max(at(x0, y0), at(x1, y1));
+            let around = Rect::from_two_pos(at(x0, y0), at(x1, y1));
             let middle = around.center();
             let stroke = Stroke::new(1.0, marks::colour_of(issue.kind));
             for [from, to] in [
@@ -585,13 +867,61 @@ impl LayerPanel {
             }
         }
         // The edge of the build area, which black pixels alone do not show.
-        let build_area = Rect::from_min_max(at(0.0, 0.0), at(layer[0], layer[1]));
+        let build_area = Rect::from_two_pos(at(0.0, 0.0), at(layer[0], layer[1]));
         let edge = Stroke::new(1.0, Color32::from_gray(110));
         painter.rect_stroke(build_area, 0.0, edge, egui::StrokeKind::Outside);
+        self.measure
+            .paint(&painter, frame, &seen.runs, pixel_mm, cx.strings());
+        if view.rulers {
+            rulers::paint(&painter, frame, layer, pixel_mm);
+        }
+        if let Some(texture) = self.drawn.as_ref().and_then(|drawn| drawn.map.as_ref())
+            && view.map
+        {
+            let area = rulers::map_place(rect, texture.resolution_vec2() / ppp as f32);
+            rulers::paint_map(&painter, area, texture.id(), frame, layer);
+        }
         if response.has_focus() {
             let stroke = ui.visuals().widgets.active.bg_stroke;
             painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
         }
+        let hovered = response.hover_pos().and_then(|at| {
+            let place = frame.place(at);
+            let inside = (0..2).all(|axis| (0.0..layer[axis]).contains(&place[axis]));
+            inside.then(|| {
+                let pixel = read(
+                    &seen.runs,
+                    mirrored,
+                    place.map(f64::floor),
+                    [1.0; 2],
+                    [1; 2],
+                );
+                let [x, y] = place;
+                ([x * pixel_mm[0], (layer[1] - y) * pixel_mm[1]], pixel[0])
+            })
+        });
+        (part.zoom, hovered)
+    }
+
+    /// Takes the drags and clicks on the map, which give the middle of what is to be shown.
+    fn map(
+        &self,
+        ui: &mut egui::Ui,
+        cx: &PanelContext<'_>,
+        rect: Rect,
+        id: egui::Id,
+        turn: Turn,
+        layer: [f64; 2],
+    ) -> Option<[f64; 2]> {
+        let texture = self.drawn.as_ref()?.map.as_ref()?;
+        let ppp = ui.ctx().pixels_per_point();
+        let area = rulers::map_place(rect, texture.resolution_vec2() / ppp);
+        let map = ui
+            .interact(area, id.with("map"), Sense::click_and_drag())
+            .on_hover_text(cx.strings().text(rulers::RulerText::MapHelp))
+            .accessible_name(cx.strings().text(rulers::RulerText::Map));
+        let at = map.interact_pointer_pos()?;
+        Some(rulers::map_to_layer(area, turn, layer, at))
     }
 
     /// Takes in a picture that is made, and starts the next one when what is wanted differs from
@@ -600,11 +930,16 @@ impl LayerPanel {
         if let Some(mut drawing) = self.drawing.take() {
             match drawing.task.try_take() {
                 None => self.drawing = Some(drawing),
-                Some(TaskEnd::Done(image)) => {
+                Some(TaskEnd::Done(made)) => {
                     let options = egui::TextureOptions::NEAREST;
+                    self.traced = made.traced;
                     self.drawn = Some(Drawn {
                         of: drawing.of,
-                        texture: ctx.load_texture("preview.layer", image, options),
+                        texture: ctx.load_texture("preview.layer", made.image, options),
+                        map: made
+                            .map
+                            .map(|map| ctx.load_texture("preview.map", map, options)),
+                        triangles: made.triangles,
                     });
                 }
                 Some(TaskEnd::Cancelled) => {}
@@ -618,17 +953,30 @@ impl LayerPanel {
             return;
         }
         let of = scene.clone();
+        let traced = self.traced.clone();
         let task = cx
             .pool()
             .submit(Queue::Interface, "preview.layer", move |_| {
-                let size = of.part.size.map(|side| side as usize);
-                egui::ColorImage::new(size, of.colours())
+                make(&of, traced)
             });
         self.drawing = Some(Drawing {
             of: scene.clone(),
             task,
         });
     }
+}
+
+/// The screen of the machine of the plate, once it has one.
+fn screen_of(cx: &PanelContext<'_>) -> Option<MachineValues> {
+    let document = cx.session().editor().document();
+    slice_step(document)
+        .and_then(|(plate, _)| machine(document, plate))
+        .map(|machine| MachineValues::of(&machine))
+}
+
+/// The width and depth of a printer pixel, millimetres.
+fn pixel_mm(cx: &PanelContext<'_>) -> [f64; 2] {
+    screen_of(cx).map_or([1.0; 2], |machine| machine.pixel_mm())
 }
 
 /// The printer pixel in the middle of the layer.

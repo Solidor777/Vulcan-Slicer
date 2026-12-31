@@ -268,7 +268,11 @@ fn scene(seen: Arc<SeenLayer>, compare: Compare, near: Vec<(i32, Arc<SeenLayer>)
             tall: 1.0,
             size: [8, 4],
             mirrored: false,
+            turn: Turn::default(),
         },
+        outlines: [false; 6],
+        filter: LayerFilter::None,
+        map: false,
     }
 }
 
@@ -396,6 +400,7 @@ fn an_issue_is_marked_on_a_mirrored_screen_too() {
         tall: 1.0,
         size,
         mirrored: true,
+        turn: Turn::default(),
     };
     let grey = greys(&seen.runs, part);
     let mut dots: Vec<Color32> = grey.iter().map(|&grey| Color32::from_gray(grey)).collect();
@@ -407,4 +412,134 @@ fn an_issue_is_marked_on_a_mirrored_screen_too() {
         marks.at(&seen, inside, true).map(|issue| &issue.key),
         Some(&island.key)
     );
+}
+
+#[test]
+fn a_measured_distance_holds_when_turned() {
+    let pixel_mm = [0.05, 0.1];
+    let [a, b] = [[10.0, 20.0], [40.0, 60.0]];
+    for (turned, flipped, across) in [
+        (false, false, 120.0),
+        (true, false, -320.0),
+        (false, true, -120.0),
+        (true, true, 320.0),
+    ] {
+        let frame = Frame {
+            part: Part {
+                from: [3.0, 7.0],
+                zoom: 4.0,
+                tall: 2.0,
+                size: [400, 600],
+                mirrored: false,
+                turn: Turn { turned, flipped },
+            },
+            rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 600.0)),
+            ppp: 1.0,
+        };
+        let shown = [frame.at(a), frame.at(b)];
+        assert!((shown[1].x - shown[0].x - across).abs() < 1e-3, "{shown:?}");
+        let [from, to] = shown.map(|at| frame.place(at));
+        let length = measure::distance_mm(from, to, pixel_mm);
+        assert!((length - 1.5_f64.hypot(4.0)).abs() < 1e-4, "{length}");
+    }
+}
+
+/// A layer of `size` pixels in which those that `lit` accepts are cured.
+fn drawn([width, height]: [u32; 2], lit: impl Fn(u32, u32) -> bool) -> LayerRuns {
+    let runs = (0..width * height).map(|at| Run {
+        length: 1,
+        grey: if lit(at % width, at / width) { 255 } else { 0 },
+    });
+    LayerRuns::from_runs(width, height, runs)
+}
+
+#[test]
+fn a_wall_of_ten_pixels_measures_its_width() {
+    let wall = drawn([20, 40], |x, _| (5..15).contains(&x));
+    let across = measure::wall_mm(&wall, false, [7.5, 20.5], [0.05, 0.1]).unwrap();
+    assert!((across - 0.5).abs() < 1e-9, "{across}");
+    assert_eq!(
+        measure::wall_mm(&wall, false, [2.5, 20.5], [0.05, 0.1]),
+        None
+    );
+}
+
+#[test]
+fn the_distance_filter_is_brightest_in_the_middle() {
+    let square = |x| (4..15).contains(&x);
+    let seen = SeenLayer {
+        runs: drawn([20, 20], |x, y| square(x) && square(y)),
+        ..(*layer(&[], Vec::new())).clone()
+    };
+    let part = Part {
+        from: [0.0; 2],
+        zoom: 1.0,
+        tall: 1.0,
+        size: [20, 20],
+        mirrored: false,
+        turn: Turn::default(),
+    };
+    let made = filters::filtered(&seen, part, LayerFilter::Distance, [1.0; 2]);
+    let row: Vec<u8> = (0..20).map(|x| made[9 * 20 + x]).collect();
+    assert_eq!(row[9], 255);
+    assert!(
+        row[3] == 0 && (4..9).all(|x| row[x] < row[x + 1]),
+        "{row:?}"
+    );
+}
+
+/// How many lines of the colour of an island the panel draws.
+fn island_lines(bench: &PanelBench) -> usize {
+    let colour = marks::colour_of(IssueKind::Island);
+    let shapes = &bench.harness.output().shapes;
+    shapes
+        .iter()
+        .filter(|clipped| {
+            matches!(&clipped.shape, Shape::LineSegment { stroke, .. } if stroke.color == colour)
+        })
+        .count()
+}
+
+#[test]
+fn a_hidden_issue_has_no_lines_to_it() {
+    let (mut bench, _, island) = island();
+    let key = [("key", Value::Text(island.key.clone()))];
+    bench.run("issue.go_to", &key);
+    bench.harness.run();
+    assert_eq!(island_lines(&bench), 4);
+    bench.run("issue.hide", &key);
+    bench.harness.run();
+    assert_eq!(bench.engine().session().issue(), Some(island.key.as_str()));
+    assert_eq!(island_lines(&bench), 0);
+}
+
+#[test]
+fn an_issue_smaller_than_a_dot_colours_the_lit_dot() {
+    let (bench, seen, island) = island();
+    let issues = bench.engine().issues(first(&bench, PLATE));
+    let pixel_mm = [
+        218.88 / f64::from(seen.runs.width()),
+        122.88 / f64::from(seen.runs.height()),
+    ];
+    let marks = Marks {
+        issues: &issues,
+        chosen: None,
+        pixel_mm,
+    };
+    // One dot four times as wide and deep as the island, whose middle is beside the island.
+    let [from, past] = marks.box_px(&island, seen.runs.height());
+    let [wide, long] = [0, 1].map(|axis| past[axis] - from[axis]);
+    let part = Part {
+        from: [from[0] - 3.0 * wide, from[1] - 3.0 * long],
+        zoom: 1.0 / (4.0 * wide),
+        tall: wide / long,
+        size: [1, 1],
+        mirrored: true,
+        turn: Turn::default(),
+    };
+    let grey = greys(&seen.runs, part);
+    assert!(grey[0] > 0);
+    let mut dots = vec![Color32::from_gray(grey[0])];
+    marks.colour(&mut dots, &grey, &seen, part);
+    assert!(dots[0].r() > dots[0].b(), "{:?}", dots[0]);
 }

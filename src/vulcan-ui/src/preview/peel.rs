@@ -30,7 +30,8 @@ use crate::{PanelContext, PanelView};
 define_texts! {
     pub(super) enum PeelText {
         Show => "peel.show" = "Show",
-        ShowHelp => "peel.show_help" = "What the graph draws.",
+        ShowHelp => "peel.show_help"
+            = "What the graph draws. Red is near your printer's limit for Pull, else near this print's peak.",
         Pull => "peel.pull" = "Pull",
         Area => "peel.area" = "Area",
         AreaHelp => "peel.area_help" = "The cured area of each layer.",
@@ -71,7 +72,7 @@ const FAST_LIFT_SHARE: f64 = 0.40;
 const SHORT_LIFT_MM: f64 = 2.5;
 /// The share of the largest area over which a short lift is marked.
 const SHORT_LIFT_SHARE: f64 = 0.45;
-/// The shares of the peak from which a value is [`Level::Middle`], [`Level::High`] and
+/// The shares of the whole from which a value is [`Level::Middle`], [`Level::High`] and
 /// [`Level::Top`].
 const SHARES: [f64; 3] = [0.25, 0.55, 0.80];
 
@@ -89,16 +90,17 @@ const CUP_COLOUR: Color32 = Color32::from_rgb(140, 200, 255);
 const FAST_COLOUR: Color32 = Color32::from_rgb(235, 140, 0);
 const SHORT_COLOUR: Color32 = Color32::from_rgb(150, 100, 220);
 
-/// How high a value stands among those of its print.
+/// How high a value stands: a pull against the limit of the printer, any other value against the
+/// peak of its print.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Level {
-    /// Under 0.25 of the peak.
+    /// Under 0.25 of the whole.
     Low,
-    /// From 0.25 of the peak.
+    /// From 0.25 of the whole.
     Middle,
-    /// From 0.55 of the peak.
+    /// From 0.55 of the whole.
     High,
-    /// From 0.80 of the peak.
+    /// From 0.80 of the whole.
     Top,
     /// A layer that grows suddenly.
     Growth,
@@ -139,11 +141,19 @@ fn peak(values: &[f64]) -> usize {
     peak
 }
 
-/// The level of each layer for `value`: by its share of the peak, for a risk by
-/// [`risk_level`]. A layer that grows suddenly is [`Level::Growth`].
-pub(crate) fn levels(value: PeelValue, figures: &[LayerFigure], changes: &Changes) -> Vec<Level> {
+/// The level of each layer for `value`: by its share of `limit`, without one of the peak, and for
+/// a risk by [`risk_level`]. A layer that grows suddenly is [`Level::Growth`].
+///
+/// A share of the peak alone would paint a harmless pull red in every small print.
+pub(crate) fn levels(
+    value: PeelValue,
+    figures: &[LayerFigure],
+    changes: &Changes,
+    limit: Option<f64>,
+) -> Vec<Level> {
     let values = values(value, figures, changes);
-    let most = values.get(peak(&values)).map_or(0.0, |value| value.abs());
+    let peak = values.get(peak(&values)).map_or(0.0, |value| value.abs());
+    let whole = limit.unwrap_or(peak);
     let level = |number: f64| {
         if value == PeelValue::Risk {
             return match risk_level(number) {
@@ -153,7 +163,11 @@ pub(crate) fn levels(value: PeelValue, figures: &[LayerFigure], changes: &Change
                 RiskLevel::High => Level::Top,
             };
         }
-        let share = if most > 0.0 { number.abs() / most } else { 0.0 };
+        let share = if whole > 0.0 {
+            number.abs() / whole
+        } else {
+            0.0
+        };
         match SHARES.iter().filter(|&&from| share >= from).count() {
             0 => Level::Low,
             1 => Level::Middle,
@@ -298,7 +312,7 @@ fn layer_text(layer: usize) -> String {
 }
 
 /// Shows layer `layer`, counted from 0, through `view.layer`.
-fn go_to(cx: &mut PanelContext<'_>, layer: usize) {
+pub(super) fn go_to(cx: &mut PanelContext<'_>, layer: usize) {
     let settings = [(name("layer"), Value::Int(layer as i64))];
     cx.run_command(
         command_id("view.layer"),
@@ -357,7 +371,7 @@ impl Graph {
         Graph {
             value,
             values: values(value, &figures, &changes),
-            levels: levels(value, &figures, &changes),
+            levels: levels(value, &figures, &changes, limit),
             limit,
             cups,
             bands,

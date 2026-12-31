@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use vulcan_cmd::{Issue, IssueKind, IssueList, Session};
+use vulcan_cmd::Session;
 use vulcan_graph::eval::StepState;
 use vulcan_graph::scene::{self, EDIT_SUPPORTS, MODEL, SUPPORTS};
 use vulcan_graph::{ObjectId, Value, built_in_name};
@@ -49,13 +49,6 @@ pub(crate) fn supports_line(env: PanelEnv<'_>) -> Option<String> {
         })?;
     let info = env.engine.evaluator().state(model, step);
     (info.state == StepState::Ready).then_some(info.facts)
-}
-
-/// The islands of `model` in `list` that are not hidden.
-pub(crate) fn islands_of(list: &IssueList, model: ObjectId) -> impl Iterator<Item = &Issue> {
-    list.issues.iter().filter(move |issue| {
-        issue.kind == IssueKind::Island && issue.model == Some(model) && !issue.hidden
-    })
 }
 
 /// The ids of the panels.

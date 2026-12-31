@@ -1234,3 +1234,38 @@ fn changing_a_repair_makes_the_slice_out_of_date() {
         assert_eq!(plate.out_of_date(), "the repairs were changed", "{setting}");
     }
 }
+
+/// Two boxes side by side as one model, 10 and 4 millimetres high.
+fn steps(folder: &Folder) -> Plate {
+    let boxes = [
+        (Vec3::ZERO, Vec3::new(5.0, 5.0, 10.0)),
+        (Vec3::new(6.0, 0.0, 0.0), Vec3::new(10.0, 5.0, 4.0)),
+    ];
+    let mut plate = Plate::holding(folder, 2, &resin(""), &boxes);
+    plate.slice();
+    plate
+}
+
+#[test]
+fn the_parts_before_and_after_a_layer_add_up_to_the_whole() {
+    let folder = Folder::new("parts");
+    let info = steps(&folder).info();
+    let numbers = info.numbers.as_ref().unwrap();
+    for layer in [0, 39, 99] {
+        let [done, left] = info.parts(layer);
+        let time_s = done.time_s.unwrap() + left.time_s.unwrap();
+        assert!((time_s - numbers.time_s.unwrap()).abs() < 1e-9, "{layer}");
+        let resin_ml = done.resin_ml + left.resin_ml;
+        assert!((resin_ml - numbers.resin_ml).abs() < 1e-9, "{layer}");
+    }
+}
+
+#[test]
+fn a_column_cured_in_every_layer_is_white() {
+    let folder = Folder::new("columns");
+    let plate = steps(&folder);
+    let all = plate.engine.all_layers(plate.plate).unwrap();
+    let shares: BTreeSet<u8> = all.share.iter().copied().collect();
+    // Dark beside the boxes, four tenths under the low one and white under the high one.
+    assert_eq!(shares, BTreeSet::from([0, 102, 255]));
+}

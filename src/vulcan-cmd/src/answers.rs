@@ -312,7 +312,8 @@ impl Engine {
             std::iter::once(&refusal.why).chain(label)
         });
         let texts = self.texts(state.into_iter().chain(refusals));
-        Ok(ControlAnswer::Slice(Box::new(info), texts))
+        let view = self.session().layer_view();
+        Ok(ControlAnswer::Slice(Box::new(info), texts, view))
     }
 
     /// The issues of a plate, with the words of their buttons.

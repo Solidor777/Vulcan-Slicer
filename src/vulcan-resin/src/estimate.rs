@@ -10,7 +10,7 @@ mod tests;
 impl PrintSettings {
     /// How long layer `index` is lit, seconds: the bottom exposure for the bottom layers, then
     /// even steps over the transition layers, then the normal exposure.
-    pub(crate) fn exposure_of_layer_s(&self, index: u32) -> f64 {
+    pub fn exposure_of_layer_s(&self, index: u32) -> f64 {
         if index < self.bottom_layers {
             return self.bottom_exposure_s;
         }
@@ -32,12 +32,17 @@ impl PrintSettings {
     }
 }
 
-/// Seconds until the first `layers` layers are printed: for each its exposure, the three rests
+/// Seconds until the first `layers` layers are printed: the sum of [`layer_times_s`].
+pub fn print_time_s(settings: &PrintSettings, layers: u32) -> f64 {
+    layer_times_s(settings, layers).iter().sum()
+}
+
+/// Seconds each of the first `layers` layers takes, from the bottom: its exposure, the three rests
 /// and the travel of every stage.
 ///
 /// The formula is Encrust's. Acceleration and the printer's own overheads are not in it, so the
 /// result is approximate.
-pub fn print_time_s(settings: &PrintSettings, layers: u32) -> f64 {
+pub fn layer_times_s(settings: &PrintSettings, layers: u32) -> Vec<f64> {
     // A speed that is not filled in adds no time.
     let travel_s = |height_mm: f64, speed_mm_s: f64| {
         if speed_mm_s > 0.0 {
@@ -61,7 +66,7 @@ pub fn print_time_s(settings: &PrintSettings, layers: u32) -> f64 {
                 .sum();
             settings.exposure_of_layer_s(index) + rests_s + moving_s
         })
-        .sum()
+        .collect()
 }
 
 /// Resin the layers cure, millilitres: the lit area of each times the layer height.

@@ -4550,6 +4550,7 @@ dependencies = [
 name = "vulcan-resin"
 version = "0.0.0"
 dependencies = [
+ "earcutr",
  "glam 0.34.4",
  "png",
  "serde_json",

@@ -3,19 +3,48 @@
 
 use std::sync::Arc;
 
+use glam::DVec3;
 use vulcan_graph::{ParamValues, Value, built_in_name as name};
-use vulcan_io::MeshIoError;
-use vulcan_resin::print::{Picture, PrintError, picture_sizes, write_print};
+use vulcan_io::{MeshIoError, MeshStore};
+use vulcan_resin::print::{FileKind, Picture, PrintError, picture_sizes, write_print};
 use vulcan_task::Queue;
 
-use super::input::mesh_of;
-use super::{LOST_EDIT, LOST_EDITS, NO_SLICE, SharedSlices, WRONG_ENDING, lock, plate_in};
+use super::input::{Body, mesh_of};
+use super::{
+    LOST_EDIT, LOST_EDITS, NO_SLICE, PlatePictures, SharedSlices, WRONG_ENDING, lock, plate_in,
+};
 use crate::command::plain;
 use crate::problems::message;
 use crate::{CommandError, JobFinish, JobKind, JobWork};
 
 /// The background of the 3D view, as red, green, blue and opacity.
 const BACKGROUND: [u8; 4] = [41, 43, 48, 255];
+
+/// The pictures that a print file of the kind `file` carries of `bodies` on the plate of
+/// `plate_mm` millimetres, drawn by `pictures`. Slow: on a worker.
+pub(super) fn preview_pictures(
+    pictures: Option<&dyn PlatePictures>,
+    bodies: &[Body],
+    plate_mm: DVec3,
+    file: &FileKind,
+    meshes: &MeshStore,
+) -> Result<Vec<Picture>, CommandError> {
+    let bodies = bodies
+        .iter()
+        .map(|body| {
+            let mesh = mesh_of(&body.mesh, meshes)?;
+            Ok((mesh, body.placement, body.colour))
+        })
+        .collect::<Result<Vec<_>, MeshIoError>>()
+        .map_err(|error| CommandError::Failed(plain(format!("Could not save: {error}."))))?;
+    let pictures = picture_sizes(file).iter().map(|&size| {
+        let rgba = pictures
+            .and_then(|pictures| pictures.draw(&bodies, plate_mm, size))
+            .unwrap_or_else(|| BACKGROUND.repeat((size[0] * size[1]) as usize));
+        Picture { size, rgba }
+    });
+    Ok(pictures.collect())
+}
 
 /// The job that writes the slice of the plate the run names.
 pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWork, CommandError> {
@@ -60,26 +89,13 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
         parts: Vec::new(),
         work: Box::new(move |_, task| {
             vulcan_prof::scope!(crate::CMD, "slice.save");
-            let bodies = bodies
-                .iter()
-                .map(|body| {
-                    let mesh = mesh_of(&body.mesh, &meshes)?;
-                    Ok((mesh, body.placement, body.colour))
-                })
-                .collect::<Result<Vec<_>, MeshIoError>>()
-                .map_err(|error| {
-                    CommandError::Failed(plain(format!("Could not save: {error}.")))
-                })?;
-            let previews: Vec<Picture> = picture_sizes(&settings.file)
-                .iter()
-                .map(|&size| {
-                    let rgba = pictures
-                        .as_ref()
-                        .and_then(|pictures| pictures.draw(&bodies, plate_mm, size))
-                        .unwrap_or_else(|| BACKGROUND.repeat((size[0] * size[1]) as usize));
-                    Picture { size, rgba }
-                })
-                .collect();
+            let previews = preview_pictures(
+                pictures.as_deref(),
+                &bodies,
+                plate_mm,
+                &settings.file,
+                &meshes,
+            )?;
             let mut step = |share| {
                 task.set_progress(share);
                 task.check().is_ok()

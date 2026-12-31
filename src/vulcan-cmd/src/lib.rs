@@ -55,7 +55,10 @@ pub use mesh_facts::MeshFacts;
 pub use panel::{DockSide, PanelDef};
 pub use registry::{MessageDef, Mod, Registrar, Registry, RegistryBuilder, RegistryError};
 pub use selection::Selection;
-pub use session::{IssueSort, IssueView, PeelValue, Session, SupportSelection};
+pub use session::{
+    IssueSort, IssueView, LayerCompare, LayerFilter, LayerOutline, LayerView, PeelValue, Session,
+    SummaryPage, SupportSelection,
+};
 pub use shapes::{Fix, FixAct, Problem, SUPPORT_COLOUR, Shapes, model_colour};
 /// The names and values of a command's settings.
 pub use vulcan_graph::{ParamName, ParamValues, Value};

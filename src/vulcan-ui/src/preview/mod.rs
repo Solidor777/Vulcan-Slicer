@@ -2,16 +2,18 @@
 //! The panels of the Preview workspace: the layer picture, the Slice settings, the summary and
 //! the Peel graph.
 
+mod all_layers;
 mod layer;
 mod peel;
 mod summary;
+mod table;
 
 use std::sync::Arc;
 
 use vulcan_cmd::engine::Engine;
 use vulcan_cmd::slice::SliceState;
 use vulcan_cmd::{
-    CommandDef, DockSide, Mod, PanelDef, PanelId, PeelValue, Registrar, RegistryError,
+    CommandDef, DockSide, Mod, PanelDef, PanelId, PeelValue, Registrar, RegistryError, SummaryPage,
 };
 use vulcan_graph::{
     ChoiceOption, ObjectId, ParamDef, ParamSchema, ParamType, Value, built_in_name,
@@ -99,7 +101,7 @@ const PANELS: [Panel; 4] = [
         || Box::new(SettingsPanel),
     ),
     ("preview.summary", "Summary", DockSide::Right, || {
-        Box::new(summary::SummaryPanel)
+        Box::<summary::SummaryPanel>::default()
     }),
     ("preview.peel", "Peel", DockSide::Bottom, || {
         Box::<peel::PeelPanel>::default()
@@ -149,6 +151,47 @@ fn register_peel_shows(registrar: &mut Registrar<'_>) -> Result<(), RegistryErro
     registrar.command(command.with_params(params).internal())
 }
 
+/// Registers `preview.summary_shows`, which chooses what the Summary panel shows.
+fn register_summary_shows(registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
+    let options = SummaryPage::ALL.map(|page| {
+        let label = match page {
+            SummaryPage::Summary => "Summary",
+            SummaryPage::Table => "Table",
+            SummaryPage::AllLayers => "All layers",
+        };
+        ChoiceOption {
+            id: page.choice_id().to_owned(),
+            label: label.to_owned(),
+        }
+    });
+    let page = ParamDef {
+        name: built_in_name("page"),
+        label: "Show".to_owned(),
+        help: "What the panel shows.".to_owned(),
+        ty: ParamType::Choice {
+            options: options.to_vec(),
+        },
+        default: None,
+    };
+    let params = ParamSchema::new(vec![page])
+        .expect("the settings are valid")
+        .grouped_as_options();
+    let id = command_id("preview.summary_shows");
+    let command = CommandDef::new(id, "Summary view", |context, params| {
+        let chosen = match params.get(&built_in_name("page")) {
+            Some(Value::Choice(id)) => SummaryPage::ALL
+                .into_iter()
+                .find(|page| page.choice_id() == id),
+            _ => None,
+        };
+        if let Some(page) = chosen {
+            context.session().choose_summary_page(page);
+        }
+        Ok(())
+    });
+    registrar.command(command.with_params(params).internal())
+}
+
 fn panel_id(id: &str) -> PanelId {
     PanelId::parse(id).expect("a built-in panel id is valid")
 }
@@ -172,7 +215,8 @@ impl Mod for PreviewUiMod {
                 default_dock,
             })?;
         }
-        register_peel_shows(registrar)
+        register_peel_shows(registrar)?;
+        register_summary_shows(registrar)
     }
 }
 

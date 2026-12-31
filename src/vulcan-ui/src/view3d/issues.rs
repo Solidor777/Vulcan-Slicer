@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The issues of the plate in the 3D view: the findings drawn on the models, the box round the
+//! chosen issue with its bar, the click that chooses one and the ticks of the layer slider.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use eframe::egui::{self, Pos2, Rect, Ui, Vec2};
+use glam::DVec3;
+use vulcan_cmd::slice::SliceInfo;
+use vulcan_cmd::{Issue, IssueKind, IssueList, IssueView};
+use vulcan_geom::Box3;
+use vulcan_geom::surface::SurfaceCache;
+use vulcan_graph::ObjectId;
+use vulcan_render::{GizmoLine, ItemKind, Rgba};
+use vulcan_task::{Queue, Task, TaskEnd};
+
+use super::holes::{Target, cast};
+use super::picture::{Extra, Hit};
+use super::supports::Sight;
+use crate::PanelContext;
+use crate::lists::issues::{issue_buttons, kind_name, size_text, step_arrow};
+use crate::strings::define_texts;
+
+#[cfg(test)]
+mod tests;
+
+/// The share of its width and depth by which the box of the chosen issue stands off it.
+const WIDEN: f64 = 0.08;
+/// The least the box stands off the issue at the sides, and above and below, millimetres.
+const SIDE_MM: f64 = 0.4;
+const UP_MM: f64 = 0.2;
+/// The colour of the lines of the box.
+const BOX_COLOUR: Rgba = Rgba([255, 217, 26, 255]);
+/// How far the bar keeps from the box, in points.
+const GAP: f32 = 8.0;
+/// How far the pointer may be from a tick and still be on it, in points.
+const TICK_REACH: f32 = 2.0;
+/// How far behind the surface under the pointer a finding still counts as in front of it,
+/// millimetres. The faces of a finding's cells lie just inside the surface they follow.
+const BEHIND_MM: f64 = 0.5;
+/// A point this far past a side of the build volume is in the tinted part, millimetres.
+const PAST_MM: f64 = 1e-3;
+
+define_texts! {
+    enum TickText {
+        /// Placeholders: `height`, `layer`, `share`.
+        Layer => "view3d.tick" = "{height} mm, layer {layer}, {share} %",
+        /// Placeholders: `hours`, `minutes`.
+        Time => "view3d.tick_time" = "{hours} h {minutes} min to here",
+        /// Placeholders: `hours`, `minutes`.
+        LeastTime => "view3d.tick_least_time" = "At least {hours} h {minutes} min to here",
+    }
+}
+
+/// The findings of the issues that `view` shows, each as a mesh in the colour of its kind. An
+/// issue without a shape, such as a model above the printer's height, has none: the view tints
+/// what lies outside the build volume.
+pub(super) fn issue_items(list: &IssueList, view: IssueView) -> Vec<Extra> {
+    let rows = list.rows(view).into_iter();
+    rows.filter_map(|issue| {
+        let shape = issue.shape.as_ref()?;
+        Some(Extra {
+            mesh: Arc::clone(&shape.mesh),
+            placement: shape.to_world,
+            colour: issue.kind.colour(),
+            kind: ItemKind::Finding,
+        })
+    })
+    .collect()
+}
+
+/// The box drawn round the chosen `issue`, of a print with layers of `layer_mm` millimetres:
+/// the issue's own box, wider by a share of its size and at least `SIDE_MM` at each side, and
+/// taller by half a layer and at least `UP_MM` above and below.
+pub(super) fn chosen_box(issue: &Issue, layer_mm: f64) -> Box3 {
+    let size = issue.around.size();
+    let side = |along: f64| (along * WIDEN).max(SIDE_MM);
+    let pad = DVec3::new(side(size.x), side(size.y), (layer_mm / 2.0).max(UP_MM));
+    Box3 {
+        min: issue.around.min - pad,
+        max: issue.around.max + pad,
+    }
+}
+
+fn corners(bounds: Box3) -> [DVec3; 8] {
+    std::array::from_fn(|corner| {
+        let pick = |bit: usize, low: f64, high: f64| if corner & bit == 0 { low } else { high };
+        DVec3::new(
+            pick(1, bounds.min.x, bounds.max.x),
+            pick(2, bounds.min.y, bounds.max.y),
+            pick(4, bounds.min.z, bounds.max.z),
+        )
+    })
+}
+
+/// The twelve edges of `bounds`, as lines drawn over everything.
+pub(super) fn box_lines(bounds: Box3) -> impl Iterator<Item = GizmoLine> {
+    let corners = corners(bounds);
+    // An edge joins two corners that differ along one axis.
+    (0..8).flat_map(move |from: usize| {
+        let along = [1, 2, 4].into_iter().filter(move |bit| from & bit == 0);
+        along.map(move |bit| GizmoLine {
+            from: corners[from],
+            to: corners[from | bit],
+            colour: BOX_COLOUR,
+        })
+    })
+}
+
+/// The order in which one tick stands for several kinds, the strongest first.
+fn strength(kind: IssueKind) -> u8 {
+    match kind {
+        IssueKind::Island => 0,
+        IssueKind::Cup => 1,
+        IssueKind::Trap => 2,
+        IssueKind::Overhang => 3,
+        IssueKind::Bounds => 4,
+        IssueKind::Height => 5,
+        IssueKind::Empty => 6,
+    }
+}
+
+/// For each point of a track `height_pt` points high over `layers` layers, counted from the
+/// bottom, that has an issue on a layer: the strongest kind there and its layer.
+fn marks(
+    list: &IssueList,
+    view: IssueView,
+    layers: u32,
+    height_pt: f32,
+) -> BTreeMap<u32, (IssueKind, u32)> {
+    let mut marks: BTreeMap<u32, (IssueKind, u32)> = BTreeMap::new();
+    for issue in list.rows(view) {
+        let Some(layer) = issue.layer else {
+            continue;
+        };
+        let layer = layer.min(layers - 1);
+        let point = (f64::from(layer) * f64::from(height_pt) / f64::from(layers)) as u32;
+        let mark = marks.entry(point).or_insert((issue.kind, layer));
+        if (strength(issue.kind), layer) < (strength(mark.0), mark.1) {
+            *mark = (issue.kind, layer);
+        }
+    }
+    marks
+}
+
+/// The ticks of a layer slider whose track is `height_pt` points high over `layers` layers: how
+/// high above the bottom of the track each stands, in points, and the kind it shows.
+pub(super) fn ticks(
+    list: &IssueList,
+    view: IssueView,
+    layers: u32,
+    height_pt: f32,
+) -> Vec<(f32, IssueKind)> {
+    let marks = marks(list, view, layers, height_pt).into_iter();
+    marks
+        .map(|(point, (kind, _))| (point as f32, kind))
+        .collect()
+}
+
+/// The layer of the tick nearest to `at_pt` points above the bottom of the track, when the
+/// pointer is on one.
+pub(super) fn tick_layer(
+    list: &IssueList,
+    view: IssueView,
+    layers: u32,
+    height_pt: f32,
+    at_pt: f32,
+) -> Option<u32> {
+    let away = |point: u32| (point as f32 + 0.5 - at_pt).abs();
+    marks(list, view, layers, height_pt)
+        .into_iter()
+        .filter(|&(point, _)| away(point) <= TICK_REACH)
+        .min_by(|a, b| away(a.0).total_cmp(&away(b.0)))
+        .map(|(_, (_, layer))| layer)
+}
+
+/// What a tick at `layer` of `slice` says on hover: the height and the layer, how far up the
+/// print that is and, once the plate is sliced, how long the print takes to get there.
+pub(super) fn tick_text(cx: &PanelContext<'_>, slice: &SliceInfo, layer: u32) -> String {
+    let strings = cx.strings();
+    let count = layer + 1;
+    let height = format!("{:.2}", f64::from(count) * slice.layer_mm);
+    let share = format!("{:.0}", f64::from(count) * 100.0 / f64::from(slice.layers));
+    let args = [
+        ("height", height.as_str()),
+        ("layer", &count.to_string()),
+        ("share", &share),
+    ];
+    let mut text = strings.format(TickText::Layer, &args);
+    // The layers that are not sliced have no time.
+    let time_s = slice.parts(layer)[0].time_s;
+    if let Some(seconds) = time_s.filter(|_| (layer as usize) < slice.figures.len()) {
+        let total = (seconds / 60.0).round() as u64;
+        let (hours, minutes) = ((total / 60).to_string(), (total % 60).to_string());
+        // Where the printer's own moves are left out, the time is a lower bound.
+        let key = if slice
+            .numbers
+            .as_ref()
+            .is_some_and(|numbers| numbers.at_least)
+        {
+            TickText::LeastTime
+        } else {
+            TickText::Time
+        };
+        let time = strings.format(key, &[("hours", &hours), ("minutes", &minutes)]);
+        text = format!("{text}\n{time}");
+    }
+    text
+}
+
+/// The issue among `rows` that says why `point` of `model` is tinted: outside the build volume of
+/// the size `plate`.
+pub(super) fn past_the_line<'a>(
+    rows: &[&'a Issue],
+    model: ObjectId,
+    point: DVec3,
+    plate: DVec3,
+) -> Option<&'a Issue> {
+    let beside = point.truncate().cmplt(glam::DVec2::splat(-PAST_MM)).any()
+        || point.truncate().cmpgt(plate.truncate() + PAST_MM).any();
+    let kind = if point.z > plate.z + PAST_MM {
+        IssueKind::Height
+    } else if beside {
+        IssueKind::Bounds
+    } else {
+        return None;
+    };
+    rows.iter()
+        .copied()
+        .find(|issue| issue.kind == kind && issue.model == Some(model))
+}
+
+/// Where the bar of the size `size` stands in the view `view`: under the box on the screen, else
+/// above it or beside it, wherever it stays inside the view and off the box; at the bottom of the
+/// view when the box leaves no such place or is not on the screen.
+fn bar_place(view: Rect, around: Option<Rect>, size: Vec2) -> Pos2 {
+    let last = (view.max - size).max(view.min);
+    let inside = |at: Pos2| at.clamp(view.min, last);
+    let bottom = inside(egui::pos2(view.center().x - size.x / 2.0, last.y - GAP));
+    let Some(around) = around else {
+        return bottom;
+    };
+    let middle = around.center() - size / 2.0;
+    let places = [
+        egui::pos2(middle.x, around.bottom() + GAP),
+        egui::pos2(middle.x, around.top() - GAP - size.y),
+        egui::pos2(around.right() + GAP, middle.y),
+        egui::pos2(around.left() - GAP - size.x, middle.y),
+    ];
+    places
+        .into_iter()
+        .map(inside)
+        .find(|&at| !Rect::from_min_size(at, size).intersects(around))
+        .unwrap_or(bottom)
+}
+
+/// The box on the screen round the corners of `bounds`; none when a corner is behind the camera.
+fn on_screen(sight: &Sight, bounds: Box3) -> Option<Rect> {
+    let mut around = Rect::NOTHING;
+    for corner in corners(bounds) {
+        let at = sight.camera.project(corner, sight.viewport())?;
+        around.extend_with(sight.rect.min + egui::vec2(at.x as f32, at.y as f32));
+    }
+    Some(around)
+}
+
+/// The issue a ray meets and how far along the ray that is, millimetres.
+type Met = Option<(String, f64)>;
+
+/// What the view keeps for the issues it shows.
+#[derive(Default)]
+pub(super) struct IssueMarks {
+    surfaces: Arc<SurfaceCache>,
+    /// The place of a click and what its ray meets, being worked out.
+    casting: Option<(Pos2, Task<Met>)>,
+    /// What the ray of the newest click met, until the click acts.
+    met: Met,
+    /// The size of the bar as it was drawn last, in points.
+    bar: Vec2,
+}
+
+impl IssueMarks {
+    /// Casts the ray of a click at `pos` on the findings of `rows`; `false` when they have none
+    /// to meet.
+    pub(super) fn click(
+        &mut self,
+        cx: &PanelContext<'_>,
+        sight: Sight,
+        pos: Pos2,
+        rows: &[&Issue],
+    ) -> bool {
+        self.met = None;
+        let targets: Vec<(String, Target)> = rows
+            .iter()
+            .filter_map(|issue| {
+                let shape = issue.shape.as_ref()?;
+                let target = Target {
+                    model: issue.model?,
+                    mesh: Arc::clone(&shape.mesh),
+                    placement: shape.to_world,
+                };
+                Some((issue.key.clone(), target))
+            })
+            .collect();
+        if targets.is_empty() {
+            return false;
+        }
+        let ray = sight.camera.ray(sight.point(pos), sight.viewport());
+        let surfaces = Arc::clone(&self.surfaces);
+        let cut = sight.cut;
+        let task = cx
+            .pool()
+            .submit(Queue::Interface, "view.issue_cast", move |task| {
+                let met = targets.iter().filter_map(|(key, target)| {
+                    let target = std::slice::from_ref(target);
+                    let met = cast(target, (ray.origin, ray.dir), cut, &surfaces, task)?;
+                    Some((key, (met.at - ray.origin).dot(ray.dir.normalize())))
+                });
+                met.min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(key, away)| (key.clone(), away))
+            });
+        self.casting = Some((pos, task));
+        true
+    }
+
+    /// The place of a click whose ray is cast; `under` then says what the click chooses.
+    pub(super) fn answer(&mut self) -> Option<Pos2> {
+        let (pos, task) = self.casting.as_mut()?;
+        let pos = *pos;
+        self.met = match task.try_take()? {
+            TaskEnd::Done(met) => met,
+            TaskEnd::Panicked(error) => {
+                tracing::error!(%error, "casting a ray at the issues failed");
+                None
+            }
+            TaskEnd::Cancelled => None,
+        };
+        self.casting = None;
+        Some(pos)
+    }
+
+    /// The key of the issue that a click at `pos` chooses, `hit` being what the picture shows
+    /// there: the finding its ray met, unless a model stands in front of it, else the issue that
+    /// says why the place is tinted. With `through`, a finding behind a model counts too.
+    pub(super) fn under(
+        &mut self,
+        sight: Sight,
+        pos: Pos2,
+        hit: Option<&Hit>,
+        through: bool,
+        rows: &[&Issue],
+        plate: DVec3,
+    ) -> Option<String> {
+        if hit.is_some_and(|hit| hit.support) {
+            return None;
+        }
+        let ray = sight.camera.ray(sight.point(pos), sight.viewport());
+        let front = hit.map(|hit| (hit.point - ray.origin).dot(ray.dir.normalize()));
+        let met = self
+            .met
+            .take()
+            .filter(|(_, away)| through || front.is_none_or(|front| front + BEHIND_MM >= *away));
+        if let Some((key, _)) = met {
+            return Some(key);
+        }
+        let hit = hit?;
+        past_the_line(rows, hit.model, hit.point, plate).map(|issue| issue.key.clone())
+    }
+
+    /// Whether a click waits for its ray.
+    pub(super) fn waits(&self) -> bool {
+        self.casting.is_some()
+    }
+
+    /// The bar of the chosen `issue`, whose box is `bounds`: its name and size, the buttons that
+    /// mend it and the arrows to the issues before and after it.
+    pub(super) fn bar(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut PanelContext<'_>,
+        sight: Sight,
+        issue: &Issue,
+        bounds: Box3,
+    ) {
+        let at = bar_place(sight.rect, on_screen(&sight, bounds), self.bar);
+        // The bar takes the clicks on it, which would else reach the model behind it.
+        let builder = egui::UiBuilder::new()
+            .max_rect(Rect::from_min_max(at, sight.rect.max.max(at)))
+            .layout(egui::Layout::top_down(egui::Align::Min))
+            .sense(egui::Sense::click_and_drag());
+        let drawn = ui.scope_builder(builder, |ui| {
+            ui.set_clip_rect(sight.rect);
+            let frame = egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let kind = cx.strings().text(kind_name(issue.kind));
+                    ui.strong(kind);
+                    ui.label(size_text(&issue.size));
+                    issue_buttons(ui, cx, issue, kind);
+                    step_arrow(ui, cx, false, true);
+                    step_arrow(ui, cx, true, true);
+                });
+            });
+            frame.response.rect.size()
+        });
+        if drawn.inner != self.bar {
+            self.bar = drawn.inner;
+            ui.ctx().request_repaint();
+        }
+    }
+}

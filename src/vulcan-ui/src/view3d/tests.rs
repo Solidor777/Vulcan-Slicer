@@ -45,7 +45,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
 
 /// A graphics device as the window makes one, without a surface, and a renderer of its own. A
 /// graphics driver can fail while it opens a device, so the tests share one.
-fn graphics() -> RenderState {
+pub(super) fn graphics() -> RenderState {
     static SHARED: LazyLock<RenderState> = LazyLock::new(|| {
         let config = WgpuConfiguration::default();
         let instance = block_on(config.wgpu_setup.new_instance());
@@ -75,7 +75,7 @@ fn placed(bench: &PanelBench, model: ObjectId, at: DVec3) -> DVec3 {
 }
 
 /// The 3D view over an engine that also has the view's commands.
-fn view_with_commands() -> (PanelBench, View3dUiMod) {
+pub(super) fn view_with_commands() -> (PanelBench, View3dUiMod) {
     let ui_mod = View3dUiMod::default();
     let view = View3dView::new(Arc::clone(&ui_mod.shared));
     let mods: Vec<Box<dyn Mod>> = vec![Box::new(ui_mod.clone())];
@@ -608,7 +608,7 @@ fn lifted(bench: &PanelBench, model: ObjectId, at: DVec3) -> DVec3 {
     placed(bench, model, at) + DVec3::Z * f64::from(lift_mm)
 }
 
-fn on_screen(ui_mod: &View3dUiMod, world: DVec3) -> Pos2 {
+pub(super) fn on_screen(ui_mod: &View3dUiMod, world: DVec3) -> Pos2 {
     ui_mod
         .screen_point(world)
         .expect("the point is in the view")
@@ -626,7 +626,7 @@ fn drag(bench: &mut PanelBench, from: Pos2, to: Pos2) {
     bench.harness.step();
 }
 
-fn look_from(bench: &mut PanelBench, side: &str) {
+pub(super) fn look_from(bench: &mut PanelBench, side: &str) {
     bench.run("view.side", &[("side", Value::Choice(side.to_owned()))]);
     bench.draw();
 }
@@ -769,7 +769,7 @@ fn click(bench: &mut PanelBench, at: Pos2) {
 }
 
 /// Draws long enough for a ghost to be worked out, and until each click has had its effect.
-fn settle(bench: &mut PanelBench) {
+pub(super) fn settle(bench: &mut PanelBench) {
     let deadline = Instant::now() + Duration::from_secs(300);
     let mut frames = 0;
     let mut unanswered = true;
@@ -983,7 +983,12 @@ fn ctrl_click_takes_a_chosen_support_out_and_adds_another() {
 }
 
 /// Clicks at `at` until `done`: a pick waits for the mesh blocks.
-fn click_until(bench: &mut PanelBench, at: Pos2, what: &str, done: impl Fn(&Engine) -> bool) {
+pub(super) fn click_until(
+    bench: &mut PanelBench,
+    at: Pos2,
+    what: &str,
+    done: impl Fn(&Engine) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(300);
     while !done(bench.engine()) {
         assert!(Instant::now() < deadline, "waited too long until {what}");

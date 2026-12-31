@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The supports and fins in the 3D view: picking, adding, dragging and bracing them, the meshes
-//! that highlight them, the marks on the islands and the bar of the Support workspace.
+//! that highlight them and the bar of the Support workspace.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, Key, Modifiers, Painter, Pos2, Rect, Stroke, Ui};
+use eframe::egui::{self, Key, Modifiers, Pos2, Rect, Ui};
 use glam::{DAffine3, DVec2, DVec3, Vec3};
 use vulcan_cmd::supports::ghost::{CutAway, Ghost, GhostAsk};
 use vulcan_cmd::{ParamValues, SupportSelection, Value};
@@ -27,9 +27,7 @@ use super::scene::Model;
 use super::view::plate_point;
 use super::{SupportTool, command_id, name};
 use crate::PanelContext;
-use crate::support::{
-    RePlace, ask_re_place, asked_re_place, islands_of, pointed_rule, shown_model,
-};
+use crate::support::{RePlace, ask_re_place, asked_re_place, pointed_rule, shown_model};
 
 mod fins;
 mod kept;
@@ -45,10 +43,6 @@ const GHOST_COLOUR: [f32; 3] = [0.55, 1.0, 0.55];
 
 /// The radius of the ball at the spot of a lost support, in millimetres.
 const BALL_MM: f64 = 0.8;
-
-/// The radius of the mark on an island and on the island gone to, in points.
-const ISLAND_PT: f32 = 5.0;
-const CURRENT_ISLAND_PT: f32 = 9.0;
 
 /// The shapes a support can be added with.
 const SHAPES: [(Shape, View3dText); 4] = [
@@ -1151,27 +1145,4 @@ fn re_place(ui: &Ui, cx: &mut PanelContext<'_>, model: ObjectId, wanted: RePlace
     ]);
     run(cx, "support.re_place", settings);
     ask_re_place(ui.ctx(), None);
-}
-
-/// Marks the islands of the shown model, the one gone to larger. A mark faces the viewer and
-/// keeps its size.
-pub(super) fn mark_islands(painter: &Painter, cx: &PanelContext<'_>, sight: Sight) {
-    let Some(model) = shown_model(cx.session()) else {
-        return;
-    };
-    let list = cx.issues();
-    let current = cx.session().issue();
-    for island in islands_of(&list, model) {
-        let Some(at) = sight.camera.project(island.at, sight.viewport()) else {
-            continue;
-        };
-        let at = sight.rect.min + egui::vec2(at.x as f32, at.y as f32);
-        let radius = if current == Some(island.key.as_str()) {
-            CURRENT_ISLAND_PT
-        } else {
-            ISLAND_PT
-        };
-        let line = Stroke::new(2.0, Color32::from_rgb(255, 80, 60));
-        painter.circle(at, radius, Color32::from_black_alpha(90), line);
-    }
 }

@@ -15,9 +15,10 @@ use vulcan_resin::repair::{LayerRepair, Repaired, Repairer, apply};
 use vulcan_task::{Cancelled, Queue, TaskContext};
 
 use super::input::{Prepared, Unplanned};
+use super::save::preview_pictures;
 use super::{
-    LayerGaps, LayerPath, Made, NOTHING, RepairSum, Running, SeenLayer, SharedSlices, lock,
-    plate_in,
+    ALL_LAYERS_SIDE, AllLayers, LayerGaps, LayerPath, Made, NOTHING, RepairSum, Running, SeenLayer,
+    SharedSlices, lock, plate_in, square_greys,
 };
 use crate::command::plain;
 use crate::problems::message;
@@ -108,6 +109,13 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
         Err(refusal) => return Err(CommandError::Failed(refusal.why.clone())),
     };
     let done = Arc::new(AtomicU32::new(0));
+    // What the pictures of the print file are drawn from, as saving draws them.
+    let bodies = plate_slice.now.bodies.clone();
+    let plate_mm = plate_slice.now.plate_mm;
+    let settings = plate_slice.now.print.clone();
+    let pictures = held.pictures.clone();
+    let meshes = Arc::clone(&held.meshes);
+    let plate_slice = held.plates.get_mut(&plate).ok_or_else(nothing)?;
     plate_slice.starting = Some(Running {
         job: None,
         prepared: Arc::clone(&prepared),
@@ -119,7 +127,16 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
         queue: Queue::Slicing,
         parts: Vec::new(),
         work: Box::new(move |_, task| {
-            let made = slice(prepared, path, &done, task)?;
+            let mut made = slice(prepared, path, &done, task)?;
+            if let (Some(pictures), Some(settings)) = (&pictures, &settings) {
+                made.pictures = Arc::new(preview_pictures(
+                    Some(&**pictures),
+                    &bodies,
+                    plate_mm,
+                    &settings.file,
+                    &meshes,
+                )?);
+            }
             let finish: JobFinish = Box::new(move |_| {
                 let mut held = lock(&slices);
                 if let Some(plate) = held.plates.get_mut(&plate)
@@ -144,6 +161,64 @@ struct Drawn {
     packed: Option<PackedLayer>,
     gaps: BTreeMap<ObjectId, usize>,
     figure: LayerFigure,
+}
+
+/// How many of the layers of a slice cure each square of the screen, counted as they are drawn.
+struct Coverage {
+    size: [u32; 2],
+    counts: Vec<AtomicU32>,
+    /// The longer side of the squares, in squares.
+    side: u32,
+}
+
+impl Coverage {
+    fn new(prepared: &Prepared) -> Coverage {
+        let [across, along] = prepared.screen.pixels;
+        let side = across.max(along).min(ALL_LAYERS_SIDE);
+        let blank = LayerRuns::from_runs(across, along, []);
+        let (size, _) = square_greys(&blank, pixel_mm(prepared), side);
+        let squares = size[0] as usize * size[1] as usize;
+        Coverage {
+            size,
+            counts: std::iter::repeat_with(AtomicU32::default)
+                .take(squares)
+                .collect(),
+            side,
+        }
+    }
+
+    /// Counts the squares that the layer `runs` of `prepared` cures.
+    fn add(&self, prepared: &Prepared, runs: &LayerRuns) {
+        vulcan_prof::scope!(crate::CMD, "slice.cover");
+        let (_, greys) = square_greys(runs, pixel_mm(prepared), self.side);
+        for (count, grey) in self.counts.iter().zip(greys) {
+            if grey > 0 {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The picture of `layers` layers, turned back where the screen is mirrored.
+    fn picture(self, layers: u32, mirrored: bool) -> AllLayers {
+        let layers = u64::from(layers.max(1));
+        let mut share: Vec<u8> = self
+            .counts
+            .into_iter()
+            .map(|count| {
+                let count = u64::from(count.into_inner());
+                ((count * 255 + layers / 2) / layers) as u8
+            })
+            .collect();
+        if mirrored {
+            for row in share.chunks_exact_mut(self.size[0] as usize) {
+                row.reverse();
+            }
+        }
+        AllLayers {
+            size: self.size,
+            share,
+        }
+    }
 }
 
 /// The file of layers as it grows: layers go in from the bottom, early ones wait.
@@ -200,6 +275,7 @@ fn write_as_drawn(
     prepared: &Prepared,
     plan: &CutPlan,
     writer: &Mutex<Writer>,
+    coverage: &Coverage,
     done: &AtomicU32,
     task: &TaskContext,
 ) -> Result<(), Cancelled> {
@@ -213,6 +289,7 @@ fn write_as_drawn(
             let (runs, gaps) = drawn(prepared, plan, layer);
             let figure = figure(prepared, &runs);
             let packed = Some(packed(prepared, layer, &runs));
+            coverage.add(prepared, &runs);
             let mut writer = writing();
             let drawn = Drawn {
                 packed,
@@ -233,6 +310,7 @@ fn write_repaired(
     prepared: &Prepared,
     plan: &CutPlan,
     writer: &Mutex<Writer>,
+    coverage: &Coverage,
     done: &AtomicU32,
     task: &TaskContext,
 ) -> Result<BTreeMap<u32, LayerRepair>, Cancelled> {
@@ -260,6 +338,9 @@ fn write_repaired(
             .map_chunks(&numbered, 1, |_, chunk| {
                 let made = chunk.iter().map(|(number, layer)| {
                     let packed = number.map(|number| packed(prepared, number, &layer.runs));
+                    if number.is_some() {
+                        coverage.add(prepared, &layer.runs);
+                    }
                     (figure(prepared, &layer.runs), packed)
                 });
                 made.collect::<Vec<_>>()
@@ -358,21 +439,26 @@ fn slice(
         gaps: BTreeMap::new(),
         figures: Vec::new(),
     });
+    let coverage = Coverage::new(&prepared);
     let repairs = if prepared.key.repairs.is_off() {
-        write_as_drawn(&prepared, &plan, &writer, done, task).map_err(stopped)?;
+        write_as_drawn(&prepared, &plan, &writer, &coverage, done, task).map_err(stopped)?;
         BTreeMap::new()
     } else {
-        write_repaired(&prepared, &plan, &writer, done, task).map_err(stopped)?
+        write_repaired(&prepared, &plan, &writer, &coverage, done, task).map_err(stopped)?
     };
     let writer = writer.into_inner().unwrap_or_else(PoisonError::into_inner);
     if let Some(fault) = writer.fault {
         return Err(failed(fault));
     }
+    let repaired = sum(&repairs);
+    let printed = prepared.layers - repaired.skipped;
     Ok(Made {
         layers: writer.file.finish().map_err(failed)?,
         gaps: writer.gaps.into_values().collect(),
         figures: Arc::new(writer.figures),
-        repaired: sum(&repairs),
+        all_layers: Arc::new(coverage.picture(printed, prepared.screen.mirrored)),
+        pictures: Arc::default(),
+        repaired,
         repairs,
         prepared,
         _file: guard,

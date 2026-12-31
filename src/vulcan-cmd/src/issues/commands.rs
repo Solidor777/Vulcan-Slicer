@@ -227,7 +227,7 @@ fn look_at(context: &mut CommandContext<'_>, issue: &Issue) {
     let mut view = session.view_state().clone();
     camera::aim(&mut view, issue.at);
     if let Some(layer) = issue.layer {
-        view.layer = layer;
+        view.layer = session.layer_heights().shown(layer);
     }
     context.set_view_state(view);
 }
@@ -301,6 +301,7 @@ impl Engine {
         }
         let plate = plate::first_plate(self.session().editor().document());
         let issues = self.issues(plate);
-        self.session.set_found_issues(issues);
+        let heights = self.layer_heights(plate);
+        self.session.set_found_issues(issues, heights);
     }
 }

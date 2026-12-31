@@ -26,7 +26,8 @@ use crate::issues::IssueList;
 use crate::slice::SliceInfo;
 use crate::supports::read::SupportsInfo;
 use crate::{
-    CommandId, IssueView, JobInfo, KeyChord, LayerView, Modifiers, PanelId, Problem, Registry,
+    CommandId, IssueView, JobInfo, KeyChord, LayerView, Modifiers, PanelId, PeelValue, Problem,
+    Registry,
 };
 
 pub mod json;
@@ -312,7 +313,7 @@ pub enum ControlAnswer {
         resins: Vec<Profile>,
     },
     /// The answer to `ControlRequest::ReadSlice`.
-    Slice(Box<SliceInfo>, Texts, LayerView),
+    Slice(Box<SliceInfo>, Texts, LayerView, PeelValue),
     /// The answer to `ControlRequest::ReadIssues`.
     Issues(Arc<IssueList>, Texts, IssueView),
     /// The answer to `ControlRequest::FindSpot`; none where the ray meets no model.

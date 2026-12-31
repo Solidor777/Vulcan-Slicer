@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use eframe::egui::Pos2;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use vulcan_cmd::checks::CheckState;
-use vulcan_cmd::{IssueSize, Value};
+use vulcan_cmd::slice::SliceState;
+use vulcan_cmd::{IssueSize, LayerHeights, Value};
 use vulcan_graph::scene;
 
 use super::*;
@@ -91,7 +92,13 @@ fn ticks_of_one_point_show_the_strongest_kind() {
         unchecked: Vec::new(),
     };
 
-    let ticks = ticks(&list, IssueView::default(), 3000, 300.0);
+    let ticks = ticks(
+        &list,
+        IssueView::default(),
+        LayerHeights::default(),
+        3000,
+        300.0,
+    );
 
     assert_eq!(ticks, [(100.0, IssueKind::Island)]);
 }
@@ -109,16 +116,95 @@ fn a_click_on_an_issue_chooses_it() {
 }
 
 #[test]
-fn switched_off_nothing_is_drawn() {
+fn switched_off_only_the_chosen_issue_is_drawn() {
     let (mut bench, ui_mod, cup, _) = view_of_a_cup();
-    bench.run("issue.go_to", &[("key", Value::Text(cup))]);
-    bench.draw();
-    let [findings, lines] = lock(&ui_mod.shared).issues_drawn;
-    assert!(findings > 0 && lines == 12, "{findings} {lines}");
-
     show_issues(&mut bench, false);
     settle(&mut bench);
-
     assert_eq!(lock(&ui_mod.shared).issues_drawn, [0, 0]);
     assert!(bench.harness.query_by_label("Next issue").is_none());
+
+    bench.run("issue.go_to", &[("key", Value::Text(cup))]);
+    settle(&mut bench);
+
+    // No finding is marked, the chosen issue has the twelve edges of its box and its bar.
+    assert_eq!(lock(&ui_mod.shared).issues_drawn, [0, 12]);
+    bench.harness.get_by_label("Next issue");
+}
+
+#[test]
+fn a_click_on_a_mark_seen_through_a_model_chooses_its_issue() {
+    let (mut bench, ui_mod, cup, _) = view_of_a_cup();
+    // From below, the floor of the cup is in front of the finding in it.
+    look_from(&mut bench, "bottom");
+    settle(&mut bench);
+    let list = bench.engine().issues(bench.first_of(scene::PLATE));
+    let around = list.issues.iter().find(|issue| issue.key == cup);
+    let at = on_screen(&ui_mod, around.expect("the cup stays").around.centre());
+
+    bench.harness.drag_at(at);
+    bench.harness.step();
+    bench.harness.drop_at(at);
+    settle(&mut bench);
+
+    assert_eq!(bench.engine().session().issue(), Some(cup.as_str()));
+}
+
+#[test]
+fn a_slice_out_of_date_in_its_layer_height_is_walked_at_its_own_heights() {
+    let (mut bench, ui_mod, _, _) = view_of_a_cup();
+    let plate = bench.first_of(scene::PLATE);
+    bench.run("slice.run", &[]);
+    bench.wait_until("the plate is sliced", |engine| {
+        engine.slice(plate).state == SliceState::Ready
+    });
+    let step = Value::Ref(Some(bench.first_of(scene::SLICE)));
+    let height = [
+        ("step", step),
+        ("name", Value::Text("layer_height".to_owned())),
+        ("value", Value::mm(0.1)),
+    ];
+    bench.run("step.set", &height);
+    bench.wait_until("the cup is found anew", |engine| {
+        let list = engine.issues(plate);
+        list.state == CheckState::Ready
+            && list.issues.iter().any(|issue| issue.kind == IssueKind::Cup)
+    });
+    bench.wait_for_steps();
+    ui_mod.set_in_preview(true);
+    settle(&mut bench);
+    let list = bench.engine().issues(plate);
+    let cup = list
+        .issues
+        .iter()
+        .find(|issue| issue.kind == IssueKind::Cup);
+    let cup = cup.expect("the cup stays");
+
+    bench.run("issue.go_to", &[("key", Value::Text(cup.key.clone()))]);
+    settle(&mut bench);
+
+    // The check counts layers of 0.1 mm, the slice that is shown layers of 0.05 mm.
+    let layer = bench.engine().session().view_state().layer;
+    let counted = cup.layer.expect("a cup has a layer");
+    let shown_mm = (f64::from(layer) + 0.5) * 0.05;
+    let found_mm = (f64::from(counted) + 0.5) * 0.1;
+    assert!((shown_mm - found_mm).abs() < 0.05, "{layer} {counted}");
+
+    // The tick at that layer says the same height.
+    let height = format!("{:.2} mm, layer {}", f64::from(layer + 1) * 0.05, layer + 1);
+    let below_box = bench.harness.get_by_label("Layer").rect().center_bottom();
+    let mut told = Vec::new();
+    for down in (0..700).step_by(3) {
+        let at = below_box + eframe::egui::vec2(0.0, down as f32);
+        bench.harness.hover_at(at);
+        bench.harness.run();
+        let ticks = bench.harness.query_all_by_label_contains(" mm, layer ");
+        told.extend(ticks.filter_map(|tick| tick.accesskit_node().value()));
+        if told.iter().any(|text| text.starts_with(&height)) {
+            break;
+        }
+    }
+    assert!(
+        told.iter().any(|text| text.starts_with(&height)),
+        "{height}: {told:?}"
+    );
 }

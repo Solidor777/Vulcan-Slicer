@@ -12,17 +12,18 @@ use vulcan_graph::{KindId, ObjectId, scene};
 use vulcan_render::{Colours, CutPlane, LayerColours, Light, Look};
 
 use super::bars::View3dText;
+use super::colours;
 use super::section::{options, param, schema};
 use super::{Shared, chosen, command_id, lock, name};
 use crate::{PanelContext, TextKey};
 
 /// The colours of the bottom layers, of the transition layers and of what the first layer cures.
-const BOTTOM: [u8; 4] = [90, 140, 255, 255];
-const TRANSITION: [u8; 4] = [150, 200, 255, 255];
-const CONTACT: [u8; 4] = [245, 160, 60, 255];
+pub(super) const BOTTOM: [u8; 4] = [90, 140, 255, 255];
+pub(super) const TRANSITION: [u8; 4] = [150, 200, 255, 255];
+pub(super) const CONTACT: [u8; 4] = [245, 160, 60, 255];
 
 /// A layer that leaves an object its own colour.
-const NONE: [u8; 4] = [0; 4];
+pub(super) const NONE: [u8; 4] = [0; 4];
 
 /// What colours the models.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,6 +31,8 @@ pub(super) enum ColourChoice {
     /// Each its own colour.
     #[default]
     Own,
+    /// The value chosen in the Peel panel, layer by layer of the last slice.
+    Peel,
     /// Faces that look down.
     Overhang,
     /// The bottom and the transition layers.
@@ -151,12 +154,18 @@ const LOOKS: [MenuChoice<Look>; 3] = [
 ];
 
 /// Every colouring.
-const COLOURS: [MenuChoice<ColourChoice>; 4] = [
+const COLOURS: [MenuChoice<ColourChoice>; 5] = [
     (
         ColourChoice::Own,
         "own",
         View3dText::OwnColour,
         View3dText::OwnColourHelp,
+    ),
+    (
+        ColourChoice::Peel,
+        "peel",
+        View3dText::Peel,
+        View3dText::PeelHelp,
     ),
     (
         ColourChoice::Overhang,
@@ -297,14 +306,18 @@ pub(super) fn register(
     ])))
 }
 
-/// The colour of each layer for zones and plate contact; `None` for other colourings, and for
-/// zones until `plate` has a printer and a resin.
+/// The colour of each layer for peel, zones and plate contact; `None` for other colourings, for
+/// peel without a slice, and for zones and contact until `plate` has a printer and a resin.
 pub(super) fn layer_colours(
     shared: &Shared,
     cx: &PanelContext<'_>,
     plate: ObjectId,
 ) -> Option<Arc<LayerColours>> {
     let choice = shared.colours();
+    if choice == ColourChoice::Peel {
+        let peel = colours::peel(cx)?;
+        return Some(Arc::new(colours::peel_colours(&peel.levels, peel.layer_mm)));
+    }
     if !matches!(choice, ColourChoice::Zones | ColourChoice::Contact) {
         return None;
     }
@@ -351,9 +364,16 @@ pub(super) fn bar(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shared>
     let lit = held.colours != ColourChoice::default();
     let texts = (View3dText::Colours, View3dText::ColoursHelp);
     menu(ui, cx, texts, lit, |ui, cx| {
+        let sliced = !cx.slice().figures.is_empty();
         for (colours, id, text, help) in COLOURS {
             let on = held.colours == colours;
-            entry(ui, cx, on, (text, help), "view.colours", ("colours", id));
+            if colours == ColourChoice::Peel && !sliced {
+                let button = egui::Button::selectable(on, cx.strings().text(text));
+                ui.add_enabled(false, button)
+                    .on_disabled_hover_text(cx.strings().text(View3dText::SliceFirst));
+            } else {
+                entry(ui, cx, on, (text, help), "view.colours", ("colours", id));
+            }
         }
     });
     let lit = held.light != Light::default();

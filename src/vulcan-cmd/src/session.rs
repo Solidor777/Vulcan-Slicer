@@ -10,8 +10,8 @@ use crate::checks::CheckState;
 use crate::command::{SessionChanges, plain};
 use crate::{
     Action, CommandBody, CommandContext, CommandDef, CommandError, CommandId, CommandStatus,
-    IssueKind, IssueList, JobFinish, JobStart, JobWork, KeyLimit, Keymap, KeymapConflict, Platform,
-    Registry, Selection, Shapes,
+    IssueKind, IssueList, JobFinish, JobStart, JobWork, KeyLimit, Keymap, KeymapConflict,
+    LayerHeights, Platform, Registry, Selection, Shapes,
 };
 use vulcan_geom::Spot;
 use vulcan_geom::view::{CameraPose, ViewCamera};
@@ -336,6 +336,8 @@ pub struct Session {
     layer_view: LayerView,
     /// The issues of the plate, as the engine gave them to the command that is running.
     found_issues: Arc<IssueList>,
+    /// The layer heights of those issues and of the views.
+    found_heights: LayerHeights,
     /// What the running command chose.
     chosen: Mutex<Chosen>,
     /// What the last run that succeeded had to tell.
@@ -381,6 +383,7 @@ impl Session {
                 issues: Vec::new(),
                 unchecked: Vec::new(),
             }),
+            found_heights: LayerHeights::default(),
             chosen: Mutex::default(),
             said: Vec::new(),
             keymap,
@@ -527,8 +530,14 @@ impl Session {
     }
 
     /// Takes in the issues that the next command is about.
-    pub(crate) fn set_found_issues(&mut self, issues: Arc<IssueList>) {
+    pub(crate) fn set_found_issues(&mut self, issues: Arc<IssueList>, heights: LayerHeights) {
         self.found_issues = issues;
+        self.found_heights = heights;
+    }
+
+    /// The layer heights of the issues the running command is about and of the views.
+    pub(crate) fn layer_heights(&self) -> LayerHeights {
+        self.found_heights
     }
 
     /// The issues the running command is about.

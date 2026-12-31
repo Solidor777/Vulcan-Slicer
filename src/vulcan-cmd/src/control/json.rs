@@ -32,7 +32,7 @@ use crate::issues::{Issue, IssueKind, IssueList, IssueSize};
 use crate::slice::{LayerTime, Refusal, SliceInfo, SliceState};
 use crate::supports::read::{FinInfo, SupportsInfo, TipInfo};
 use crate::{CommandId, Fix, FixAct, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem};
-use crate::{IssueView, LayerOutline, LayerView};
+use crate::{IssueView, LayerOutline, LayerView, PeelValue};
 use vulcan_resin::checks::{LayerFigure, changes};
 use vulcan_support::{EditResult, EditState, LostWhy, Maker, NoStand, Shape};
 
@@ -1150,7 +1150,7 @@ fn fix_json(fix: &Fix, texts: &Texts) -> Json {
 }
 
 /// The slice of a plate as JSON. Layers are counted from 0, and a range ends past its last one.
-fn slice_json(slice: &SliceInfo, texts: &Texts, view: LayerView) -> Json {
+fn slice_json(slice: &SliceInfo, texts: &Texts, view: LayerView, peel: PeelValue) -> Json {
     let state = match &slice.state {
         SliceState::Nothing => json!("nothing"),
         SliceState::Running => json!("running"),
@@ -1199,7 +1199,7 @@ fn slice_json(slice: &SliceInfo, texts: &Texts, view: LayerView) -> Json {
             "skipped": slice.repaired.skipped,
             "first": slice.repaired.first,
         },
-        "view": view_json(view),
+        "view": view_json(view, peel),
     });
     if !slice.figures.is_empty() {
         out["figures"] = figures_json(&slice.figures, &slice.times);
@@ -1207,8 +1207,8 @@ fn slice_json(slice: &SliceInfo, texts: &Texts, view: LayerView) -> Json {
     out
 }
 
-/// How the layer picture shows a layer, as JSON.
-fn view_json(view: LayerView) -> Json {
+/// How the layer picture shows a layer and which value of the layers is shown, as JSON.
+fn view_json(view: LayerView, peel: PeelValue) -> Json {
     let outlines = LayerOutline::ALL.into_iter();
     let outlines = outlines.filter(|&outline| view.shows(outline));
     json!({
@@ -1221,6 +1221,7 @@ fn view_json(view: LayerView) -> Json {
         "rulers": view.rulers,
         "map": view.map,
         "measuring": view.measuring,
+        "peel": peel.choice_id(),
     })
 }
 
@@ -1542,7 +1543,9 @@ impl ControlAnswer {
                 "machines": machines.iter().map(profile_json).collect::<Vec<_>>(),
                 "resins": resins.iter().map(profile_json).collect::<Vec<_>>(),
             }),
-            ControlAnswer::Slice(slice, texts, view) => slice_json(slice, texts, *view),
+            ControlAnswer::Slice(slice, texts, view, peel) => {
+                slice_json(slice, texts, *view, *peel)
+            }
             ControlAnswer::Issues(list, texts, view) => issues_json(list, texts, *view),
             ControlAnswer::Spot(spot) => json!({ "spot": spot.map(spot_json) }),
             ControlAnswer::Supports(info) => supports_json(info),

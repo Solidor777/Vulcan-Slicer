@@ -8,7 +8,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Pos2, Rect, Ui, Vec2};
 use glam::DVec3;
 use vulcan_cmd::slice::SliceInfo;
-use vulcan_cmd::{Issue, IssueKind, IssueList, IssueView};
+use vulcan_cmd::{Issue, IssueKind, IssueList, IssueView, LayerHeights};
 use vulcan_geom::Box3;
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_graph::ObjectId;
@@ -36,9 +36,6 @@ const BOX_COLOUR: Rgba = Rgba([255, 217, 26, 255]);
 const GAP: f32 = 8.0;
 /// How far the pointer may be from a tick and still be on it, in points.
 const TICK_REACH: f32 = 2.0;
-/// How far behind the surface under the pointer a finding still counts as in front of it,
-/// millimetres. The faces of a finding's cells lie just inside the surface they follow.
-const BEHIND_MM: f64 = 0.5;
 /// A point this far past a side of the build volume is in the tinted part, millimetres.
 const PAST_MM: f64 = 1e-3;
 
@@ -126,6 +123,7 @@ fn strength(kind: IssueKind) -> u8 {
 fn marks(
     list: &IssueList,
     view: IssueView,
+    heights: LayerHeights,
     layers: u32,
     height_pt: f32,
 ) -> BTreeMap<u32, (IssueKind, u32)> {
@@ -134,7 +132,7 @@ fn marks(
         let Some(layer) = issue.layer else {
             continue;
         };
-        let layer = layer.min(layers - 1);
+        let layer = heights.shown(layer).min(layers - 1);
         let point = (f64::from(layer) * f64::from(height_pt) / f64::from(layers)) as u32;
         let mark = marks.entry(point).or_insert((issue.kind, layer));
         if (strength(issue.kind), layer) < (strength(mark.0), mark.1) {
@@ -149,10 +147,11 @@ fn marks(
 pub(super) fn ticks(
     list: &IssueList,
     view: IssueView,
+    heights: LayerHeights,
     layers: u32,
     height_pt: f32,
 ) -> Vec<(f32, IssueKind)> {
-    let marks = marks(list, view, layers, height_pt).into_iter();
+    let marks = marks(list, view, heights, layers, height_pt).into_iter();
     marks
         .map(|(point, (kind, _))| (point as f32, kind))
         .collect()
@@ -163,12 +162,13 @@ pub(super) fn ticks(
 pub(super) fn tick_layer(
     list: &IssueList,
     view: IssueView,
+    heights: LayerHeights,
     layers: u32,
     height_pt: f32,
     at_pt: f32,
 ) -> Option<u32> {
     let away = |point: u32| (point as f32 + 0.5 - at_pt).abs();
-    marks(list, view, layers, height_pt)
+    marks(list, view, heights, layers, height_pt)
         .into_iter()
         .filter(|&(point, _)| away(point) <= TICK_REACH)
         .min_by(|a, b| away(a.0).total_cmp(&away(b.0)))
@@ -340,28 +340,19 @@ impl IssueMarks {
         Some(pos)
     }
 
-    /// The key of the issue that a click at `pos` chooses, `hit` being what the picture shows
-    /// there: the finding its ray met, unless a model stands in front of it, else the issue that
-    /// says why the place is tinted. With `through`, a finding behind a model counts too.
+    /// The key of the issue that a click chooses, `hit` being what the picture shows under the
+    /// pointer: the finding its ray met, also behind a model, since its mark shows through it, else
+    /// the issue that says why the place is tinted. A support under the pointer goes first.
     pub(super) fn under(
         &mut self,
-        sight: Sight,
-        pos: Pos2,
         hit: Option<&Hit>,
-        through: bool,
         rows: &[&Issue],
         plate: DVec3,
     ) -> Option<String> {
         if hit.is_some_and(|hit| hit.support) {
             return None;
         }
-        let ray = sight.camera.ray(sight.point(pos), sight.viewport());
-        let front = hit.map(|hit| (hit.point - ray.origin).dot(ray.dir.normalize()));
-        let met = self
-            .met
-            .take()
-            .filter(|(_, away)| through || front.is_none_or(|front| front + BEHIND_MM >= *away));
-        if let Some((key, _)) = met {
+        if let Some((key, _)) = self.met.take() {
             return Some(key);
         }
         let hit = hit?;

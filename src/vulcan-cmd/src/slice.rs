@@ -1145,6 +1145,14 @@ impl Engine {
         plates.flat_map(|held| held.lost.iter().copied()).collect()
     }
 
+    /// The layer height of what the layer views of `plate` show, millimetres; 0 while there is
+    /// nothing to show.
+    pub(crate) fn shown_layer_mm(&self, plate: ObjectId) -> f64 {
+        let slices = lock(&self.slices);
+        let looked = slices.plates.get(&plate).and_then(PlateSlice::looked_at);
+        looked.map_or(0.0, |of| of.layer_mm)
+    }
+
     /// What is known about the slice of `plate`.
     pub fn slice(&self, plate: ObjectId) -> SliceInfo {
         lock(&self.slices).info(plate)

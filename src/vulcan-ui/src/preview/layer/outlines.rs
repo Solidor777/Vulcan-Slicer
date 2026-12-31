@@ -221,11 +221,12 @@ impl Traced {
         let stroke = |outline: LayerOutline| Stroke::new(1.0, ENTRIES[outline as usize].3);
         if shows(LayerOutline::Triangles) {
             for corners in triangles {
-                let points = corners.map(|corner| frame.at(corner)).to_vec();
-                painter.add(egui::Shape::closed_line(
-                    points,
-                    stroke(LayerOutline::Triangles),
-                ));
+                // Side by side and not as one line, whose corners would run far past a thin
+                // triangle.
+                let [a, b, c] = corners.map(|corner| frame.at(corner));
+                for side in [[a, b], [b, c], [c, a]] {
+                    painter.line_segment(side, stroke(LayerOutline::Triangles));
+                }
             }
         }
         for (ring, outline) in self.rings.iter().zip(&self.outlines) {

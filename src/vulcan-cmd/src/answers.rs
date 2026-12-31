@@ -313,7 +313,8 @@ impl Engine {
         });
         let texts = self.texts(state.into_iter().chain(refusals));
         let view = self.session().layer_view();
-        Ok(ControlAnswer::Slice(Box::new(info), texts, view))
+        let peel = self.session().peel_value();
+        Ok(ControlAnswer::Slice(Box::new(info), texts, view, peel))
     }
 
     /// The issues of a plate, with the words of their buttons.

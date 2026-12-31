@@ -17,7 +17,7 @@ use vulcan_cmd::{
     Changes, IssueKind, IssueSize, LayerFigure, PeelValue, RiskLevel, changes, risk_level,
     states_movement,
 };
-use vulcan_graph::{Value, built_in_name as name};
+use vulcan_graph::{Document, ObjectId, Value, built_in_name as name};
 
 use super::summary::{SummaryText, TimeLeft, grouped, state_line};
 use crate::lists::issues::size_text;
@@ -28,7 +28,7 @@ use crate::theme;
 use crate::{PanelContext, PanelView};
 
 define_texts! {
-    pub(super) enum PeelText {
+    pub(crate) enum PeelText {
         Show => "peel.show" = "Show",
         ShowHelp => "peel.show_help"
             = "What the graph draws. Red is near your printer's limit for Pull, else near this print's peak.",
@@ -77,8 +77,8 @@ const SHORT_LIFT_SHARE: f64 = 0.45;
 const SHARES: [f64; 3] = [0.25, 0.55, 0.80];
 
 /// The room beside and below the plot for the marks of the axes, in logical pixels.
-const LEFT: f32 = 56.0;
-const BELOW: f32 = 16.0;
+const LEFT: f32 = 76.0;
+const BELOW: f32 = 20.0;
 /// The least height of the graph, in logical pixels.
 const LEAST_HEIGHT: f32 = 80.0;
 /// The height of the bar of a cup, in logical pixels.
@@ -119,6 +119,38 @@ impl Level {
     }
 }
 
+/// The force that the levels of `value` are shares of, newtons: for the pull the peel limit of the
+/// printer of `plate`, when it states one.
+pub(crate) fn peel_limit(document: &Document, plate: ObjectId, value: PeelValue) -> Option<f64> {
+    machine(document, plate)
+        .filter(|_| value == PeelValue::Pull)
+        .and_then(|machine| match machine.values.get(&name("peel_limit")) {
+            Some(&Value::Number { value, .. }) => Some(value),
+            _ => None,
+        })
+}
+
+/// What the shares of the levels are shares of: `limit`, without one the peak of `values`.
+fn whole(values: &[f64], limit: Option<f64>) -> f64 {
+    limit.unwrap_or_else(|| values.get(peak(values)).map_or(0.0, |value| value.abs()))
+}
+
+/// The values from which a layer is [`Level::Middle`], [`Level::High`] and [`Level::Top`] in
+/// [`levels`].
+pub(crate) fn level_starts(
+    value: PeelValue,
+    figures: &[LayerFigure],
+    changes: &Changes,
+    limit: Option<f64>,
+) -> [f64; 3] {
+    if value == PeelValue::Risk {
+        // The bounds of `risk_level`.
+        return [1.0, 2.0, 3.0];
+    }
+    let whole = whole(&values(value, figures, changes), limit);
+    SHARES.map(|share| share * whole)
+}
+
 /// The number of each layer that `value` names.
 fn values(value: PeelValue, figures: &[LayerFigure], changes: &Changes) -> Vec<f64> {
     match value {
@@ -152,8 +184,7 @@ pub(crate) fn levels(
     limit: Option<f64>,
 ) -> Vec<Level> {
     let values = values(value, figures, changes);
-    let peak = values.get(peak(&values)).map_or(0.0, |value| value.abs());
-    let whole = limit.unwrap_or(peak);
+    let whole = whole(&values, limit);
     let level = |number: f64| {
         if value == PeelValue::Risk {
             return match risk_level(number) {
@@ -263,7 +294,8 @@ fn round_step(least: f64) -> f64 {
         .unwrap_or(10.0 * power)
 }
 
-fn value_name(value: PeelValue) -> PeelText {
+/// The name of `value`.
+pub(crate) fn value_name(value: PeelValue) -> PeelText {
     match value {
         PeelValue::Pull => PeelText::Pull,
         PeelValue::Area => PeelText::Area,
@@ -273,7 +305,8 @@ fn value_name(value: PeelValue) -> PeelText {
     }
 }
 
-fn value_help(strings: &Strings, value: PeelValue) -> &str {
+/// What `value` is, in a sentence.
+pub(crate) fn value_help(strings: &Strings, value: PeelValue) -> &str {
     match value {
         PeelValue::Pull => strings.text(SummaryText::StrongestPullHelp),
         PeelValue::Area => strings.text(PeelText::AreaHelp),
@@ -284,7 +317,7 @@ fn value_help(strings: &Strings, value: PeelValue) -> &str {
 }
 
 /// `number` of `value` with its unit.
-fn told(value: PeelValue, number: f64) -> String {
+pub(crate) fn told(value: PeelValue, number: f64) -> String {
     match value {
         PeelValue::Pull => size_text(&IssueSize::ForceN(number)),
         PeelValue::Area => size_text(&IssueSize::AreaMm2(number)),
@@ -347,12 +380,7 @@ impl Graph {
         let value = session.peel_value();
         let figures = std::sync::Arc::clone(&info.figures);
         let changes = changes(&figures);
-        let limit = machine(document, plate)
-            .filter(|_| value == PeelValue::Pull)
-            .and_then(|machine| match machine.values.get(&name("peel_limit")) {
-                Some(&Value::Number { value, .. }) => Some(value),
-                _ => None,
-            });
+        let limit = peel_limit(document, plate, value);
         let cups = cx
             .issues()
             .issues
@@ -426,7 +454,7 @@ impl Graph {
             let text = grouped(layer as u64);
             painter.text(at, Align2::CENTER_TOP, text, font.clone(), weak);
         }
-        let at = Pos2::new(plot.left() - 4.0, plot.bottom() + 2.0);
+        let at = Pos2::new(plot.left() - 4.0, plot.bottom() + 6.0);
         let axis = strings.text(PeelText::Axis);
         painter.text(at, Align2::RIGHT_TOP, axis, font.clone(), weak);
 

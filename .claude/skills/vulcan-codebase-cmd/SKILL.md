@@ -51,7 +51,8 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 
 - What prints is one rule, `beside_plate` in `slice/input.rs`, for the slice and the list: a model beside the plate has no issues and hides no gap.
 - A model with a failed step is not checked; `IssueList::unchecked` names it and the plate is ready without it.
-- With "Skip empty" on, empty layers are not listed, and `Issue::layer` counts as the print does; `Issue::layers` counts from the plate.
+- With "Skip empty" on, empty layers are not listed. `Issue::layer` and `Issue::layers` count the layers of the models, those the slice leaves out too, at the layer height of the check.
+- A slice out of date keeps its own layer height: `LayerHeights::shown` (`Engine::layer_heights`) gives the layer a view shows for an issue's layer.
 - A key names kind, model and place (a model against the edge: its place on the plate, so a hidden one returns once moved); a repeated key is numbered from `:2`.
 - While a model is checked anew, its findings in the layers have no buttons. The model changed last is checked first.
 - `support.place_under` on a model without supports that stands on the plate adds a Supports step with no lift.

@@ -143,8 +143,9 @@ pub(super) fn show(
         if shows_issues && slice.layers > 0 {
             let list = cx.issues();
             let view = cx.session().issue_view();
+            let heights = cx.layer_heights();
             let height = track.height();
-            for (above, kind) in ticks(&list, view, slice.layers, height) {
+            for (above, kind) in ticks(&list, view, heights, slice.layers, height) {
                 let at = track.bottom() - above - 0.5;
                 let [red, green, blue] = kind.colour().map(|part| (part * 255.0).round() as u8);
                 let across = egui::Rangef::new(track.right() + 2.0, track.right() + 2.0 + TICK);
@@ -156,7 +157,7 @@ pub(super) fn show(
             }
             let pointed = response.hover_pos().and_then(|pos| {
                 let above = track.bottom() - pos.y;
-                tick_layer(&list, view, slice.layers, height, above)
+                tick_layer(&list, view, heights, slice.layers, height, above)
             });
             if let Some(layer) = pointed {
                 let text = tick_text(cx, slice, layer);

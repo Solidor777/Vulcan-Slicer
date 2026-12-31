@@ -134,7 +134,7 @@ fn clock(seconds: u64) -> String {
 }
 
 /// A whole number with its digits grouped in threes.
-pub(super) fn grouped(number: u64) -> String {
+pub(crate) fn grouped(number: u64) -> String {
     let digits = number.to_string();
     let mut grouped = String::with_capacity(digits.len() * 4 / 3);
     for (at, digit) in digits.chars().enumerate() {

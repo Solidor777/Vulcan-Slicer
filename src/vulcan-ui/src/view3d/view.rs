@@ -24,6 +24,7 @@ use super::attach::AttachTool;
 use super::bars::{
     NumberDrag, View3dText, empty_view, how_many, number_bar, step_bar, step_marks, tool_rail,
 };
+use super::colours;
 use super::cut::{CutDrag, CutTool, CutView};
 use super::drag::HandleDrag;
 use super::holes::HoleTool;
@@ -1001,12 +1002,11 @@ impl View3dView {
                 Some(Pick::Click { toggle, at }) => {
                     let issue = (chooses && !toggle)
                         .then(|| {
-                            let through = lock(&self.shared).look() == Look::Xray;
                             let list = cx.issues();
                             let rows = list.rows(cx.session().issue_view());
                             let plate = plate_size(cx.session().editor().document());
                             let hit = hits.first();
-                            self.marks.under(sight, at, hit, through, &rows, plate)
+                            self.marks.under(hit, &rows, plate)
                         })
                         .flatten();
                     if let Some(key) = issue {
@@ -1153,7 +1153,8 @@ impl View3dView {
         let list = cx.issues();
         let shows = lock(&self.shared).show().issues;
         let rows = list.rows(cx.session().issue_view());
-        let chosen = cx.session().issue().filter(|_| shows);
+        // The chosen issue shows also where the marks of the others are switched off.
+        let chosen = cx.session().issue();
         let chosen = chosen.and_then(|key| rows.iter().copied().find(|issue| issue.key == key));
         let chosen = chosen.map(|issue| {
             let session = cx.session();
@@ -1397,6 +1398,7 @@ impl View3dView {
             empty_view(ui, cx, rect);
         }
         step_bar(ui, cx, rect);
+        colours::legend(ui, cx, &self.shared, rect);
         self.store_camera(cx);
         if let Some((at, on)) = self.menu
             && !menu::show(ui, cx, at, on)
@@ -1453,7 +1455,10 @@ impl PanelView for View3dView {
         let mut opening = preview && topped != Some(cx.session().project());
         let gone_to = cx.session().issue().is_some_and(|key| {
             let list = cx.issues();
-            let at_layer = |issue: &vulcan_cmd::Issue| issue.layer == Some(view.layer);
+            let heights = cx.layer_heights();
+            let at_layer = |issue: &vulcan_cmd::Issue| {
+                issue.layer.map(|layer| heights.shown(layer)) == Some(view.layer)
+            };
             list.issues
                 .iter()
                 .any(|issue| issue.key == key && at_layer(issue))

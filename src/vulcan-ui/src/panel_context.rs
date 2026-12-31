@@ -16,7 +16,7 @@ use vulcan_cmd::slice::LostEdit;
 use vulcan_cmd::slice::{AllLayers, SeenLayer, SliceInfo};
 use vulcan_cmd::supports::ghost::{Ghost, GhostAsk};
 use vulcan_cmd::{
-    CommandId, IssueList, JobId, Jobs, MeshFacts, PanelId, Platform, Problem, Session,
+    CommandId, IssueList, JobId, Jobs, LayerHeights, MeshFacts, PanelId, Platform, Problem, Session,
 };
 use vulcan_geom::{Box3, Mesh, Spot};
 use vulcan_graph::eval::Evaluator;
@@ -211,6 +211,11 @@ impl<'a> PanelContext<'a> {
     /// All that can spoil the print of the plate.
     pub(crate) fn issues(&self) -> Arc<IssueList> {
         self.env.engine.issues(self.plate())
+    }
+
+    /// The layer heights of the issues and of the layer views.
+    pub(crate) fn layer_heights(&self) -> LayerHeights {
+        self.env.engine.layer_heights(self.plate())
     }
 
     /// The jobs, running and ended.

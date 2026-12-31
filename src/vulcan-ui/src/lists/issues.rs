@@ -12,6 +12,7 @@ use super::problems::fix_button;
 use super::{glyph, icon_text, run, text_of};
 use crate::editors::with_help;
 use crate::panel_context::{PanelEnv, plate_of, scrolled_rows};
+use crate::preview::grouped;
 use crate::profiles::ask_printer;
 use crate::strings::define_texts;
 use crate::theme;
@@ -165,7 +166,7 @@ fn button_help(key: &str) -> IssueText {
 pub(crate) fn size_text(size: &IssueSize) -> String {
     let decimals = |value: f64, whole_from: f64| {
         if value >= whole_from {
-            format!("{value:.0}")
+            grouped(value.round() as u64)
         } else if value < 0.1 {
             format!("{value:.2}")
         } else {

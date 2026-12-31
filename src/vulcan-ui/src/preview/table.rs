@@ -51,7 +51,7 @@ const COLUMNS: [(TableText, TableText); 6] = [
     (TableText::Exposure, TableText::ExposureHelp),
 ];
 /// The least width of a column, points.
-const LEAST_COLUMN: f32 = 62.0;
+const LEAST_COLUMN: f32 = 80.0;
 
 /// The height of the top of layer `layer`, counted from 0, millimetres.
 fn height_mm(info: &SliceInfo, layer: usize) -> f64 {

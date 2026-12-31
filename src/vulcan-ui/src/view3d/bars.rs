@@ -100,6 +100,22 @@ define_texts! {
         ColoursHelp => "view3d.colours_help" = "What colours the models.",
         OwnColour => "view3d.own_colour" = "Model",
         OwnColourHelp => "view3d.own_colour_help" = "Each model in its own colour.",
+        Peel => "view3d.peel" = "Peel",
+        PeelHelp => "view3d.peel_help" = "Each layer in the colour of the value the Peel panel shows.",
+        SliceFirst => "view3d.slice_first" = "Slice first.",
+        Old => "view3d.old" = "Old",
+        OldHelp => "view3d.old_help" = "The plate has changed since it was sliced.",
+        /// Placeholder: `value`.
+        Under => "view3d.under" = "Under {value}",
+        /// Placeholders: `low`, `high`.
+        Between => "view3d.between" = "{low} to {high}",
+        /// Placeholder: `value`.
+        Over => "view3d.over" = "Over {value}",
+        SuddenGrowth => "view3d.sudden_growth" = "Sudden growth",
+        SuddenGrowthHelp => "view3d.sudden_growth_help"
+            = "A layer much larger than the one below it.",
+        BottomLayers => "view3d.bottom_layers" = "Bottom layers",
+        TransitionLayers => "view3d.transition_layers" = "Transition layers",
         Overhang => "view3d.overhang" = "Overhang",
         OverhangHelp => "view3d.overhang_help"
             = "Faces that look down: yellow within 60 degrees of flat, red within 45.",

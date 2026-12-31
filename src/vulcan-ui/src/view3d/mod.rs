@@ -3,6 +3,7 @@
 
 mod attach;
 mod bars;
+mod colours;
 mod cut;
 mod drag;
 mod holes;

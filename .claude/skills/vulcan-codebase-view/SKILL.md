@@ -19,11 +19,13 @@ Load `3d-engine-development:realtime-rendering-3d` for rendering techniques. Loa
 | `vulcan-ui/src/view3d/mod.rs` | `View3dUiMod`: panel `view.view3d`, the `view.` commands, the active tool, `screen_point` of the view drawn last |
 | `view3d/view.rs` | Mouse, camera, overlays, the panel's `PanelView` |
 | `view3d/picture.rs` | The renderer, building of blocks and wireframe corners on workers, the egui texture |
-| `view3d/look.rs` | The commands for look, light, colours and findings, what each workspace keeps of them, the colours of the layers |
+| `view3d/look.rs` | The commands for look, light, colours and the marks of issues, what each workspace keeps of them, their menus, the colour table by layer |
+| `view3d/colours.rs` | The colours of the Peel value by layer of the last slice, and the legend of the colours by layer |
+| `view3d/issues.rs` | Issues on the models: the marks of the findings, the box and bar of the chosen one, the click on a mark, the slider ticks and their hover text |
 | `view3d/scene.rs`, `drag.rs`, `bars.rs`, `menu.rs` | What is read from the project, handle drags, tool rail and number bar, right-click menu |
 | `view3d/section.rs`, `slider.rs`, `lay.rs` | `view.section`, `view.layer` and the cut's handle; the layer slider; Lay on face (flat areas of the hull) |
 | `view3d/cut.rs`, `holes.rs`, `attach.rs`, `paint.rs` | The Cut, Drain hole, Attach and Paint tools, each with its bar. `holes.rs` also has `Caster`, the pointer ray on a worker, which Attach and Paint use |
-| `view3d/supports.rs`, `supports/` | Picking, adding, dragging and bracing supports, their highlights, the marks on islands, the ghost, the bar of the Support workspace |
+| `view3d/supports.rs`, `supports/` | Picking, adding, dragging and bracing supports, their highlights, the ghost, the bar of the Support workspace |
 | `vulcan-ui/src/pictures.rs` | `ViewPictures`: the preview pictures of print files, drawn on a device of its own |
 
 `vulcan-render` has no egui and reads no records: it takes meshes, matrices and cameras.
@@ -36,7 +38,8 @@ Load `3d-engine-development:realtime-rendering-3d` for rendering techniques. Loa
 - Meshes are drawn in blocks of 65,536 triangles. `missing_blocks` lists a block until `add_block` gets it; the caller keeps track of the ones being built. Build them with `build_block` on `Queue::Render`.
 - Wireframe corners are a second, larger buffer per block. `missing_wires` lists a block until `add_wire` gets them (`build_wire`, on `Queue::Render`); until then the block shows solid, and `draw` gives the memory back when the look is another one. `picture()` builds both itself. Blocks and corners share one rule for the ranges of faces (`blocks::faces`).
 - `Look` is solid, x-ray or wireframe. `Colours` paints models by their own colour, their overhangs or their layers; supports and the face on the plate are no overhang, and a level face on a border belongs to the layer it bounds. Selected and dimmed models are marked in the shader, so they differ under every choice. In x-ray the order is glass, markings, then the depth of the solids.
-- Findings (islands, cups) are marked in the view and listed beside it; whether they show is kept per workspace with the look (`view3d/look.rs`).
+- The findings of the listed issues are marked in the view. Show > Issues, kept per workspace with the look, governs those marks and the slider ticks; the chosen issue always has its box and bar. While marks show, a click on one chooses its issue, also through a model; a support under the pointer goes first.
+- The Peel colours take their limit and levels from `peel_limit` and `levels` in `preview/peel.rs`, as the Peel panel does. A slice out of date keeps its colours.
 - A ray that a tool casts takes only what the view shows: `CutAway` holds the rule for the cross-section and the slab.
 - `SceneItem::object` is below `u32::MAX` and is the number a `PickHit` answers with.
 - The picture is redrawn only when the camera, size, `Scene` (items, plate, handles, cut, outside marking) or blocks change. New state that shows in the picture must take part in that comparison in `draw`; what changes which object a pixel shows belongs in `same_shapes`, which decides whether the pick picture stays.

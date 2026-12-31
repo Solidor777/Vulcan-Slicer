@@ -114,7 +114,8 @@ pub struct Issue {
     pub layers: Option<Range<u32>>,
     /// The layer of the print that shows it best, counted from 0: where a cup pulls hardest, else
     /// the first it is on. It counts the layers of the models, those the slice leaves out too, as
-    /// `layers` and the layer a view shows do.
+    /// `layers` does, at the layer height of the check. [`LayerHeights::shown`] gives the layer a
+    /// view shows.
     pub layer: Option<u32>,
     /// A place of it, world millimetres.
     pub at: DVec3,
@@ -141,6 +142,27 @@ impl Issue {
     }
 }
 
+/// The heights of the layers that issues count in and that the views show. The two differ while
+/// the last slice is out of date after a change of the layer height.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LayerHeights {
+    /// The layer height of the check, millimetres; 0 while there is none.
+    pub counted_mm: f64,
+    /// The layer height of what the layer views show, millimetres; 0 while there is none.
+    pub shown_mm: f64,
+}
+
+impl LayerHeights {
+    /// The layer a view shows for layer `layer` of an issue: the one at the height of its middle.
+    pub fn shown(self, layer: u32) -> u32 {
+        if self.counted_mm > 0.0 && self.shown_mm > 0.0 {
+            ((f64::from(layer) + 0.5) * self.counted_mm / self.shown_mm) as u32
+        } else {
+            layer
+        }
+    }
+}
+
 /// The issues of one plate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IssueList {
@@ -153,6 +175,15 @@ pub struct IssueList {
 }
 
 impl Engine {
+    /// The layer heights of the issues and of the layer views of `plate`.
+    pub fn layer_heights(&self, plate: ObjectId) -> LayerHeights {
+        let document = self.session().editor().document();
+        LayerHeights {
+            counted_mm: plate::print_settings(document, plate).map_or(0.0, |print| print.layer_mm),
+            shown_mm: self.shown_layer_mm(plate),
+        }
+    }
+
     /// What can spoil the print of `plate`. While its models are being checked, the findings in
     /// the layers are those found last.
     pub fn issues(&self, plate: ObjectId) -> Arc<IssueList> {

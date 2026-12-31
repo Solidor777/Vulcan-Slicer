@@ -45,7 +45,7 @@ pub use command::{
     JobFn, RunFn,
 };
 pub use ids::{CommandId, PanelId};
-pub use issues::{Issue, IssueKind, IssueList, IssueShape, IssueSize};
+pub use issues::{Issue, IssueKind, IssueList, IssueShape, IssueSize, LayerHeights};
 pub use jobs::{
     JobFinish, JobId, JobInfo, JobKind, JobPart, JobProgress, JobStart, JobState, JobWork, Jobs,
 };

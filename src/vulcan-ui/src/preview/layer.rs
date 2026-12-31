@@ -6,8 +6,10 @@ use std::sync::Arc;
 
 use egui::{Color32, CursorIcon, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
 use vulcan_cmd::plate::machine;
-use vulcan_cmd::slice::{LayerRuns, SeenLayer};
-use vulcan_cmd::{IssueList, LayerFilter, LayerView, ParamValues, Registrar, RegistryError};
+use vulcan_cmd::slice::{LayerRuns, SeenLayer, seen_greys as read};
+use vulcan_cmd::{
+    IssueList, LayerFilter, LayerHeights, LayerView, ParamValues, Registrar, RegistryError,
+};
 use vulcan_graph::{Value, built_in_name as name};
 use vulcan_profile::MachineValues;
 use vulcan_task::{Queue, Task, TaskEnd};
@@ -217,29 +219,6 @@ fn greys(runs: &LayerRuns, part: Part) -> Vec<u8> {
     read(runs, part.mirrored, part.from, step, part.size)
 }
 
-/// `size` greys of a layer from the pixel `from`, `step` pixels apart, row by row, as the plate
-/// is seen from above.
-fn read(
-    runs: &LayerRuns,
-    mirrored: bool,
-    mut from: [f64; 2],
-    step: [f64; 2],
-    size: [u32; 2],
-) -> Vec<u8> {
-    // A mirrored screen holds the layer flipped along X: the flipped part of it is read and each
-    // row turned around.
-    if mirrored {
-        from[0] = f64::from(runs.width()) - from[0] - f64::from(size[0]) * step[0];
-    }
-    let mut grey = runs.picture(from, step, size);
-    if mirrored {
-        for row in grey.chunks_exact_mut(size[0] as usize) {
-            row.reverse();
-        }
-    }
-    grey
-}
-
 /// All that a picture of a layer is made from.
 #[derive(Clone)]
 struct Scene {
@@ -255,6 +234,7 @@ struct Scene {
     /// The key of the chosen issue.
     chosen: Option<String>,
     pixel_mm: [f64; 2],
+    heights: LayerHeights,
     part: Part,
     /// Which outlines are drawn.
     outlines: [bool; 6],
@@ -269,6 +249,7 @@ impl Scene {
             issues: &self.issues,
             chosen: self.chosen.as_deref(),
             pixel_mm: self.pixel_mm,
+            heights: self.heights,
         }
     }
 
@@ -287,6 +268,7 @@ impl Scene {
             && Arc::ptr_eq(&self.issues, &other.issues)
             && self.chosen == other.chosen
             && self.pixel_mm == other.pixel_mm
+            && self.heights == other.heights
             && self.part == other.part
             && self.outlines == other.outlines
             && self.filter == other.filter
@@ -621,6 +603,7 @@ impl LayerPanel {
         };
         let issues = cx.issues();
         let chosen = cx.session().issue().map(str::to_owned);
+        let heights = cx.layer_heights();
         if chosen.is_none() {
             self.moved_to = None;
         } else if chosen != self.moved_to
@@ -633,6 +616,7 @@ impl LayerPanel {
                 issues: &issues,
                 chosen: chosen.as_deref(),
                 pixel_mm,
+                heights,
             };
             let [first, past] = marks.box_px(issue, seen.runs.height());
             let [wide, long] = [0, 1].map(|axis| (past[axis] - first[axis]) * (1.0 + ISSUE_ROOM));
@@ -766,6 +750,7 @@ impl LayerPanel {
             issues,
             chosen,
             pixel_mm,
+            heights,
             part,
             outlines: view.outlines,
             filter: view.filter,
@@ -850,7 +835,7 @@ impl LayerPanel {
             let here = issue.layers.as_ref();
             Some(&issue.key) == scene.chosen.as_ref()
                 && !issue.hidden
-                && here.is_none_or(|layers| layers.contains(&seen.index))
+                && here.is_none_or(|layers| heights.shown_range(layers).contains(&seen.index))
         });
         if let Some(issue) = pointed {
             let [[x0, y0], [x1, y1]] = scene.marks().box_px(issue, seen.runs.height());

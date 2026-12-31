@@ -3,6 +3,7 @@
 //! The images inside a print file: the layers in the PW0 run-length code of the Anycubic
 //! containers, and the PNG pictures.
 
+use super::Picture;
 use crate::raster::{LayerRuns, Run};
 
 /// The step between two of the sixteen greys a layer image carries, in 8-bit greys.
@@ -89,6 +90,16 @@ pub fn layer_png(runs: &LayerRuns, longest_side: u32) -> Vec<u8> {
         .map(|pixels| (f64::from(pixels) / px_per_dot).round().max(1.0) as u32);
     let dots = runs.picture([0.0, 0.0], [px_per_dot; 2], size);
     png_of(size, png::ColorType::Grayscale, &dots)
+}
+
+/// A picture of a print file as a PNG with opacity.
+pub fn picture_png(picture: &Picture) -> Vec<u8> {
+    png_of(picture.size, png::ColorType::Rgba, &picture.rgba)
+}
+
+/// A grey PNG of `size` dots, one byte each, row by row from the top.
+pub fn grey_png(size: [u32; 2], greys: &[u8]) -> Vec<u8> {
+    png_of(size, png::ColorType::Grayscale, greys)
 }
 
 /// An 8-bit PNG of `size` dots holding `data` in the layout of `colour`.

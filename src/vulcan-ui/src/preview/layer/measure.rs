@@ -3,10 +3,10 @@
 //! click is in.
 
 use egui::{Align2, Color32, FontId, Painter, Stroke, Ui, vec2};
-use vulcan_cmd::slice::LayerRuns;
+use vulcan_cmd::slice::{LayerRuns, distance_mm, wall_mm};
 use vulcan_cmd::{CommandDef, Registrar, RegistryError};
 
-use super::{Frame, filters, read};
+use super::{Frame, filters};
 use crate::PanelContext;
 use crate::shell_mod::command_id;
 use crate::strings::{Strings, define_texts};
@@ -87,45 +87,6 @@ impl Measure {
             painter.galley(area.min, galley, COLOUR);
         }
     }
-}
-
-/// The distance between two places of a layer, millimetres.
-pub(super) fn distance_mm(from: [f64; 2], to: [f64; 2], pixel_mm: [f64; 2]) -> f64 {
-    let [across, down] = [0, 1].map(|axis| (to[axis] - from[axis]) * pixel_mm[axis]);
-    across.hypot(down)
-}
-
-/// The width of the wall at `place`: the shorter of the lit stretches across and along through
-/// its pixel, millimetres. None where the pixel is dark.
-pub(super) fn wall_mm(
-    runs: &LayerRuns,
-    mirrored: bool,
-    place: [f64; 2],
-    pixel_mm: [f64; 2],
-) -> Option<f64> {
-    // Left of the layer or above it there is nothing.
-    if place[0] < 0.0 || place[1] < 0.0 {
-        return None;
-    }
-    let size = [runs.width(), runs.height()];
-    let pixel = place.map(f64::floor);
-    let stretch = |axis: usize| {
-        let mut from = pixel;
-        from[axis] = 0.0;
-        let mut line = [1; 2];
-        line[axis] = size[axis];
-        let line = read(runs, mirrored, from, [1.0; 2], line);
-        let at = pixel[axis] as usize;
-        line.get(at).filter(|&&grey| grey > 0)?;
-        let before = line[..at]
-            .iter()
-            .rev()
-            .take_while(|&&grey| grey > 0)
-            .count();
-        let after = line[at..].iter().take_while(|&&grey| grey > 0).count();
-        Some((before + after) as f64 * pixel_mm[axis])
-    };
-    Some(stretch(0)?.min(stretch(1)?))
 }
 
 /// Registers `preview.measure`.

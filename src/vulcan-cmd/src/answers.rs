@@ -9,7 +9,8 @@ use vulcan_graph::history_list::{HistoryRow, history_rows};
 use vulcan_graph::scene::{self, MODEL, PLATE};
 use vulcan_graph::{Message, ObjectId, ParamValues, Value};
 use vulcan_profile::Kind;
-use vulcan_task::{Task, TaskEnd};
+use vulcan_resin::print::{grey_png, picture_png};
+use vulcan_task::{Queue, Task, TaskEnd};
 
 use crate::control::{
     CommandInfo, CommandRan, ControlAnswer, ControlError, ControlReply, ControlRequest,
@@ -19,7 +20,8 @@ use crate::control::{
 use crate::engine::{Engine, Ran};
 use crate::engine::{project_name, unknown_step};
 use crate::objects::is_attached;
-use crate::slice::{self, SliceState};
+use crate::problems::message;
+use crate::slice::{self, Measured, NO_SLICE, SliceState};
 use crate::steps::step_kinds;
 use crate::{CommandBody, CommandId, JobId, JobState, Selection};
 
@@ -104,6 +106,40 @@ impl Engine {
             } => match self.draw_layer(plate, layer, longest_side) {
                 Ok(task) => {
                     let failed = "The layer could not be drawn.";
+                    let call = WorkerCall::new(task, ControlAnswer::Picture, failed, on_reply);
+                    self.worker_calls.push(call);
+                    return None;
+                }
+                Err(error) => Err(error),
+            },
+            ControlRequest::MeasureLayer {
+                plate,
+                layer,
+                from,
+                to,
+            } => match self.measure_layer(plate, layer, from, to) {
+                Ok(task) => {
+                    let failed = "The layer could not be drawn.";
+                    let call = WorkerCall::new(task, ControlAnswer::Measured, failed, on_reply);
+                    self.worker_calls.push(call);
+                    return None;
+                }
+                Err(error) => Err(error),
+            },
+            ControlRequest::ReadPrintPicture { plate, picture } => {
+                match self.print_picture(plate, picture) {
+                    Ok(task) => {
+                        let failed = "The picture could not be made.";
+                        let call = WorkerCall::new(task, ControlAnswer::Picture, failed, on_reply);
+                        self.worker_calls.push(call);
+                        return None;
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            ControlRequest::ReadAllLayers { plate } => match self.all_layers_picture(plate) {
+                Ok(task) => {
+                    let failed = "The picture could not be made.";
                     let call = WorkerCall::new(task, ControlAnswer::Picture, failed, on_reply);
                     self.worker_calls.push(call);
                     return None;
@@ -319,14 +355,86 @@ impl Engine {
 
     /// The issues of a plate, with the words of their buttons.
     fn issues_answer(&self, plate: Option<ObjectId>) -> ControlReply {
-        let list = self.issues(self.plate_named(plate)?);
+        let plate = self.plate_named(plate)?;
+        let list = self.issues(plate);
         let fixes = list.issues.iter().flat_map(|issue| &issue.fixes);
         let texts = self.texts(fixes.map(|fix| &fix.label));
         Ok(ControlAnswer::Issues(
             list,
             texts,
             self.session().issue_view(),
+            self.balance(plate),
         ))
+    }
+
+    /// Starts to measure on a layer for a call.
+    fn measure_layer(
+        &self,
+        plate: Option<ObjectId>,
+        layer: u32,
+        from: [f64; 2],
+        to: Option<[f64; 2]>,
+    ) -> Result<Task<Option<Measured>>, ControlError> {
+        let plate = self.plate_named(plate)?;
+        slice::lock(&self.slices)
+            .measure(self.pool(), plate, layer, from, to)
+            .map_err(|why| refused(self.session().registry().text(&why)))
+    }
+
+    /// Starts to pack a picture of the print file for a call.
+    fn print_picture(
+        &self,
+        plate: Option<ObjectId>,
+        picture: u32,
+    ) -> Result<Task<Option<Picture>>, ControlError> {
+        let plate = self.plate_named(plate)?;
+        let pictures = self.slice(plate).pictures;
+        let at = picture as usize;
+        if self.all_layers(plate).is_none() {
+            let why = self.session().registry().text(&message(NO_SLICE));
+            return Err(refused(why));
+        }
+        if at >= pictures.len() {
+            let count = pictures.len();
+            return Err(refused(format!(
+                "There is no picture {picture}: the print file has {count}."
+            )));
+        }
+        Ok(self
+            .pool()
+            .submit(Queue::LivePreview, "slice.print_picture", move |_| {
+                vulcan_prof::scope!(crate::CMD, "slice.print_picture");
+                let held = &pictures[at];
+                let [width, height] = held.size;
+                Some(Picture {
+                    width,
+                    height,
+                    png: picture_png(held),
+                })
+            }))
+    }
+
+    /// Starts to pack the picture of all layers for a call.
+    fn all_layers_picture(
+        &self,
+        plate: Option<ObjectId>,
+    ) -> Result<Task<Option<Picture>>, ControlError> {
+        let plate = self.plate_named(plate)?;
+        let all = self.all_layers(plate).ok_or_else(|| {
+            let why = self.session().registry().text(&message(NO_SLICE));
+            refused(why)
+        })?;
+        Ok(self
+            .pool()
+            .submit(Queue::LivePreview, "slice.all_layers", move |_| {
+                vulcan_prof::scope!(crate::CMD, "slice.all_layers");
+                let [width, height] = all.size;
+                Some(Picture {
+                    width,
+                    height,
+                    png: grey_png(all.size, &all.share),
+                })
+            }))
     }
 
     /// Starts to draw the picture of a layer for a call.

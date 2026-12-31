@@ -22,7 +22,7 @@ use std::path::Path;
 
 use vulcan_io::{file_name, io_failure};
 
-pub use code::layer_png;
+pub use code::{grey_png, layer_png, picture_png};
 pub use layers::{LayerFacts, LayerFile, Layers, PackedLayer, pack, write_print};
 pub use narrow::{LeftOut, MoveSetting, Narrowed, narrowed, states_movement};
 pub use reader::PrintFile;

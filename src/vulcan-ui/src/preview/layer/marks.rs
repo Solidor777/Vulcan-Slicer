@@ -5,7 +5,7 @@
 use egui::Color32;
 use glam::DVec2;
 use vulcan_cmd::slice::{LayerRuns, PixelRun, Run, SeenLayer};
-use vulcan_cmd::{Issue, IssueKind, IssueList};
+use vulcan_cmd::{Issue, IssueKind, IssueList, LayerHeights};
 
 use super::{Part, Turn, greys, scales};
 
@@ -71,6 +71,8 @@ pub(super) struct Marks<'a> {
     /// The key of the chosen issue.
     pub(super) chosen: Option<&'a str>,
     pub(super) pixel_mm: [f64; 2],
+    /// The layer heights of the issues and of the layer shown.
+    pub(super) heights: LayerHeights,
 }
 
 impl<'a> Marks<'a> {
@@ -78,19 +80,20 @@ impl<'a> Marks<'a> {
         self.chosen == Some(issue.key.as_str())
     }
 
-    /// The issues on `layer` that are not hidden, the chosen one last.
-    fn on(&self, layer: u32) -> Vec<&'a Issue> {
-        let mut on: Vec<&Issue> = self
+    /// The issues that the shown layer `layer` shows and that are not hidden, the chosen one
+    /// last, each with the layer of the issue that stands there.
+    fn on(&self, layer: u32) -> Vec<(&'a Issue, u32)> {
+        let mut on: Vec<(&Issue, u32)> = self
             .issues
             .issues
             .iter()
             .filter(|issue| !issue.hidden)
-            .filter(|issue| {
-                let layers = issue.layers.as_ref();
-                layers.is_some_and(|layers| layers.contains(&layer))
+            .filter_map(|issue| {
+                let counted = self.heights.counted(layer, issue.layers.as_ref()?)?;
+                Some((issue, counted))
             })
             .collect();
-        on.sort_by_key(|issue| self.is_chosen(issue));
+        on.sort_by_key(|(issue, _)| self.is_chosen(issue));
         on
     }
 
@@ -125,7 +128,7 @@ impl<'a> Marks<'a> {
         let rows = seen.runs.height();
         let scale = scales(part.zoom, part.tall);
         let width = part.size[0] as usize;
-        for issue in self.on(seen.index) {
+        for (issue, counted) in self.on(seen.index) {
             let corners = self.box_px(issue, rows);
             // The dots the box reaches into.
             let [across, down] = [0, 1].map(|axis| {
@@ -158,7 +161,7 @@ impl<'a> Marks<'a> {
                             let share = (f64::from(inside[axis]) + 0.5) / f64::from(places[axis]);
                             part.from[axis] + (dot[axis] as f64 + share) / scale[axis]
                         });
-                        self.marks(issue, seen.index, rows, at, lit)
+                        self.marks(issue, counted, rows, at, lit)
                     })
                 })
             };
@@ -190,6 +193,7 @@ impl<'a> Marks<'a> {
         self.on(seen.index)
             .into_iter()
             .rev()
-            .find(|issue| self.marks(issue, seen.index, seen.runs.height(), centre, lit))
+            .find(|&(issue, counted)| self.marks(issue, counted, seen.runs.height(), centre, lit))
+            .map(|(issue, _)| issue)
     }
 }

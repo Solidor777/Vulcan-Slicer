@@ -22,8 +22,9 @@ use vulcan_graph::{
 };
 use vulcan_profile::Profile;
 
+use crate::Balance;
 use crate::issues::IssueList;
-use crate::slice::SliceInfo;
+use crate::slice::{Measured, SliceInfo};
 use crate::supports::read::SupportsInfo;
 use crate::{
     CommandId, IssueView, JobInfo, KeyChord, LayerView, Modifiers, PanelId, PeelValue, Problem,
@@ -132,6 +133,30 @@ pub enum ControlRequest {
         layer: u32,
         /// The dots along the longer side of the picture.
         longest_side: u32,
+    },
+    /// Measures on a layer of a plate. Places are millimetres on the plate as it is seen from
+    /// above, from its front left corner.
+    MeasureLayer {
+        /// The plate; `None` for the first one.
+        plate: Option<ObjectId>,
+        /// The layer, counted from 0; one above the top gives the top one.
+        layer: u32,
+        /// The place whose wall is measured, or where the distance starts.
+        from: [f64; 2],
+        /// Where the distance ends; `None` measures the wall at `from`.
+        to: Option<[f64; 2]>,
+    },
+    /// Takes one of the pictures of the plate that the print file of the last slice carries.
+    ReadPrintPicture {
+        /// The plate; `None` for the first one.
+        plate: Option<ObjectId>,
+        /// Which picture, counted from 0.
+        picture: u32,
+    },
+    /// Takes the picture of all layers of the last slice of a plate.
+    ReadAllLayers {
+        /// The plate; `None` for the first one.
+        plate: Option<ObjectId>,
     },
     /// Reads the issues of a plate: all that can spoil its print, with what mends each.
     ReadIssues {
@@ -314,8 +339,11 @@ pub enum ControlAnswer {
     },
     /// The answer to `ControlRequest::ReadSlice`.
     Slice(Box<SliceInfo>, Texts, LayerView, PeelValue),
-    /// The answer to `ControlRequest::ReadIssues`.
-    Issues(Arc<IssueList>, Texts, IssueView),
+    /// The answer to `ControlRequest::ReadIssues`, with the balance of the plate where its
+    /// models have been weighed and reach it.
+    Issues(Arc<IssueList>, Texts, IssueView, Option<Arc<Balance>>),
+    /// The answer to `ControlRequest::MeasureLayer`.
+    Measured(Measured),
     /// The answer to `ControlRequest::FindSpot`; none where the ray meets no model.
     Spot(Option<Spot>),
     /// The answer to `ControlRequest::ReadSupports`.

@@ -91,6 +91,9 @@ fn examples() -> Vec<(&'static str, Json)> {
         ("read_profiles", json!({})),
         ("read_slice", json!({})),
         ("read_layer", json!({ "layer": 0 })),
+        ("measure_layer", json!({ "layer": 0, "from": [1.0, 2.0] })),
+        ("read_print_picture", json!({ "picture": 1 })),
+        ("read_all_layers", json!({ "plate": 1 })),
         ("read_issues", json!({ "plate": 1 })),
         (
             "find_spot",

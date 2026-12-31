@@ -381,12 +381,14 @@ impl Graph {
         let figures = std::sync::Arc::clone(&info.figures);
         let changes = changes(&figures);
         let limit = peel_limit(document, plate, value);
+        let heights = cx.layer_heights();
         let cups = cx
             .issues()
             .issues
             .iter()
             .filter(|issue| issue.kind == IssueKind::Cup && !issue.hidden)
-            .filter_map(|issue| issue.layers.clone())
+            .filter_map(|issue| issue.layers.as_ref())
+            .map(|layers| heights.shown_range(layers))
             .collect();
         let print = print_settings(document, plate).filter(|print| states_movement(&print.file));
         let bands = print.map_or_else(Default::default, |print| {

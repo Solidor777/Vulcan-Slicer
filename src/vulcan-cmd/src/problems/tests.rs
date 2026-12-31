@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use std::fs;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use glam::{DAffine3, DVec3, Vec3};
@@ -17,7 +17,7 @@ use crate::control::json::request_from_json;
 use crate::control::{ControlAnswer, PendingCall};
 use crate::engine::{Engine, EngineConfig};
 use crate::fixtures::{cmd, pick_printer};
-use crate::slice::SliceState;
+use crate::slice::{PlatePictures, SliceState};
 use crate::{FixAct, JobState, Problem, plate};
 
 /// A folder for one test, moved to the recycle bin at the end.
@@ -42,6 +42,16 @@ struct Scene {
 impl Scene {
     /// A scene whose box, in the file called `name`, has its triangles changed by `change`.
     fn new(test: &str, name: &str, change: impl FnOnce(&mut Vec<[u32; 3]>)) -> Scene {
+        Scene::drawn(test, name, change, None)
+    }
+
+    /// The same, in an engine that draws the pictures of print files with `pictures`.
+    fn drawn(
+        test: &str,
+        name: &str,
+        change: impl FnOnce(&mut Vec<[u32; 3]>),
+        pictures: Option<Arc<dyn PlatePictures>>,
+    ) -> Scene {
         let folder = format!("vulcan-problems-{test}-{}", std::process::id());
         let folder = std::env::temp_dir().join(folder);
         fs::create_dir_all(&folder).unwrap();
@@ -77,7 +87,7 @@ impl Scene {
             memory_limit_bytes: None,
             mods: Vec::new(),
             steps: Vec::new(),
-            pictures: None,
+            pictures,
         })
         .unwrap();
         let mut scene = Scene {
@@ -273,6 +283,65 @@ fn profiles_slice_and_layer_are_read_over_control() {
     };
     assert_eq!(picture.width, 256);
     assert!(picture.png.starts_with(b"\x89PNG"));
+}
+
+#[test]
+fn a_wall_and_a_distance_are_measured_over_control() {
+    let mut scene = Scene::new("measure", "tile", |_| {});
+    scene.slice();
+    let model = scene.first(MODEL);
+    let middle = scene.engine.world_box(model).unwrap().centre();
+    let from = [middle.x, middle.y];
+    let to = [middle.x + 3.0, middle.y + 4.0];
+    let mut measure = |arguments| scene.call("measure_layer", arguments).to_json();
+
+    // The box is 10 mm across, to within a pixel of the screen.
+    let wall = measure(json!({ "layer": 50, "from": from }));
+    assert!(
+        (wall["wall_mm"].as_f64().unwrap() - 10.0).abs() < 0.05,
+        "{wall}"
+    );
+    let distance = measure(json!({ "layer": 50, "from": from, "to": to }));
+    let length = distance["distance_mm"].as_f64().unwrap();
+    assert!((length - 5.0).abs() < 1e-9, "{distance}");
+    let beside = measure(json!({ "layer": 50, "from": [1.0, 1.0] }));
+    assert_eq!(beside, json!({ "wall_mm": null }));
+}
+
+/// Draws every picture of a print file in one grey.
+struct Grey;
+
+impl PlatePictures for Grey {
+    fn draw(
+        &self,
+        _: &[(Arc<Mesh>, DAffine3, [f32; 3])],
+        _: DVec3,
+        [width, height]: [u32; 2],
+    ) -> Option<Vec<u8>> {
+        Some(vec![128; (width * height * 4) as usize])
+    }
+}
+
+#[test]
+fn the_pictures_of_a_slice_are_read_over_control() {
+    let mut scene = Scene::drawn("pictures", "tile", |_| {}, Some(Arc::new(Grey)));
+    scene.slice();
+    let sizes = scene.call("read_slice", json!({})).to_json()["pictures"].clone();
+
+    for (picture, size) in sizes.as_array().unwrap().iter().enumerate() {
+        let arguments = json!({ "picture": picture });
+        let ControlAnswer::Picture(held) = scene.call("read_print_picture", arguments) else {
+            panic!("no picture");
+        };
+        assert_eq!(json!([held.width, held.height]), *size);
+        assert!(held.png.starts_with(b"\x89PNG"));
+    }
+    assert!(!sizes.as_array().unwrap().is_empty(), "{sizes}");
+    let ControlAnswer::Picture(all) = scene.call("read_all_layers", json!({})) else {
+        panic!("no picture of all layers");
+    };
+    assert!(all.width > 0 && all.height > 0);
+    assert!(all.png.starts_with(b"\x89PNG"));
 }
 
 /// The problems left after the button of a failed Repair step has been pressed, for a box of which

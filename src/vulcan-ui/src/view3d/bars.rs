@@ -129,6 +129,16 @@ define_texts! {
         ShowHelp => "view3d.show_help" = "What shows besides the models, and the light on them.",
         Issues => "view3d.issues" = "Issues",
         IssuesHelp => "view3d.issues_help" = "Shows the issues on the models.",
+        SizeBox => "view3d.size_box" = "Size box",
+        SizeBoxHelp => "view3d.size_box_help" = "A box round the model with its sizes.",
+        /// Placeholders: `length`.
+        Length => "view3d.length" = "{length} mm",
+        Balance => "view3d.balance" = "Balance",
+        BalanceHelp => "view3d.balance_help"
+            = "Shows where the weight falls; red means it may need a wider foot.",
+        CutPart => "view3d.cut_part" = "Cut part",
+        CutPartHelp => "view3d.cut_part_help" = "Draws what is cut away faintly.",
+        CutPartNeedsCut => "view3d.cut_part_needs_cut" = "Turn on Cross-section first.",
         Light => "view3d.light" = "Light",
         LightHelp => "view3d.light_help" = "Where the light comes from.",
         Headlight => "view3d.headlight" = "Headlight",

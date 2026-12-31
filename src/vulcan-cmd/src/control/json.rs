@@ -29,9 +29,11 @@ use super::{
 };
 use crate::checks::CheckState;
 use crate::issues::{Issue, IssueKind, IssueList, IssueSize};
-use crate::slice::{LayerTime, Refusal, SliceInfo, SliceState};
+use crate::slice::{LayerTime, Measured, Refusal, SliceInfo, SliceState};
 use crate::supports::read::{FinInfo, SupportsInfo, TipInfo};
-use crate::{CommandId, Fix, FixAct, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem};
+use crate::{
+    Balance, CommandId, Fix, FixAct, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem,
+};
 use crate::{IssueView, LayerOutline, LayerView, PeelValue};
 use vulcan_resin::checks::{LayerFigure, changes};
 use vulcan_support::{EditResult, EditState, LostWhy, Maker, NoStand, Shape};
@@ -280,7 +282,7 @@ pub fn functions() -> Vec<FunctionDef> {
         },
         FunctionDef {
             name: "read_slice",
-            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, the ending of the machine's print files, the resin settings they cannot hold, tried (whether files for this printer have been compared with those of another program; false means they are untested), why it cannot be sliced or saved, and repaired: the specks removed, gaps closed and empty layers left out by the layer fixes of the last slice, with the first layer they changed. view says how the layer picture shows a layer: compare, compare_layers, outlines, filter, turned, flipped, rulers, map and measuring. With figures, each layer of that slice, from the lowest, has its area_mm2, its pull_n, its area_percent and shift_mm against the layer below, its risk, and its time_s and exposure_s (null for a layer left out of the file; empty while a resin value is missing), and growth lists the layers that grow suddenly.",
+            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, the ending of the machine's print files, the resin settings they cannot hold, tried (whether files for this printer have been compared with those of another program; false means they are untested), why it cannot be sliced or saved, and repaired: the specks removed, gaps closed and empty layers left out by the layer fixes of the last slice, with the first layer they changed. view says how the layer picture shows a layer: compare, compare_layers, outlines, filter, turned, flipped, rulers, map and measuring. With figures, each layer of that slice, from the lowest, has its area_mm2, its pull_n, its area_percent and shift_mm against the layer below, its risk, and its time_s and exposure_s (null for a layer left out of the file; empty while a resin value is missing), and growth lists the layers that grow suddenly. pictures lists the width and height of each picture the print file of the last slice carries.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -303,8 +305,41 @@ pub fn functions() -> Vec<FunctionDef> {
             }),
         },
         FunctionDef {
+            name: "measure_layer",
+            description: "Measures on a layer of a plate, from the slice when there is one: with to, the distance in mm between from and to (distance_mm); without it, the width in mm of the wall at from (wall_mm, null where nothing cures). Places are [x, y] in mm on the plate as it is seen from above, from its front left corner. Layers are counted from 0; a layer above the top gives the top one.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "plate": { "type": "integer", "minimum": 1 },
+                    "layer": { "type": "integer", "minimum": 0 },
+                    "from": point2_schema(),
+                    "to": point2_schema(),
+                },
+                "required": ["layer", "from"],
+            }),
+        },
+        FunctionDef {
+            name: "read_print_picture",
+            description: "Takes one of the pictures of the plate that the print file of the last slice carries, as a PNG. read_slice lists their sizes; picture counts from 0.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "plate": { "type": "integer", "minimum": 1 },
+                    "picture": { "type": "integer", "minimum": 0, "default": 0 },
+                },
+            }),
+        },
+        FunctionDef {
+            name: "read_all_layers",
+            description: "Takes the picture of all layers of the last slice as a grey PNG of the plate from above: brighter is cured in more layers.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "plate": { "type": "integer", "minimum": 1 } },
+            }),
+        },
+        FunctionDef {
             name: "read_issues",
-            description: "Reads all that can spoil the print of a plate: islands, overhangs, resin traps, suction cups, models against the edge of the screen or above the printer's height, and empty layers. Each issue has a key for issue.go_to and issue.hide, its kind, its model, its first and last layer counted from 0 (null for a model against the edge, and for one above the printer's height without a resin), a place in mm, its size, whether it is hidden or strong, and what mends it as commands to run. kind and order say which issues the Issues list shows and in what order, which issue.next and issue.previous go through; issue.show_kind and issue.sort set them. The state says whether the checks are done: ready, checking, failed, no_printer or no_resin. unchecked lists the models left out because a step of theirs failed. Without a resin the layers of a model without supports are not checked.",
+            description: "Reads all that can spoil the print of a plate: islands, overhangs, resin traps, suction cups, models against the edge of the screen or above the printer's height, and empty layers. Each issue has a key for issue.go_to and issue.hide, its kind, its model, its first and last layer counted from 0 (null for a model against the edge, and for one above the printer's height without a resin), a place in mm, its size, whether it is hidden or strong, and what mends it as commands to run. kind and order say which issues the Issues list shows and in what order, which issue.next and issue.previous go through; issue.show_kind and issue.sort set them. The state says whether the checks are done: ready, checking, failed, no_printer or no_resin. unchecked lists the models left out because a step of theirs failed. balance says where the weight of the models on the plate falls: middle in mm, contact as two corners of the box round what touches the plate, and stable; null until the models are weighed, or where none reaches the plate. Without a resin the layers of a model without supports are not checked.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "plate": { "type": "integer", "minimum": 1 } },
@@ -715,6 +750,42 @@ pub fn request_from_json(function: &str, arguments: &Json) -> Result<ControlRequ
                 step,
             }
         }
+        "measure_layer" => {
+            let layer = args
+                .take("layer")
+                .and_then(|json| json.as_u64())
+                .and_then(|layer| u32::try_from(layer).ok())
+                .ok_or_else(|| args.bad("layer", "needs a whole number"))?;
+            let from = args
+                .take("from")
+                .ok_or_else(|| args.bad("from", "is required"))?;
+            let to = args
+                .take("to")
+                .map(|json| point2(function, "to", &json))
+                .transpose()?;
+            ControlRequest::MeasureLayer {
+                plate: plate(&mut args)?,
+                layer,
+                from: point2(function, "from", &from)?,
+                to,
+            }
+        }
+        "read_print_picture" => {
+            let picture = match args.take("picture") {
+                None => 0,
+                Some(json) => json
+                    .as_u64()
+                    .and_then(|picture| u32::try_from(picture).ok())
+                    .ok_or_else(|| args.bad("picture", "needs a whole number"))?,
+            };
+            ControlRequest::ReadPrintPicture {
+                plate: plate(&mut args)?,
+                picture,
+            }
+        }
+        "read_all_layers" => ControlRequest::ReadAllLayers {
+            plate: plate(&mut args)?,
+        },
         "read_issues" => {
             let plate = match args.take("plate") {
                 None => None,
@@ -1200,6 +1271,7 @@ fn slice_json(slice: &SliceInfo, texts: &Texts, view: LayerView, peel: PeelValue
             "first": slice.repaired.first,
         },
         "view": view_json(view, peel),
+        "pictures": slice.pictures.iter().map(|picture| picture.size).collect::<Vec<_>>(),
     });
     if !slice.figures.is_empty() {
         out["figures"] = figures_json(&slice.figures, &slice.times);
@@ -1448,7 +1520,12 @@ fn tip_json(tip: &TipInfo) -> Json {
 }
 
 /// The issues of a plate as JSON. Layers are counted from 0.
-fn issues_json(list: &IssueList, texts: &Texts, view: IssueView) -> Json {
+fn issues_json(
+    list: &IssueList,
+    texts: &Texts,
+    view: IssueView,
+    balance: Option<&Balance>,
+) -> Json {
     let state = match list.state {
         CheckState::Checking { progress } => json!({ "checking": { "progress": progress } }),
         CheckState::Ready => json!("ready"),
@@ -1463,6 +1540,11 @@ fn issues_json(list: &IssueList, texts: &Texts, view: IssueView) -> Json {
         "unchecked": ids_json(&list.unchecked),
         "kind": view.kind.map_or("all", IssueKind::word),
         "order": view.sort.choice_id(),
+        "balance": balance.map(|balance| json!({
+            "middle": balance.middle.to_array(),
+            "contact": balance.contact.map(|corner| corner.to_array()),
+            "stable": balance.stable,
+        })),
     })
 }
 
@@ -1546,7 +1628,13 @@ impl ControlAnswer {
             ControlAnswer::Slice(slice, texts, view, peel) => {
                 slice_json(slice, texts, *view, *peel)
             }
-            ControlAnswer::Issues(list, texts, view) => issues_json(list, texts, *view),
+            ControlAnswer::Issues(list, texts, view, balance) => {
+                issues_json(list, texts, *view, balance.as_deref())
+            }
+            ControlAnswer::Measured(measured) => match measured {
+                Measured::Distance(distance) => json!({ "distance_mm": distance }),
+                Measured::Wall(wall) => json!({ "wall_mm": wall }),
+            },
             ControlAnswer::Spot(spot) => json!({ "spot": spot.map(spot_json) }),
             ControlAnswer::Supports(info) => supports_json(info),
         }

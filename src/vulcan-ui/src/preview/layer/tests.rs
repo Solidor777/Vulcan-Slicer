@@ -4,7 +4,7 @@ use egui::epaint::Shape;
 use egui_kittest::kittest::Queryable;
 use vulcan_cmd::checks::CheckState;
 use vulcan_cmd::engine::Ran;
-use vulcan_cmd::slice::{LayerRepair, PixelRun, Run};
+use vulcan_cmd::slice::{LayerRepair, PixelRun, Run, distance_mm, wall_mm};
 use vulcan_cmd::{Issue, IssueKind, JobState, Mod};
 use vulcan_graph::scene::{PLATE, SLICE};
 use vulcan_graph::{KindId, ObjectId, Value};
@@ -262,6 +262,7 @@ fn scene(seen: Arc<SeenLayer>, compare: Compare, near: Vec<(i32, Arc<SeenLayer>)
         }),
         chosen: None,
         pixel_mm: [1.0; 2],
+        heights: LayerHeights::default(),
         part: Part {
             from: [0.0; 2],
             zoom: 1.0,
@@ -390,6 +391,7 @@ fn an_issue_is_marked_on_a_mirrored_screen_too() {
         issues: &issues,
         chosen: None,
         pixel_mm,
+        heights: LayerHeights::default(),
     };
     // A dot to each pixel of the box round the island, on the Saturn 3's mirrored screen.
     let corners = marks.box_px(&island, seen.runs.height());
@@ -439,7 +441,7 @@ fn a_measured_distance_holds_when_turned() {
         let shown = [frame.at(a), frame.at(b)];
         assert!((shown[1].x - shown[0].x - across).abs() < 1e-3, "{shown:?}");
         let [from, to] = shown.map(|at| frame.place(at));
-        let length = measure::distance_mm(from, to, pixel_mm);
+        let length = distance_mm(from, to, pixel_mm);
         assert!((length - 1.5_f64.hypot(4.0)).abs() < 1e-4, "{length}");
     }
 }
@@ -456,12 +458,9 @@ fn drawn([width, height]: [u32; 2], lit: impl Fn(u32, u32) -> bool) -> LayerRuns
 #[test]
 fn a_wall_of_ten_pixels_measures_its_width() {
     let wall = drawn([20, 40], |x, _| (5..15).contains(&x));
-    let across = measure::wall_mm(&wall, false, [7.5, 20.5], [0.05, 0.1]).unwrap();
+    let across = wall_mm(&wall, false, [7.5, 20.5], [0.05, 0.1]).unwrap();
     assert!((across - 0.5).abs() < 1e-9, "{across}");
-    assert_eq!(
-        measure::wall_mm(&wall, false, [2.5, 20.5], [0.05, 0.1]),
-        None
-    );
+    assert_eq!(wall_mm(&wall, false, [2.5, 20.5], [0.05, 0.1]), None);
 }
 
 #[test]
@@ -525,6 +524,7 @@ fn an_issue_smaller_than_a_dot_colours_the_lit_dot() {
         issues: &issues,
         chosen: None,
         pixel_mm,
+        heights: LayerHeights::default(),
     };
     // One dot four times as wide and deep as the island, whose middle is beside the island.
     let [from, past] = marks.box_px(&island, seen.runs.height());
@@ -542,4 +542,49 @@ fn an_issue_smaller_than_a_dot_colours_the_lit_dot() {
     let mut dots = vec![Color32::from_gray(grey[0])];
     marks.colour(&mut dots, &grey, &seen, part);
     assert!(dots[0].r() > dots[0].b(), "{:?}", dots[0]);
+}
+
+#[test]
+fn an_issue_is_marked_at_the_layer_of_an_outdated_slice() {
+    let (mut bench, _, island) = island();
+    let plate = first(&bench, PLATE);
+    job(&mut bench, "slice.run", &[]);
+    let step = Value::Ref(Some(first(&bench, SLICE)));
+    let height = [
+        ("step", step),
+        ("name", Value::Text("layer_height".to_owned())),
+        ("value", Value::mm(0.1)),
+    ];
+    bench.run("step.set", &height);
+    bench.wait_until("the layers are checked again", |engine| {
+        let list = engine.issues(plate);
+        let layers = list.issues.iter().filter_map(|issue| issue.layers.as_ref());
+        list.state == CheckState::Ready && layers.map(|layers| layers.start).eq([10])
+    });
+    // The middle of the island's lowest layer of 0.1 mm, 1.05 mm up, is in the 22nd layer of the
+    // picture, which is still sliced at 0.05 mm.
+    bench.harness.state_mut().engine_mut().look_at(plate, 21);
+    bench.wait_until("the layer is drawn", |engine| {
+        engine
+            .seen_layer(plate)
+            .is_some_and(|seen| seen.index == 21)
+    });
+    let seen = bench.engine().seen_layer(plate).unwrap();
+    let issues = bench.engine().issues(plate);
+    let marks = Marks {
+        issues: &issues,
+        chosen: None,
+        pixel_mm: [
+            218.88 / f64::from(seen.runs.width()),
+            122.88 / f64::from(seen.runs.height()),
+        ],
+        heights: bench.engine().layer_heights(plate),
+    };
+    let found = &issues.issues[0];
+    let inside = marks.box_px(found, seen.runs.height())[0].map(|corner| corner + 5.0);
+    assert_eq!(found.kind, island.kind);
+    assert_eq!(
+        marks.at(&seen, inside, true).map(|issue| &issue.key),
+        Some(&found.key)
+    );
 }

@@ -161,6 +161,23 @@ impl LayerHeights {
             layer
         }
     }
+
+    /// The layers a view shows for the layers `layers` of an issue.
+    pub fn shown_range(self, layers: &Range<u32>) -> Range<u32> {
+        self.shown(layers.start)..self.shown(layers.end - 1) + 1
+    }
+
+    /// The layer of an issue on `layers` that the shown layer `layer` stands for; none where the
+    /// shown layer shows none of them.
+    pub fn counted(self, layer: u32, layers: &Range<u32>) -> Option<u32> {
+        let back = LayerHeights {
+            counted_mm: self.shown_mm,
+            shown_mm: self.counted_mm,
+        };
+        self.shown_range(layers)
+            .contains(&layer)
+            .then(|| back.shown(layer).clamp(layers.start, layers.end - 1))
+    }
 }
 
 /// The issues of one plate.

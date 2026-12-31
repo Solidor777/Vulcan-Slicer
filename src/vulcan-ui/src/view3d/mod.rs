@@ -6,6 +6,7 @@ mod bars;
 mod colours;
 mod cut;
 mod drag;
+mod facts;
 mod holes;
 mod issues;
 mod lay;

@@ -46,6 +46,12 @@ pub(super) enum ColourChoice {
 pub(super) struct Show {
     /// The issues the checks found.
     pub(super) issues: bool,
+    /// The box round the chosen models, or all, with its sizes.
+    pub(super) size_box: bool,
+    /// Where the weight of the models falls.
+    pub(super) balance: bool,
+    /// What the cross-section cuts away, faintly.
+    pub(super) cut_part: bool,
 }
 
 /// How one workspace shows the view.
@@ -69,7 +75,12 @@ impl Choices {
             look: Look::default(),
             colours: ColourChoice::default(),
             light: Light::default(),
-            show: Show { issues },
+            show: Show {
+                issues,
+                size_box: false,
+                balance: false,
+                cut_part: false,
+            },
             flip: false,
             slab: false,
             slab_mm: 1.0,
@@ -85,6 +96,7 @@ impl Choices {
                 plane.normal
             },
             slab_mm: self.slab.then_some(self.slab_mm),
+            ghost: self.show.cut_part,
             ..plane
         }
     }
@@ -204,6 +216,14 @@ const LIGHTS: [MenuChoice<Light>; 3] = [
     (Light::Flat, "flat", View3dText::Flat, View3dText::FlatHelp),
 ];
 
+/// Everything that can show besides the models, with its choice id, name and hover text.
+const SHOWN: [(&str, View3dText, View3dText); 4] = [
+    ("issues", View3dText::Issues, View3dText::IssuesHelp),
+    ("box", View3dText::SizeBox, View3dText::SizeBoxHelp),
+    ("balance", View3dText::Balance, View3dText::BalanceHelp),
+    ("cut_part", View3dText::CutPart, View3dText::CutPartHelp),
+];
+
 /// The value of `all` whose choice id the setting `id` of `params` holds.
 fn picked<T: Copy>(all: &[MenuChoice<T>], params: &ParamValues, id: &str) -> Option<T> {
     let wanted = chosen(params, id);
@@ -289,12 +309,18 @@ pub(super) fn register(
     let id = command_id("view.show");
     let show = CommandDef::new(id, View3dText::Show.english(), move |_, params| {
         let on = params.get(&name("on")) == Some(&Value::Bool(true));
-        if chosen(params, "what") == "issues" {
-            lock(&held).choices_mut().show.issues = on;
+        let mut shared = lock(&held);
+        let show = &mut shared.choices_mut().show;
+        match chosen(params, "what") {
+            "issues" => show.issues = on,
+            "box" => show.size_box = on,
+            "balance" => show.balance = on,
+            "cut_part" => show.cut_part = on,
+            _ => {}
         }
         Ok(())
     });
-    let what = options(&[("issues", View3dText::Issues.english())]);
+    let what = options(&SHOWN.map(|(id, name, _)| (id, name.english())));
     registrar.command(show.with_params(schema(vec![
         param(
             "what",
@@ -349,7 +375,8 @@ pub(super) fn colours(shared: &Shared, cx: &PanelContext<'_>) -> Colours {
 }
 
 /// The menus "Look", "Colours" and "Show". A button is lit while its choice is not the first.
-pub(super) fn bar(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shared>) {
+/// `cuts` says that a cross-section cuts the picture.
+pub(super) fn bar(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shared>, cuts: bool) {
     // The menus draw from a copy, so no lock is held while they run commands.
     let held = *lock(shared).choices();
     let shown = lock(shared).show();
@@ -379,19 +406,22 @@ pub(super) fn bar(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shared>
     let lit = held.light != Light::default();
     let texts = (View3dText::Show, View3dText::ShowHelp);
     menu(ui, cx, texts, lit, |ui, cx| {
-        let mut issues = shown.issues;
-        let label = cx.strings().text(View3dText::Issues);
-        let help = cx.strings().text(View3dText::IssuesHelp);
-        if ui
-            .checkbox(&mut issues, label)
-            .on_hover_text(help)
-            .changed()
-        {
-            let values = ParamValues::from([
-                (name("what"), Value::Choice("issues".to_owned())),
-                (name("on"), Value::Bool(issues)),
-            ]);
-            cx.run_command(command_id("view.show"), values, None);
+        let held_on = [shown.issues, shown.size_box, shown.balance, shown.cut_part];
+        for ((id, text, help), mut on) in SHOWN.into_iter().zip(held_on) {
+            let label = cx.strings().text(text);
+            let help = cx.strings().text(help);
+            let enabled = id != "cut_part" || cuts;
+            let response = ui
+                .add_enabled(enabled, egui::Checkbox::new(&mut on, label))
+                .on_hover_text(help)
+                .on_disabled_hover_text(cx.strings().text(View3dText::CutPartNeedsCut));
+            if response.changed() {
+                let values = ParamValues::from([
+                    (name("what"), Value::Choice(id.to_owned())),
+                    (name("on"), Value::Bool(on)),
+                ]);
+                cx.run_command(command_id("view.show"), values, None);
+            }
         }
         ui.separator();
         ui.label(cx.strings().text(View3dText::Light))

@@ -27,6 +27,7 @@ use super::bars::{
 use super::colours;
 use super::cut::{CutDrag, CutTool, CutView};
 use super::drag::HandleDrag;
+use super::facts::Over;
 use super::holes::HoleTool;
 use super::issues::{IssueMarks, box_lines, chosen_box, issue_items};
 use super::lay::{self, Areas};
@@ -1324,6 +1325,19 @@ impl View3dView {
         if let Some(handle) = &over.handle {
             handle.paint(&painter);
         }
+        let facts = Over {
+            painter: &painter,
+            camera: &self.camera,
+            rect,
+        };
+        if choices.show.size_box && !models.is_empty() {
+            facts.sizes(around, cx.strings(), text);
+        }
+        if choices.show.balance
+            && let Some(balance) = cx.balance()
+        {
+            facts.balance(&balance);
+        }
 
         if behind {
             let words = cx.strings().text(Text::Updating);
@@ -1561,7 +1575,7 @@ impl PanelView for View3dView {
                             number_bar(ui, cx, tool, target.as_ref(), &mut self.number);
                         }
                         section::axis_choice(ui, cx, section, &self.shared);
-                        look::bar(ui, cx, &self.shared);
+                        look::bar(ui, cx, &self.shared, cut.is_some());
                     });
                 }
                 let slides = preview && slice.layers > 0 && slice.layer_mm > 0.0;

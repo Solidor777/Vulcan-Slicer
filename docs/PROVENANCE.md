@@ -339,6 +339,7 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-resin/src/checks/overhangs.rs` | UVtools, `UVtools.Core/Managers/IssueManager.cs` and `UVtools.Core/Layers/LayerIssueConfiguration.cs` (the rule of overhangs), `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
 | `src/vulcan-resin/src/repair.rs` | UVtools, `UVtools.Core/Operations/OperationRepairLayers.cs` (attaching and removing islands, removing empty layers), `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
 | `src/vulcan-ui/src/preview/peel.rs` | UVtools, `UVtools.UI/Controls/LayerAreaPeelCurveControl.cs` (the marks of a fast and a short lift) and `UVtools.UI/Controls/LayerModel3DView.cs` (the shares and colours of the five levels), `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
+| `src/vulcan-ui/src/view3d/facts.rs` | UVtools, `UVtools.UI/Controls/LayerModel3DView.cs` (colours and sizes of the box and the balance mark), `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |
 | `src/vulcan-support/src/mesher.rs` | Encrust, `crates/core-supports/src/mesher.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/mesher/tube.rs` | Encrust, `crates/core-supports/src/mesher/tube.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/mesher/foot.rs` | Encrust, `crates/core-supports/src/mesher/foot.rs`, 47b062e8, changed | AGPL-3.0-only |

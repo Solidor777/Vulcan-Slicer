@@ -3,6 +3,7 @@
 //! commands that make the slice and save it as a print file.
 
 mod input;
+mod measure;
 mod run;
 mod save;
 #[cfg(test)]
@@ -30,6 +31,8 @@ use vulcan_resin::print::{Format, Layers, layer_png, narrowed};
 use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
+/// Reading a layer as the plate is seen from above and measuring on it.
+pub use self::measure::{Measured, distance_mm, seen_greys, wall_mm};
 /// The borders of the pieces of a [`SeenLayer`] and what is measured on them.
 pub use vulcan_resin::checks::{Cured, PieceOutline, borders, cure, outlines, triangles};
 /// A picture of the plate as a print file shows it.
@@ -74,7 +77,7 @@ const OUTSIDE: &str = "slice.outside";
 const UNREADABLE: &str = "slice.unreadable";
 const LAYER_RANGE: &str = "slice.layer_range";
 const MISSING: &str = "slice.missing";
-const NO_SLICE: &str = "slice.no_slice";
+pub(crate) const NO_SLICE: &str = "slice.no_slice";
 const WRONG_ENDING: &str = "slice.wrong_ending";
 const NO_ENDING: &str = "slice.no_ending";
 /// The message of what needs a printer on a plate without one.
@@ -999,13 +1002,7 @@ impl Slices {
         layer: u32,
         longest_side: u32,
     ) -> Result<Task<Option<Picture>>, Message> {
-        let held = self.plates.get(&plate).ok_or_else(|| message(NOTHING))?;
-        let prepared = held.looked_at().filter(|of| of.layers > 0).ok_or_else(|| {
-            let refusal = held.now.ready.as_ref().err();
-            refusal.map_or_else(|| message(NOTHING), |refusal| refusal.why.clone())
-        })?;
-        let layer = layer.min(prepared.layers - 1);
-        let repair = held.repair_of(&prepared, layer);
+        let (prepared, layer, repair) = self.to_draw(plate, layer)?;
         Ok(
             pool.submit(Queue::LivePreview, "slice.picture", move |task| {
                 let (prepared, seen) = run::look(prepared, layer, repair, task).ok()?;
@@ -1022,6 +1019,52 @@ impl Slices {
                 })
             }),
         )
+    }
+
+    /// Measures on layer `layer` of `plate`, counted from 0: the distance from `from` to `to`, or
+    /// without `to` the width of the wall at `from`. The places are millimetres on the plate as it
+    /// is seen from above, from its front left corner.
+    pub(crate) fn measure(
+        &self,
+        pool: &Pool,
+        plate: ObjectId,
+        layer: u32,
+        from: [f64; 2],
+        to: Option<[f64; 2]>,
+    ) -> Result<Task<Option<Measured>>, Message> {
+        let (prepared, layer, repair) = self.to_draw(plate, layer)?;
+        Ok(
+            pool.submit(Queue::LivePreview, "slice.measure", move |task| {
+                vulcan_prof::scope!(crate::CMD, "slice.measure");
+                let pixel_mm = run::pixel_mm(&prepared);
+                let rows = f64::from(prepared.screen.pixels[1]);
+                let pixel = |[x, y]: [f64; 2]| [x / pixel_mm[0], rows - y / pixel_mm[1]];
+                if let Some(to) = to {
+                    let distance = distance_mm(pixel(from), pixel(to), pixel_mm);
+                    return Some(Measured::Distance(distance));
+                }
+                let mirrored = prepared.screen.mirrored;
+                let (_, seen) = run::look(prepared, layer, repair, task).ok()?;
+                let wall = wall_mm(&seen.runs, mirrored, pixel(from), pixel_mm);
+                Some(Measured::Wall(wall))
+            }),
+        )
+    }
+
+    /// What draws layer `layer` of `plate`, or the top one above the top.
+    fn to_draw(
+        &self,
+        plate: ObjectId,
+        layer: u32,
+    ) -> Result<(Arc<Prepared>, u32, LayerRepair), Message> {
+        let held = self.plates.get(&plate).ok_or_else(|| message(NOTHING))?;
+        let prepared = held.looked_at().filter(|of| of.layers > 0).ok_or_else(|| {
+            let refusal = held.now.ready.as_ref().err();
+            refusal.map_or_else(|| message(NOTHING), |refusal| refusal.why.clone())
+        })?;
+        let layer = layer.min(prepared.layers - 1);
+        let repair = held.repair_of(&prepared, layer);
+        Ok((prepared, layer, repair))
     }
 
     /// The models that stand where they cannot be printed, and the gaps and hard peels of the

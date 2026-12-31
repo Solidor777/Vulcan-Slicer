@@ -8,7 +8,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use eframe::egui::mutex::RwLock;
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Shape, Ui};
+use eframe::egui::{Color32, Event, Key, Modifiers, PointerButton, Pos2, Shape, Ui};
 use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions, WgpuConfiguration};
 use egui_kittest::kittest::{NodeT, Queryable};
 use glam::{DAffine3, DQuat, DVec2, DVec3, Vec3};
@@ -24,7 +24,7 @@ use vulcan_task::{Pool, PoolConfig, Queue, TaskEnd};
 use super::holes::{Target, cast};
 use super::look::layer_colours;
 use super::view::{View3dView, plate_point};
-use super::{Tool, View3dUiMod, lock};
+use super::{Tool, View3dUiMod, facts, lock};
 use crate::control::take_unanswered;
 use crate::fixtures::{CUP, PanelBench};
 use crate::lists::issues::IssuesPanel;
@@ -1834,6 +1834,12 @@ fn every_control_added_for_looks_and_issues_says_what_it_does() {
             "What shows besides the models, and the light on them.",
             &[
                 ("Issues", "Shows the issues on the models."),
+                ("Size box", "A box round the model with its sizes."),
+                (
+                    "Balance",
+                    "Shows where the weight falls; red means it may need a wider foot.",
+                ),
+                ("Cut part", "Draws what is cut away faintly."),
                 ("Light", "Where the light comes from."),
                 ("Headlight", "Lit from where you look."),
                 (
@@ -1907,4 +1913,81 @@ fn every_control_added_for_looks_and_issues_says_what_it_does() {
     ] {
         hover_shows(&mut bench, name, help);
     }
+}
+
+/// Turns on what `what` names in the Show menu.
+fn show(bench: &mut PanelBench, what: &str) {
+    let values = [
+        ("what", Value::Choice(what.to_owned())),
+        ("on", Value::Bool(true)),
+    ];
+    bench.run("view.show", &values);
+}
+
+#[test]
+fn the_sizes_are_those_of_the_turned_model() {
+    let (mut bench, _ui_mod) = view_with_commands();
+    bench.import_boxes(&[[[0.0, 0.0, 0.0], [10.0, 20.0, 30.0]]]);
+    let eighth = DVec3::new(0.0, 0.0, FRAC_PI_2 / 2.0);
+    bench.run("object.turn", &[("by", Value::Rotation(eighth))]);
+    bench.wait_for_steps();
+    show(&mut bench, "box");
+
+    // Turned by 45 degrees, both level sides are (10 + 20) / sqrt(2) long.
+    assert!(painted(&bench, "21.21 mm"));
+    assert!(painted(&bench, "30.00 mm"));
+    assert!(!painted(&bench, "10.00 mm") && !painted(&bench, "20.00 mm"));
+}
+
+/// How many lines of `colour` are painted.
+fn lines_of(bench: &PanelBench, colour: Color32) -> usize {
+    fn count(shape: &Shape, colour: Color32) -> usize {
+        match shape {
+            Shape::LineSegment { stroke, .. } => usize::from(stroke.color == colour),
+            Shape::Vec(shapes) => shapes.iter().map(|shape| count(shape, colour)).sum(),
+            _ => 0,
+        }
+    }
+    let shapes = &bench.harness.output().shapes;
+    shapes.iter().map(|shape| count(&shape.shape, colour)).sum()
+}
+
+#[test]
+fn an_unstable_plate_is_red() {
+    let (mut bench, _ui_mod) = view_with_commands();
+    // A foot 4 mm wide under an arm that reaches 36 mm to one side.
+    bench.import_boxes(&[
+        [[0.0, 0.0, 0.0], [4.0, 10.0, 20.0]],
+        [[4.0, 0.0, 10.0], [40.0, 10.0, 20.0]],
+    ]);
+    show(&mut bench, "balance");
+    let plate = bench.first_of(scene::PLATE);
+    bench.wait_until("the model is weighed", |engine| {
+        engine.balance(plate).is_some()
+    });
+
+    assert!(lines_of(&bench, facts::UNSTABLE) > 0);
+    assert_eq!(lines_of(&bench, facts::STABLE), 0);
+}
+
+#[test]
+fn the_cut_part_needs_a_cut() {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.import();
+    let greyed = |bench: &mut PanelBench| {
+        bench.harness.get_by_label("Show").click();
+        bench.draw();
+        let entry = bench.harness.get_by_label("Cut part");
+        entry.accesskit_node().is_disabled()
+    };
+    assert!(greyed(&mut bench));
+    hover_shows(&mut bench, "Cut part", "Turn on Cross-section first.");
+    bench.harness.key_press(Key::Escape);
+    bench.draw();
+
+    bench.run("view.section", &[]);
+    assert!(!greyed(&mut bench));
+    show(&mut bench, "cut_part");
+    let ghost = lock(&ui_mod.shared).drawn.and_then(|(_, _, cut)| cut);
+    assert!(ghost.is_some_and(|cut| cut.ghost));
 }

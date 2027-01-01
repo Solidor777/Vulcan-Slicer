@@ -343,6 +343,7 @@ fn a_model_without_a_unit_asks_once() {
     window.harness.get_by_label("Unit of 2 files");
     window.harness.key_press(egui::Key::Enter);
     window.finish_jobs();
+    window.settle();
 
     assert!(window.harness.query_by_label("Unit of 2 files").is_none());
     assert_eq!(window.app().core.engine.jobs().iter().count(), 1);
@@ -416,6 +417,7 @@ fn files_that_join_the_question_keep_the_chosen_unit() {
 fn an_import_is_framed() {
     let mut window = Window::new(None);
     window.change_project();
+    window.settle();
 
     let session = window.app().session();
     let plate = session

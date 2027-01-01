@@ -107,10 +107,10 @@ impl Standing {
 }
 
 /// The tips of rules in `set` that a support put by hand makes one too many, as indices into its
-/// tips: those on its surface within [`HELD_WITHIN`] of a hand tip's spacing of it. The tip of an island goes only
-/// for a hand tip that stands at it, as one beside it may not hold the island. A rule's support stays
-/// whole where another support stands on it, a hand brace ties it, or one of its tips is at a spot
-/// of `changed`, those that edits by hand have changed.
+/// tips: those on its surface within `HELD_WITHIN` of a hand tip's spacing of it. The tip of an
+/// island goes only for a hand tip that stands at it, as one beside it may not hold the island. A
+/// rule's support stays whole where another support stands on it, a hand brace ties it, or one of
+/// its tips is at a spot of `changed`, those that edits by hand have changed.
 pub fn held_by_hand(set: &SupportSet, changed: &[Spot]) -> Vec<usize> {
     let widest_mm = set
         .groups

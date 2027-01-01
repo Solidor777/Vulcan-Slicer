@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+
+use std::time::{Duration, Instant};
+
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -7,8 +10,7 @@ use vulcan_graph::scene;
 
 use super::super::View3dUiMod;
 use super::super::tests::{
-    drag, on_screen, paint_across, painted, pick_tool, placed, settle, steps_of_kind,
-    view_with_commands,
+    drag, on_screen, paint_across, painted, pick_tool, placed, steps_of_kind, view_with_commands,
 };
 use crate::fixtures::PanelBench;
 use vulcan_cmd::Value;
@@ -67,9 +69,14 @@ fn a_choice_does_not_come_over_from_another_model() {
     let before = [steps(&bench, first), steps(&bench, second)];
 
     drag(&mut bench, from, to);
-    settle(&mut bench);
+    // A worker finds what the stroke met, and the answer tells what is missing.
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while !painted(&bench, "Choose what to paint.") {
+        assert!(Instant::now() < deadline, "the stroke was never answered");
+        bench.harness.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!([steps(&bench, first), steps(&bench, second)], before);
-    assert!(painted(&bench, "Choose what to paint."));
 }
 
 #[test]

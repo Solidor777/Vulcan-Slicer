@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::time::Instant;
+
 use egui::epaint::Shape;
 use egui_kittest::kittest::Queryable;
 use glam::DVec3;
@@ -152,15 +154,21 @@ fn a_layer_not_drawn_yet_is_named_and_the_picture_of_another_dimmed() {
     // Nothing here asks the engine for a picture, so that of layer 6 stays.
     let (mut bench, _) = disc();
     bench.run("view.layer", &[("layer", Value::Int(9))]);
-    for _ in 0..3 {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    // A worker makes the picture, so how many frames pass before it shows is not known.
+    let dimmed = loop {
         bench.harness.step();
-    }
-    bench.harness.get_by_label("Layer 10 of 40");
-    let dimmed = bench.harness.output().shapes.iter().any(|clipped| {
-        matches!(&clipped.shape, Shape::Mesh(mesh)
-            if mesh.vertices.iter().all(|at| at.color == Color32::from_gray(OLD_TINT)))
-    });
+        let dimmed = bench.harness.output().shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, Shape::Mesh(mesh)
+                if mesh.vertices.iter().all(|at| at.color == Color32::from_gray(OLD_TINT)))
+        });
+        if dimmed || Instant::now() > deadline {
+            break dimmed;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
     assert!(dimmed, "the picture of another layer is not dimmed");
+    bench.harness.get_by_label("Layer 10 of 40");
 }
 
 #[test]

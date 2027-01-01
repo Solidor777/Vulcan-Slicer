@@ -56,12 +56,22 @@ pub fn rows_for(settings: &PrintSettings, layers: u32) -> Vec<Row> {
         .collect()
 }
 
-/// Seconds until the layers of `rows` are printed: the sum of [`layer_times_s`].
-pub fn print_time_s(settings: &PrintSettings, rows: &[Row]) -> f64 {
-    layer_times_s(settings, rows).iter().sum()
+/// What one layer takes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerTiming {
+    /// The whole of the layer, seconds.
+    pub time_s: f64,
+    /// The exposure each of its later pictures adds, seconds, in the order they are lit.
+    pub added_s: Vec<f64>,
 }
 
-/// Seconds each layer of `rows` takes, from the bottom: its exposure, the three rests and the
+/// Seconds until the layers of `rows` are printed: the sum over [`layer_timings`].
+pub fn print_time_s(settings: &PrintSettings, rows: &[Row]) -> f64 {
+    let layers = layer_timings(settings, rows);
+    layers.iter().map(|layer| layer.time_s).sum()
+}
+
+/// What each layer of `rows` takes, from the bottom. Its time is its exposure, the three rests and the
 /// travel of every stage, then what its later pictures add. A layer lit again adds, for each such
 /// row, its exposure, rests and travel, as that row has them. A second picture adds its time to
 /// every layer from
@@ -69,7 +79,7 @@ pub fn print_time_s(settings: &PrintSettings, rows: &[Row]) -> f64 {
 ///
 /// The formula is Encrust's. Acceleration and the printer's own overheads are not in it, so the
 /// result is approximate.
-pub fn layer_times_s(settings: &PrintSettings, rows: &[Row]) -> Vec<f64> {
+pub fn layer_timings(settings: &PrintSettings, rows: &[Row]) -> Vec<LayerTiming> {
     // A speed that is not filled in adds no time.
     let travel_s = |height_mm: f64, speed_mm_s: f64| {
         if speed_mm_s > 0.0 {
@@ -95,24 +105,24 @@ pub fn layer_times_s(settings: &PrintSettings, rows: &[Row]) -> Vec<f64> {
     };
     let exposures = &settings.exposures;
     let first_full = settings.first_full_layer();
-    let mut times = Vec::new();
+    let mut layers: Vec<LayerTiming> = Vec::new();
     // The rows of one layer stand together, the one of its first picture ahead.
     for &row in rows {
         if row.time == 0 {
-            let second_s = match exposures.way {
-                TimesWay::Second if row.layer >= first_full => {
-                    exposures.added_s.first().copied().unwrap_or(0.0)
-                }
-                _ => 0.0,
-            };
-            times.push(row_s(row) + second_s);
+            let second = exposures.way == TimesWay::Second && row.layer >= first_full;
+            let second_s = exposures.added_s.first().copied().filter(|_| second);
+            layers.push(LayerTiming {
+                time_s: row_s(row) + second_s.unwrap_or(0.0),
+                added_s: second_s.into_iter().collect(),
+            });
         } else if exposures.way == TimesWay::Again
-            && let Some(layer_s) = times.last_mut()
+            && let Some(layer) = layers.last_mut()
         {
-            *layer_s += row_s(row);
+            layer.time_s += row_s(row);
+            layer.added_s.push(settings.of_row(row).0);
         }
     }
-    times
+    layers
 }
 
 /// Resin the layers cure, millilitres: the lit area of each times the layer height.

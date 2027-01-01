@@ -29,7 +29,7 @@ use super::{
 };
 use crate::checks::CheckState;
 use crate::issues::{Issue, IssueKind, IssueList, IssueSize};
-use crate::slice::{LayerTime, Measured, Refusal, SliceInfo, SliceState};
+use crate::slice::{LayerTime, Measured, Refusal, SliceInfo, SliceState, TimesWay};
 use crate::supports::read::{FinInfo, SupportsInfo, TipInfo};
 use crate::{
     Balance, CommandId, Fix, FixAct, JobInfo, JobState, KeyChord, Modifiers, PanelId, Problem,
@@ -287,7 +287,7 @@ pub fn functions() -> Vec<FunctionDef> {
         },
         FunctionDef {
             name: "read_slice",
-            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, price (null unless the resin has a price per litre), peel (the layer that pulls hardest, its force_n, the layers over the limit and limit_n, both null or empty where the printer states none), the ending of the machine's print files, the resin settings they cannot hold, tried (whether files for this printer have been compared with those of another program; false means they are untested), why it cannot be sliced or saved, and repaired: the specks removed, gaps closed and empty layers left out by the layer fixes of the last slice, with the first layer they changed. view says how the layer picture shows a layer: compare, compare_layers, outlines, filter, turned, flipped, rulers, map and measuring. With figures, each layer of that slice, from the lowest, has its area_mm2, its pull_n, its area_percent and shift_mm against the layer below, its risk, and its time_s and exposure_s (null for a layer left out of the file; empty while a resin value is missing), and growth lists the layers that grow suddenly. pictures lists the width and height of each picture the print file of the last slice carries.",
+            description: "Reads where the slice of a plate stands, how many layers it has, print time in seconds (with at_least when the printer's own moves are not in it), resin in ml, weight in g, price (null unless the resin has a price per litre), peel (the layer that pulls hardest, its force_n, the layers over the limit and limit_n, both null or empty where the printer states none), the ending of the machine's print files, the resin settings they cannot hold, tried (whether files for this printer have been compared with those of another program; false means they are untested), why it cannot be sliced or saved, and repaired: the specks removed, gaps closed and empty layers left out by the layer fixes of the last slice, with the first layer they changed. view says how the layer picture shows a layer: compare, compare_layers, outlines, filter, turned, flipped, rulers, map and measuring. With figures, each layer of that slice, from the lowest, has its area_mm2, its pull_n, its area_percent and shift_mm against the layer below, its risk, and its time_s and exposure_s (null for a layer left out of the file; empty while a resin value is missing), and growth lists the layers that grow suddenly. pictures lists the width and height of each picture the print file of the last slice carries. times has way (how the printer's files give parts of a layer different times: one, again or second), exposures (the exposures of a normal layer in the order they are lit, each with its seconds, whether it lights supports and the models it lights) and lost (the models that get the resin's time because the printer cannot give them their own). figures also has added_s, per layer the seconds each later exposure adds, left out when no layer has one.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -305,6 +305,7 @@ pub fn functions() -> Vec<FunctionDef> {
                     "plate": { "type": "integer", "minimum": 1 },
                     "layer": { "type": "integer", "minimum": 0 },
                     "longest_side": { "type": "integer", "minimum": 1, "maximum": MAX_PICTURE_SIDE, "default": DEFAULT_PICTURE_SIDE },
+                    "exposure": { "type": "integer", "minimum": 0, "description": "One exposure of the layer, 0 for the first. Leave out for all together." },
                 },
                 "required": ["layer"],
             }),
@@ -730,10 +731,19 @@ pub fn request_from_json(function: &str, arguments: &Json) -> Result<ControlRequ
                     .filter(|side| (1..=MAX_PICTURE_SIDE).contains(side))
                     .ok_or_else(|| args.bad("longest_side", "must be from 1 to 4096"))?,
             };
+            let exposure = match args.take("exposure") {
+                None => None,
+                Some(json) => Some(
+                    json.as_u64()
+                        .and_then(|exposure| u32::try_from(exposure).ok())
+                        .ok_or_else(|| args.bad("exposure", "needs a whole number"))?,
+                ),
+            };
             ControlRequest::ReadLayer {
                 plate: plate(&mut args)?,
                 layer,
                 longest_side,
+                exposure,
             }
         }
         "read_history" => ControlRequest::ReadHistory,
@@ -1286,11 +1296,33 @@ fn slice_json(slice: &SliceInfo, texts: &Texts, view: LayerView, peel: PeelValue
         },
         "view": view_json(view, peel),
         "pictures": slice.pictures.iter().map(|picture| picture.size).collect::<Vec<_>>(),
+        "times": times_json(slice),
     });
     if !slice.figures.is_empty() {
         out["figures"] = figures_json(&slice.figures, &slice.times);
     }
     out
+}
+
+/// The exposures of a normal layer and the models that cannot have their own time, as JSON.
+fn times_json(slice: &SliceInfo) -> Json {
+    let way = match slice.way {
+        TimesWay::One => "one",
+        TimesWay::Again => "again",
+        TimesWay::Second => "second",
+    };
+    let exposures = slice.exposures.iter().map(|exposure| {
+        json!({
+            "seconds": exposure.seconds,
+            "supports": exposure.supports,
+            "models": exposure.models.iter().map(|model| model.raw()).collect::<Vec<_>>(),
+        })
+    });
+    json!({
+        "way": way,
+        "exposures": exposures.collect::<Vec<_>>(),
+        "lost": slice.lost_times.iter().map(|model| model.raw()).collect::<Vec<_>>(),
+    })
 }
 
 /// How the layer picture shows a layer and which value of the layers is shown, as JSON.
@@ -1316,7 +1348,7 @@ fn view_json(view: LayerView, peel: PeelValue) -> Json {
 fn figures_json(figures: &[LayerFigure], times: &[Option<LayerTime>]) -> Json {
     let changes = changes(figures);
     let of = |value: fn(&LayerFigure) -> f64| figures.iter().map(value).collect::<Vec<_>>();
-    json!({
+    let mut out = json!({
         "area_mm2": of(|figure| figure.area_mm2),
         "pull_n": of(|figure| figure.pull_n),
         "area_percent": changes.area_percent,
@@ -1325,7 +1357,12 @@ fn figures_json(figures: &[LayerFigure], times: &[Option<LayerTime>]) -> Json {
         "growth": changes.growth,
         "time_s": times.iter().map(|of| of.as_ref().map(|of| of.time_s)).collect::<Vec<_>>(),
         "exposure_s": times.iter().map(|of| of.as_ref().map(|of| of.exposure_s)).collect::<Vec<_>>(),
-    })
+    });
+    if times.iter().flatten().any(|of| !of.added_s.is_empty()) {
+        let added = times.iter().map(|of| of.as_ref().map(|of| &of.added_s));
+        out["added_s"] = json!(added.collect::<Vec<_>>());
+    }
+    out
 }
 
 /// A profile as JSON, in the form of its file.

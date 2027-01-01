@@ -832,3 +832,92 @@ fn copy_picture_puts_the_layer_picture_on_the_clipboard() {
         "{size:?} {picture:?}"
     );
 }
+
+#[test]
+fn a_layer_lit_twice_is_tinted_and_named() {
+    let commands: Vec<Box<dyn Mod>> =
+        vec![Box::new(PreviewUiMod), Box::new(View3dUiMod::default())];
+    let mut bench = PanelBench::with_mods(Box::<LayerPanel>::default(), commands);
+    // A slab on the plate, and one floating beside it that a support holds.
+    let model = bench.import_boxes(&[
+        [[0.0, 0.0, 0.0], [10.0, 10.0, 6.0]],
+        [[20.0, 0.0, 4.0], [30.0, 10.0, 6.0]],
+    ]);
+    bench.pick_resin();
+    let spot = Value::Spot {
+        at: DVec3::new(25.0, 5.0, 4.0),
+        facing: -DVec3::Z,
+        origin: 0,
+    };
+    let place = [("model", Value::Ref(Some(model))), ("spot", spot)];
+    job(&mut bench, "support.place", &place);
+    let step = Value::Ref(Some(bench.first_of(SLICE)));
+    let seconds = |value| Value::Number {
+        value,
+        unit: vulcan_graph::Unit::Second,
+    };
+    for (name, value) in [
+        ("layer_height", Value::mm(0.05)),
+        ("bottom_layers", Value::Int(3)),
+        ("transition_layers", Value::Int(2)),
+        ("exposure", seconds(2.0)),
+        ("support_exposure", seconds(3.0)),
+    ] {
+        let set = [
+            ("step", step.clone()),
+            ("name", Value::Text(name.to_owned())),
+            ("value", value),
+        ];
+        bench.run("step.set", &set);
+    }
+    let plate = first(&bench, PLATE);
+    // The support lifts the model, which is then the highest 120 layers. Ten layers up in it the
+    // slab on the plate is cut, and beside it the support of the other.
+    bench.wait_until("the lifted layers are counted", |engine| {
+        engine.is_settled() && engine.slice(plate).layers > 120
+    });
+    let within = bench.engine().slice(plate).layers - 110;
+    // The tinted dots and the dots that keep their grey, of layer `index`.
+    let mut look = |index: u32| {
+        bench.run("view.layer", &[("layer", Value::Int(index.into()))]);
+        bench.harness.state_mut().engine_mut().look_at(plate, index);
+        bench.wait_until("the layer is drawn", |engine| {
+            engine
+                .seen_layer(plate)
+                .is_some_and(|seen| seen.index == index && !seen.old)
+        });
+        bench.draw();
+        let seen = bench.engine().seen_layer(plate).unwrap();
+        let mut scene = scene(Arc::clone(&seen), Compare::default(), Vec::new());
+        scene.part = Look {
+            zoom: 0.1,
+            centre: middle(&seen),
+        }
+        .part([1200.0, 700.0], 1.0, false);
+        let grey = greys(&seen.runs, scene.part);
+        let later = seen.later.first().map(|later| greys(later, scene.part));
+        let (mut tinted, mut kept) = (0, 0);
+        for (at, (dot, &grey)) in scene.colours().into_iter().zip(&grey).enumerate() {
+            let twice = later.as_ref().is_some_and(|later| later[at] > 0);
+            if twice {
+                assert_ne!(dot, Color32::from_gray(grey), "layer {index}");
+                tinted += 1;
+            } else {
+                assert_eq!(dot, Color32::from_gray(grey), "layer {index}");
+                kept += usize::from(grey > 0);
+            }
+        }
+        let line = "2.0 s everything, then 1.0 s supports";
+        let named = bench.harness.query_by_label(line).is_some();
+        let any = bench
+            .harness
+            .query_by_label_contains("everything")
+            .is_some();
+        (tinted, kept, named, any)
+    };
+
+    let (tinted, kept, named, _) = look(within);
+    assert!(tinted > 0 && kept > 0 && named, "{tinted} {kept} {named}");
+    let (tinted, kept, _, any) = look(3);
+    assert!(tinted == 0 && kept > 0 && !any, "{tinted} {kept} {any}");
+}

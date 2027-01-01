@@ -119,7 +119,8 @@ pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
     match holds.resting {
         Resting::Each => {}
         Resting::OnePause => {
-            let again = settings.exposures.way == TimesWay::Again;
+            let again =
+                settings.exposures.way == TimesWay::Again && !settings.exposures.added_s.is_empty();
             one_pause(&mut out.bottom, true, again, &mut gone);
             one_pause(&mut out.normal, false, again, &mut gone);
         }

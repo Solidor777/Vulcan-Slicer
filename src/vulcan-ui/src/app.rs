@@ -1896,7 +1896,10 @@ impl ShellApp {
                 && self.told.insert(job.id)
             {
                 let document = self.core.engine.session().editor().document();
-                if let Some(said) = status::saved_print(&self.core.strings, document) {
+                if let Some((plate, _)) = slice_step(document)
+                    && let Some(said) =
+                        status::saved_print(&self.core.strings, &self.core.engine.slice(plate))
+                {
                     self.message = Some(said);
                 }
             }

@@ -193,12 +193,31 @@ pub(crate) fn show_number_blank_at_zero(
     def: &ParamDef,
     value: &FieldValue,
     env: &EditorEnv<'_>,
+    empty: &str,
 ) -> (Option<ParamChange>, Response) {
     let ParamType::Number { unit, min, max } = def.ty else {
         panic!("{} is a number", def.name);
     };
     let inner = ui.add_enabled_ui(env.enabled, |ui| {
-        number_editor(ui, &def.label, unit, min..=max, value, true, env)
+        number_editor(ui, &def.label, unit, min..=max, value, Some(empty), env)
+    });
+    inner.inner
+}
+
+/// Draws the editor of the choice `def` with each choice that `closed` gives a reason for greyed,
+/// the reason as its hover text.
+pub(crate) fn show_choice_closed(
+    ui: &mut Ui,
+    def: &ParamDef,
+    value: &FieldValue,
+    env: &EditorEnv<'_>,
+    closed: &dyn Fn(&str) -> Option<String>,
+) -> (Option<ParamChange>, Response) {
+    let ParamType::Choice { options } = &def.ty else {
+        panic!("{} is a choice", def.name);
+    };
+    let inner = ui.add_enabled_ui(env.enabled, |ui| {
+        choice_editor(ui, options, &def.label, value, env, closed)
     });
     inner.inner
 }
@@ -228,7 +247,7 @@ pub(crate) fn show_field_axes(
     let name = def.label.as_str();
     let inner = ui.add_enabled_ui(env.enabled, |ui| match &def.ty {
         ParamType::Number { unit, min, max } => {
-            number_editor(ui, name, *unit, *min..=*max, value, false, env)
+            number_editor(ui, name, *unit, *min..=*max, value, None, env)
         }
         ParamType::Int { min, max } => int_editor(ui, name, *min..=*max, value, env),
         ParamType::Point3 => {
@@ -257,7 +276,7 @@ pub(crate) fn show_field_axes(
             let change = text.map(|text| set(Value::Text(text)));
             (change, response.accessible_name(name))
         }
-        ParamType::Choice { options } => choice_editor(ui, options, name, value, env),
+        ParamType::Choice { options } => choice_editor(ui, options, name, value, env, &|_| None),
         ParamType::FilePath { .. } => {
             let path = match value {
                 FieldValue::Single(Value::Path(path)) => Some(path.display().to_string()),
@@ -654,13 +673,13 @@ fn refused_field(
 
 /// How a drag field drags and reads.
 #[derive(Clone, Copy)]
-struct Look {
+struct Look<'a> {
     /// The drag speed in the stored unit per pixel.
     speed: f64,
     /// Whether the text shows the unit.
     suffix: Suffix,
-    /// Whether 0 shows as an empty field, and an empty field reads as 0.
-    blank_at_zero: bool,
+    /// The text an empty field shows for 0, where an empty field reads as 0.
+    blank_at_zero: Option<&'a str>,
     /// Whether the field is disabled although the editor around it is not.
     closed: bool,
 }
@@ -679,7 +698,7 @@ fn drag_number(
     shown: f64,
     mixed: bool,
     bounds: RangeInclusive<f64>,
-    look: Look,
+    look: Look<'_>,
     env: &EditorEnv<'_>,
 ) -> (Option<NumberChange>, Response) {
     let range = to_display(unit, *bounds.start())..=to_display(unit, *bounds.end());
@@ -695,7 +714,10 @@ fn drag_number(
     // A number that must be positive refuses zero and less, which clamping would turn into the
     // smallest value.
     let parse = |text: &str| {
-        if look.blank_at_zero && text.trim().is_empty() {
+        if look
+            .blank_at_zero
+            .is_some_and(|empty| text.trim().is_empty() || text.trim() == empty)
+        {
             return Some(0.0);
         }
         parse_display(text, typed_suffix).filter(|&typed| *bounds.start() <= 0.0 || typed > 0.0)
@@ -721,8 +743,11 @@ fn drag_number(
         .update_while_editing(false)
         .custom_formatter(|number, _| {
             let number = rounded(number);
-            if look.blank_at_zero && number == 0.0 {
-                return String::new();
+            if let Some(empty) = look.blank_at_zero
+                && !mixed
+                && number == 0.0
+            {
+                return empty.to_owned();
             }
             match (mixed, look.suffix) {
                 (false, Suffix::Hidden) => units::number(number),
@@ -769,7 +794,7 @@ fn number_editor(
     unit: Unit,
     bounds: RangeInclusive<f64>,
     value: &FieldValue,
-    blank_at_zero: bool,
+    blank_at_zero: Option<&str>,
     env: &EditorEnv<'_>,
 ) -> (Option<ParamChange>, Response) {
     let (shown, mixed) = match value {
@@ -931,7 +956,7 @@ fn triple_editor(
     let look = Look {
         speed: number_speed(unit),
         suffix,
-        blank_at_zero: false,
+        blank_at_zero: None,
         closed: false,
     };
     axis_row(ui, suffix, |ui| {
@@ -1133,6 +1158,7 @@ fn choice_editor(
     name: &str,
     value: &FieldValue,
     env: &EditorEnv<'_>,
+    closed: &dyn Fn(&str) -> Option<String>,
 ) -> (Option<ParamChange>, Response) {
     let current = match value {
         FieldValue::Single(Value::Choice(id)) => Some(id.as_str()),
@@ -1151,7 +1177,13 @@ fn choice_editor(
         .show_ui(ui, |ui| {
             for option in options {
                 let selected = Some(option.id.as_str()) == current;
-                if ui.selectable_label(selected, &option.label).clicked() && !selected {
+                let why = closed(&option.id);
+                let entry = egui::Button::selectable(selected, &option.label);
+                let mut response = ui.add_enabled(why.is_none(), entry);
+                if let Some(why) = why {
+                    response = response.on_disabled_hover_text(why);
+                }
+                if response.clicked() && !selected {
                     chosen = Some(option.id.clone());
                 }
             }

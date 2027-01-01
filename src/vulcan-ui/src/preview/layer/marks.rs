@@ -113,6 +113,21 @@ pub(super) fn repairs(dots: &mut [Color32], seen: &SeenLayer, part: Part, inks: 
     }
 }
 
+/// How far a dot goes towards the tint for each later picture that lights it.
+const LATER_SHARE: f32 = 0.6;
+
+/// Tints the dots of `part` that the later pictures of `seen` light, more for each one. A dot
+/// keeps the share of its grey.
+pub(super) fn later(dots: &mut [Color32], seen: &SeenLayer, part: Part, inks: &Inks) {
+    for picture in &seen.later {
+        for (dot, lit) in dots.iter_mut().zip(greys(picture, part)) {
+            if lit > 0 {
+                *dot = dot.lerp_to_gamma(*dot * inks.longer, LATER_SHARE);
+            }
+        }
+    }
+}
+
 /// A layer of `size` pixels in which those of `pixels`, in reading order, are lit.
 fn runs_of([width, height]: [u32; 2], pixels: &[PixelRun]) -> LayerRuns {
     let mut runs = Vec::with_capacity(2 * pixels.len() + 1);

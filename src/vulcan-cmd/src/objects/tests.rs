@@ -794,6 +794,32 @@ fn a_copy_takes_the_attached_parts_along() {
 }
 
 #[test]
+fn a_copy_keeps_the_exposure_of_its_model() {
+    let mut scene = Scene::new("copy-exposure", 2);
+    let model = scene.models()[0];
+    let time = Value::Number {
+        value: 4.0,
+        unit: vulcan_graph::Unit::Second,
+    };
+    scene.run(
+        "object.set",
+        &[
+            ("objects", Value::RefList(vec![model])),
+            ("name", Value::Text("exposure".to_owned())),
+            ("value", time.clone()),
+        ],
+    );
+
+    scene.run("object.copy", &[("objects", Value::RefList(vec![model]))]);
+
+    let copy = scene.models()[2];
+    let document = scene.engine.session().editor().document();
+    let held = document.object(copy).unwrap().value(&name("exposure"));
+    assert_eq!(held, Some(&time));
+    scene.close();
+}
+
+#[test]
 fn the_copy_of_an_attached_model_stands_free_beside_it() {
     let mut scene = Scene::new("copy-free", 2);
     let [host, part] = scene.models()[..] else {

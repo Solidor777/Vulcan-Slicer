@@ -69,6 +69,7 @@ pub(crate) fn stock(base: Base, role: Role) -> Color32 {
         Role::Shared => [[60, 200, 90], [0, 130, 50]],
         Role::Removed => [[240, 85, 85], [200, 30, 30]],
         Role::Added => [[60, 200, 90], [0, 130, 50]],
+        Role::Longer => [[180, 100, 255], [140, 40, 210]],
     };
     let [red, green, blue] = match base {
         Base::Dark => dark,

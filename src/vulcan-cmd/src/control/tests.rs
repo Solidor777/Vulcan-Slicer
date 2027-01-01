@@ -2,14 +2,17 @@
 //! Tests of the control layer: reading calls from JSON, the changes between documents and the
 //! channel that carries calls to the interface thread.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
+use glam::{DVec3, Vec3};
 use serde_json::{Value as Json, json};
 
 use vulcan_geom::anchor::AnchorState;
 use vulcan_graph::history_list::{HistoryRow, RowPlace};
 use vulcan_graph::project::value_from_json;
+use vulcan_graph::scene::SLICE;
 use vulcan_graph::step::PlaceFound;
 use vulcan_graph::{
     Catalog, ChoiceOption, Editor, EntryId, KindId, KindSchema, Message, Object, ObjectId,
@@ -20,9 +23,10 @@ use super::json::{functions, request_from_json};
 use super::{
     CommandInfo, CommandRan, ControlAnswer, ControlError, ControlInfo, ControlRequest,
     CrashedProject, FindPlace, FoundPlace, FoundState, KeysAction, MouseAction, MouseButton,
-    ObjectChanges, ObjectFilter, Picture, Place, ProjectInfo, ProjectState, ResultInfo, Texts,
-    ToolInfo, WaitUntil, control_channel, object_changes,
+    ObjectChanges, ObjectFilter, PendingCall, Picture, Place, ProjectInfo, ProjectState,
+    ResultInfo, Texts, ToolInfo, WaitUntil, control_channel, object_changes,
 };
+use crate::fixtures::{Scene, link, spot};
 use crate::{CommandId, JobId, JobInfo, JobPart, JobState, KeyChord, Modifiers, PanelId, Problem};
 
 /// The parameter name `text`.
@@ -116,6 +120,87 @@ fn every_function_reads_its_own_example() {
     for (name, example) in &examples {
         assert!(request_from_json(name, example).is_ok(), "{name}");
     }
+}
+
+/// Makes the call and pumps until it is answered.
+fn call(scene: &mut Scene, function: &str, arguments: Json) -> Result<ControlAnswer, ControlError> {
+    let (sender, receiver) = mpsc::channel();
+    let left = scene.engine.answer(PendingCall {
+        request: request_from_json(function, &arguments).unwrap(),
+        on_reply: Box::new(move |reply| sender.send(reply).unwrap()),
+    });
+    assert!(left.is_none(), "{function} needs a window");
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        if let Ok(reply) = receiver.try_recv() {
+            return reply;
+        }
+        assert!(Instant::now() < deadline, "{function} was not answered");
+        scene.engine.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// With a support time, `read_slice` lists both exposures of a layer and `read_layer` draws each.
+#[test]
+fn a_script_reads_the_times_and_one_exposure() {
+    let mut scene = Scene::new("control-times", &[Vec3::splat(10.0)]);
+    let model = scene.models[0];
+    scene.run(
+        "profile.new_from_start",
+        &[("name", Value::Text("My grey".into()))],
+    );
+    let under = spot([5.0, 5.0, 0.0], -DVec3::Z);
+    scene.run("support.place", &[("model", link(model)), ("spot", under)]);
+    let document = scene.engine.session().editor().document();
+    let kind = KindId::parse(SLICE).unwrap();
+    let step = document.objects_of_kind(&kind).next().unwrap().id();
+    let support_s = Value::Number {
+        value: 10.0,
+        unit: Unit::Second,
+    };
+    scene.run(
+        "step.set",
+        &[
+            ("step", link(step)),
+            ("name", Value::Text("support_exposure".into())),
+            ("value", support_s),
+        ],
+    );
+    scene.run("slice.run", &[]);
+
+    let slice = call(&mut scene, "read_slice", json!({ "figures": true }));
+    let slice = slice.unwrap().to_json();
+    let times = &slice["times"];
+    assert_eq!(times["way"], "second", "{times}");
+    assert_eq!(times["lost"], json!([]));
+    let [whole, later] = &times["exposures"].as_array().unwrap()[..] else {
+        panic!("{times}");
+    };
+    let seconds = |of: &Json| of["seconds"].as_f64().unwrap();
+    assert!(
+        (seconds(whole) + seconds(later) - 10.0).abs() < 1e-9,
+        "{times}"
+    );
+    assert_eq!(whole["supports"], true);
+    assert_eq!(whole["models"], json!([model.raw()]));
+    assert_eq!(later["supports"], true);
+    assert_eq!(later["models"], json!([]));
+    let added = slice["figures"]["added_s"].as_array().unwrap();
+    assert_eq!(added.first().unwrap(), &json!([]), "a bottom layer");
+    assert_eq!(added.last().unwrap(), &json!([seconds(later)]));
+
+    // The top layer holds the box alone, so its later picture is blank.
+    let mut picture = |exposure: u32| {
+        let arguments = json!({ "layer": 100_000, "exposure": exposure });
+        call(&mut scene, "read_layer", arguments)
+    };
+    let picture_of = |answer| match answer {
+        Ok(ControlAnswer::Picture(picture)) => picture.png,
+        other => panic!("no picture but {other:?}"),
+    };
+    assert!(picture_of(picture(0)) != picture_of(picture(1)));
+    assert!(matches!(picture(2), Err(ControlError::Refused(_))));
 }
 
 /// A function that does not exist and a field that does not fit are named in the error.

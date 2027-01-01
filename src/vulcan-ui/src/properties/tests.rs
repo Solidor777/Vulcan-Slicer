@@ -335,3 +335,29 @@ fn a_typed_price_is_kept_and_charged_as_typed() {
     assert!((cost.unwrap() - 0.8).abs() < 1e-3, "{cost:?}");
     assert!(bench.harness.query_by_label_contains("40.00 %").is_none());
 }
+
+#[test]
+fn several_models_take_an_exposure_together() {
+    let mut bench = PanelBench::new(Box::new(PropertiesView));
+    let models = [bench.import(), bench.import()];
+    bench.pick_resin();
+    let ids = Value::RefList(models.to_vec());
+    bench.run("select.set", &[("objects", ids)]);
+    let field = bench
+        .harness
+        .get_by_role_and_label(Role::SpinButton, "Exposure");
+    assert!(!field.accesskit_node().is_disabled());
+    field.click();
+    bench.harness.run();
+    bench.harness.event(egui::Event::Text("60".to_owned()));
+    bench.harness.key_press(egui::Key::Enter);
+    bench.harness.run();
+
+    for model in models {
+        let seconds = Value::Number {
+            value: 60.0,
+            unit: Unit::Second,
+        };
+        assert_eq!(value(&bench, model, "exposure"), seconds);
+    }
+}

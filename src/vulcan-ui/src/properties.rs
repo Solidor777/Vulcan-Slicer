@@ -6,26 +6,28 @@
 
 use vulcan_cmd::CommandId;
 use vulcan_cmd::objects::{PlaceTarget, place_target};
-use vulcan_cmd::plate::{changes, picked_resin};
+use vulcan_cmd::plate::{changes, machine, picked_resin, times_way};
+use vulcan_cmd::slice::{SliceInfo, TimesWay};
 use vulcan_graph::frames::keeps_upright;
 use vulcan_graph::scene::{
     self, BOOLEAN, CUT, EDIT_SUPPORTS, FILL, HOLES, MODEL, PLACE, PLATE, SKIN, SLICE, SUPPORTS,
 };
 use vulcan_graph::{
-    Document, GestureId, KindId, Object, ObjectId, ParamDef, ParamName, ParamType, ParamValues,
-    Unit, Value,
+    Document, GestureId, KindId, Message, Object, ObjectId, ParamDef, ParamName, ParamType,
+    ParamValues, QualifiedName, Unit, Value, built_in_name,
 };
 
 use crate::dock::Workspace;
 use crate::editors::{
     EditorEnv, FieldValue, ParamEdit, Suffix, common_params, is_editable, show_field_axes,
-    take_cancelled_gestures,
+    show_number_blank_at_zero, take_cancelled_gestures,
 };
+use crate::graph::name_of;
 use crate::icons::ICON_FAMILY;
 use crate::invoke::attach_label;
 use crate::lists::{is_kind, kind_is, model_of};
 use crate::panel_context::{follow_focus, scrolled_rows};
-use crate::profiles::setting_names;
+use crate::profiles::{ProfileText, Than, setting_names, time_difference};
 use crate::property_heading::{group_rows, movement_heading, movement_row, rows_by_property};
 use crate::shape::{self, fills, holes, paint};
 use crate::shell_mod::{command_id, panel_id};
@@ -203,7 +205,7 @@ impl Writer {
             [_] => Some(Writer::Objects),
             // An edit of one axis starts from one object's value, so only whole values are set
             // on several.
-            _ if name == "visible" || name == "colour" => Some(Writer::Objects),
+            _ if matches!(name, "visible" | "colour" | "exposure") => Some(Writer::Objects),
             _ => None,
         }
     }
@@ -512,6 +514,91 @@ fn changes_line(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, plate: ObjectId, s
     });
 }
 
+/// A setting that gives a part a time of its own, where 0 s stands for another's time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnTime {
+    /// The supports' time, of the Slice step.
+    Supports,
+    /// A model's time.
+    Model,
+}
+
+impl OwnTime {
+    /// The text of the empty box.
+    fn empty(self) -> ProfileText {
+        match self {
+            OwnTime::Supports => ProfileText::SameAsModel,
+            OwnTime::Model => ProfileText::SameAsResin,
+        }
+    }
+}
+
+/// What the plate's printer and resin mean for a time of its own.
+struct PartTimes {
+    /// The time of the resin, seconds; 0 where none is set.
+    resin_s: f64,
+    /// Whether the printer gives every part the same time.
+    one_time: bool,
+    slice: SliceInfo,
+}
+
+impl PartTimes {
+    fn of(cx: &PanelContext<'_>) -> Option<PartTimes> {
+        let document = cx.session().editor().document();
+        let (plate, step) = slice_step(document)?;
+        let resin_s = match document.object(step)?.value(&built_in_name("exposure")) {
+            Some(&Value::Number { value, .. }) => value,
+            _ => 0.0,
+        };
+        let one_time =
+            machine(document, plate).is_some_and(|machine| times_way(&machine) == TimesWay::One);
+        Some(PartTimes {
+            resin_s,
+            one_time,
+            slice: cx.slice(),
+        })
+    }
+
+    /// Why the typed `values` of the setting of `of` are not what the parts get, if they are not.
+    fn not_used(
+        &self,
+        cx: &PanelContext<'_>,
+        of: OwnTime,
+        ids: &[ObjectId],
+        values: &[&Value],
+    ) -> Option<String> {
+        let typed = values.iter().find_map(|value| match value {
+            &&Value::Number { value, .. } if value > 0.0 => Some(value),
+            _ => None,
+        })?;
+        let strings = cx.strings();
+        if self.one_time {
+            return Some(strings.text(ProfileText::NotUsedHelp).to_owned());
+        }
+        match of {
+            OwnTime::Supports => {
+                let exposures = self.slice.exposures.iter();
+                let lit: Vec<f64> = exposures
+                    .filter(|exposure| exposure.supports)
+                    .map(|exposure| exposure.seconds)
+                    .collect();
+                // Each exposure adds to those before it, so that a support gets their sum.
+                let given: f64 = lit.iter().sum();
+                (!lit.is_empty() && (given - typed).abs() > 0.001)
+                    .then(|| strings.text(ProfileText::SupportsKeepResin).to_owned())
+            }
+            OwnTime::Model => {
+                let lost = ids.iter().find(|id| self.slice.lost_times.contains(id))?;
+                let key = QualifiedName::parse("slice.keeps_resin_time")
+                    .expect("a built-in message key is valid");
+                let model = Value::Text(name_of(cx.session(), *lost));
+                let message = Message::new(key).with_arg(built_in_name("model"), model);
+                Some(strings.message(&message))
+            }
+        }
+    }
+}
+
 /// Draws a field for each setting the objects `ids` share, and queues a command for each change.
 /// `focus_wanted` puts the keyboard focus on the first of them that can be changed.
 pub(crate) fn setting_rows(
@@ -569,6 +656,10 @@ pub(crate) fn setting_rows(
     let resin = slice.and_then(|(plate, _)| picked_resin(document, plate));
     let fill: Option<ParamName> = slice.and_then(|_| ui.data(|data| data.get_temp(fill_in_id())));
     let columns = Columns::of(ui, strings, &properties);
+    let models = objects.iter().all(|object| kind_is(object, MODEL));
+    let times = (slice.is_some() || models)
+        .then(|| PartTimes::of(cx))
+        .flatten();
     for (group, defs) in properties {
         let wanted = fill
             .as_ref()
@@ -604,6 +695,11 @@ pub(crate) fn setting_rows(
                     .filter(|_| !shape::places_plane(first, def.name.as_str()))
                     .filter(|&default| enabled && values.iter().any(|&value| value != default));
                 let name = def.label.as_str();
+                let own_time = match def.name.as_str() {
+                    "support_exposure" if slice.is_some() => Some(OwnTime::Supports),
+                    "exposure" if models => Some(OwnTime::Model),
+                    _ => None,
+                };
                 let write =
                     |cx: &mut PanelContext<'_>, edit: ParamEdit, gesture: Option<GestureId>| {
                         let current = values.first().copied();
@@ -636,8 +732,13 @@ pub(crate) fn setting_rows(
                             "move" if on_supports.is_some() => [true, true, false],
                             _ => [true; 3],
                         };
-                        let (change, response) =
-                            show_field_axes(ui, def, &value, &env, Suffix::Hidden, open);
+                        let (change, response) = match own_time {
+                            Some(of) => {
+                                let empty = strings.text(of.empty());
+                                show_number_blank_at_zero(ui, def, &value, &env, empty)
+                            }
+                            None => show_field_axes(ui, def, &value, &env, Suffix::Hidden, open),
+                        };
                         attach_label(&response, &label, name, def);
                         // A box can be too narrow for its whole text.
                         if let FieldValue::Single(Value::Text(text)) = &value
@@ -660,9 +761,28 @@ pub(crate) fn setting_rows(
                         if let Some(change) = change {
                             write(cx, change.edit, change.gesture);
                         }
+                        if let (Some(of), Some(times)) = (own_time, &times) {
+                            let than = match of {
+                                OwnTime::Supports => Than::Model,
+                                OwnTime::Model => Than::Resin,
+                            };
+                            if let FieldValue::Single(Value::Number { value, .. }) = &value
+                                && let Some(difference) =
+                                    time_difference(strings, *value, times.resin_s, than)
+                            {
+                                ui.weak(difference);
+                            }
+                            if let Some(why) = times.not_used(cx, of, &existing, &values) {
+                                ui.weak(strings.text(ProfileText::NotUsed))
+                                    .on_hover_text(why);
+                            }
+                        }
                         if let Some(default) = default {
                             let of_resin = held.is_some();
                             ui.weak(match default {
+                                Value::Number { value: 0.0, .. } if let Some(of) = own_time => {
+                                    strings.text(of.empty()).to_owned()
+                                }
                                 Value::Text(text) if of_resin && text.is_empty() => {
                                     strings.text(Text::FieldNone).to_owned()
                                 }

@@ -1594,11 +1594,11 @@ fn new_times_keep_the_slice_until_their_order_changes() {
 
     plate.set_support_exposure(1.0);
     assert_eq!(plate.out_of_date(), "the exposure times were changed");
-    // The held layers keep the times they were made with, also when fewer are asked for now.
+    // The held layers show the times of the saved file, also when fewer are asked for now.
     plate.set_support_exposure(0.0);
     assert_eq!(plate.out_of_date(), "the exposure times were changed");
     assert_eq!(bottom_time(&plate).exposure_s, 2.0);
-    assert_eq!(bottom_time(&plate).added_s, [1.0]);
+    assert_eq!(bottom_time(&plate).added_s, [2.0]);
 }
 
 #[test]
@@ -1665,4 +1665,42 @@ fn two_models_get_their_own_times() {
     assert_eq!(info.way, TimesWay::One);
     assert_eq!(info.lost_times, [other]);
     assert_eq!(info.exposures, [lit(2.0, vec![one, other])]);
+}
+
+#[test]
+fn the_supports_time_is_kept_before_a_model_listed_ahead_of_them() {
+    let folder = Folder::new("supports-first");
+    let mut plate = Plate::fine(&folder, &[CUBE]);
+    let (one, other) = (plate.model, plate.second_model(&folder));
+    let spot = Value::Spot {
+        at: DVec3::new(5.0, 5.0, 0.0),
+        facing: -DVec3::Z,
+        origin: 0,
+    };
+    let model = Value::Ref(Some(other));
+    let ran = plate.run("support.place", &[("model", model), ("spot", spot)]);
+    plate.finish(ran);
+    plate.set_support_exposure(3.0);
+    plate.set_exposure_of(one, 4.0);
+    plate.slice();
+
+    let info = plate.info();
+    let lit = |seconds, models| ExposureOf {
+        seconds,
+        supports: true,
+        models,
+    };
+    assert_eq!(
+        info.exposures,
+        [lit(2.0, vec![one, other]), lit(1.0, Vec::new())]
+    );
+    assert_eq!(info.lost_times, [one]);
+    let mut print = plate.saved(&folder, "kit.pp1m");
+    let split_from = print.settings().first_full_layer();
+    let exposures = print.exposures(split_from).unwrap();
+    let [_, (added_s, later)] = &exposures[..] else {
+        panic!("the layer has {} exposures", exposures.len());
+    };
+    assert_eq!(*added_s, 1.0);
+    assert!(later.lit_px() > 0, "no support pixels");
 }

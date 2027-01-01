@@ -210,3 +210,27 @@ fn what_a_form_cannot_hold_gives_way_to_the_safer_side() {
         assert_eq!(narrowed.left_out, left_out, "{holds:?}");
     }
 }
+
+#[test]
+fn a_job_with_one_time_has_one_rest_also_where_layers_are_lit_again() {
+    let mut once = settings();
+    once.exposures.way = TimesWay::Again;
+    let holds = Holds {
+        moving: Moving::Full,
+        second_stage: true,
+        resting: Resting::OnePause,
+        fades_from_first: false,
+        least_grey: 1,
+    };
+
+    let narrowed = rounded(narrowed_to(&once, holds).settings);
+
+    for (moves, rest_s) in [(narrowed.bottom, 3.5), (narrowed.normal, 1.4)] {
+        let rests_s = [
+            moves.rest_before_exposure_s,
+            moves.rest_before_lift_s,
+            moves.rest_after_lift_s,
+        ];
+        assert_eq!(rests_s, [rest_s, 0.0, 0.0]);
+    }
+}

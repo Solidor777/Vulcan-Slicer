@@ -5,12 +5,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::Ui;
-use vulcan_cmd::plate::{missing, tried};
+use vulcan_cmd::plate::{missing, tried, ways};
+use vulcan_cmd::slice::TimesWay;
 use vulcan_graph::{ParamDef, ParamName, ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Field, Group, Kind, Profile, fields};
 
-use super::ProfileText;
-use crate::editors::{Suffix, show_field_with, show_number_blank_at_zero};
+use super::{ProfileText, Than, time_difference};
+use crate::editors::{Suffix, show_choice_closed, show_field_with, show_number_blank_at_zero};
 use crate::icons::{ICON_FAMILY, Icon};
 use crate::invoke::{attach_label, edited};
 use crate::properties::default_text;
@@ -68,22 +69,33 @@ pub(super) struct Marks {
     pub(super) settings: Vec<ParamName>,
     /// The grey that the faintest grey, one of `settings`, is raised to.
     pub(super) raised: Option<u8>,
+    /// Whether those files give every part of a layer the same time.
+    pub(super) one_time: bool,
+}
+
+/// What the plate's printer means for the rows.
+pub(super) struct Plate<'a> {
+    /// The marks of a resin's settings.
+    pub(super) marks: Option<&'a Marks>,
+    /// The plate's machine, whose files say which settings of a resin are needed.
+    pub(super) machine: Option<&'a Profile>,
+    /// Whether the machine shown is the plate's and the plate's parts have two times on it.
+    pub(super) second_time: bool,
 }
 
 /// Draws the rows of `saved` under `edits` and takes the person's changes into `edits`. A resin's
-/// needed settings are those that the files of `machine`, the plate's, have room for.
+/// needed settings are those that the files of the plate's machine have room for.
 pub(super) fn rows(
     ui: &mut Ui,
     strings: &Strings,
     saved: &Profile,
     edits: &mut Edits,
     filter: &Filter<'_>,
-    marks: Option<&Marks>,
-    machine: Option<&Profile>,
+    plate: &Plate<'_>,
 ) {
     let wanted = filter.find.to_lowercase();
     let draft = edits.draft(saved);
-    let missing = missing(machine, &draft);
+    let missing = missing(plate.machine, &draft);
     let font = egui::TextStyle::Body.resolve(ui.style());
     // The names stand in a column as wide as the widest, so that the values line up.
     let column = fields(saved.kind)
@@ -112,7 +124,7 @@ pub(super) fn rows(
             continue;
         }
         if field.group != group {
-            footer(ui, strings, group, &draft);
+            footer(ui, strings, group, &draft, plate.second_time);
             group = field.group;
             if let Some(group) = group {
                 ui.weak(strings.text(group_text(group)));
@@ -124,11 +136,15 @@ pub(super) fn rows(
         let state = State {
             needed: missing.iter().any(|missing| missing.def.name == *name),
             off: off_without_tines(&draft.values, name),
-            left_out: marks.filter(|marks| marks.settings.contains(name)),
+            left_out: plate.marks.filter(|marks| marks.settings.contains(name)),
+            one_time: plate.marks.is_some_and(|marks| marks.one_time),
         };
         row(ui, strings, field, column, (saved, &draft), &state, edits);
+        if name.as_str() == "times_in_layer" && goo_lit_again(&draft.values) {
+            ui.weak(strings.text(ProfileText::GooAgain));
+        }
     }
-    footer(ui, strings, group, &draft);
+    footer(ui, strings, group, &draft, plate.second_time);
 }
 
 /// The name of a setting as its row writes it.
@@ -137,15 +153,29 @@ fn shown_name(def: &ParamDef) -> String {
 }
 
 /// The line under the settings of `group` that says what has not been tried yet.
-fn footer(ui: &mut Ui, strings: &Strings, group: Option<Group>, draft: &Profile) {
+fn footer(
+    ui: &mut Ui,
+    strings: &Strings,
+    group: Option<Group>,
+    draft: &Profile,
+    second_time: bool,
+) {
     let text = match group {
-        Some(Group::PrintFile) if draft.kind == Kind::Machine && !tried(draft) => {
+        Some(Group::PrintFile) if draft.kind == Kind::Machine && (!tried(draft) || second_time) => {
             ProfileText::Untried
         }
         Some(Group::Fin) => ProfileText::FinUntried,
         _ => return,
     };
     ui.weak(strings.text(text));
+}
+
+/// Whether `values` are of a .goo printer that lights a layer again for a second time.
+fn goo_lit_again(values: &ParamValues) -> bool {
+    let chosen = |name: &str, id: &str| {
+        values.get(&built_in_name(name)) == Some(&Value::Choice(id.to_owned()))
+    };
+    chosen("file_type", "goo") && chosen("times_in_layer", "again")
 }
 
 /// Whether the setting `name` does nothing, as the tines are off in `values`.
@@ -162,6 +192,8 @@ struct State<'a> {
     off: bool,
     /// The files of the plate's machine cannot hold the value as it is.
     left_out: Option<&'a Marks>,
+    /// The files of the plate's machine give every part the same time.
+    one_time: bool,
 }
 
 fn group_text(group: Group) -> ProfileText {
@@ -214,8 +246,24 @@ fn row(
         };
         let current = FieldValue::Single(value.clone());
         let number = matches!(def.ty, ParamType::Number { .. });
+        let support = def.name.as_str() == "support_exposure";
+        let empty = if support {
+            strings.text(ProfileText::SameAsModel)
+        } else {
+            ""
+        };
         let (change, response) = if field.zero_is_empty && number {
-            show_number_blank_at_zero(ui, def, &current, &env)
+            show_number_blank_at_zero(ui, def, &current, &env, empty)
+        } else if def.name.as_str() == "times_in_layer" {
+            let ways = ways(draft);
+            show_choice_closed(ui, def, &current, &env, &|id| {
+                let way = match id {
+                    "again" => TimesWay::Again,
+                    "second" => TimesWay::Second,
+                    _ => return None,
+                };
+                (!ways.contains(&way)).then(|| strings.text(ProfileText::CannotHold).to_owned())
+            })
         } else {
             show_field_with(ui, def, &current, &env, Suffix::Shown)
         };
@@ -232,6 +280,7 @@ fn row(
         // An empty box states no unit of its own.
         if let ParamType::Number { unit, .. } = def.ty
             && field.zero_is_empty
+            && empty.is_empty()
             && matches!(value, Value::Number { value: 0.0, .. })
         {
             ui.weak(suffix(unit));
@@ -240,7 +289,21 @@ fn row(
             let value = edited(&current, &change.edit);
             edits.values.insert(def.name.clone(), value);
         }
-        if let Some(marks) = state.left_out {
+        let typed = match value {
+            Value::Number { value, .. } if support => *value,
+            _ => 0.0,
+        };
+        let resin_s = match draft.values.get(&built_in_name("exposure")) {
+            Some(&Value::Number { value, .. }) => value,
+            _ => 0.0,
+        };
+        if let Some(difference) = time_difference(strings, typed, resin_s, Than::Model) {
+            ui.weak(difference);
+        }
+        if state.one_time && typed > 0.0 {
+            ui.weak(strings.text(ProfileText::NotUsed))
+                .on_hover_text(strings.text(ProfileText::NotUsedHelp));
+        } else if let Some(marks) = state.left_out {
             let raised = marks
                 .raised
                 .filter(|_| def.name.as_str() == "faintest_grey");

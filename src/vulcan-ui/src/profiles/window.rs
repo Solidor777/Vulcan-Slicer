@@ -3,12 +3,13 @@
 
 use egui::{Button, ComboBox, Modifiers, PopupCloseBehavior, TextEdit, Ui};
 use serde_json::{Map, Value as Json};
-use vulcan_cmd::plate::{left_out_of, machine, picked_resin, raised_grey};
+use vulcan_cmd::plate::{left_out_of, machine, picked_resin, raised_grey, times_way, tried};
+use vulcan_cmd::slice::TimesWay;
 use vulcan_graph::{ObjectId, ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Kind, MachineValues, Profile, ProfileError, fields};
 
 use super::machines::{LIST_HEIGHT, first_listed, machine_list, printer_name};
-use super::rows::{Edits, Filter, Marks, rows};
+use super::rows::{Edits, Filter, Marks, Plate, rows};
 use super::{OpenProfiles, ProfileText, invoke, kind_value, resin_entry, run};
 use crate::PanelContext;
 use crate::properties::slice_step;
@@ -430,10 +431,15 @@ impl ProfilesWindow {
         ui.separator();
         // A resin's rows say what the files of the plate's machine leave out.
         let document = cx.session().editor().document();
-        let printer = slice_step(document)
-            .filter(|_| saved.kind == Kind::Resin)
-            .and_then(|(plate, _)| machine(document, plate));
+        let held = slice_step(document).and_then(|(plate, _)| machine(document, plate));
+        // The slice tells of a second time where its printer counts as tried with one.
+        let second_time = saved.kind == Kind::Machine
+            && tried(&draft)
+            && held.as_ref().is_some_and(tried)
+            && !cx.slice().tried;
+        let printer = held.filter(|_| saved.kind == Kind::Resin);
         let marks = printer.as_ref().map(|machine| Marks {
+            one_time: times_way(machine) == TimesWay::One,
             ending: MachineValues::of(machine).file_ending,
             settings: left_out_of(machine, &draft),
             raised: raised_grey(machine, &draft),
@@ -448,8 +454,12 @@ impl ProfilesWindow {
                         find: &self.find,
                         changed_only: self.changed_only,
                     };
-                    let (marks, printer) = (marks.as_ref(), printer.as_ref());
-                    rows(ui, strings, saved, &mut self.edits, &filter, marks, printer);
+                    let plate = Plate {
+                        marks: marks.as_ref(),
+                        machine: printer.as_ref(),
+                        second_time,
+                    };
+                    rows(ui, strings, saved, &mut self.edits, &filter, &plate);
                 });
             });
         ui.separator();

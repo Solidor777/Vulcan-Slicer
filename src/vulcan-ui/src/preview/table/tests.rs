@@ -2,6 +2,7 @@
 
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
+use glam::DVec3;
 use vulcan_cmd::checks::CheckState;
 use vulcan_cmd::slice::SliceState;
 use vulcan_cmd::{IssueKind, Mod};
@@ -144,4 +145,46 @@ fn a_height_shows_its_third_decimal() {
     slice_with(&mut bench, &[("layer_height", Value::mm(0.025))]);
 
     bench.harness.get_by_label_contains("Layer 5: 0.125 mm");
+}
+
+#[test]
+fn a_layer_lit_twice_shows_both_times() {
+    let mut bench = table();
+    let seconds = |value| Value::Number {
+        value,
+        unit: Unit::Second,
+    };
+    let spot = Value::Spot {
+        at: DVec3::new(5.0, 5.0, 0.0),
+        facing: -DVec3::Z,
+        origin: 0,
+    };
+    let model = Value::Ref(Some(bench.first_of(scene::MODEL)));
+    bench.run("support.place", &[("model", model), ("spot", spot)]);
+    bench.wait_for_steps();
+
+    let speed = Value::Number {
+        value: 2.0,
+        unit: Unit::MillimetrePerSecond,
+    };
+    slice_with(
+        &mut bench,
+        &[
+            ("bottom_exposure", seconds(30.0)),
+            ("bottom_lift_1", Value::mm(8.0)),
+            ("normal_lift_1", Value::mm(6.0)),
+            ("bottom_lift_1_speed", speed.clone()),
+            ("normal_lift_1_speed", speed.clone()),
+            ("bottom_return_1_speed", speed.clone()),
+            ("normal_return_1_speed", speed),
+            ("bottom_layers", Value::Int(1)),
+            ("transition_layers", Value::Int(0)),
+            ("exposure", seconds(2.0)),
+            ("support_exposure", seconds(3.0)),
+        ],
+    );
+
+    let row = bench.harness.get_by_label_contains("Layer 4:");
+    let told = row.accesskit_node().label().unwrap();
+    assert!(told.contains("2.0 + 1.0 s"), "{told}");
 }

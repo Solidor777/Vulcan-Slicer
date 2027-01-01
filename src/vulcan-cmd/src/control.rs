@@ -135,6 +135,8 @@ pub enum ControlRequest {
         layer: u32,
         /// The dots along the longer side of the picture.
         longest_side: u32,
+        /// The one exposure of the layer to draw, 0 for the first; `None` for all together.
+        exposure: Option<u32>,
     },
     /// Measures on a layer of a plate. Places are millimetres on the plate as it is seen from
     /// above, from its front left corner.

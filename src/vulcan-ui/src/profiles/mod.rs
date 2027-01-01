@@ -16,11 +16,11 @@ use vulcan_cmd::plate::missing;
 use vulcan_graph::{ParamName, ParamValues, Value, built_in_name};
 use vulcan_profile::{Kind, Profile, start_values};
 
-use crate::Strings;
-
 use crate::PanelContext;
+use crate::Strings;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
+use crate::units;
 
 #[cfg(test)]
 mod tests;
@@ -114,6 +114,23 @@ define_texts! {
         Untried => "profiles.untried" = "Files for this printer have not been tried on a real one.",
         FinUntried => "profiles.fin_untried" = "Sizes not yet tried in resin",
         TinesOff => "profiles.tines_off" = "Switch Tines on to use this.",
+        SameAsModel => "profiles.same_as_model" = "Same as the model",
+        SameAsResin => "profiles.same_as_resin" = "Same as the resin",
+        /// Placeholder: `seconds`.
+        MoreThanModel => "profiles.more_than_model" = "{seconds} s more than the model",
+        /// Placeholder: `seconds`.
+        LessThanModel => "profiles.less_than_model" = "{seconds} s less than the model",
+        /// Placeholder: `seconds`.
+        MoreThanResin => "profiles.more_than_resin" = "{seconds} s more than the resin",
+        /// Placeholder: `seconds`.
+        LessThanResin => "profiles.less_than_resin" = "{seconds} s less than the resin",
+        NotUsed => "profiles.not_used" = "Not used",
+        NotUsedHelp => "profiles.not_used_help" = "This printer gives every part the same time.",
+        SupportsKeepResin => "profiles.supports_keep_resin"
+            = "This printer can use two times in a layer. The supports keep the resin's time.",
+        CannotHold => "profiles.cannot_hold" = "Files of this type cannot hold this.",
+        GooAgain => "profiles.goo_again"
+            = "Some of these printers froze or started too high this way.",
         /// Placeholder: `value`.
         Was => "profiles.was" = "was {value}",
         /// Placeholder: `name`.
@@ -153,6 +170,41 @@ define_texts! {
         Throw => "profiles.throw" = "Discard",
         Keep => "profiles.keep" = "Keep editing",
     }
+}
+
+/// Times closer than this are equal, seconds.
+const SAME_TIME_S: f64 = 0.001;
+
+/// What a time of its own is compared with.
+#[derive(Clone, Copy)]
+pub(crate) enum Than {
+    /// The time of the model a support holds.
+    Model,
+    /// The time of the resin.
+    Resin,
+}
+
+/// How much longer or shorter `seconds` is than `than_s`; none when they are equal or either is not
+/// set, which 0 s stands for.
+pub(crate) fn time_difference(
+    strings: &Strings,
+    seconds: f64,
+    than_s: f64,
+    than: Than,
+) -> Option<String> {
+    let difference = seconds - than_s;
+    if seconds == 0.0 || than_s == 0.0 || difference.abs() < SAME_TIME_S {
+        return None;
+    }
+    let text = match (than, difference > 0.0) {
+        (Than::Model, true) => ProfileText::MoreThanModel,
+        (Than::Model, false) => ProfileText::LessThanModel,
+        (Than::Resin, true) => ProfileText::MoreThanResin,
+        (Than::Resin, false) => ProfileText::LessThanResin,
+    };
+    let number = units::number(difference.abs());
+    let number = number.trim_end_matches('0').trim_end_matches('.');
+    Some(strings.format(text, &[("seconds", number)]))
 }
 
 /// The words that say `resin` holds start values that no print has tested; none once they are

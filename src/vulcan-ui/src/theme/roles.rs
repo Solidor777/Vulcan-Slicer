@@ -210,6 +210,8 @@ define_roles! {
         "theme.role_help.removed" = "Pixels a fix takes out of a layer.";
     Added: Scales, "added", "theme.role.added" = "Added pixels",
         "theme.role_help.added" = "Pixels a fix puts into a layer.";
+    Longer: Scales, "longer", "theme.role.longer" = "Lit longer",
+        "theme.role_help.longer" = "Tints the pixels of a layer that are lit more than once.";
 }
 
 /// The role that marks problems of the kind `kind`.

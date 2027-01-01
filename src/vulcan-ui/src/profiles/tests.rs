@@ -13,7 +13,7 @@ use vulcan_profile::{Kind, Library, Profile, maker};
 use super::machines::printer_name;
 use super::{OpenProfiles, ProfilesWindow, plate_bar};
 use crate::fixtures::{PanelBench, pick_printer, scratch_dir};
-use crate::properties::slice_step;
+use crate::properties::{PropertiesView, slice_step};
 use crate::{
     AppDirs, FileDialogs, FileKind, PanelContext, PanelView, PendingPick, PickReply, ShellApp,
     ShellConfig,
@@ -136,6 +136,55 @@ fn choosing_the_named_resin_again_takes_its_saved_values() {
     assert_eq!(history.undo_len(), entries);
     bench.run("edit.undo", &[]);
     assert_eq!(used(&bench), first);
+}
+
+/// The bar above the settings of the selected object or step.
+struct BarAndSettings(PropertiesView);
+
+impl PanelView for BarAndSettings {
+    fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+        plate_bar(ui, cx);
+        self.0.ui(ui, cx);
+    }
+}
+
+#[test]
+fn a_support_time_shows_what_it_means_for_the_printer() {
+    let mut bench = PanelBench::new(Box::new(BarAndSettings(PropertiesView)));
+    // Tall enough that every setting of the step shows.
+    bench.harness.set_size(egui::vec2(900.0, 1600.0));
+    let document = bench.engine().session().editor().document();
+    let (plate, step) = slice_step(document).unwrap();
+    let on_plate = |name: &str| {
+        let name = Value::Text(name.to_owned());
+        [("plate", Value::Ref(Some(plate))), ("name", name)]
+    };
+    let resin = || Value::Choice("resin".to_owned());
+    let name = || Value::Text("Grey".to_owned());
+    bench.run("profile.new", &[("kind", resin()), ("name", name())]);
+    let values = Value::Text(r#"{"exposure": 2.0, "support_exposure": 3.0}"#.to_owned());
+    bench.run(
+        "profile.set",
+        &[("kind", resin()), ("name", name()), ("values", values)],
+    );
+    bench.run("plate.set_resin", &on_plate("Grey"));
+    bench.run(
+        "select.set",
+        &[
+            ("objects", Value::RefList(vec![plate])),
+            ("step", Value::Ref(Some(step))),
+        ],
+    );
+    let shows = |bench: &PanelBench, text: &str| bench.harness.query_by_label(text).is_some();
+    assert!(shows(&bench, "1 s more than the model"));
+    assert!(!shows(&bench, "Not used"));
+    let left_out = "1 resin setting is not in";
+    assert!(bench.harness.query_by_label_contains(left_out).is_none());
+
+    bench.run("plate.set_machine", &on_plate("Anycubic Photon Mono X 6Ks"));
+    bench.harness.run();
+    assert!(shows(&bench, "Not used"));
+    assert!(bench.harness.query_by_label_contains(left_out).is_some());
 }
 
 #[test]

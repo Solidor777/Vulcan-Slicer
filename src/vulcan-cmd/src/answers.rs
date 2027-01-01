@@ -103,9 +103,15 @@ impl Engine {
                 plate,
                 layer,
                 longest_side,
-            } => match self.draw_layer(plate, layer, longest_side) {
+                exposure,
+            } => match self.draw_layer(plate, layer, exposure, longest_side) {
                 Ok(task) => {
-                    let failed = "The layer could not be drawn.";
+                    let failed = match exposure {
+                        None | Some(0) => "The layer could not be drawn.",
+                        Some(_) => {
+                            "The layer could not be drawn, or has no exposure with this number."
+                        }
+                    };
                     let call = WorkerCall::new(task, ControlAnswer::Picture, failed, on_reply);
                     self.worker_calls.push(call);
                     return None;
@@ -456,11 +462,14 @@ impl Engine {
         &self,
         plate: Option<ObjectId>,
         layer: u32,
+        exposure: Option<u32>,
         longest_side: u32,
     ) -> Result<Task<Option<Picture>>, ControlError> {
         let plate = self.plate_named(plate)?;
+        // No layer has more exposures than a `u8` counts, so a higher number is one it lacks.
+        let exposure = exposure.map(|exposure| u8::try_from(exposure).unwrap_or(u8::MAX));
         slice::lock(&self.slices)
-            .draw_picture(self.pool(), plate, layer, None, longest_side)
+            .draw_picture(self.pool(), plate, layer, exposure, longest_side)
             .map_err(|why| refused(self.session().registry().text(&why)))
     }
 

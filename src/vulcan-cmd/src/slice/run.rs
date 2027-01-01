@@ -18,7 +18,7 @@ use super::input::{Prepared, Unplanned};
 use super::save::preview_pictures;
 use super::{
     ALL_LAYERS_SIDE, AllLayers, LayerGaps, LayerPath, Made, NOTHING, RepairSum, Running, SeenLayer,
-    SharedSlices, Stand, lock, plate_in, square_greys,
+    SharedSlices, Stand, Written, lock, plate_in, square_greys,
 };
 use crate::command::plain;
 use crate::problems::message;
@@ -91,10 +91,7 @@ pub(super) struct DrawnLayer {
 /// Draws layer `layer`.
 pub(super) fn drawn(prepared: &Prepared, plan: &CutPlan, layer: u32) -> DrawnLayer {
     vulcan_prof::scope!(crate::CMD, "slice.draw");
-    let first = (layer * prepared.cuts) as usize;
-    let cuts: Vec<Outlines> = (first..first + prepared.cuts as usize)
-        .map(|cut| plan.outlines(cut))
-        .collect();
+    let cuts = cuts_of(prepared, plan, layer);
     let mut gaps: BTreeMap<ObjectId, usize> = BTreeMap::new();
     for cut in &cuts {
         let mut here: BTreeMap<ObjectId, usize> = BTreeMap::new();
@@ -131,6 +128,20 @@ pub(super) fn drawn(prepared: &Prepared, plan: &CutPlan, layer: u32) -> DrawnLay
         gaps,
         areas,
     }
+}
+
+/// The outlines of the cuts of layer `layer`.
+fn cuts_of(prepared: &Prepared, plan: &CutPlan, layer: u32) -> Vec<Outlines> {
+    let first = (layer * prepared.cuts) as usize;
+    (first..first + prepared.cuts as usize)
+        .map(|cut| plan.outlines(cut))
+        .collect()
+}
+
+/// All the pixels of layer `layer`, without its later pictures and figures.
+pub(super) fn whole_layer(prepared: &Prepared, plan: &CutPlan, layer: u32) -> LayerRuns {
+    vulcan_prof::scope!(crate::CMD, "slice.draw");
+    picture(prepared, &cuts_of(prepared, plan, layer))
 }
 
 /// The pixels inside the outlines of `cuts`, the cuts of one layer.
@@ -193,7 +204,7 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
     // What the pictures of the print file are drawn from, as saving draws them.
     let bodies = plate_slice.now.bodies.clone();
     let plate_mm = plate_slice.now.plate_mm;
-    let settings = plate_slice.now.print.clone();
+    let settings = plate_slice.now.print.clone().ok_or_else(nothing)?;
     let pictures = held.pictures.clone();
     let meshes = Arc::clone(&held.meshes);
     let plate_slice = held.plates.get_mut(&plate).ok_or_else(nothing)?;
@@ -208,8 +219,9 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
         queue: Queue::Slicing,
         parts: Vec::new(),
         work: Box::new(move |_, task| {
-            let mut made = slice(prepared, path, &done, task)?;
-            if let (Some(pictures), Some(settings)) = (&pictures, &settings) {
+            let written = Written::of(&settings);
+            let mut made = slice(prepared, written, path, &done, task)?;
+            if let Some(pictures) = &pictures {
                 made.pictures = Arc::new(preview_pictures(
                     Some(&**pictures),
                     &bodies,
@@ -550,6 +562,7 @@ fn sum(repairs: &BTreeMap<u32, LayerRepair>) -> RepairSum {
 /// Slices every layer of `prepared` into the file `path`, counting those written in `done`.
 fn slice(
     prepared: Arc<Prepared>,
+    written: Written,
     path: PathBuf,
     done: &AtomicU32,
     task: &TaskContext,
@@ -605,6 +618,7 @@ fn slice(
         volume: Arc::new(writer.grip.finish()),
         all_layers: Arc::new(coverage.picture(printed, &prepared.screen)),
         pictures: Arc::default(),
+        written: Mutex::new(written),
         repaired,
         repairs,
         prepared,

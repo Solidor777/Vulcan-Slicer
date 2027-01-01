@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use egui::{Color32, CursorIcon, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
 use vulcan_cmd::plate::machine;
-use vulcan_cmd::slice::{LayerRuns, SeenLayer, seen_greys as read};
+use vulcan_cmd::slice::{LayerRuns, SeenLayer, SliceInfo, seen_greys as read};
 use vulcan_cmd::{
     IssueKind, IssueList, LayerFilter, LayerHeights, LayerView, ParamValues, Registrar,
     RegistryError,
@@ -21,6 +21,7 @@ use self::marks::Marks;
 use self::measure::Measure;
 use self::outlines::Traced;
 use super::summary::{TimeLeft, grouped, state_line};
+use crate::graph::name_of;
 use crate::lists::issues::kind_colour;
 use crate::panel_context::follow_focus;
 use crate::properties::slice_step;
@@ -63,6 +64,17 @@ define_texts! {
         Place => "preview.place" = "X {x}  Y {y} mm   grey {grey}",
         Fit => "preview.fit" = "Fit",
         FitHelp => "preview.fit_help" = "Shows the whole layer.",
+        /// Placeholders: `seconds`.
+        ExposureFirst => "preview.exposure_first" = "{seconds} s everything",
+        /// Placeholders: `line`, `seconds`, `parts`.
+        ExposureThen => "preview.exposure_then" = "{line}, then {seconds} s {parts}",
+        Supports => "preview.exposure_supports" = "supports",
+        /// Placeholders: `count`.
+        Models => "preview.exposure_models" = "{count} models",
+        /// Placeholders: `models`.
+        SupportsAnd => "preview.exposure_supports_and" = "supports and {models}",
+        ExposureHelp => "preview.exposure_help"
+            = "The layer is lit more than once. Tinted parts get more light.",
         Actual => "preview.actual" = "1:1",
         ActualHelp => "preview.actual_help" = "Shows each printer pixel as one dot on your screen.",
         Picture => "preview.picture" = "Layer picture",
@@ -243,6 +255,8 @@ struct Inks {
     /// The pixels the fixes removed and added.
     removed: Color32,
     added: Color32,
+    /// The tint of the pixels lit more than once.
+    longer: Color32,
     /// The mark of each kind of issue, in the order of [`IssueKind::ALL`].
     issues: [Color32; IssueKind::ALL.len()],
 }
@@ -256,6 +270,7 @@ impl Inks {
             shared: colour(Role::Shared),
             removed: colour(Role::Removed),
             added: colour(Role::Added),
+            longer: colour(Role::Longer),
             issues: IssueKind::ALL.map(|kind| colour(theme::issue_role(kind))),
         }
     }
@@ -329,7 +344,9 @@ impl Scene {
         let filtered = (self.filter != LayerFilter::None)
             .then(|| filters::filtered(seen, self.part, self.filter, self.pixel_mm));
         let shown = filtered.as_deref().unwrap_or(grey);
-        shown.iter().map(|&grey| Color32::from_gray(grey)).collect()
+        let mut dots: Vec<Color32> = shown.iter().map(|&grey| Color32::from_gray(grey)).collect();
+        marks::later(&mut dots, seen, self.part, &self.inks);
+        dots
     }
 
     /// The colours of the dots, row by row as the screen shows them: the greys of the layer, then
@@ -586,6 +603,12 @@ impl LayerPanel {
         let line = if dimmed { line.weak() } else { line };
         ui.add(egui::Label::new(line).truncate())
             .on_hover_text(strings.text(LayerText::MeasuresHelp));
+        if let Some(line) = exposure_line(cx, &info, &seen) {
+            let line = egui::RichText::new(line);
+            let line = if dimmed { line.weak() } else { line };
+            ui.add(egui::Label::new(line).truncate())
+                .on_hover_text(strings.text(LayerText::ExposureHelp));
+        }
         ui.horizontal_wrapped(|ui| {
             let fit = ui
                 .button(strings.text(LayerText::Fit))
@@ -1072,6 +1095,45 @@ impl LayerPanel {
             task,
         });
     }
+}
+
+/// What lights the layer `seen` and for how long, such as "2.0 s everything, then 1.0 s
+/// supports"; none for a layer lit once.
+fn exposure_line(cx: &PanelContext<'_>, info: &SliceInfo, seen: &SeenLayer) -> Option<String> {
+    let strings = cx.strings();
+    let (first, later) = info.exposures.split_first()?;
+    let mut lit = later
+        .iter()
+        .zip(&seen.later)
+        .filter(|(_, picture)| picture.lit_bounds().is_some())
+        .peekable();
+    lit.peek()?;
+    let seconds = format!("{:.1}", first.seconds);
+    let start = strings.format(LayerText::ExposureFirst, &[("seconds", &seconds)]);
+    Some(lit.fold(start, |line, (of, _)| {
+        let models = match of.models[..] {
+            [] => None,
+            [model] => Some(name_of(cx.session(), model)),
+            _ => {
+                let count = of.models.len().to_string();
+                Some(strings.format(LayerText::Models, &[("count", &count)]))
+            }
+        };
+        let parts = match models {
+            Some(models) if of.supports => {
+                strings.format(LayerText::SupportsAnd, &[("models", &models)])
+            }
+            Some(models) => models,
+            None => strings.text(LayerText::Supports).to_owned(),
+        };
+        let seconds = format!("{:.1}", of.seconds);
+        let args = [
+            ("line", line.as_str()),
+            ("seconds", &seconds),
+            ("parts", &parts),
+        ];
+        strings.format(LayerText::ExposureThen, &args)
+    }))
 }
 
 /// The screen of the machine of the plate, once it has one.

@@ -32,6 +32,7 @@ Remove an entry when it is done.
 - **No print file of Vulcan has been tried on a printer yet.** Those for the Photon P1 Max were compared with files of another slicer, those for nine more printers opened with UVtools. Whether the machine names inside them match what other programs write is not checked either; an import that finds no machine of that name keeps the name as it is.
 - **The built-in machines added with the other formats have a layer height range of our own,** 0.01 to 0.2 mm, not the maker's.
 - **A Prusa SL1 lights only the first layer at the full bottom exposure,** by its own program. A job with many bottom layers gets less light at the bottom there than it asks for. The Profiles window says so; whether prints hold on the plate needs the printer.
+- **A resin made from a print file with two times takes the longer one as its Support exposure,** since the file does not say which part each time was for. Where the supports had the shorter time, or a second model had the longer one, both settings are wrong and need a look.
 - **An `.sl1` file asks for the fast tilt on every layer,** where PrusaSlicer asks for the slow one on faded and large layers.
 - **Which of the two way-down speeds comes first in the newest Anycubic files is not certain.** Vulcan follows a file at hand; UVtools reads them the other way round.
 - **Print files saved by Anycubic's Photon Workshop for its newest printers cannot be read:** it stores the layers as outlines (`.pwszImg`). Vulcan reads those of other slicers, which hold pictures (`.pw0Img`).

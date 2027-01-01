@@ -142,9 +142,18 @@ fn moves(info: &SliceInfo, layer: usize) -> Option<Moves> {
 /// The cells of the row of layer `layer`, counted from 0, as a person reads them.
 fn cells(info: &SliceInfo, movements: &Movements, layer: usize) -> Vec<String> {
     let figure = &info.figures[layer];
-    let [time, exposure] = times(info, layer).map_or_else(
-        || ["-".to_owned(), "-".to_owned()],
-        |times| times.map(|seconds| format!("{seconds:.1} s")),
+    let time =
+        times(info, layer).map_or_else(|| "-".to_owned(), |[time, _]| format!("{time:.1} s"));
+    // Each exposure after the first adds its time.
+    let exposure = info.times.get(layer).and_then(Option::as_ref).map_or_else(
+        || "-".to_owned(),
+        |of| {
+            let each: Vec<String> = std::iter::once(&of.exposure_s)
+                .chain(&of.added_s)
+                .map(|seconds| format!("{seconds:.1}"))
+                .collect();
+            format!("{} s", each.join(" + "))
+        },
     );
     let mut cells = vec![
         grouped(layer as u64 + 1),

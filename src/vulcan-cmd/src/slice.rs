@@ -27,9 +27,9 @@ use vulcan_graph::{
 use vulcan_io::MeshStore;
 use vulcan_profile::file_endings;
 use vulcan_resin::checks::{LayerFigure, PullVolume};
-use vulcan_resin::estimate::{layer_times_s, resin_ml};
+use vulcan_resin::estimate::{layer_timings, resin_ml};
 use vulcan_resin::print::{
-    Format, Layers, PrintSettings, Row, layer_png, narrowed, states_movement,
+    Exposures, Format, Layers, PrintSettings, layer_png, narrowed, states_movement,
 };
 use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
@@ -429,26 +429,6 @@ fn peel(figures: &[LayerFigure], limit_n: Option<f64>) -> Option<Peel> {
     })
 }
 
-/// For each layer of `rows`, from the bottom, the time each of its later pictures adds with
-/// `settings`, seconds.
-fn added_s(settings: &PrintSettings, rows: &[Row]) -> Vec<Vec<f64>> {
-    let exposures = &settings.exposures;
-    let first_full = settings.first_full_layer();
-    let mut layers: Vec<Vec<f64>> = Vec::new();
-    for row in rows {
-        if row.time == 0 {
-            let second = exposures.way == TimesWay::Second && row.layer >= first_full;
-            let lit_on = exposures.added_s.first().filter(|_| second);
-            layers.push(lit_on.copied().into_iter().collect());
-        } else if exposures.way == TimesWay::Again
-            && let Some(layer) = layers.last_mut()
-        {
-            layer.push(exposures.added_s[usize::from(row.time) - 1]);
-        }
-    }
-    layers
-}
-
 /// The gaps closed in the outlines of one model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayerGaps {
@@ -524,8 +504,29 @@ struct Made {
     repaired: RepairSum,
     all_layers: Arc<AllLayers>,
     pictures: Arc<Vec<PreviewPicture>>,
+    /// The times of the print file saved last, and before the first save those at the start of
+    /// the slicing.
+    written: Mutex<Written>,
     /// Keeps the file of `layers`.
     _file: LayerPath,
+}
+
+/// The times a print file states for a normal layer.
+#[derive(Clone)]
+struct Written {
+    /// How long its first picture is lit, seconds.
+    exposure_s: f64,
+    /// The exposures of the later pictures.
+    exposures: Exposures,
+}
+
+impl Written {
+    fn of(settings: &PrintSettings) -> Written {
+        Written {
+            exposure_s: settings.exposure_s,
+            exposures: settings.exposures.clone(),
+        }
+    }
 }
 
 /// A slice on its way.
@@ -783,37 +784,34 @@ impl PlateSlice {
             .incomplete
             .is_none()
             .then(|| narrowed(settings).settings);
-        // The held pictures go by the times they were made with, unless only the times changed.
-        let (of, ranks) = (&made.prepared, &self.now.key.ranks);
-        let same_pictures = of.key.ranks == *ranks
-            && of.key.split_from == self.now.key.split_from
-            && (ranks.is_empty() || of.exposures.way == settings.exposures.way);
+        // A slice out of date keeps the times its file was written with.
+        let stale = self.stale(&made.prepared).is_some();
         let complete = complete.map(|mut held| {
-            if !same_pictures {
-                held.exposure_s = of.exposure_s;
-                held.exposures = of.exposures.clone();
+            if stale {
+                let written = made.written.lock().unwrap_or_else(PoisonError::into_inner);
+                held.exposure_s = written.exposure_s;
+                held.exposures = written.exposures.clone();
             }
             held
         });
         let file_times = complete
             .as_ref()
-            .map(|of| layer_times_s(of, &made.layers.rows));
+            .map(|of| layer_timings(of, &made.layers.rows));
         let times = match (&complete, &file_times) {
             (Some(of), Some(file_times)) => {
                 // The layers of the file are those of the plate without the skipped ones.
-                let mut in_file = (0..).zip(file_times.iter().zip(added_s(of, &made.layers.rows)));
+                let mut in_file = (0..).zip(file_times);
                 (0..made.figures.len() as u32)
                     .map(|layer| {
                         let skipped = made
                             .repairs
                             .get(&layer)
                             .is_some_and(|repair| repair.skipped);
-                        let (index, (&time_s, added_s)) =
-                            (!skipped).then(|| in_file.next()).flatten()?;
+                        let (index, timing) = (!skipped).then(|| in_file.next()).flatten()?;
                         Some(LayerTime {
-                            time_s,
+                            time_s: timing.time_s,
                             exposure_s: of.exposure_of_layer_s(index),
-                            added_s,
+                            added_s: timing.added_s.clone(),
                             moves: states_movement(&of.file).then(|| *of.moves_of_layer(index)),
                         })
                     })
@@ -822,7 +820,7 @@ impl PlateSlice {
             _ => Vec::new(),
         };
         let numbers = SliceNumbers {
-            time_s: file_times.map(|times| times.iter().sum()),
+            time_s: file_times.map(|layers| layers.iter().map(|layer| layer.time_s).sum()),
             at_least: settings.file.format == Format::Sl1,
             resin_ml: ml,
             weight_g: (settings.density_g_ml > 0.0).then_some(ml * settings.density_g_ml),

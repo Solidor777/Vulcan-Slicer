@@ -5,12 +5,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use vulcan_cmd::plate::{machine, tried};
+use vulcan_cmd::slice::SliceInfo;
 use vulcan_cmd::{JobId, JobState, Jobs, Session};
-use vulcan_graph::Document;
 
 use crate::control::mark_status;
-use crate::properties::slice_step;
 use crate::strings::define_texts;
 use crate::{Strings, Text};
 
@@ -45,12 +43,10 @@ pub(crate) fn document_text(strings: &Strings, session: &Session) -> String {
     title
 }
 
-/// What the status bar says once the print file of the plate in `document` is saved; none when
-/// files for its machine have been compared with those of another program.
-pub(crate) fn saved_print(strings: &Strings, document: &Document) -> Option<String> {
-    let (plate, _) = slice_step(document)?;
-    let machine = machine(document, plate)?;
-    (!tried(&machine)).then(|| strings.text(StatusText::SavedUntried).to_owned())
+/// What the status bar says once the print file of the plate with `slice` is saved; none when
+/// files such as this one have been compared with those of another program.
+pub(crate) fn saved_print(strings: &Strings, slice: &SliceInfo) -> Option<String> {
+    (!slice.tried).then(|| strings.text(StatusText::SavedUntried).to_owned())
 }
 
 /// What the status bar shows at its left.

@@ -169,9 +169,6 @@ pub(super) struct Prepared {
     pub(super) owners: Vec<Vec<ObjectId>>,
     /// For each solid, whether each of its places is a support.
     pub(super) supports: Vec<Vec<bool>>,
-    /// How long the first picture of a normal layer is lit, seconds, as the plate was made
-    /// ready.
-    pub(super) exposure_s: f64,
     /// The exposures of the later pictures, as the plate was made ready.
     pub(super) exposures: Exposures,
     /// For each model, the one it stands on the plate with.
@@ -641,7 +638,6 @@ fn prepare(
         plan: Mutex::default(),
         owners,
         supports,
-        exposure_s: print.exposure_s,
         exposures: print.exposures.clone(),
         stands_on: found.stands_on.clone(),
         screen: print.screen,
@@ -664,28 +660,56 @@ pub(super) struct Times {
     pub(super) lost: Vec<ObjectId>,
 }
 
-/// Gives each of `bodies` its time: a model its own exposure, else the resin's; a support the
-/// resin's support exposure, else the time of its model. `print`, which holds the resin's time,
+/// The time each of `parts` is to be lit, seconds, with its place in `parts`: the supports first,
+/// then the models, each in the order given, which is the order in which a file with few times
+/// keeps them. A part is a body's role and its model's own exposure, if it has one. A model gets
+/// that time, else `resin_s`; a support gets `support_s`, else the time of its model.
+pub(crate) fn part_times(
+    parts: &[(BodyRole, Option<f64>)],
+    resin_s: f64,
+    support_s: Option<f64>,
+) -> Vec<(usize, f64)> {
+    let mut times: Vec<(usize, f64)> = parts
+        .iter()
+        .map(|&(role, own_s)| {
+            let model_s = own_s.unwrap_or(resin_s);
+            match role {
+                BodyRole::Support => support_s.unwrap_or(model_s),
+                BodyRole::Part | BodyRole::Cavity | BodyRole::Infill => model_s,
+            }
+        })
+        .enumerate()
+        .collect();
+    times.sort_by_key(|&(at, _)| parts[at].0 != BodyRole::Support);
+    times
+}
+
+/// Gives each of `bodies` its time, as [`part_times`] says. `print`, which holds the resin's time,
 /// is given the shortest time and what each later picture adds.
 fn give_times(document: &Document, bodies: &[Body], print: &mut PrintSettings) -> Times {
     if bodies.is_empty() {
         return Times::default();
     }
-    let parts_s: Vec<f64> = bodies
+    let parts: Vec<(BodyRole, Option<f64>)> = bodies
         .iter()
         .map(|body| {
             let model = document.object(body.model);
-            let model_s = match model.and_then(|model| model.value(&name("exposure"))) {
-                Some(&Value::Number { value, .. }) if value > 0.0 => value,
-                _ => print.exposure_s,
+            let own_s = match model.and_then(|model| model.value(&name("exposure"))) {
+                Some(&Value::Number { value, .. }) if value > 0.0 => Some(value),
+                _ => None,
             };
-            match body.role {
-                BodyRole::Support => print.support_exposure_s.unwrap_or(model_s),
-                BodyRole::Part | BodyRole::Cavity | BodyRole::Infill => model_s,
-            }
+            (body.role, own_s)
         })
         .collect();
+    let times = part_times(&parts, print.exposure_s, print.support_exposure_s);
+    let parts_s: Vec<f64> = times.iter().map(|&(_, part_s)| part_s).collect();
     let plan = plan_times(print.exposures.way, print.exposure_s, &parts_s);
+    // Ranks and lost places go by the order of `times`, and are turned back to that of `bodies`.
+    let mut ranks = vec![0; bodies.len()];
+    for (&(at, _), &rank) in times.iter().zip(&plan.ranks) {
+        ranks[at] = rank;
+    }
+    let lost: BTreeSet<usize> = plan.lost.iter().map(|&place| times[place].0).collect();
     print.exposure_s = plan.base_s();
     print.exposures.added_s = plan.added_s();
 
@@ -706,14 +730,14 @@ fn give_times(document: &Document, bodies: &[Body], print: &mut PrintSettings) -
             seconds,
             supports: bodies
                 .iter()
-                .zip(&plan.ranks)
+                .zip(&ranks)
                 .any(|(body, &rank)| body.role == BodyRole::Support && rank >= picture),
-            models: models(&|at| plan.ranks[at] >= picture),
+            models: models(&|at| ranks[at] >= picture),
         })
         .collect();
-    let lost = models(&|at| plan.lost.contains(&at));
+    let lost = models(&|at| lost.contains(&at));
     Times {
-        ranks: plan.ranks,
+        ranks,
         exposures,
         lost,
     }

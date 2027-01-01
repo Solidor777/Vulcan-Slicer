@@ -253,7 +253,7 @@ pub(crate) const PRUSA_SL1S_SPEED: Start = Start {
 /// without a profile there gets UVtools' general movement.
 ///
 /// Sources, both AGPL-3.0:
-/// - UVtools, commit 7793720ba646e36269a8b441dc0f35333fac9e69, "Copyright 2020-<year> © PTRTECH":
+/// - UVtools, commit 7793720ba646e36269a8b441dc0f35333fac9e69, `Copyright 2020-<year> © PTRTECH`:
 ///   `PrusaSlicer/printer/*.ini`, `PrusaSlicer/sla_print/*.ini` and
 ///   `UVtools.Core/FileFormats/FileFormat.cs`.
 /// - PrusaSlicer, commit e45e1e9d08781ef3aac1bfaed6af4be1e14b23fb, "Copyright (c) Prusa Research

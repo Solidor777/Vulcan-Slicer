@@ -544,10 +544,16 @@ fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
     }
 
     // The graph, and into the first model's steps with a double click on its node.
-    window.click("View");
-    window.click("Workspace");
+    // The lists that name the models and steps too are closed, so a name means a node, and the
+    // window is tall enough for the steps to lie in the dock.
+    let toggle_lists = |window: &mut Window| {
+        for command in ["layout.toggle_objects", "layout.toggle_steps"] {
+            window.run_tool("run_command", json!({ "command": command }));
+        }
+    };
+    toggle_lists(&mut window);
+    window.harness.set_size([1600.0, 2400.0].into());
     window.click("Graph");
-    window.press("Escape");
     let model = Place::Control("first".to_owned());
     let double = MouseAction::DoubleClick(model, MouseButton::Primary);
     window.mouse(double, Modifiers::default());
@@ -565,7 +571,8 @@ fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
     window.click("Show this step");
 
     // Two marked nodes move together.
-    let import = window.places("Import")[0];
+    // The history names the step too, before its node.
+    let import = *window.places("Import").last().unwrap();
     for at in [import, window.places("Place")[1]] {
         let click = MouseAction::Click(Place::At(at), MouseButton::Primary);
         window.mouse(click, command);
@@ -576,11 +583,9 @@ fn the_same_session_with_mouse_and_keys_gives_an_equal_project() {
         assert_eq!(window.node(step), vulcan_cmd::Value::List(at.to_vec()));
     }
 
-    // Back to preparing: rename, step back in the history, rename the other.
-    window.click("View");
-    window.click("Workspace");
-    window.click("Prepare");
-    window.press("Escape");
+    // Back to the lists: rename, step back in the history, rename the other.
+    toggle_lists(&mut window);
+    window.harness.set_size([1280.0, 800.0].into());
     window.click_first("first");
     window.rename("Left");
     window.click("History");

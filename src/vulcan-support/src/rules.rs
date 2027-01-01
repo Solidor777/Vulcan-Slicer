@@ -107,7 +107,7 @@ impl Standing {
 }
 
 /// The tips of rules in `set` that a support put by hand makes one too many, as indices into its
-/// tips: those within [`HELD_WITHIN`] of a hand tip's spacing of it. The tip of an island goes only
+/// tips: those on its surface within [`HELD_WITHIN`] of a hand tip's spacing of it. The tip of an island goes only
 /// for a hand tip that stands at it, as one beside it may not hold the island. A rule's support stays
 /// whole where another support stands on it, a hand brace ties it, or one of its tips is at a spot
 /// of `changed`, those that edits by hand have changed.
@@ -141,7 +141,14 @@ pub fn held_by_hand(set: &SupportSet, changed: &[Spot]) -> Vec<usize> {
                 let mut near = hand.balls.around(at.truncate());
                 near.any(|&(other, _)| other.distance(at) <= SAME_PLACE_MM)
             } else {
-                within(&hand.balls, at)
+                // A surface that needs support rises at most as far as it runs, so what stands
+                // steeper above or below the hand tip is another surface.
+                let mut near = hand.balls.around(at.truncate());
+                near.any(|&(other, radius)| {
+                    let between = at - other;
+                    between.length() <= radius
+                        && between.z.abs() <= between.truncate().length() + SAME_PLACE_MM
+                })
             }
     };
     let braced: BTreeSet<usize> = set

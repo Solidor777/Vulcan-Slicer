@@ -44,6 +44,7 @@ define_texts! {
         RulesTab => "dock.tab.rules" = "Says where supports (thin struts that hold the model up) go.",
         EditsTab => "dock.tab.edits" = "Lists the supports you changed by hand.",
         GraphTab => "dock.tab.graph" = "Shows the steps as boxes joined by lines.",
+        ProfilerTab => "dock.tab.profiler" = "Shows how long each part of the program takes.",
     }
 }
 
@@ -64,6 +65,7 @@ fn tab_help(panel: &str) -> Option<DockText> {
         "support.rules" => DockText::RulesTab,
         "support.edits" => DockText::EditsTab,
         "graph.view" => DockText::GraphTab,
+        "profiler.main" => DockText::ProfilerTab,
         _ => return None,
     })
 }

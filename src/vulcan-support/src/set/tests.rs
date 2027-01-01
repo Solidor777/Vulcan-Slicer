@@ -110,6 +110,16 @@ fn a_set_reads_back_from_its_json() {
 }
 
 #[test]
+fn a_saved_tip_without_an_island_mark_counts_as_holding_one() {
+    let mut saved = serde_json::to_value(tip(1.0)).unwrap();
+    saved.as_object_mut().unwrap().remove("island").unwrap();
+
+    let read: Tip = serde_json::from_value(saved).unwrap();
+
+    assert!(read.island);
+}
+
+#[test]
 fn dropping_a_tree_renumbers_its_tips() {
     let mut supports = set(3);
     supports.trees.remove(1);

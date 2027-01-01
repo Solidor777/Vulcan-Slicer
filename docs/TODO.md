@@ -112,6 +112,8 @@ Remove an entry when it is done.
 - **With a drain hole picked, Delete takes the hole but Ctrl+X and Ctrl+C take the whole step.**
 - **A fold that holds a template shows a lit mark that cannot be switched** while it is closed.
 - **A support of a rule comes back when the support added by hand in its place is moved away.**
+- **On a flat underside that starts in the air, a rule can set a second support beside each one added by hand,** since every support there may be what holds the island. Two at the same spot do not happen.
+- **A support of a rule that was changed in one Edit supports step can be taken away by a support added beside it in a later one.**
 - **The Steps list counts the supports the rules made,** not those left after the changes by hand. The rule cards count what stands.
 - **Choosing hundreds of supports at once draws a handle on each of their ends.**
 - **Hollowing changes nothing in the 3D view,** so where the hollow lies shows only in the cross-section and in x-ray. A drain hole on a solid model is hard to see.
@@ -136,5 +138,4 @@ Remove an entry when it is done.
 - The window on macOS and Linux. The tests run there; nobody has used it there.
 - Saving a print file through the system's file dialog with a printer other than the Photon P1 Max. The window was driven without the dialog.
 - A test model of 2.25 million triangles has 125 pieces that start in the air under its supports, with fins or without. The island check lists none of them. It leaves out pieces under 0.01 mm², which may be why; their sizes were not measured.
-- That no frame of the view takes longer than 33 ms while a large job slices.
 - The window at its smallest size, 900 by 600, and on a small screen with a high display scale.

@@ -97,9 +97,15 @@ pub struct Tip {
     pub spot: Spot,
     /// What put it there.
     pub maker: Maker,
-    /// Whether it stands on an island and so may be what holds it. Only a rule's tip says so.
-    #[serde(default)]
+    /// Whether it stands on an island and so may be what holds it. Only a rule's tip says so. A saved
+    /// tip without this mark counts as one that does, so that it is not taken away.
+    #[serde(default = "unmarked")]
     pub island: bool,
+}
+
+/// What [`Tip::island`] is where a saved tip does not say.
+const fn unmarked() -> bool {
+    true
 }
 
 /// A brace put by hand: it joins the trunks of two tips.

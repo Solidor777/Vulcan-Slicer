@@ -103,7 +103,7 @@ define_texts! {
         PictureHelp => "preview.picture_help"
             = "A picture saved in the print file, which the printer shows for it. {width} \u{d7} {height}.",
         Table => "preview.table" = "Table",
-        TableHelp => "preview.table_help" = "Height, area, pull and time of every layer.",
+        TableHelp => "preview.table_help" = "Height, area, peel force and time of every layer.",
         AllLayers => "preview.all_layers" = "All layers",
         AllLayersHelp => "preview.all_layers_help"
             = "One picture of the print: brighter is hardened in more layers.",

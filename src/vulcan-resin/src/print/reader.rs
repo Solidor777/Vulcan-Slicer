@@ -17,7 +17,9 @@ use super::goo::{self, GooFile};
 use super::pwsz::layer_name;
 use super::settings::{LAYERS, MACHINE, PLAIN_ANTI_COUNT};
 use super::sl1::{self, Sl1File};
-use super::{FileKind, Format, Moves, PrintError, PrintSettings, Travel, code, file_name};
+use super::{
+    Exposures, FileKind, Format, Moves, PrintError, PrintSettings, Travel, code, file_name,
+};
 use crate::raster::{Edges, LayerRuns, Screen};
 
 /// A print file with its settings read and its layers still in it. It reads the files of this
@@ -86,6 +88,13 @@ impl PrintFile {
     /// How many layers it holds.
     pub fn layers(&self) -> u32 {
         self.layers
+    }
+
+    /// The exposures of layer `index`, counted from 0, in the order they are lit: each as its
+    /// seconds and its picture.
+    pub fn exposures(&mut self, index: u32) -> Result<Vec<(f64, LayerRuns)>, PrintError> {
+        let runs = self.layer(index)?;
+        Ok(vec![(self.settings.exposure_of_layer_s(index), runs)])
     }
 
     /// The pixels of layer `index`, counted from 0.
@@ -170,6 +179,8 @@ fn settings_of(machine: &Value) -> Option<PrintSettings> {
         build_height_mm: number(&kind["print_zsize"]),
         layer_mm: number(&slice["zthick"]),
         exposure_s: number(&slice["exposure_time"]),
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s: number(&slice["bott_time"]),
         bottom_layers: whole(&slice["bott_layers"]).unwrap_or_default(),
         transition_layers: whole(&resin["slice_extpara"]["transition_layercount"])

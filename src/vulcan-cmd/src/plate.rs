@@ -12,7 +12,8 @@ use vulcan_graph::{
 };
 use vulcan_profile::{Field, Group, Kind, MachineValues, Profile, photon_p1_max};
 use vulcan_resin::print::{
-    FileKind, Format, LeftOut, MoveSetting, Moves, PrintSettings, Travel, narrowed, states_movement,
+    Exposures, FileKind, Format, LeftOut, MoveSetting, Moves, PrintSettings, Travel, narrowed,
+    states_movement,
 };
 use vulcan_resin::raster::{Edges, Screen};
 
@@ -263,6 +264,8 @@ fn settings_of<'a>(
         machine: machine.print_name.clone(),
         layer_mm: number("layer_height")?,
         exposure_s: number("exposure")?,
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s: number("bottom_exposure")?,
         bottom_layers: whole("bottom_layers")?,
         transition_layers: whole("transition_layers")?,

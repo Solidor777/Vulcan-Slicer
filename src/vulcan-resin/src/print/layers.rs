@@ -10,7 +10,7 @@ use vulcan_io::write_beside;
 
 use super::form::{Form, Job, form_of};
 use super::narrow::narrowed_to;
-use super::{FileKind, Picture, PrintError, PrintSettings};
+use super::{Exposures, FileKind, Picture, PrintError, PrintSettings, TimesWay};
 use crate::estimate::{print_time_s, resin_ml};
 use crate::raster::{LayerRuns, Screen};
 
@@ -25,23 +25,67 @@ pub struct LayerFacts {
 
 /// One layer coded, ready to go into a [`LayerFile`].
 pub struct PackedLayer {
-    /// The layer as the print file takes it.
-    code: Vec<u8>,
+    /// Each picture as the print file takes it, with the `time` of its [`Row`].
+    codes: Vec<(u8, Vec<u8>)>,
     facts: LayerFacts,
 }
 
-/// Packs layer `index`, counted from 0, for a print file of the kind `file`. This is the costly
-/// part of writing a layer and needs no file, so it runs on the worker that drew the layer.
-pub fn pack(index: u32, runs: &LayerRuns, screen: &Screen, file: &FileKind) -> PackedLayer {
+/// Packs one layer for a print file of the kind `file`: its `whole` picture, which its facts
+/// count, and the `later` ones, one per entry of `exposures.added_s`. This is the costly part of
+/// writing a layer and needs no file, so it runs on the worker that drew the layer.
+///
+/// A layer lit again has a row for each later picture that is not empty. A layer with a second
+/// picture has its row whenever the print has a second time, blank where the picture is empty.
+pub fn pack(
+    whole: &LayerRuns,
+    later: &[LayerRuns],
+    exposures: &Exposures,
+    screen: &Screen,
+    file: &FileKind,
+) -> PackedLayer {
     let pixel_mm2 = (screen.size_mm[0] / f64::from(screen.pixels[0]))
         * (screen.size_mm[1] / f64::from(screen.pixels[1]));
+    let form = form_of(file);
+    let mut codes = vec![(0, form.code(whole))];
+    match exposures.way {
+        TimesWay::One => {}
+        TimesWay::Again => {
+            for (time, picture) in (1..).zip(later) {
+                if picture.lit_px() > 0 {
+                    codes.push((time, form.code(picture)));
+                }
+            }
+        }
+        TimesWay::Second => {
+            if !exposures.added_s.is_empty() {
+                let blank = || LayerRuns::from_runs(whole.width(), whole.height(), []);
+                let code = match later.first() {
+                    Some(picture) => form.code(picture),
+                    None => form.code(&blank()),
+                };
+                codes.push((1, code));
+            }
+        }
+    }
     PackedLayer {
-        code: form_of(file).code(index, runs),
+        codes,
         facts: LayerFacts {
-            lit_px: runs.lit_px(),
-            area_mm2: runs.area_px() * pixel_mm2,
+            lit_px: whole.lit_px(),
+            area_mm2: whole.area_px() * pixel_mm2,
         },
     }
+}
+
+/// One picture in a [`LayerFile`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    /// The layer the picture belongs to, counted from 0.
+    pub layer: u32,
+    /// Which of the layer's pictures it is: 0 for the first, `k` for the one lit for
+    /// `added_s[k - 1]`.
+    pub time: u8,
+    /// Where its code ends in the file, bytes from the file's start.
+    pub end: u64,
 }
 
 /// A file of finished layers on disk, one code after another.
@@ -49,7 +93,7 @@ pub struct LayerFile {
     path: PathBuf,
     out: BufWriter<File>,
     facts: Vec<LayerFacts>,
-    ends: Vec<u64>,
+    rows: Vec<Row>,
 }
 
 impl LayerFile {
@@ -60,17 +104,24 @@ impl LayerFile {
             path: path.to_owned(),
             out: BufWriter::new(file),
             facts: Vec::new(),
-            ends: Vec::new(),
+            rows: Vec::new(),
         })
     }
 
     /// Appends the next layer; layers come in order from the bottom.
     pub fn add(&mut self, layer: PackedLayer) -> Result<(), PrintError> {
-        self.out
-            .write_all(&layer.code)
-            .map_err(|error| PrintError::io(&self.path, &error))?;
-        let start = self.ends.last().copied().unwrap_or(0);
-        self.ends.push(start + layer.code.len() as u64);
+        let index = self.facts.len() as u32;
+        for (time, code) in layer.codes {
+            self.out
+                .write_all(&code)
+                .map_err(|error| PrintError::io(&self.path, &error))?;
+            let start = self.rows.last().map_or(0, |row| row.end);
+            self.rows.push(Row {
+                layer: index,
+                time,
+                end: start + code.len() as u64,
+            });
+        }
         self.facts.push(layer.facts);
         Ok(())
     }
@@ -83,7 +134,7 @@ impl LayerFile {
         Ok(Layers {
             path: self.path,
             facts: self.facts,
-            ends: self.ends,
+            rows: self.rows,
         })
     }
 }
@@ -95,18 +146,19 @@ pub struct Layers {
     pub path: PathBuf,
     /// What each layer cures, from the bottom up.
     pub facts: Vec<LayerFacts>,
-    /// Where each layer's code ends in the file, bytes from its start.
-    pub ends: Vec<u64>,
+    /// The pictures in the file, layer by layer from the bottom, each layer's in the order they
+    /// are lit.
+    pub rows: Vec<Row>,
 }
 
 impl Layers {
-    /// The code of each layer, from the bottom up, read from the file as it is asked for.
+    /// The code of each row, read from the file as it is asked for.
     pub(super) fn codes(&self) -> io::Result<impl Iterator<Item = io::Result<Vec<u8>>> + '_> {
         let mut file = BufReader::new(File::open(&self.path)?);
         let mut start = 0;
-        Ok(self.ends.iter().map(move |&end| {
-            let mut code = vec![0; (end - start) as usize];
-            start = end;
+        Ok(self.rows.iter().map(move |row| {
+            let mut code = vec![0; (row.end - start) as usize];
+            start = row.end;
             file.read_exact(&mut code)?;
             Ok(code)
         }))
@@ -140,18 +192,17 @@ pub(super) fn write_as(
     step: &mut dyn FnMut(f32) -> bool,
 ) -> Result<(), PrintError> {
     let narrowed = narrowed_to(settings, form.holds());
-    let bytes = layers.ends.last().copied().unwrap_or(0);
+    let bytes = layers.rows.last().map_or(0, |row| row.end);
     if form.most_bytes().is_some_and(|most| bytes > most) {
         return Err(PrintError::TooLarge);
     }
-    let count = layers.facts.len() as u32;
     let name = to.file_stem().unwrap_or_default().to_string_lossy();
     let job = Job {
         name: &name,
         settings: &narrowed.settings,
         layers,
         pictures,
-        time_s: print_time_s(&narrowed.settings, count),
+        time_s: print_time_s(&narrowed.settings, &layers.rows),
         resin_ml: resin_ml(&layers.facts, settings.layer_mm),
     };
     let failed = |error: io::Error| PrintError::io(to, &error);

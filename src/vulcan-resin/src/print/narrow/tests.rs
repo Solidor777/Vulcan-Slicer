@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use super::super::form::{Holds, Moving, Resting};
-use super::super::{FileKind, Format, Travel};
+use super::super::{Exposures, FileKind, Format, Travel};
 use super::*;
 use crate::raster::{Edges, Screen};
 
@@ -31,6 +31,8 @@ fn settings() -> PrintSettings {
         build_height_mm: 10.0,
         layer_mm: 0.05,
         exposure_s: 2.0,
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s: 32.0,
         bottom_layers: 6,
         transition_layers: 4,

@@ -12,7 +12,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
-use super::{code, scene, settings};
+use super::{TimesWay, code, scene, settings};
 use crate::raster::LayerRuns;
 
 #[cfg(test)]
@@ -43,11 +43,15 @@ impl Form for Pwsz {
         None
     }
 
-    /// A ZIP of the layer's one entry, so that the entry can be moved into the file without
-    /// deflating it again.
-    fn code(&self, index: u32, runs: &LayerRuns) -> Vec<u8> {
+    fn ways(&self) -> &'static [TimesWay] {
+        &[TimesWay::One, TimesWay::Second]
+    }
+
+    /// A ZIP of the picture's one entry, so that the entry can be moved into the file without
+    /// deflating it again. Its name is given as it is moved.
+    fn code(&self, runs: &LayerRuns) -> Vec<u8> {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        entry(&mut zip, &layer_name(index), &code::encode(runs))
+        entry(&mut zip, "layer", &code::encode(runs))
             .and_then(|()| zip.finish())
             .expect("a ZIP is written to memory")
             .into_inner()
@@ -78,12 +82,13 @@ impl Form for Pwsz {
         for (name, bytes) in &ahead {
             entry(&mut zip, name, bytes)?;
         }
-        for (index, packed) in (0..count).zip(layers.codes()?) {
+        for (row, packed) in layers.rows.iter().zip(layers.codes()?) {
+            let index = row.layer;
             if !step(index as f32 / count as f32) {
                 return Ok(false);
             }
             let mut packed = ZipArchive::new(Cursor::new(packed?))?;
-            zip.raw_copy_file(packed.by_index_raw(0)?)?;
+            zip.raw_copy_file_rename(packed.by_index_raw(0)?, layer_name(index))?;
         }
         // These entries state what the layers add up to; a reader looks an entry up by name,
         // not by place.

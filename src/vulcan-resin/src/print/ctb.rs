@@ -19,7 +19,7 @@ use std::path::Path;
 
 use super::bytes::{Table, density, ending_of, number, word};
 use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
-use super::{FileKind, Format, Moves, PrintError, PrintSettings, Travel};
+use super::{Exposures, FileKind, Format, Moves, PrintError, PrintSettings, TimesWay, Travel};
 use crate::raster::{Edges, LayerRuns, Run, Screen};
 
 /// What a file opens with.
@@ -80,10 +80,12 @@ impl Form for Ctb {
         None
     }
 
-    fn code(&self, index: u32, runs: &LayerRuns) -> Vec<u8> {
-        let mut data = code::encode(runs);
-        code::scramble(&mut data, KEY, index);
-        data
+    fn ways(&self) -> &'static [TimesWay] {
+        &[TimesWay::One, TimesWay::Again]
+    }
+
+    fn code(&self, runs: &LayerRuns) -> Vec<u8> {
+        code::encode(runs)
     }
 
     fn write(
@@ -121,11 +123,14 @@ impl Form for Ctb {
             (u64::from(ROW_BYTES) * u64::from(count)) as i64,
         ))?;
         let mut table = Table::default();
-        for (index, data) in (0..count).zip(layers.codes()?) {
+        for ((number, picture), data) in (0..).zip(&layers.rows).zip(layers.codes()?) {
+            let index = picture.layer;
             if !step(index as f32 / count as f32) {
                 return Ok(false);
             }
-            let data = data?;
+            let mut data = data?;
+            // A layer's code is scrambled by the number of its row.
+            code::scramble(&mut data, KEY, number);
             let moves = settings.moves_of_layer(index);
             let lift = moves.lift[0];
             let place = out.stream_position()? + u64::from(LONG_ROW_BYTES);
@@ -370,6 +375,8 @@ pub(super) fn open(
         build_height_mm: number(&header, 4),
         layer_mm: number(&header, 8),
         exposure_s: number(&header, 9),
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s: number(&header, 10),
         bottom_layers: word(&header, 12),
         transition_layers: word(&slicer, 15),

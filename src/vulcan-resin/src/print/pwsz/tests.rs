@@ -7,7 +7,7 @@ use serde_json::Value;
 use zip::ZipArchive;
 
 use crate::print::{
-    FileKind, Format, LayerFile, Moves, Picture, PrintFile, PrintSettings, Travel, pack,
+    Exposures, FileKind, Format, LayerFile, Moves, Picture, PrintFile, PrintSettings, Travel, pack,
     picture_sizes, write_print,
 };
 use crate::raster::{Edges, LayerRuns, Run, Screen};
@@ -37,6 +37,8 @@ pub(in crate::print) fn settings() -> PrintSettings {
         build_height_mm: 300.0,
         layer_mm: 0.05,
         exposure_s: 2.5,
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s: 33.0,
         bottom_layers: 5,
         transition_layers: 4,
@@ -85,9 +87,8 @@ fn each_newer_anycubic_ending_names_its_machine() {
             })
             .collect();
         let mut layers = LayerFile::create(&folder.join(format!("{ending}.layers"))).unwrap();
-        layers
-            .add(pack(0, &drawn, &SCREEN, &settings.file))
-            .unwrap();
+        let packed = pack(&drawn, &[], &settings.exposures, &SCREEN, &settings.file);
+        layers.add(packed).unwrap();
         let layers = layers.finish().unwrap();
         let target = folder.join(format!("print.{ending}"));
         write_print(&target, &settings, &layers, &pictures, &mut |_| true).unwrap();

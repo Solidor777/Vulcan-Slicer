@@ -10,7 +10,7 @@ use super::*;
 use crate::print::layers::{Layers, write_as};
 use crate::print::narrow::narrowed_to;
 use crate::print::pwsz::tests::settings;
-use crate::print::{LayerFacts, Picture};
+use crate::print::{LayerFacts, Picture, Row};
 use crate::raster::{Rings, draw};
 
 /// A screen of 1 mm pixels, wider than deep.
@@ -40,10 +40,14 @@ impl Drop for Folder {
 
 /// Writes `drawn` as the `.sl1` file `print.sl1` in `folder`.
 fn written(folder: &Path, settings: &PrintSettings, drawn: &[LayerRuns]) -> PathBuf {
-    let (mut codes, mut ends) = (Vec::new(), Vec::new());
+    let (mut codes, mut rows) = (Vec::new(), Vec::new());
     for (index, runs) in (0..).zip(drawn) {
-        codes.extend(Sl1.code(index, runs));
-        ends.push(codes.len() as u64);
+        codes.extend(Sl1.code(runs));
+        rows.push(Row {
+            layer: index,
+            time: 0,
+            end: codes.len() as u64,
+        });
     }
     let layers = Layers {
         path: folder.join("layers"),
@@ -54,7 +58,7 @@ fn written(folder: &Path, settings: &PrintSettings, drawn: &[LayerRuns]) -> Path
             };
             drawn.len()
         ],
-        ends,
+        rows,
     };
     fs::write(&layers.path, codes).unwrap();
     let pictures: Vec<Picture> = PICTURE_SIZES

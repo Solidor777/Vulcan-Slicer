@@ -9,7 +9,7 @@ use super::ctb::Ctb;
 use super::goo::Goo;
 use super::pwsz::Pwsz;
 use super::sl1::Sl1;
-use super::{FileKind, Format, Layers, Picture, PrintSettings};
+use super::{FileKind, Format, Layers, Picture, PrintSettings, TimesWay};
 use crate::raster::LayerRuns;
 
 /// What a form holds of the plate's movement.
@@ -77,8 +77,10 @@ pub(super) trait Form {
     fn picture_sizes(&self) -> &'static [[u32; 2]];
     /// The largest file the form can address, bytes; none without such a limit.
     fn most_bytes(&self) -> Option<u64>;
-    /// Layer `index`, counted from 0, as it goes into the file.
-    fn code(&self, index: u32, runs: &LayerRuns) -> Vec<u8>;
+    /// The ways the form can give parts of a layer different times.
+    fn ways(&self) -> &'static [TimesWay];
+    /// One picture of a layer as it goes into the file.
+    fn code(&self, runs: &LayerRuns) -> Vec<u8>;
     /// Writes the file. False when `step`, which is given the share done, asks to stop.
     fn write(
         &self,

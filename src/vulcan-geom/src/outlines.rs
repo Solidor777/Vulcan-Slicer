@@ -72,11 +72,33 @@ pub struct Outlines {
     pub points: Vec<Vec2>,
     /// For each ring, the index in `points` one past its last corner.
     pub ring_ends: Vec<u32>,
+    /// For each ring, the index of its solid and of its place among the solid's places.
+    pub ring_parts: Vec<[u32; 2]>,
     /// The gaps that straight lines closed in these rings.
     pub closed_gaps: Vec<ClosedGap>,
     /// For each solid, the area that its rings at one of its places go round, mm^2: holes count
     /// against it. Source: the shoelace formula.
     pub areas_mm2: Vec<f64>,
+}
+
+impl Outlines {
+    /// The rings of the places that `keep` chooses by the index of the solid and of the place.
+    /// The result lists no closed gaps and no areas.
+    pub fn only(&self, keep: impl Fn(usize, usize) -> bool) -> Outlines {
+        let mut kept = Outlines::default();
+        let mut from = 0;
+        for (&end, &part) in self.ring_ends.iter().zip(&self.ring_parts) {
+            let [solid, place] = part.map(|number| number as usize);
+            if keep(solid, place) {
+                kept.points
+                    .extend_from_slice(&self.points[from..end as usize]);
+                kept.ring_ends.push(kept.points.len() as u32);
+                kept.ring_parts.push(part);
+            }
+            from = end as usize;
+        }
+        kept
+    }
 }
 
 /// A straight line of a ring that stands where the mesh has a gap.
@@ -197,6 +219,7 @@ impl CutPlan {
                         .points
                         .extend(ring.iter().map(|&point| stand(point)));
                     outlines.ring_ends.push(outlines.points.len() as u32);
+                    outlines.ring_parts.push([solid as u32, place as u32]);
                 }
                 outlines
                     .closed_gaps

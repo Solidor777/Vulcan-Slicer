@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::print::layers::write_as;
 use crate::print::narrow::narrowed_to;
-use crate::print::{LayerFacts, Layers, Picture};
+use crate::print::{LayerFacts, Layers, Picture, Row};
 
 /// A folder of a test's own, moved to the recycle bin at the end.
 struct Folder(PathBuf);
@@ -45,6 +45,8 @@ fn settings() -> PrintSettings {
         build_height_mm: 165.0,
         layer_mm: 0.05,
         exposure_s: 2.5,
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s: 33.0,
         bottom_layers: 2,
         transition_layers: 3,
@@ -100,17 +102,21 @@ fn drawn() -> Vec<LayerRuns> {
 /// Writes `drawn` as a file at `target`.
 fn write(target: &Path, settings: &PrintSettings, drawn: &[LayerRuns]) {
     let path = target.with_extension("layers");
-    let (mut codes, mut ends, mut facts) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut codes, mut rows, mut facts) = (Vec::new(), Vec::new(), Vec::new());
     for (index, runs) in (0..).zip(drawn) {
-        codes.extend(Ctb.code(index, runs));
-        ends.push(codes.len() as u64);
+        codes.extend(Ctb.code(runs));
+        rows.push(Row {
+            layer: index,
+            time: 0,
+            end: codes.len() as u64,
+        });
         facts.push(LayerFacts {
             lit_px: runs.lit_px(),
             area_mm2: runs.area_px() * 0.25,
         });
     }
     fs::write(&path, &codes).unwrap();
-    let layers = Layers { path, facts, ends };
+    let layers = Layers { path, facts, rows };
     let pictures: Vec<Picture> = Ctb
         .picture_sizes()
         .iter()

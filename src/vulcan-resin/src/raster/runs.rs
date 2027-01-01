@@ -105,6 +105,36 @@ impl LayerRuns {
         total as f64 / 255.0
     }
 
+    /// This layer where `other`, of the same size, is lit at any grey; dark elsewhere.
+    pub fn where_lit(&self, other: &Self) -> Self {
+        self.joined(other, |own, theirs| if theirs > 0 { own } else { 0 })
+    }
+
+    /// This layer where `other`, of the same size, is dark; dark elsewhere.
+    pub fn where_dark(&self, other: &Self) -> Self {
+        self.joined(other, |own, theirs| if theirs == 0 { own } else { 0 })
+    }
+
+    /// The higher grey of this layer and `other`, of the same size, pixel by pixel.
+    pub fn brightest(&self, other: &Self) -> Self {
+        self.joined(other, u8::max)
+    }
+
+    /// The layer whose pixels are `grey` of this layer's and `other`'s, which is of the same
+    /// size.
+    fn joined(&self, other: &Self, grey: impl Fn(u8, u8) -> u8) -> Self {
+        let mut builder = Self::builder(self.width, self.height);
+        let (mut own, mut theirs) = (self.runs(), other.runs());
+        let (mut a, mut b) = (own.next(), theirs.next());
+        while let (Some(x), Some(y)) = (a, b) {
+            let length = x.length.min(y.length);
+            builder.push(length, grey(x.grey, y.grey));
+            a = remainder(x, length).or_else(|| own.next());
+            b = remainder(y, length).or_else(|| theirs.next());
+        }
+        builder.finish()
+    }
+
     /// The mean of layers of one size, pixel by pixel, rounded to the nearest grey.
     pub(super) fn mean(layers: &[Self]) -> Self {
         let mut builder = Self::builder(layers[0].width, layers[0].height);

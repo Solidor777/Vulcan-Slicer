@@ -9,8 +9,8 @@ use vulcan_task::{Pool, PoolConfig, Queue, TaskEnd};
 
 use super::*;
 use crate::print::{
-    FileKind, Format, LayerFile, Moves, Picture, PrintSettings, Travel, pack, picture_sizes,
-    write_print,
+    Exposures, FileKind, Format, LayerFile, Moves, Picture, PrintSettings, Travel, pack,
+    picture_sizes, write_print,
 };
 use crate::raster::{Edges, Run};
 
@@ -52,6 +52,8 @@ fn settings() -> PrintSettings {
         build_height_mm: 300.0,
         layer_mm: 0.05,
         exposure_s: 2.5,
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s: 30.0,
         bottom_layers: 1,
         transition_layers: 0,
@@ -95,10 +97,15 @@ fn layer(boxes: &[[u32; 4]], left: u32) -> LayerRuns {
 fn print_file(folder: &Path, name: &str, layers: &[LayerRuns]) -> PrintFile {
     let settings = settings();
     let mut packed = LayerFile::create(&folder.join(format!("{name}.zip"))).unwrap();
-    for (index, runs) in (0..).zip(layers) {
-        packed
-            .add(pack(index, runs, &settings.screen, &settings.file))
-            .unwrap();
+    for runs in layers {
+        let layer = pack(
+            runs,
+            &[],
+            &settings.exposures,
+            &settings.screen,
+            &settings.file,
+        );
+        packed.add(layer).unwrap();
     }
     let previews: Vec<Picture> = picture_sizes(&settings.file)
         .iter()

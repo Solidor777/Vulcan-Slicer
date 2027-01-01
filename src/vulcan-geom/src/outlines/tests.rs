@@ -180,6 +180,35 @@ fn a_copy_gives_the_rings_of_a_separate_model() {
 }
 
 #[test]
+fn outlines_name_their_solid_and_place() {
+    let place = |x: f64| PlateSpot {
+        turn: 0.0,
+        shift: DVec2::new(x, 0.0),
+    };
+    let first = solid(
+        boxed([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+        DAffine3::IDENTITY,
+        HERE,
+    );
+    // The lower triangle of the front face is left out, so that each place has a gap.
+    let mut open = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    open.faces.remove(0);
+    let mut second = solid(open, DAffine3::IDENTITY, place(20.0));
+    second.places.push(place(40.0));
+
+    let outlines = plan(vec![first, second], &[9.0], 2).outlines(0);
+    assert_eq!(outlines.ring_parts, [[0, 0], [1, 0], [1, 1]]);
+    assert_eq!(outlines.closed_gaps.len(), 2);
+
+    let only = outlines.only(|solid, place| (solid, place) == (1, 1));
+    assert_eq!(rings(&only), [rings(&outlines)[2]]);
+    assert_eq!(only.ring_parts, [[1, 1]]);
+    assert!(only.points.iter().all(|point| point.x >= 40.0));
+    assert!(only.closed_gaps.is_empty());
+    assert!(only.areas_mm2.is_empty());
+}
+
+#[test]
 fn the_outlines_are_the_same_on_1_and_7_workers() {
     // Enough boxes that every parallel loop has several pieces.
     let outlines = |workers| {

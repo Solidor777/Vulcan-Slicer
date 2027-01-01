@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::print::LayerFacts;
-use crate::print::Layers;
 use crate::print::layers::write_as;
+use crate::print::{Layers, Row};
 
 const PIXELS: [u32; 2] = [640, 480];
 
@@ -44,6 +44,8 @@ fn settings() -> PrintSettings {
         build_height_mm: 165.0,
         layer_mm: 0.05,
         exposure_s: 2.4,
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s: 33.0,
         bottom_layers: 3,
         transition_layers: 4,
@@ -91,11 +93,15 @@ fn written(folder: &Folder, form: &Goo, settings: &PrintSettings, drawn: &[Layer
     let mut layers = Layers {
         path: folder.0.join("layers"),
         facts: Vec::new(),
-        ends: Vec::new(),
+        rows: Vec::new(),
     };
     for (index, runs) in (0..).zip(drawn) {
-        codes.extend_from_slice(&form.code(index, runs));
-        layers.ends.push(codes.len() as u64);
+        codes.extend_from_slice(&form.code(runs));
+        layers.rows.push(Row {
+            layer: index,
+            time: 0,
+            end: codes.len() as u64,
+        });
         layers.facts.push(LayerFacts {
             lit_px: runs.lit_px(),
             area_mm2: runs.area_px() * 0.01,
@@ -215,8 +221,8 @@ fn a_prz_layer_holds_no_differences() {
     let drawn = [LayerRuns::from_runs(127, 1, ramp)];
     let differences = |code: &[u8]| code[1..code.len() - 1].iter().any(|byte| byte >> 6 == 0b10);
     let prz = Goo { differences: false };
-    assert!(!differences(&prz.code(0, &drawn[0])));
-    assert!(differences(&Goo { differences: true }.code(0, &drawn[0])));
+    assert!(!differences(&prz.code(&drawn[0])));
+    assert!(differences(&Goo { differences: true }.code(&drawn[0])));
 
     let mut settings = settings();
     settings.screen.pixels = [127, 1];

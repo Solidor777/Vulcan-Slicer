@@ -199,7 +199,8 @@ fn a_layer_for_the_sl1_is_as_prusa_states_the_screen() {
 
     let target = bench.folder.join("corner.sl1");
     let mut file = LayerFile::create(&bench.folder.join("layers.zip")).unwrap();
-    file.add(pack(0, &drawn, &settings.screen, &settings.file))
+    let once = &settings.exposures;
+    file.add(pack(&drawn, &[], once, &settings.screen, &settings.file))
         .unwrap();
     let previews: Vec<Picture> = picture_sizes(&settings.file)
         .iter()

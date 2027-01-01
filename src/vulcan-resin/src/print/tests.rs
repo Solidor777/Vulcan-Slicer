@@ -46,6 +46,8 @@ fn settings() -> PrintSettings {
         build_height_mm: 300.0,
         layer_mm: 0.05,
         exposure_s: 2.5,
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s: 33.0,
         bottom_layers: 1,
         transition_layers: 1,
@@ -101,9 +103,15 @@ fn previews() -> Vec<Picture> {
 /// Packs `layers` into a file in `folder`.
 fn packed(folder: &Path, settings: &PrintSettings, layers: &[LayerRuns]) -> Layers {
     let mut file = LayerFile::create(&folder.join("layers.zip")).unwrap();
-    for (index, runs) in (0..).zip(layers) {
-        file.add(pack(index, runs, &settings.screen, &settings.file))
-            .unwrap();
+    for runs in layers {
+        let packed = pack(
+            runs,
+            &[],
+            &settings.exposures,
+            &settings.screen,
+            &settings.file,
+        );
+        file.add(packed).unwrap();
     }
     file.finish().unwrap()
 }
@@ -200,7 +208,11 @@ fn a_save_that_cannot_be_written_keeps_the_old_file() {
     let mut layers = packed(&folder.0, &settings, &[layer(&[])]);
     // A layer that the file of layers does not hold stops the writing part way through.
     layers.facts.push(layers.facts[0]);
-    layers.ends.push(layers.ends[0] + 1);
+    layers.rows.push(Row {
+        layer: 1,
+        time: 0,
+        end: layers.rows[0].end + 1,
+    });
 
     let written = write_print(&target, &settings, &layers, &previews(), &mut |_| true);
 
@@ -215,10 +227,19 @@ fn hash(bytes: &[u8]) -> u64 {
     })
 }
 
-/// The entries of the print file at `path`, each as its name and its bytes as they are stored.
-/// The entry that names the system and the version of the program is left out, and the version in
-/// the scene entry is blanked, so that the rest is the same on every system and for every version.
+/// The bytes of the print file at `path` that stay the same for the same print. A ZIP gives each
+/// entry as its name and its bytes as they are stored. What names the system or the version of the
+/// program is left out or blanked, so that the rest is the same on every system and for every
+/// version.
 fn lasting_bytes(path: &Path) -> Vec<u8> {
+    let mut whole = fs::read(path).unwrap();
+    if !whole.starts_with(b"PK") {
+        // The version of the program, behind the version of the form, the mark and the name.
+        if path.extension().is_some_and(|ending| ending == "goo") {
+            whole[44..68].fill(0);
+        }
+        return whole;
+    }
     let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
     let mut bytes = Vec::new();
     for index in 0..zip.len() {
@@ -238,6 +259,11 @@ fn lasting_bytes(path: &Path) -> Vec<u8> {
             entry.read_to_end(&mut bytes).unwrap();
             // The program's name and version, behind the mark of the entry.
             bytes[start + 16..start + 80].fill(0);
+        } else if name == "config.ini" {
+            let mut text = String::new();
+            let mut entry = zip.by_index(index).unwrap();
+            entry.read_to_string(&mut text).unwrap();
+            bytes.extend_from_slice(text.replace(env!("CARGO_PKG_VERSION"), "").as_bytes());
         } else {
             let mut entry = zip.by_index_raw(index).unwrap();
             entry.read_to_end(&mut bytes).unwrap();
@@ -247,19 +273,49 @@ fn lasting_bytes(path: &Path) -> Vec<u8> {
 }
 
 #[test]
-fn a_pp1m_is_written_as_it_was() {
+fn every_form_is_written_as_it_was() {
     let folder = Folder::new("as-it-was");
-    let target = folder.0.join("print.pp1m");
-    let settings = settings();
     let drawn = [
         layer(&[]),
         layer(&[(100, 0), (10_000, 255)]),
         layer(&[(20, 1), (20, 100), (20, 255)]),
+        layer(&[(11_520, 0), (300, 255), (7, 128)]),
+        layer(&[(50_000, 0), (123_456, 255)]),
+        layer(&[(5, 255)]),
+        layer(&[(1_000_000, 0), (40, 64), (40, 255)]),
     ];
-    let layers = packed(&folder.0, &settings, &drawn);
-    write_print(&target, &settings, &layers, &previews(), &mut |_| true).unwrap();
+    let forms = [
+        ("pp1m", Format::Pwsz, 0xff16_c97e_d7ee_3812_u64),
+        (
+            "pwmx",
+            Format::Anycubic { version: 516 },
+            0x6b46_74da_c22b_4133_u64,
+        ),
+        ("ctb", Format::Ctb, 0xe92e_a3f2_0c16_a634_u64),
+        ("goo", Format::Goo, 0x70d1_0259_8560_80bd_u64),
+        ("sl1", Format::Sl1, 0x21f2_53ce_045c_e844_u64),
+    ];
+    for (ending, format, was) in forms {
+        let mut settings = settings();
+        settings.bottom_layers = 2;
+        settings.transition_layers = 2;
+        settings.file = FileKind {
+            format,
+            ending: ending.to_owned(),
+        };
+        let pictures: Vec<Picture> = picture_sizes(&settings.file)
+            .iter()
+            .map(|&size| Picture {
+                size,
+                rgba: vec![255; (size[0] * size[1] * 4) as usize],
+            })
+            .collect();
+        let target = folder.0.join(format!("print.{ending}"));
+        let layers = packed(&folder.0, &settings, &drawn);
+        write_print(&target, &settings, &layers, &pictures, &mut |_| true).unwrap();
 
-    assert_eq!(hash(&lasting_bytes(&target)), 0x5417_d602_f455_c60a);
+        assert_eq!(hash(&lasting_bytes(&target)), was, "{ending}");
+    }
 }
 
 /// A form that addresses no more than 32 bits of bytes, and is never to be written.
@@ -284,7 +340,11 @@ impl Form for Limited {
         Some(4_294_967_295)
     }
 
-    fn code(&self, _: u32, _: &LayerRuns) -> Vec<u8> {
+    fn ways(&self) -> &'static [TimesWay] {
+        &[TimesWay::One]
+    }
+
+    fn code(&self, _: &LayerRuns) -> Vec<u8> {
         unreachable!("the test codes no layer")
     }
 
@@ -305,7 +365,11 @@ fn a_file_over_the_limit_is_refused_before_it_is_begun() {
     let layers = Layers {
         path: folder.0.join("layers"),
         facts: Vec::new(),
-        ends: vec![5_000_000_000],
+        rows: vec![Row {
+            layer: 0,
+            time: 0,
+            end: 5_000_000_000,
+        }],
     };
 
     let written = write_as(&Limited, &target, &settings(), &layers, &[], &mut |_| true);

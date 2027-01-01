@@ -15,7 +15,9 @@ use std::path::Path;
 use super::bytes::{density, ending_of, field_text, shortest, text_field};
 use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
 use super::scene::micron;
-use super::{FileKind, Format, Moves, Picture, PrintError, PrintSettings, Travel};
+use super::{
+    Exposures, FileKind, Format, Moves, Picture, PrintError, PrintSettings, TimesWay, Travel,
+};
 use crate::raster::{Edges, LayerRuns, Run, Screen};
 
 /// The sizes of the two preview pictures, smallest first.
@@ -76,7 +78,11 @@ impl Form for Goo {
         None
     }
 
-    fn code(&self, _index: u32, runs: &LayerRuns) -> Vec<u8> {
+    fn ways(&self) -> &'static [TimesWay] {
+        &[TimesWay::One, TimesWay::Again]
+    }
+
+    fn code(&self, runs: &LayerRuns) -> Vec<u8> {
         code::encode(runs, self.differences)
     }
 
@@ -88,7 +94,8 @@ impl Form for Goo {
     ) -> io::Result<bool> {
         out.write_all(&header(job))?;
         let count = job.layers.facts.len() as u32;
-        for (index, code) in (0..count).zip(job.layers.codes()?) {
+        for (row, code) in job.layers.rows.iter().zip(job.layers.codes()?) {
+            let index = row.layer;
             if !step(index as f32 / count as f32) {
                 return Ok(false);
             }
@@ -443,6 +450,8 @@ fn read_header(header: &[u8], name: &str) -> Option<(PrintSettings, u32, u32)> {
         build_height_mm,
         layer_mm,
         exposure_s,
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s,
         bottom_layers,
         transition_layers,

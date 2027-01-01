@@ -87,6 +87,19 @@ fn runs_past_the_end_of_the_layer_are_dropped() {
 }
 
 #[test]
+fn two_layers_are_joined_pixel_by_pixel() {
+    let own = runs_of(6, &[(2, 0), (3, 100), (1, 200)]);
+    let other = runs_of(6, &[(1, 50), (2, 0), (2, 255), (1, 0)]);
+
+    assert_eq!(expanded(&own.where_lit(&other)), [0, 0, 0, 100, 100, 0]);
+    assert_eq!(expanded(&own.where_dark(&other)), [0, 0, 100, 0, 0, 200]);
+    assert_eq!(
+        expanded(&own.brightest(&other)),
+        [50, 0, 100, 255, 255, 200]
+    );
+}
+
+#[test]
 fn area_px_counts_a_half_lit_pixel_as_a_half() {
     let mut builder = LayerRuns::builder(2, 2);
     builder.push(1, 255);

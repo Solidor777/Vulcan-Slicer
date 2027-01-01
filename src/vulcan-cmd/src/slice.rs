@@ -723,14 +723,15 @@ impl PlateSlice {
         let (Some(made), Some(settings)) = (&self.made, &self.now.print) else {
             return (None, Vec::new());
         };
-        let count = made.layers.facts.len() as u32;
         let ml = resin_ml(&made.layers.facts, made.prepared.layer_mm);
         let complete = self
             .now
             .incomplete
             .is_none()
             .then(|| narrowed(settings).settings);
-        let file_times = complete.as_ref().map(|of| layer_times_s(of, count));
+        let file_times = complete
+            .as_ref()
+            .map(|of| layer_times_s(of, &made.layers.rows));
         let times = match (&complete, &file_times) {
             (Some(of), Some(file_times)) => {
                 // The layers of the file are those of the plate without the skipped ones.

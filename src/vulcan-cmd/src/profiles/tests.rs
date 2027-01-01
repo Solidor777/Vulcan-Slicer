@@ -7,7 +7,8 @@ use std::sync::Arc;
 use vulcan_graph::scene::PLATE;
 use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
 use vulcan_profile::{Kind, Profile};
-use vulcan_resin::print::{FileKind, Format, LayerFile, Moves, Picture, PrintSettings, Travel};
+use vulcan_resin::print::{Exposures, FileKind, Format, LayerFile, Moves, Picture};
+use vulcan_resin::print::{PrintSettings, Travel};
 use vulcan_resin::print::{pack, picture_sizes, write_print};
 use vulcan_resin::raster::{Edges, LayerRuns, Run, Screen};
 use vulcan_task::PoolConfig;
@@ -176,7 +177,8 @@ fn print_file(folder: &std::path::Path, settings: &PrintSettings) -> PathBuf {
         grey: 255,
     };
     let runs = LayerRuns::from_runs(width, height, [lit]);
-    file.add(pack(0, &runs, &settings.screen, &settings.file))
+    let once = &settings.exposures;
+    file.add(pack(&runs, &[], once, &settings.screen, &settings.file))
         .unwrap();
     let previews: Vec<Picture> = picture_sizes(&settings.file)
         .iter()
@@ -214,6 +216,8 @@ fn a_resin_reads_out_of_a_print_file() {
         build_height_mm: 100.0,
         layer_mm: 0.05,
         exposure_s: 2.5,
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s: 33.0,
         bottom_layers: 4,
         transition_layers: 3,
@@ -404,6 +408,8 @@ fn a_resin_is_read_from_each_kind_of_file() {
             build_height_mm: 100.0,
             layer_mm: 0.05,
             exposure_s: 2.5,
+            exposures: Exposures::default(),
+            support_exposure_s: None,
             bottom_exposure_s: 33.0,
             bottom_layers: 4,
             transition_layers: 3,

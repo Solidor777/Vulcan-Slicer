@@ -16,7 +16,7 @@ use vulcan_graph::{
 };
 use vulcan_io::{read_stl, write_stl};
 use vulcan_profile::{Kind, Library, Profile, photon_p1_max, start_values};
-use vulcan_resin::print::{LayerFile, PrintFile, pack};
+use vulcan_resin::print::{Exposures, LayerFile, PrintFile, pack};
 use vulcan_resin::raster::{Edges, LayerRuns, Rings, Screen, draw};
 use vulcan_resin::repair::LayerRepair;
 use vulcan_task::{Pool, PoolConfig, Queue, TaskContext};
@@ -1165,7 +1165,8 @@ fn repairs_off_leave_the_layer_file_as_it_was() {
             let Ok((_, seen)) = looked else {
                 panic!("layer {layer} cannot be drawn");
             };
-            let packed = pack(layer, &seen.runs, &prepared.screen, &prepared.file);
+            let once = Exposures::default();
+            let packed = pack(&seen.runs, &[], &once, &prepared.screen, &prepared.file);
             file.add(packed).unwrap();
         }
         file.finish().unwrap()
@@ -1181,7 +1182,7 @@ fn repairs_off_leave_the_layer_file_as_it_was() {
 
     assert_eq!(made.facts.len(), 130);
     assert_eq!(made.facts, alone.facts);
-    assert_eq!(made.ends, alone.ends);
+    assert_eq!(made.rows, alone.rows);
     assert_eq!(fs::read(&made.path).unwrap(), fs::read(&path).unwrap());
     assert_eq!(plate.info().repaired, RepairSum::default());
 }

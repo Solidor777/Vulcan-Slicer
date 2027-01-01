@@ -27,7 +27,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::bytes::ending_of;
 use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
-use super::{FileKind, Format, Moves, PrintError, PrintSettings, Travel, code};
+use super::{
+    Exposures, FileKind, Format, Moves, PrintError, PrintSettings, TimesWay, Travel, code,
+};
 use crate::raster::{Edges, LayerRuns, Run, Screen};
 
 #[cfg(test)]
@@ -74,8 +76,12 @@ impl Form for Sl1 {
         None
     }
 
+    fn ways(&self) -> &'static [TimesWay] {
+        &[TimesWay::One]
+    }
+
     /// The layer's PNG, turned to portrait.
-    fn code(&self, _: u32, runs: &LayerRuns) -> Vec<u8> {
+    fn code(&self, runs: &LayerRuns) -> Vec<u8> {
         // Row i of the picture is the screen's column i, read from the screen's last row.
         grey_png(&turned(runs, true, false))
     }
@@ -465,6 +471,8 @@ pub(super) fn open(
         build_height_mm: number(&slicer, "max_print_height"),
         layer_mm: number(&config, "layerHeight"),
         exposure_s: number(&config, "expTime"),
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s: number(&config, "expTimeFirst"),
         // The printer lights the first layer alone at the full bottom exposure.
         bottom_layers: 1,

@@ -16,6 +16,7 @@ mod settings;
 mod sl1;
 #[cfg(test)]
 mod tests;
+mod times;
 
 use std::io;
 use std::path::Path;
@@ -23,9 +24,10 @@ use std::path::Path;
 use vulcan_io::{file_name, io_failure};
 
 pub use code::{grey_png, layer_png, picture_png};
-pub use layers::{LayerFacts, LayerFile, Layers, PackedLayer, pack, write_print};
+pub use layers::{LayerFacts, LayerFile, Layers, PackedLayer, Row, pack, write_print};
 pub use narrow::{LeftOut, MoveSetting, Narrowed, narrowed, states_movement};
 pub use reader::PrintFile;
+pub use times::{Exposures, TimesWay};
 
 use crate::raster::{Edges, Screen};
 
@@ -59,6 +61,11 @@ pub struct FileKind {
 /// The sizes of the pictures a print file of the kind `file` shows, dots across and down.
 pub fn picture_sizes(file: &FileKind) -> &'static [[u32; 2]] {
     form::form_of(file).picture_sizes()
+}
+
+/// The ways a print file of the kind `file` can give parts of a layer different times.
+pub fn ways_of(file: &FileKind) -> &'static [TimesWay] {
+    form::form_of(file).ways()
 }
 
 /// A picture of the plate that a print file shows.
@@ -141,8 +148,13 @@ pub struct PrintSettings {
     pub build_height_mm: f64,
     /// Thickness of each layer, millimetres.
     pub layer_mm: f64,
-    /// How long a normal layer is lit, seconds.
+    /// How long the first picture of a normal layer is lit, seconds.
     pub exposure_s: f64,
+    /// The exposures of the later pictures.
+    pub exposures: Exposures,
+    /// How long the resin asks for supports to be lit in each normal layer, seconds; none when
+    /// it asks for no time of their own.
+    pub support_exposure_s: Option<f64>,
     /// How long a bottom layer is lit, seconds.
     pub bottom_exposure_s: f64,
     /// How many first layers get the bottom values.

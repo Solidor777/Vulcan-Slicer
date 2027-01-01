@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use vulcan_geom::outlines::{CutPlan, Outlines};
 use vulcan_graph::{ObjectId, ParamValues};
 use vulcan_resin::checks::{Cured, Grip, LayerFigure, cure};
-use vulcan_resin::print::{LayerFile, PackedLayer, PrintError, pack};
+use vulcan_resin::print::{Exposures, LayerFile, PackedLayer, PrintError, pack};
 use vulcan_resin::raster::{LayerRuns, Rings, Screen, draw};
 use vulcan_resin::repair::{LayerRepair, Repaired, Repairer, apply};
 use vulcan_task::{Cancelled, Queue, TaskContext};
@@ -323,9 +323,10 @@ fn figure(prepared: &Prepared, runs: &LayerRuns) -> (LayerFigure, Cured) {
     (cured.figure(), cured)
 }
 
-fn packed(prepared: &Prepared, index: u32, runs: &LayerRuns) -> PackedLayer {
+fn packed(prepared: &Prepared, runs: &LayerRuns) -> PackedLayer {
     vulcan_prof::scope!(crate::CMD, "slice.pack");
-    pack(index, runs, &prepared.screen, &prepared.file)
+    let once = Exposures::default();
+    pack(runs, &[], &once, &prepared.screen, &prepared.file)
 }
 
 /// Draws every layer and writes it, each on the worker that drew it.
@@ -346,7 +347,7 @@ fn write_as_drawn(
             }
             let (runs, gaps, areas) = drawn(prepared, plan, layer);
             let (figure, cured) = figure(prepared, &runs);
-            let packed = Some(packed(prepared, layer, &runs));
+            let packed = Some(packed(prepared, &runs));
             coverage.add(prepared, &runs);
             let mut writer = writing();
             let drawn = Drawn {
@@ -397,7 +398,7 @@ fn write_repaired(
         let made: Vec<((LayerFigure, Cured), Option<PackedLayer>)> = task
             .map_chunks(&numbered, 1, |_, chunk| {
                 let made = chunk.iter().map(|(number, layer)| {
-                    let packed = number.map(|number| packed(prepared, number, &layer.runs));
+                    let packed = number.map(|_| packed(prepared, &layer.runs));
                     if number.is_some() {
                         coverage.add(prepared, &layer.runs);
                     }

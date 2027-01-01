@@ -16,7 +16,9 @@ use std::path::Path;
 use self::tables::{Addresses, LAYER_ROW_BYTES, NAMED_BYTES, named};
 use super::bytes::{density, ending_of, field_text, number, word};
 use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
-use super::{FileKind, Format, Moves, PrintError, PrintSettings, Travel, code};
+use super::{
+    Exposures, FileKind, Format, Moves, PrintError, PrintSettings, TimesWay, Travel, code,
+};
 use crate::raster::{Edges, LayerRuns, Run, Screen};
 
 /// The pictures: the first of all versions, and the second of 518.
@@ -61,7 +63,11 @@ impl Form for Anycubic {
         Some(u32::MAX.into())
     }
 
-    fn code(&self, _index: u32, runs: &LayerRuns) -> Vec<u8> {
+    fn ways(&self) -> &'static [TimesWay] {
+        &[TimesWay::One]
+    }
+
+    fn code(&self, runs: &LayerRuns) -> Vec<u8> {
         if self.on_off {
             planes::encode(runs)
         } else {
@@ -456,6 +462,8 @@ fn read(
         build_height_mm: stated(32),
         layer_mm: number(&head, 1),
         exposure_s: number(&head, 2),
+        exposures: Exposures::default(),
+        support_exposure_s: None,
         bottom_exposure_s: number(&head, 4),
         bottom_layers: number(&head, 5) as u32,
         transition_layers: word(&head, 18),

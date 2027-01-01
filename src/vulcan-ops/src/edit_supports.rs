@@ -23,6 +23,7 @@ use vulcan_support::edit::{self, Refused};
 use vulcan_support::fins;
 use vulcan_support::mesher;
 use vulcan_support::placed::{Clearances, ModelParts, Obstacle, Placed};
+use vulcan_support::rules;
 use vulcan_support::{
     EditResult, EditState, Group, LostWhy, Maker, NoStand, Raft, Shape, SupportSet, SupportType,
 };
@@ -124,7 +125,7 @@ impl StepType for EditSupportsStep {
     }
 
     fn version(&self) -> u32 {
-        3
+        4
     }
 
     fn inputs(&self) -> &[InputDef] {
@@ -194,6 +195,13 @@ fn edited(
         .collect();
     let pass = begin(&mut set, &own);
     let mut walls = Walls::of(&set, task)?;
+    // The tips of rules as they come in: one that an edit moves is a person's own.
+    let ruled: Vec<Spot> = set
+        .tips
+        .iter()
+        .filter(|tip| matches!(tip.maker, Maker::Rule { .. }))
+        .map(|tip| tip.spot)
+        .collect();
     // What the edits so far chose, also those of an edit that is off or lost.
     let mut chosen = Chosen::default();
     for item in items(settings, "edits") {
@@ -219,6 +227,18 @@ fn edited(
             "move_fin" => chosen.fins.push(ends(values, ["to_first", "to_second"])),
             _ => {}
         }
+    }
+    let doubled = rules::held_by_hand(&set, &ruled);
+    if !doubled.is_empty() {
+        Hand {
+            set: &mut set,
+            model: &model,
+            walls: &mut walls,
+            chosen: None,
+            pass,
+            task,
+        }
+        .remove(&doubled, &[])?;
     }
     finished(input, &model, set, task)
 }

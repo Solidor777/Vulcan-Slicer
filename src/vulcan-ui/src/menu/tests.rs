@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use vulcan_cmd::engine::{Engine, EngineConfig};
 use vulcan_cmd::{CheckKind, Mod, Platform};
 use vulcan_task::PoolConfig;
@@ -140,6 +142,37 @@ fn every_built_in_command_has_a_place() {
     with_bar(|bar| {
         let unplaced = bar.unplaced_groups();
         assert!(unplaced.is_empty(), "{unplaced:#?}");
+    });
+}
+
+/// A menu of long entries, many times what one column of a low window holds, keeps every entry on
+/// one line.
+#[test]
+fn a_menu_in_columns_keeps_every_entry_on_one_line() {
+    with_bar(|bar| {
+        let names: Vec<String> = (0..60)
+            .map(|number| format!("Set the colour of part {number}"))
+            .collect();
+        let entries: Vec<MenuEntry> = names
+            .iter()
+            .map(|name| MenuEntry::Note { text: name.clone() })
+            .collect();
+        let session = bar.env.session();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 480.0))
+            .build_ui(|ui| {
+                ui.menu_button("Object", |ui| {
+                    super::draw(ui, session, &entries, &mut Vec::new(), &mut Vec::new());
+                });
+            });
+        harness.get_by_label("Object").click();
+        harness.run();
+        harness.run();
+        for name in &names {
+            let rect = harness.get_by_label(name).rect();
+            let one_line = rect.height() < 30.0 && rect.width() > 100.0;
+            assert!(one_line, "{name}: {rect:?}");
+        }
     });
 }
 

@@ -6,7 +6,7 @@ use vulcan_graph::{KindId, ObjectId, Value, built_in_name as name, scene};
 use crate::checks::CheckState;
 use crate::fixtures::{Scene, link};
 use crate::issues::tests::save_resin;
-use crate::{FixAct, Issue, IssueKind};
+use crate::{FixAct, Issue, IssueKind, ListRow};
 
 /// A block of `size` with a box cut out of it for each of `cores`: its size, and how far its
 /// middle is from that of the block.
@@ -227,4 +227,39 @@ fn a_step_that_is_off_gets_no_hole() {
         panic!("the step has holes");
     };
     assert_eq!(items.len(), held.len());
+}
+
+#[test]
+fn a_vent_with_no_way_out_says_so_until_the_cup_is_gone() {
+    // A pocket open to the plate, inside a moat that every level way out of it crosses.
+    let core = |size: Vec3, x: f64, y: f64| (size, DVec3::new(x, y, -2.0));
+    let (side, end) = (Vec3::new(4.0, 20.0, 10.0), Vec3::new(12.0, 4.0, 10.0));
+    let cores = [
+        core(Vec3::new(6.0, 6.0, 10.0), 0.0, 0.0),
+        core(side, -8.0, 0.0),
+        core(side, 8.0, 0.0),
+        core(end, 0.0, -8.0),
+        core(end, 0.0, 8.0),
+    ];
+    let (mut scene, block, plate) = checked("vent-no-way", Vec3::new(30.0, 30.0, 10.0), &cores);
+    let middle = scene.engine.world_box(block).unwrap().centre().truncate();
+    let off = |issue: &Issue| issue.at.truncate().distance(middle);
+    let mut found = issues_of(&mut scene, plate, IssueKind::Cup);
+    found.sort_by(|a, b| off(a).total_cmp(&off(b)));
+    let told = |scene: &Scene| {
+        let rows = scene.engine.list_rows(plate);
+        rows.iter().find_map(|row| match row {
+            ListRow::Problem(problem) if problem.text.key().to_string() == "shape.no_way_out" => {
+                Some(problem.text.clone())
+            }
+            _ => None,
+        })
+    };
+
+    press(&mut scene, &found[0], "shape.vent");
+    assert!(told(&scene).is_some(), "the refusal is listed");
+
+    press(&mut scene, &found[0], "shape.fill_hollow");
+    issues_of(&mut scene, plate, IssueKind::Cup);
+    assert_eq!(told(&scene), None);
 }

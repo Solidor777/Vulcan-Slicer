@@ -186,7 +186,8 @@ impl Appearance {
             let swatch_name = strings.format(PrefsText::RoleColour, &[("role", name)]);
             let help = strings.text(role.help());
             let swatch = ui.add_enabled(own, swatch).on_hover_text(help);
-            let swatch = swatch.on_disabled_hover_text(help);
+            let stock = strings.text(PrefsText::BuiltInColour);
+            let swatch = swatch.on_disabled_hover_text(format!("{help}\n{stock}"));
             let swatch = swatch.accessible_name(&swatch_name);
             Popup::from_toggle_button_response(&swatch)
                 .close_behavior(PopupCloseBehavior::CloseOnClickOutside)

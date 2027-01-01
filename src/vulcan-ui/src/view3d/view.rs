@@ -1114,7 +1114,7 @@ impl View3dView {
     fn combine(shared: &Mutex<Shared>, cx: &mut PanelContext<'_>, hit: Option<ObjectId>) {
         let waiting = lock(shared).other;
         let Some((model, (command, _))) =
-            waiting.and_then(|(model, other)| Some((model, other.parts()?)))
+            waiting.and_then(|((model, _), other)| Some((model, other.parts()?)))
         else {
             return;
         };
@@ -1505,10 +1505,11 @@ impl View3dView {
             let colour = theme::mesh_colour(ui.ctx(), Role::Model);
             body::items(ui.ctx(), layers, colour)
         });
-        if shows {
+        if shows || cx.session().issue().is_some() {
             let mut marked = shown_issues(cx);
+            // The chosen issue keeps its shape where the marks of the others are switched off.
             // Shapes of issues tint the colours of a colour view: only the chosen one keeps its.
-            if lock(&self.shared).colours() != ColourChoice::Own {
+            if !shows || lock(&self.shared).colours() != ColourChoice::Own {
                 let chosen = cx.session().issue();
                 marked.retain(|issue| Some(issue.key.as_str()) == chosen);
             }
@@ -1555,6 +1556,7 @@ impl View3dView {
                 plate,
                 handles: &handles,
                 cut: plane,
+                cut_only: cutting.map(|view| view.model()),
                 extras: &extras,
                 body: &body_items,
                 look,
@@ -1606,7 +1608,7 @@ impl View3dView {
             let handles =
                 tool != Tool::Paint && support.is_some_and(|held| held.tool == SupportTool::Select);
             self.support
-                .paint_fins(&painter, cx, sight, models, handles);
+                .paint_handles(&painter, cx, sight, models, handles);
         }
         let pointer = ui.input(|input| input.pointer.hover_pos());
         let hovered = pointer.and_then(|at| lay::under(&over.faces, at));
@@ -1749,7 +1751,12 @@ impl View3dView {
             (None, Some(pos)) if rect.contains(pos) && hole_note.is_some() => {
                 if let Some(note) = hole_note {
                     let note = cx.strings().text(note);
-                    text(pos + egui::vec2(14.0, 14.0), Align2::LEFT_TOP, note);
+                    // Near an edge of the view the note moves inwards, so that all of it shows.
+                    let font = FontId::proportional(TAG_FONT);
+                    let size = painter.layout_no_wrap(note.to_owned(), font, ink).size();
+                    let last = rect.max - size - egui::Vec2::splat(TAG_ROOM);
+                    let at = (pos + egui::vec2(14.0, 14.0)).min(last);
+                    text(at, Align2::LEFT_TOP, note);
                 }
             }
             (None, Some(pos)) if rect.contains(pos) => {
@@ -1912,11 +1919,13 @@ impl PanelView for View3dView {
             ui.vertical(|ui| {
                 let mut models = models(cx.session(), cx.evaluator());
                 let tools = cx.tools();
-                // The wait for another model belongs to the model it was started for.
+                // The wait for another model belongs to the model it was started for, and to the
+                // project as it was then.
                 let selected = cx.session().selection().primary();
+                let revision = cx.session().editor().document().revision();
                 lock(&self.shared)
                     .other
-                    .take_if(|(model, _)| Some(*model) != selected);
+                    .take_if(|((model, at), _)| Some(*model) != selected || *at != revision);
                 for model in &mut models {
                     model.faint = tools.contains(&model.id);
                     let skins = cx.skinned(model.id);
@@ -1932,7 +1941,7 @@ impl PanelView for View3dView {
                 };
                 let other = lock(&self.shared)
                     .other
-                    .and_then(|(_, other)| other.parts());
+                    .and_then(|((kept, _), other)| Some((kept, other.parts()?)));
                 let target = target(cx.session(), cx.evaluator(), |id| cx.world_box(id));
                 if selected_nodes(cx.session()).is_empty() {
                     self.copies = None;
@@ -1976,8 +1985,9 @@ impl PanelView for View3dView {
                         if !how_many(ui, cx, copies) {
                             self.copies = None;
                         }
-                    } else if let Some((_, hint)) = other {
-                        ui.label(cx.strings().text(hint));
+                    } else if let Some((kept, (_, hint))) = other {
+                        let kept = name_of(cx.session(), kept);
+                        ui.label(cx.strings().format(hint, &[("model", &kept)]));
                     } else if unchosen {
                         ui.label(cx.strings().text(View3dText::ChooseModel));
                         if numbered {

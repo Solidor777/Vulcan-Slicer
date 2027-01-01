@@ -45,6 +45,10 @@ define_texts! {
         FromLayer => "view3d.from_layer" = "From layer",
         LayerKnob => "view3d.layer_knob" = "Layer knob",
         FromKnob => "view3d.from_knob" = "From layer knob",
+        LayerKnobHelp => "view3d.layer_knob_help"
+            = "The layer shown. Drag it up or down, or click it and use the arrow keys.",
+        FromKnobHelp => "view3d.from_knob_help"
+            = "The lowest layer shown. Drag it up to hide the layers below, and double-click it to show them again.",
         SmallestBottom => "view3d.smallest_bottom" = "Smallest bottom",
         SmallestBottomHelp => "view3d.smallest_bottom_help"
             = "Goes to the bottom layer that prints the least area. Bottom layers are the first ones, lit longer to stick to the plate.",
@@ -351,9 +355,6 @@ impl Slider {
                     response.clone().on_hover_text_at_pointer(text);
                 }
             }
-            if !on_tick {
-                response.clone().on_hover_text(track_help(cx));
-            }
             let knob_at = |layer: u32| {
                 Rect::from_center_size(
                     Pos2::new(track.center().x, y(layer as f32 + 0.5)),
@@ -367,6 +368,13 @@ impl Slider {
             ];
             let (lower_knob, lower_steps) = knob(ui, ids[0], lower);
             let (upper_knob, upper_steps) = knob(ui, ids[1], upper);
+            // A knob says what it is in place of what the track says.
+            let on_knob = response
+                .hover_pos()
+                .is_some_and(|at| upper.contains(at) || lower.contains(at));
+            if !on_tick && !on_knob {
+                response.clone().on_hover_text(track_help(cx));
+            }
             for (knob, text, at) in [
                 (&lower_knob, SliderText::FromKnob, low),
                 (&upper_knob, SliderText::LayerKnob, layer),
@@ -374,6 +382,16 @@ impl Slider {
                 let label = cx.strings().text(text);
                 let number = f64::from(at) + 1.0;
                 knob.widget_info(|| WidgetInfo::slider(true, number, label));
+            }
+            if !on_tick {
+                for (knob, help) in [
+                    (&lower_knob, SliderText::FromKnobHelp),
+                    (&upper_knob, SliderText::LayerKnobHelp),
+                ] {
+                    let help = cx.strings().text(help);
+                    knob.clone()
+                        .on_hover_text(format!("{help}\n{}", track_help(cx)));
+                }
             }
             for (rect, knob) in [(lower, &lower_knob), (upper, &upper_knob)] {
                 painter.rect_filled(rect, 2.0, ui.visuals().strong_text_color());

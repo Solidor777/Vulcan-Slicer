@@ -191,10 +191,11 @@ pub struct Body {
 
 impl Body {
     /// The width under which a gap or a hole of the print may be closed in the body,
-    /// millimetres; none where each cell is one pixel.
+    /// millimetres: twice a cell, as a cell is cured when any pixel in it is. None where each cell
+    /// is one pixel.
     pub fn gaps_mm(&self) -> Option<f64> {
         let [across, along] = self.cell_mm;
-        (across > self.pixel_mm[0]).then(|| across.max(along))
+        (across > self.pixel_mm[0]).then(|| 2.0 * across.max(along))
     }
 }
 

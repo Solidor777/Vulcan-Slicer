@@ -19,7 +19,8 @@ use crate::theme::{self, Role};
 define_texts! {
     enum OutlineText {
         Outlines => "preview.outlines" = "Outlines",
-        OutlinesHelp => "preview.outlines_help" = "Draws over the pieces of the layer.",
+        OutlinesHelp => "preview.outlines_help"
+            = "Draws lines, boxes or circles over this picture to show where the hardened parts and hollows are.",
         Bounds => "preview.outline_box" = "Outline box",
         BoundsHelp => "preview.outline_box_help" = "A box round each piece and hollow.",
         LayerBox => "preview.outline_layer_box" = "Layer box",

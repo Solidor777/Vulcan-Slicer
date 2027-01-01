@@ -52,7 +52,7 @@ pub(super) fn problem_row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, problem:
         ui.label(icon_text(glyph::FAILED).color(ui.visuals().error_fg_color));
         let label = ui.label(line);
         if problem.text.key().to_string() == PEEL {
-            label.on_hover_text(cx.strings().text(IssueText::Estimate));
+            label.on_hover_text(cx.strings().text(IssueText::PeelHelp));
         }
         // A fix that leads to the trouble takes the place of the row's own button.
         let leads = problem.fixes.iter().any(|fix| {

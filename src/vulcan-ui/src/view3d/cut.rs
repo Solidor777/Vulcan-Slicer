@@ -17,7 +17,7 @@ use vulcan_render::{
 
 use super::bars::View3dText;
 use super::scene::{Model, Parts};
-use super::{command_id, name};
+use super::{Tool, command_id, name};
 use crate::PanelContext;
 
 /// Every choice of what is kept, with its id, its name and its hover text. The side kept by
@@ -292,6 +292,10 @@ impl CutTool {
                 (name("keep"), Value::Choice(view.keep.to_owned())),
             ]);
             cx.run_command(command_id("shape.cut"), values, None);
+            // Without the tool both halves show.
+            let select = Value::Choice(Tool::Select.id().to_owned());
+            let settings = ParamValues::from([(name("tool"), select)]);
+            cx.run_command(command_id("view.tool"), settings, None);
         }
     }
 }
@@ -326,6 +330,7 @@ impl CutView {
             at: self.at,
             slab_mm: None,
             ghost: false,
+            of: None,
         })
     }
 

@@ -59,7 +59,7 @@ define_texts! {
         /// Placeholder: `count`.
         ChangesHint => "profiles.changes_hint" = "Settings changed from the resin in this project: {count}.",
         Slice => "profiles.slice" = "Slice",
-        Save => "profiles.save" = "Save",
+        Save => "profiles.save" = "Save print",
         New => "profiles.new" = "New",
         Import => "profiles.import" = "Import…",
         Export => "profiles.export" = "Export…",

@@ -55,6 +55,8 @@ pub(super) struct Surroundings<'a> {
     pub(super) handles: &'a GizmoDrawing,
     /// Where the models are cut open, if they are.
     pub(super) cut: Option<CutPlane>,
+    /// The one model the cut opens; `None` opens every model.
+    pub(super) cut_only: Option<ObjectId>,
     /// What is drawn over the models.
     pub(super) extras: &'a [Extra],
     /// What is drawn in place of the models, once its meshes are on the graphics card; empty
@@ -345,6 +347,12 @@ impl Picture {
             }
             other => other.clone(),
         };
+        let only = scene.cut_only;
+        let number = only.and_then(|model| self.numbers.iter().position(|&id| id == model));
+        let cut = scene.cut.map(|cut| CutPlane {
+            of: number.map(|at| 2 * at as u32),
+            ..cut
+        });
         let view = self.renderer.draw(
             scene.camera,
             size,
@@ -352,7 +360,7 @@ impl Picture {
                 items: &drawn,
                 plate: scene.plate,
                 handles: scene.handles,
-                cut: scene.cut,
+                cut,
                 mark_outside: true,
                 look: scene.look,
                 light: scene.light,

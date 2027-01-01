@@ -80,6 +80,10 @@ define_texts! {
         Vertical => "view3d.vertical" = "Vertical",
         Angled => "view3d.angled" = "Angled",
         Fin => "view3d.fin" = "Fin",
+        OneChosen => "view3d.one_chosen" = "1 support chosen",
+        Chosen => "view3d.supports_chosen" = "{count} supports chosen",
+        OneFinChosen => "view3d.one_fin_chosen" = "1 fin chosen",
+        FinsChosen => "view3d.fins_chosen" = "{count} fins chosen",
         ClickFinStart => "view3d.click_fin_start" = "Click where the fin begins",
         ClickFinEnd => "view3d.click_fin_end" = "Click where it ends",
         ClickFinMoved => "view3d.click_fin_moved" = "Click the new place of the fin's end",
@@ -117,7 +121,8 @@ define_texts! {
         Thickness => "view3d.thickness" = "Thickness",
         ThicknessHelp => "view3d.thickness_help" = "How thick the slice is.",
         Look => "view3d.look" = "Look",
-        LookHelp => "view3d.look_help" = "How the models are drawn.",
+        LookHelp => "view3d.look_help"
+            = "How the models are drawn: solid, see-through or only their edges.",
         Solid => "view3d.solid" = "Solid",
         SolidHelp => "view3d.solid_help" = "Shaded surfaces that hide what is behind them.",
         Xray => "view3d.xray" = "X-ray",
@@ -126,7 +131,8 @@ define_texts! {
         Wireframe => "view3d.wireframe" = "Wireframe",
         WireframeHelp => "view3d.wireframe_help" = "Only the edges of the triangles.",
         Colours => "view3d.colours" = "Colours",
-        ColoursHelp => "view3d.colours_help" = "What colours the models.",
+        ColoursHelp => "view3d.colours_help"
+            = "What the colours on the models show: their own colour, faces that may need supports, how hard layers pull and more.",
         OwnColour => "view3d.own_colour" = "Model",
         OwnColourHelp => "view3d.own_colour_help" = "Each model in its own colour.",
         Peel => "view3d.peel" = "Peel",
@@ -157,7 +163,7 @@ define_texts! {
         LayersFailed => "view3d.layers_failed"
             = "Sliced layers cannot be built. The models are shown.",
         /// Placeholder: `size`.
-        LayersGaps => "view3d.layers_gaps" = "Gaps under {size} mm look closed",
+        LayersGaps => "view3d.layers_gaps" = "Gaps under {size} mm may look closed",
         LayersGapsHelp => "view3d.layers_gaps_help"
             = "This view draws the print in blocks larger than the printer's dots. The layer picture shows every dot.",
         Old => "view3d.old" = "Old",
@@ -294,9 +300,9 @@ define_texts! {
         PaintingStep => "view3d.painting_step" = "Painting: {step}",
         PaintingNewSkin => "view3d.painting_new_skin" = "Painting a new skin",
         DeleteModel => "view3d.delete_model" = "Delete model",
-        ClickToCut => "view3d.click_to_cut" = "Click the model to cut with",
-        ClickToJoin => "view3d.click_to_join" = "Click the model to join",
-        ClickToIntersect => "view3d.click_to_intersect" = "Click the model to intersect",
+        ClickToCut => "view3d.click_to_cut" = "Click the model to cut with. {model} is kept.",
+        ClickToJoin => "view3d.click_to_join" = "Click the model to join. {model} is kept.",
+        ClickToIntersect => "view3d.click_to_intersect" = "Click the model to intersect. {model} is kept.",
         Measure => "view3d.measure" = "Measure",
         MeasureHelp => "view3d.measure_help" = "Click twice for a distance. Escape ends.",
         /// Placeholders: `length`, `x`, `y`, `z`.

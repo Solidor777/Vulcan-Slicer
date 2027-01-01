@@ -609,7 +609,6 @@ fn workspace_help(id: &str) -> Option<Text> {
         "prepare" => Text::PrepareHelp,
         "support" => Text::SupportHelp,
         "preview" => Text::PreviewHelp,
-        "graph" => Text::GraphHelp,
         _ => return None,
     })
 }
@@ -716,7 +715,12 @@ fn draw(
     }
     ui.horizontal_top(|ui| {
         for column in entries.chunks(per_column) {
-            ui.vertical(|ui| draw_column(ui, session, column, gutter, chosen, effects));
+            ui.vertical(|ui| {
+                // A menu is as wide as its columns ask, so no column wraps its entries to fit
+                // the width the menu had before.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                draw_column(ui, session, column, gutter, chosen, effects);
+            });
         }
     });
 }

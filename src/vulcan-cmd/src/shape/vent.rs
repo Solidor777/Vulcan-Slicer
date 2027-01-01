@@ -262,7 +262,9 @@ fn start(
 /// Registers the command `shape.vent`.
 pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
     let key = QualifiedName::parse(NO_WAY).expect("a built-in message key is valid");
-    registrar.message(MessageDef::new(key, "No way out was found."))?;
+    let why =
+        "No straight hole leads out of this hollow. Press Fill, or turn the model and try again.";
+    registrar.message(MessageDef::new(key, why))?;
     let width = ParamType::Number {
         unit: Unit::Millimetre,
         min: 0.5,

@@ -63,6 +63,7 @@ const HOLDS_SUPPORTS: u32 = 1u;
 const IS_SELECTED: u32 = 2u;
 const IS_DIMMED: u32 = 4u;
 const IS_SUPPORTED: u32 = 8u;
+const IS_UNCUT: u32 = 16u;
 // How far down a face looks, as -z of its unit normal, from which it is an underside. Source:
 // UVtools (`LayerModel3DView`).
 const UNDER_FROM: f32 = 0.3;
@@ -74,7 +75,10 @@ const SELECTED_LIFT: f32 = 0.45;
 // How opaque a surface of glass is when seen edge-on, at least.
 const RIM: f32 = 0.75;
 
-fn cut_away(world: vec3<f32>) -> bool {
+fn cut_away(world: vec3<f32>, flags: u32) -> bool {
+    if (flags & IS_UNCUT) != 0u {
+        return false;
+    }
     let along = dot(view.cut.xyz, world);
     return along > view.cut.w || along < view.slab.x;
 }
@@ -284,7 +288,7 @@ fn outside(colour: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 @fragment
 fn marking_fs(in: MeshVertex) -> @location(0) vec4<f32> {
     let shade = light(in.world);
-    if cut_away(in.world) {
+    if cut_away(in.world, in.flags) {
         discard;
     }
     return vec4<f32>(in.colour.rgb * shade, in.colour.a);
@@ -294,7 +298,7 @@ fn marking_fs(in: MeshVertex) -> @location(0) vec4<f32> {
 @fragment
 fn hidden_fs(in: MeshVertex) -> @location(0) vec4<f32> {
     let shade = light(in.world);
-    if cut_away(in.world) {
+    if cut_away(in.world, in.flags) {
         discard;
     }
     return vec4<f32>(in.colour.rgb * shade, HIDDEN);
@@ -304,7 +308,7 @@ fn hidden_fs(in: MeshVertex) -> @location(0) vec4<f32> {
 @fragment
 fn shade_fs(in: MeshVertex) -> @location(0) vec4<f32> {
     let shade = light(in.world);
-    if cut_away(in.world) {
+    if cut_away(in.world, in.flags) {
         discard;
     }
     // Only the pipeline of ghosts and faint objects blends; elsewhere the opacity is not used.
@@ -315,7 +319,7 @@ fn shade_fs(in: MeshVertex) -> @location(0) vec4<f32> {
 @fragment
 fn solid_fs(in: MeshVertex, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let normal = normal_to_eye(in.world);
-    if cut_away(in.world) {
+    if cut_away(in.world, in.flags) {
         discard;
     }
     let colour = painted(in.colour.rgb, in.world, normal, front, in.turn, in.flags);
@@ -325,7 +329,7 @@ fn solid_fs(in: MeshVertex, @builtin(front_facing) front: bool) -> @location(0) 
 // The depth of a solid alone.
 @fragment
 fn depth_fs(in: MeshVertex) {
-    if cut_away(in.world) {
+    if cut_away(in.world, in.flags) {
         discard;
     }
 }
@@ -337,7 +341,7 @@ fn depth_fs(in: MeshVertex) {
 @fragment
 fn glass_fs(in: MeshVertex, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let normal = normal_to_eye(in.world);
-    if cut_away(in.world) {
+    if cut_away(in.world, in.flags) {
         discard;
     }
     let colour = painted(in.colour.rgb, in.world, normal, front, in.turn, in.flags);
@@ -360,7 +364,7 @@ fn wire_fs(in: WireVertex, @builtin(front_facing) front: bool) -> @location(0) v
     // A pixel centre outside its triangle lies as far from the side as the negative value says.
     let away = abs(min(pixels.x, min(pixels.y, pixels.z)));
     let cover = clamp(0.5 * view.slab.z + 0.5 - away, 0.0, 1.0);
-    if cut_away(in.world) || cover <= 0.0 {
+    if cut_away(in.world, in.flags) || cover <= 0.0 {
         discard;
     }
     let colour = painted(in.colour.rgb, in.world, normal, front, in.turn, in.flags);
@@ -371,7 +375,7 @@ fn wire_fs(in: WireVertex, @builtin(front_facing) front: bool) -> @location(0) v
 @fragment
 fn cut_part_fs(in: MeshVertex, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let normal = normal_to_eye(in.world);
-    if !cut_away(in.world) {
+    if !cut_away(in.world, in.flags) {
         discard;
     }
     let colour = painted(in.colour.rgb, in.world, normal, front, in.turn, in.flags);
@@ -381,7 +385,7 @@ fn cut_part_fs(in: MeshVertex, @builtin(front_facing) front: bool) -> @location(
 // The instance's number and the distance from the eye plane along the view direction.
 @fragment
 fn pick_fs(in: MeshVertex) -> @location(0) vec2<u32> {
-    if cut_away(in.world) {
+    if cut_away(in.world, in.flags) {
         discard;
     }
     return vec2<u32>(in.id, bitcast<u32>(dot(in.world - view.eye.xyz, view.forward.xyz)));
@@ -392,8 +396,10 @@ fn pick_fs(in: MeshVertex) -> @location(0) vec2<u32> {
 // the winding at the face only while the ray goes on to where it ends.
 @fragment
 fn sum_fs(in: MeshVertex, @builtin(front_facing) front: bool) -> @location(0) f32 {
+    // The face of the cut is filled in the object that is cut alone.
     let along = dot(view.cut.xyz, in.world);
-    if select((along > view.cut.w), (along < view.slab.x), (view.slab.y > 0.0)) {
+    let outside = select((along > view.cut.w), (along < view.slab.x), (view.slab.y > 0.0));
+    if outside || (in.flags & IS_UNCUT) != 0u {
         discard;
     }
     return select(1.0, -1.0, front) * in.turn;

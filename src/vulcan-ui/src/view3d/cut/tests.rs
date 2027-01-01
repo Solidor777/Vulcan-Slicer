@@ -4,8 +4,8 @@ use glam::DVec3;
 use vulcan_cmd::Value;
 use vulcan_graph::{KindId, ObjectId, scene};
 
-use super::super::lock;
 use super::super::tests::{click_until, graphics, on_screen, settle, view_with_commands};
+use super::super::{Tool, lock};
 use crate::fixtures::PanelBench;
 
 /// The models of the project.
@@ -41,6 +41,19 @@ fn cut_shows_the_whole_model_until_a_plane_is_set() {
 }
 
 #[test]
+fn cut_now_leaves_the_tool() {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.import();
+    bench.wait_for_steps();
+    bench.run("view.tool", &[("tool", Value::Choice("cut".to_owned()))]);
+    press(&mut bench, "Z");
+    press(&mut bench, "Cut now");
+
+    assert_eq!(lock(&ui_mod.shared).tool, Tool::Select);
+    assert_eq!(models(&bench).len(), 2);
+}
+
+#[test]
 fn choosing_both_again_brings_the_half_back() {
     let (mut bench, _ui_mod) = view_with_commands();
     let model = bench.import();
@@ -49,6 +62,7 @@ fn choosing_both_again_brings_the_half_back() {
     press(&mut bench, "Z");
     press(&mut bench, "Cut now");
     assert_eq!(models(&bench).len(), 2);
+    bench.run("view.tool", &[("tool", Value::Choice("cut".to_owned()))]);
 
     let half = models(&bench).into_iter().find(|&id| id != model).unwrap();
     bench.run("object.delete", &[("objects", Value::RefList(vec![half]))]);

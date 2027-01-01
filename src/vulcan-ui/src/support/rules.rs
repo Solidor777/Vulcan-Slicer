@@ -8,6 +8,7 @@ use vulcan_graph::{
 };
 use vulcan_profile::Kind;
 use vulcan_profile::support::rule_items;
+use vulcan_support::Maker;
 
 use super::cards::{self, Card, KnownType};
 use super::shown_model;
@@ -31,6 +32,9 @@ define_texts! {
         Update => "support.update" = "Update",
         UpdateHelp => "support.update_help" = "Makes these supports again, the way this version of Vulcan does.",
         Older => "support.older" = "Made by an older version.",
+        OneByHand => "support.one_by_hand" = "1 support added by hand.",
+        /// Placeholder: `count`.
+        ByHand => "support.by_hand" = "{count} supports added by hand.",
         RuleList => "support.rule_list" = "Rule list",
         RuleListHelp => "support.rule_list_help"
             = "A saved set of rules for placing supports. Choose one, or save your own.",
@@ -150,6 +154,7 @@ pub(crate) fn rule_cards(
     let document = cx.session().editor().document();
     ui.push_id(("support.cards", step), |ui| {
         head(ui, cx, model, step);
+        by_hand(ui, cx, model);
         let rules = items(document, step, "rules");
         let types = known_types(document, model, step);
         // Counts are of the result as it is, so there are none until the step is done.
@@ -157,19 +162,35 @@ pub(crate) fn rule_cards(
         let supports = ready
             .then(|| cx.evaluator().supports(model, Some(step)).ok().flatten())
             .flatten();
+        // The supports as they end up, where a later step can take a rule's support away.
+        let stand = supports
+            .as_ref()
+            .and_then(|_| cx.evaluator().supports(model, None).ok().flatten());
         let drawn: Vec<(u32, egui::Rect)> = rules
             .iter()
             .enumerate()
             .map(|(index, item)| {
                 let made = supports.as_ref().and_then(|supports| {
                     let results = &supports.set.rules;
-                    results.iter().find(|result| result.rule == item.number)
+                    let mut made = results
+                        .iter()
+                        .find(|result| result.rule == item.number)?
+                        .clone();
+                    if let Some(stand) = &stand {
+                        let own = Maker::Rule {
+                            pass: supports.set.passes - 1,
+                            rule: item.number,
+                        };
+                        let tips = stand.set.tips.iter().filter(|tip| tip.maker == own);
+                        made.tips = u32::try_from(tips.count()).unwrap_or(u32::MAX);
+                    }
+                    Some(made)
                 });
                 let card = Card {
                     step,
                     item,
                     place: index + 1,
-                    made,
+                    made: made.as_ref(),
                     types: &types,
                 };
                 let drag = Dragged(step, item.number);
@@ -188,6 +209,28 @@ pub(crate) fn rule_cards(
     });
     for gesture in take_cancelled_gestures(ui.ctx()) {
         cx.cancel_gesture(gesture);
+    }
+}
+
+/// Says how many supports of `model` were put by hand, which no rule lists.
+fn by_hand(ui: &mut egui::Ui, cx: &PanelContext<'_>, model: ObjectId) {
+    let Ok(Some(supports)) = cx.evaluator().supports(model, None) else {
+        return;
+    };
+    let tips = supports.set.tips.iter();
+    let count = tips
+        .filter(|tip| matches!(tip.maker, Maker::Hand { .. }))
+        .count();
+    let strings = cx.strings();
+    match count {
+        0 => {}
+        1 => {
+            ui.label(strings.text(RulesText::OneByHand));
+        }
+        _ => {
+            let count = count.to_string();
+            ui.label(strings.format(RulesText::ByHand, &[("count", &count)]));
+        }
     }
 }
 

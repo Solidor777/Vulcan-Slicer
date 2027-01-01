@@ -224,6 +224,25 @@ fn touches(bodies: &Bodies, at: DVec3) -> bool {
 }
 
 #[test]
+fn a_support_added_by_hand_takes_the_place_of_the_one_a_rule_puts_there() {
+    on_worker(|task| {
+        let rules = one_rule("islands", 4.0);
+        let ruled = supported(&model(slab(false), DAffine3::IDENTITY), &rules, task);
+        let spot = set_of(&ruled).tips[0].spot;
+        let all = set_of(&ruled).tips.len();
+
+        let edited = after(&ruled, &[add_at(1, spot)], task);
+
+        let tips = &set_of(&edited).tips;
+        let hand = tips
+            .iter()
+            .filter(|tip| matches!(tip.maker, Maker::Hand { .. }))
+            .count();
+        assert_eq!((hand, tips.len()), (1, all));
+    });
+}
+
+#[test]
 fn hand_edits_stay_when_an_earlier_step_changes() {
     on_worker(|task| {
         let (from, to) = (under(-5.0, -5.0), under(-6.0, -5.0));

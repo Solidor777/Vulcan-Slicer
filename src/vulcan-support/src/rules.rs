@@ -105,6 +105,37 @@ impl Standing {
     }
 }
 
+/// The spots among `ruled`, each that of a tip a rule put in `set`, that a tip put by hand holds: a
+/// rule puts no support where one stands that a person put, whichever of the two came first. A
+/// tip holds what is round it as a standing tip does for [`run`].
+pub fn held_by_hand(set: &SupportSet, ruled: &[Spot]) -> Vec<Spot> {
+    let widest_mm = set
+        .groups
+        .iter()
+        .fold(0.0, |widest: f32, group| widest.max(group.spacing_mm));
+    let mut standing = Standing {
+        balls: Buckets::new(HELD_WITHIN * widest_mm),
+    };
+    let tips = || {
+        set.trees.iter().flat_map(|tree| {
+            let nodes = tree.nodes().iter().enumerate();
+            nodes.filter_map(move |(node, at)| Some((tree, node, at.position, at.point?)))
+        })
+    };
+    for (tree, node, at, tip) in tips() {
+        if matches!(set.tips[tip].maker, Maker::Hand { .. }) {
+            let group = &set.groups[usize::from(tree.head_group(node))];
+            standing.add(at, group.spacing_mm);
+        }
+    }
+    tips()
+        .filter(|&(_, _, at, tip)| {
+            ruled.contains(&set.tips[tip].spot) && within(&standing.balls, at)
+        })
+        .map(|(.., tip)| set.tips[tip].spot)
+        .collect()
+}
+
 /// Whether `at` lies in one of `balls`, none of which is wider than a bucket is.
 fn within(balls: &Buckets<(Vec3, f32)>, at: Vec3) -> bool {
     balls

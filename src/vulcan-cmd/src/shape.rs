@@ -40,7 +40,11 @@ const CHANGED: &str = "shape.changed";
 /// The message of [`ObjectMod`](crate::objects::ObjectMod) for a model that is not attached.
 const NOT_ATTACHED: &str = "object.not_attached";
 
-const TEXTS: [(&str, &str); 7] = [
+const JOINED: &str = "shape.joined";
+const SUBTRACTED: &str = "shape.subtracted";
+const INTERSECTED: &str = "shape.intersected";
+
+const TEXTS: [(&str, &str); 10] = [
     (NO_MODEL, "Select a model first."),
     (NO_STEP, "That step is not part of this model."),
     (NO_SHAPE, "This model has no shape yet."),
@@ -48,6 +52,9 @@ const TEXTS: [(&str, &str); 7] = [
     (NO_DIRECTION, "A direction needs a length above zero."),
     (NO_ITEM, "That item is not part of this step."),
     (CHANGED, "The model changed while the place was looked for."),
+    (JOINED, "{kept} is kept, and {other} is joined to it."),
+    (SUBTRACTED, "{kept} is kept, and {other} is cut out of it."),
+    (INTERSECTED, "{kept} is kept where {other} overlaps it."),
 ];
 
 /// The refusal with the message `key`.

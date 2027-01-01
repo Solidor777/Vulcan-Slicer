@@ -110,6 +110,35 @@ fn pick(renderer: &mut ViewRenderer, at: DVec2) -> Vec<PickHit> {
 }
 
 #[test]
+fn a_cut_of_one_object_leaves_the_others_whole() {
+    let (device, queue) = fixtures::device();
+    let mesh = Arc::new(cube());
+    // Two cubes side by side, each 40 mm wide, and a cut under both of them.
+    let at = |x| {
+        DAffine3::from_translation(dvec3(x, 0.0, 50.0)) * DAffine3::from_scale(dvec3(0.4, 0.4, 0.4))
+    };
+    let other = SceneItem {
+        object: 2,
+        ..item(&mesh, at(40.0))
+    };
+    let items = [item(&mesh, at(-40.0)), other];
+    let handles = GizmoDrawing::default();
+    let shown = Scene {
+        cut: Some(CutPlane {
+            normal: DVec3::Z,
+            at: DVec3::ZERO,
+            slab_mm: None,
+            ghost: false,
+            of: Some(0),
+        }),
+        ..scene(&items, DVec3::ZERO, &handles)
+    };
+    let pixels = picture(&device, &queue, &top(), [SIDE, SIDE], &shown);
+    assert_eq!(pixel(&pixels, 60, 100), Palette::PRINT.background);
+    assert_eq!(pixel(&pixels, 140, 100), [51, 153, 102]);
+}
+
+#[test]
 fn a_cube_is_drawn_and_found_at_three_pixels() {
     let (device, queue) = fixtures::device();
     let mut renderer = ViewRenderer::new(&device, &queue, MESH_MEMORY_BYTES);
@@ -276,6 +305,7 @@ fn a_cut_hollow_box_shows_a_flat_cap_and_an_open_middle() {
                 at: DVec3::ZERO,
                 slab_mm: None,
                 ghost: false,
+                of: None,
             }),
             ..scene(&items, DVec3::ZERO, &handles)
         };
@@ -626,6 +656,7 @@ fn a_slab_hides_what_lies_below_it() {
             at: dvec3(0.0, 0.0, 50.0),
             slab_mm: Some(10.0),
             ghost: false,
+            of: None,
         }),
         ..scene(&items, DVec3::ZERO, &handles)
     };
@@ -646,6 +677,7 @@ fn the_cut_part_is_faint() {
             at: DVec3::ZERO,
             slab_mm: None,
             ghost: true,
+            of: None,
         }),
         ..scene(&items, DVec3::ZERO, &handles)
     };

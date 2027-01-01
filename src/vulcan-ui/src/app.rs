@@ -1284,11 +1284,15 @@ impl ShellApp {
                 continue;
             }
             let panel = self.dock.key_panel(pointer);
-            let workspace = self.dock.workspace().key();
+            // The graph keeps its keys in every workspace: none of a workspace's own takes one.
+            let in_graph = panel
+                .as_ref()
+                .is_some_and(|panel| panel.namespace().as_str() == "graph");
+            let workspace = (!in_graph).then(|| self.dock.workspace().key());
             let found = self
                 .session()
                 .keymap()
-                .lookup(&chord, panel.as_ref(), Some(workspace))
+                .lookup(&chord, panel.as_ref(), workspace)
                 .cloned();
             match found {
                 Some(Action::Command(command)) => self.invoke(&command),
@@ -1368,7 +1372,6 @@ impl ShellApp {
                 _ => ShellText::SelectSupportHint,
             }),
             Workspace::Preview => Some(ShellText::PreviewHint),
-            Workspace::Graph => None,
         };
         // With the Add tool drawing fins, the status bar says what the bar of the tool says.
         let unchosen =
@@ -2090,25 +2093,30 @@ fn save_settings(file: &SettingsFile, body: serde_json::Map<String, serde_json::
 }
 
 /// The default layout of each workspace.
-fn default_slots() -> [Slots; 4] {
+fn default_slots() -> [Slots; 3] {
     let panel = |id: &str| PanelId::parse(id).expect("a built-in panel id is valid");
     let mut bottom = vec![panel("lists.tasks")];
     if cfg!(feature = "profile") {
         bottom.push(panel("profiler.main"));
     }
-    let with_issues = [vec![panel("lists.issues")], bottom.clone()].concat();
+    let with_issues = [vec![panel("lists.issues")], bottom].concat();
+    let graph = panel("graph.view");
+    let mut prepare_bottom = with_issues.clone();
+    prepare_bottom.insert(2, graph.clone());
     let prepare = Slots {
         left: Vec::new(),
         centre: vec![panel(VIEW_PANEL)],
-        bottom: with_issues.clone(),
+        bottom: prepare_bottom,
         right: vec![
             vec![panel("lists.objects"), panel("lists.history")],
             vec![panel("lists.steps")],
             vec![panel(shell_mod::PANEL_PROPERTIES)],
         ],
         shares: [0.0, 0.74, 0.26],
+        added_closed: vec![graph.clone()],
+        ..Slots::default()
     };
-    let mut support_bottom = vec![panel("lists.issues"), panel("support.edits")];
+    let mut support_bottom = vec![panel("lists.issues"), panel("support.edits"), graph.clone()];
     if cfg!(feature = "profile") {
         support_bottom.push(panel("profiler.main"));
     }
@@ -2121,9 +2129,12 @@ fn default_slots() -> [Slots; 4] {
             panel(shell_mod::PANEL_PROPERTIES),
         ]],
         shares: [0.0, 0.74, 0.26],
+        closed: vec![graph.clone()],
+        ..Slots::default()
     };
     let mut with_peel = with_issues.clone();
     with_peel.insert(1, panel("preview.peel"));
+    with_peel.insert(3, graph.clone());
     let preview = Slots {
         left: vec![vec![panel("preview.layer")]],
         centre: vec![panel(VIEW_PANEL)],
@@ -2133,15 +2144,10 @@ fn default_slots() -> [Slots; 4] {
             vec![panel("preview.summary")],
         ],
         shares: [0.26, 0.48, 0.26],
+        closed: vec![graph],
+        ..Slots::default()
     };
-    let graph = Slots {
-        left: vec![vec![panel(VIEW_PANEL)]],
-        centre: vec![panel("graph.view")],
-        bottom: with_issues.clone(),
-        right: vec![vec![panel(shell_mod::PANEL_PROPERTIES)]],
-        shares: [0.26, 0.48, 0.26],
-    };
-    [prepare, support, preview, graph]
+    [prepare, support, preview]
 }
 
 /// The window eframe runs.

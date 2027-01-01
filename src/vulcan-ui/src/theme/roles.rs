@@ -21,7 +21,7 @@ pub(crate) enum Base {
 pub(crate) enum RoleGroup {
     /// Panels, windows and their controls.
     Window,
-    /// The graph workspace.
+    /// The graph panel.
     Graph,
     /// The 3D view.
     View,

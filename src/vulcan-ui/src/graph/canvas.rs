@@ -17,6 +17,8 @@ use crate::{PanelContext, Text};
 
 /// The closest and farthest the graph is zoomed.
 const ZOOM: (f32, f32) = (0.25, 2.5);
+/// The farthest that framing zooms out, at which the names of the nodes are still read.
+const READABLE: f32 = 0.8;
 /// How long a node runs before it says so, in seconds.
 const BUSY_AFTER: f64 = 0.3;
 /// How close to a wire a dropped node lands on it, in screen points.
@@ -27,6 +29,8 @@ const ON_WIRE: f32 = 10.0;
 pub(super) struct Camera {
     pan: Vec2,
     pub(super) zoom: f32,
+    /// The size of the area the camera looks into.
+    room: Vec2,
 }
 
 /// What the primary button is dragging.
@@ -132,7 +136,9 @@ impl Canvas {
         node.fixed.or_else(|| self.placed.get(&node.id).copied())
     }
 
-    /// Places the camera so that the whole graph is in `area`, at its own size or smaller.
+    /// Places the camera so that the whole graph is in `area`, at its own size or smaller but
+    /// no smaller than `READABLE`. A graph that is then wider or taller than `area` starts at
+    /// its left or top edge.
     fn frame_all(&mut self, area: Rect, level: &Level) {
         let mut bounds = Rect::NOTHING;
         for node in &level.nodes {
@@ -148,10 +154,29 @@ impl Canvas {
         if level.nodes.is_empty() {
             return;
         }
-        let room = (area.size() - egui::vec2(32.0, 32.0)) / bounds.size();
-        let zoom = room.min_elem().clamp(ZOOM.0, 1.0);
-        let pan = area.center() - area.min - bounds.center().to_vec2() * zoom;
-        self.camera = Some(Camera { pan, zoom });
+        let margin = egui::vec2(16.0, 16.0);
+        let room = area.size() - margin * 2.0;
+        let zoom = (room / bounds.size()).min_elem().clamp(READABLE, 1.0);
+        let centred = area.center() - area.min - bounds.center().to_vec2() * zoom;
+        let from_start = margin - bounds.min.to_vec2() * zoom;
+        let size = bounds.size() * zoom;
+        let pan = egui::vec2(
+            if size.x > room.x {
+                from_start.x
+            } else {
+                centred.x
+            },
+            if size.y > room.y {
+                from_start.y
+            } else {
+                centred.y
+            },
+        );
+        self.camera = Some(Camera {
+            pan,
+            zoom,
+            room: area.size(),
+        });
     }
 
     /// Pans with the middle or right button and zooms at the pointer with the wheel.
@@ -256,6 +281,11 @@ pub(super) fn show(
     }
     if view.canvas.camera.is_none() {
         view.canvas.frame_all(area, level);
+    }
+    if let Some(camera) = view.canvas.camera.as_mut() {
+        // What is in the middle stays there when the panel changes its size.
+        camera.pan += (area.size() - camera.room) / 2.0;
+        camera.room = area.size();
     }
     view.canvas.navigate(ui, area, &background);
     let Some(camera) = view.canvas.camera else {

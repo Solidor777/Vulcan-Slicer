@@ -165,7 +165,7 @@ fn without_a_resin_the_list_offers_to_choose_one() {
     let mut bench = PanelBench::new(Box::<IssuesPanel>::default());
     bench.import();
     bench.draw();
-    bench.harness.get_by_label("Choose a resin first.");
+    bench.harness.get_by_label("Choose a resin.");
     bench.harness.get_by_label("Choose resin");
 }
 

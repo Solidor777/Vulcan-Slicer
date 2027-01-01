@@ -346,6 +346,10 @@ impl Checks {
     fn restate(&mut self) {
         let lists = self.lists.get_mut().unwrap_or_else(PoisonError::into_inner);
         for listed in lists.values_mut() {
+            // A list without models stands as it was made: no check changes it.
+            if listed.models.is_empty() {
+                continue;
+            }
             let held = listed
                 .models
                 .iter()

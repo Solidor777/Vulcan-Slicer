@@ -101,7 +101,7 @@ define_texts! {
         LeftHelp => "preview.left_help" = "Time and resin above the layer on show.",
         /// Placeholders: `width`, `height`.
         PictureHelp => "preview.picture_help"
-            = "A picture in the print file, {width} \u{d7} {height}.",
+            = "A picture saved in the print file, which the printer shows for it. {width} \u{d7} {height}.",
         Table => "preview.table" = "Table",
         TableHelp => "preview.table_help" = "Height, area, pull and time of every layer.",
         AllLayers => "preview.all_layers" = "All layers",

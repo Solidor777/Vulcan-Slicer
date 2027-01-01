@@ -4,6 +4,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use glam::{DVec2, DVec3};
+use vulcan_geom::Box3;
+use vulcan_geom::view::{CameraPose, Projection, ViewCamera};
+use vulcan_graph::project::ViewState;
 use vulcan_graph::{
     ChoiceOption, Message, ObjectId, ParamType, ParamValues, QualifiedName, Value,
     built_in_name as name,
@@ -16,8 +20,8 @@ use crate::command::{command_id, schema, setting};
 use crate::engine::Engine;
 use crate::steps::register_messages;
 use crate::{
-    CommandContext, CommandDef, CommandError, CommandId, IssueSort, IssueView, KeyChord, Registrar,
-    RegistryError, camera, plate, slice,
+    CommandContext, CommandDef, CommandError, CommandId, FixAct, IssueSort, IssueView, KeyChord,
+    Registrar, RegistryError, plate, slice,
 };
 
 /// The choice of a kind that shows every kind.
@@ -262,9 +266,72 @@ fn named(list: &IssueList, params: &ParamValues) -> Result<usize, CommandError> 
     found.ok_or_else(|| refused(GONE))
 }
 
+/// How far below, or above, the level of an issue the camera looks at it from.
+const FROM_BELOW_RAD: f64 = std::f64::consts::FRAC_PI_4;
+const FROM_ABOVE_RAD: f64 = 35.0 * std::f64::consts::PI / 180.0;
+
+/// The free space round the box of an issue, as a factor of the sphere round it.
+const ROOM: f64 = 1.2;
+
+/// The nearest the eye stands to the sphere it frames, millimetres.
+const CLEAR_MM: f64 = 10.0;
+
+/// Turns the view of `view` to show the whole of `issue` with at least half of its model round it,
+/// from a side it can be seen from: an island or overhang from below, everything else from above.
+/// The camera keeps its heading. The free camera is used, so that the side views stay as they are.
+///
+/// The distance is that of `vulcan_render::frame`: the eye is at `radius / sin(fov_y / 2)`, at which
+/// the sphere touches the field of view; an orthographic height is the sphere's diameter.
+fn show(view: &mut ViewState, issue: &Issue, model: Option<Box3>) {
+    let half = |bounds: Box3| (bounds.max - bounds.min).length() / 2.0;
+    let radius = (half(issue.around) * ROOM)
+        .max(model.map_or(0.0, |model| half(model) / 2.0))
+        .max(1.0);
+    let centre = (issue.around.min + issue.around.max) / 2.0;
+    let heading = view.cameras.get(&view.active).map_or(DVec3::Y, |pose| {
+        // A camera that looks straight down or up is headed by its up direction.
+        let forward = (pose.target - pose.eye).normalize().truncate();
+        let heading = if forward.length() > 0.1 {
+            forward
+        } else {
+            pose.up.truncate()
+        };
+        heading.normalize_or(DVec2::Y).extend(0.0)
+    });
+    let (rise, level) = match issue.kind {
+        IssueKind::Island | IssueKind::Overhang => {
+            let (rise, level) = FROM_BELOW_RAD.sin_cos();
+            (rise, level)
+        }
+        _ => {
+            let (rise, level) = FROM_ABOVE_RAD.sin_cos();
+            (-rise, level)
+        }
+    };
+    let forward = heading * level + DVec3::Z * rise;
+    view.active = ViewCamera::Free;
+    let pose = view
+        .cameras
+        .entry(ViewCamera::Free)
+        .or_insert_with(CameraPose::free_default);
+    let distance = match &mut pose.projection {
+        Projection::Perspective { fov_y } => (radius / (*fov_y / 2.0).sin()).max(radius + CLEAR_MM),
+        Projection::Orthographic { height } => {
+            *height = 2.0 * radius;
+            radius + 2.0 * CLEAR_MM
+        }
+    };
+    pose.target = centre;
+    pose.eye = centre - forward * distance;
+    pose.up = DVec3::Z;
+}
+
 /// Chooses `issue` and looks at it: the camera turns to it and the layer view shows the layer that
 /// shows it best.
 fn look_at(context: &mut CommandContext<'_>, issue: &Issue) {
+    let model = issue
+        .model
+        .and_then(|model| context.shapes().world_box(model));
     let session = context.session();
     let rows = session
         .found_issues()
@@ -272,7 +339,7 @@ fn look_at(context: &mut CommandContext<'_>, issue: &Issue) {
     let place = rows.iter().position(|row| row.key == issue.key);
     session.choose_issue((issue.key.clone(), place.unwrap_or(0)));
     let mut view = session.view_state().clone();
-    camera::aim(&mut view, issue.at);
+    show(&mut view, issue, model);
     if let Some(layer) = issue.layer {
         view.layer = session.layer_heights().shown(layer);
         view.layer_chosen = true;
@@ -362,6 +429,43 @@ impl Engine {
             self.session.forget_issue();
         }
         gone
+    }
+
+    /// The model and key of the issue that has a button running `command` with `params`.
+    pub(crate) fn issue_mended_by(
+        &self,
+        command: &CommandId,
+        params: &ParamValues,
+    ) -> Option<(ObjectId, String)> {
+        let plate = plate::first_plate(self.session().editor().document());
+        let list = self.issues(plate);
+        let issue = list.issues.iter().find(|issue| {
+            issue.fixes.iter().any(|fix| {
+                matches!(&fix.act, FixAct::Run { command: runs, params: with }
+                    if runs == command && with == params)
+            })
+        })?;
+        Some((issue.model?, issue.key.clone()))
+    }
+
+    /// Takes back what a job said about the issue it failed to mend, once that issue is gone.
+    /// True when it did.
+    pub(crate) fn forget_mended_failures(&mut self) -> bool {
+        if self.job_problems.iter().all(|(_, key, _)| key.is_none()) {
+            return false;
+        }
+        let plate = plate::first_plate(self.session().editor().document());
+        let list = self.issues(plate);
+        // Only a list of checked models says that an issue is gone.
+        if list.state != CheckState::Ready {
+            return false;
+        }
+        let before = self.job_problems.len();
+        self.job_problems.retain(|(_, key, _)| {
+            key.as_ref()
+                .is_none_or(|key| list.issues.iter().any(|issue| issue.key == *key))
+        });
+        before != self.job_problems.len()
     }
 
     /// Gives the session the issues that the command `command` is about.

@@ -43,6 +43,7 @@ define_texts! {
         RenameName => "prefs.theme.rename_name" = "Rename theme",
         Delete => "prefs.theme.delete" = "Delete",
         DeleteName => "prefs.theme.delete_name" = "Delete theme",
+        BuiltInColour => "prefs.theme.built_in_colour" = "A copy of this theme can be changed: press Copy.",
         CopyHelp => "prefs.theme.copy_help" = "Makes a theme of your own from this one. Only a theme of your own can be changed.",
         RenameHelp => "prefs.theme.rename_help" = "Gives this theme another name.",
         DeleteHelp => "prefs.theme.delete_help" = "Deletes this theme; its file goes to the recycle bin.",

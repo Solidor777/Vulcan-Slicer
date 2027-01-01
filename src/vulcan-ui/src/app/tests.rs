@@ -515,6 +515,29 @@ fn settings_open_inside_a_small_window() {
 }
 
 #[test]
+fn subtract_with_two_models_chosen_runs_at_once() {
+    let mut window = Window::new(None);
+    window.change_project();
+    let (first, _) = window.chain();
+    window.change_project();
+    let (last, _) = window.chain();
+    let both = Value::RefList(vec![first, last]);
+    window.run("select.set", &[("objects", both)]);
+
+    for entry in ["Object", "Combine", "Subtract"] {
+        window.harness.get_by_label(entry).click();
+        window.frames();
+    }
+
+    // The model chosen last is kept, and the other cuts it.
+    let document = window.app().session().editor().document();
+    let step = *scene::steps_of(document, last).last().unwrap();
+    let with = ParamName::new("with").unwrap();
+    let with = document.object(step).unwrap().value(&with);
+    assert_eq!(with, Some(&Value::Ref(Some(first))));
+}
+
+#[test]
 fn scale_and_add_step_ask_before_they_run() {
     let mut window = Window::new(None);
     window.change_project();
@@ -692,8 +715,10 @@ fn a_right_click_among_marked_nodes_acts_on_that_node_and_deletes_every_marked_o
         ];
         window.run("step.rename", &settings);
     }
-    let graph = Value::Choice("graph".to_owned());
-    window.run("workspace.show", &[("workspace", graph)]);
+    window.show_graph();
+    // The lists that name the models and steps too are closed, so a name means a node.
+    window.edit("layout.toggle_objects", &[]);
+    window.edit("layout.toggle_steps", &[]);
     wait_for_node(&mut window, "solid");
     node(&window, "solid").click_secondary();
     window.frames();
@@ -1132,7 +1157,6 @@ fn every_workspace_opens_by_its_key() {
     for (key, workspace) in [
         (egui::Key::Num2, Workspace::Support),
         (egui::Key::Num3, Workspace::Preview),
-        (egui::Key::Num4, Workspace::Graph),
         (egui::Key::Num1, Workspace::Prepare),
     ] {
         window.harness.key_press_modifiers(held, key);
@@ -1325,15 +1349,115 @@ fn the_save_dialog_offers_the_machines_ending() {
     assert_eq!(*asked.lock().unwrap(), [offered]);
 }
 
+/// The panel of the graph.
+fn graph_panel() -> PanelId {
+    PanelId::parse("graph.view").unwrap()
+}
+
+impl Window {
+    /// Shows Prepare with the graph in front of the panels it shares the bottom dock with, in a
+    /// window tall enough for a chain of steps to lie in it.
+    fn show_graph(&mut self) {
+        self.harness.set_size(egui::vec2(1600.0, 2400.0));
+        self.show("prepare");
+        self.app().dock.show_panel(&graph_panel());
+        self.frames();
+    }
+}
+
 #[test]
-fn the_graph_workspace_shows_the_issues() {
+fn view_panels_opens_and_closes_the_graph_in_every_workspace() {
     let mut window = Window::new(None);
-    let graph = Value::Choice("graph".to_owned());
+    let graph = graph_panel();
+    let entry = |window: &mut Window| {
+        window.click("View");
+        window.click("Panels");
+        let role = egui::accesskit::Role::CheckBox;
+        let entry = window.harness.get_by_role_and_label(role, "Graph");
+        let checked = entry.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+        entry.click();
+        window.frames();
+        window.harness.key_press(egui::Key::Escape);
+        window.frames();
+        checked
+    };
+    for workspace in ["prepare", "support", "preview"] {
+        window.show(workspace);
+        let shown = window.app().dock().is_visible(&graph);
+        assert_eq!(entry(&mut window), shown, "{workspace}");
+        assert_eq!(
+            window.app().dock().is_visible(&graph),
+            !shown,
+            "{workspace}"
+        );
+        assert_eq!(entry(&mut window), !shown, "{workspace}");
+        assert_eq!(window.app().dock().is_visible(&graph), shown, "{workspace}");
+    }
+    // Opened in Support, it is still open there in the next run.
+    window.show("support");
+    entry(&mut window);
+    window.restart(None);
+    window.show("support");
+    assert!(window.app().dock().is_visible(&graph));
+}
 
-    window.run("workspace.show", &[("workspace", graph)]);
-
+#[test]
+fn prepare_has_the_graph_behind_the_issues() {
+    let mut window = Window::new(None);
+    let graph = graph_panel();
     let issues = PanelId::parse("lists.issues").unwrap();
-    assert!(window.app().dock().visible_panels().contains(&issues));
+    let tasks = PanelId::parse("lists.tasks").unwrap();
+    let dock = window.app().dock();
+    assert!(dock.is_visible(&graph));
+    assert!(dock.same_tab_group(&graph, &issues));
+    assert!(dock.same_tab_group(&graph, &tasks));
+    assert!(dock.panel_rect(&issues).is_some());
+    assert!(dock.panel_rect(&graph).is_none());
+}
+
+#[test]
+fn a_saved_layout_from_the_graph_workspace_opens_in_prepare() {
+    let folder = scratch_dir();
+    let path = folder.join(LAYOUTS_FILE);
+    let graph = graph_panel();
+    let history = PanelId::parse("lists.history").unwrap();
+    // A file with a Graph workspace, whose Prepare has no graph.
+    let mut old = default_slots();
+    for slots in &mut old {
+        slots.bottom.retain(|panel| *panel != graph);
+        slots.closed.clear();
+        slots.added_closed.clear();
+    }
+    let (mut dock, _) = Dock::load(path.clone(), old, &strings());
+    dock.toggle(&history);
+    assert_eq!(dock.save(), Ok(true));
+    let bytes = std::fs::read(&path).unwrap();
+    let mut saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    saved["graph"] = saved["prepare"].clone();
+    std::fs::write(&path, saved.to_string()).unwrap();
+
+    let (mut dock, messages) = Dock::load(path, default_slots(), &strings());
+
+    assert!(messages.is_empty(), "{messages:?}");
+    assert_eq!(dock.workspace(), Workspace::Prepare);
+    assert!(!dock.is_visible(&history));
+    assert!(!dock.is_visible(&graph));
+    assert!(dock.toggle(&graph));
+    assert!(dock.is_visible(&graph));
+    assert!(dock.same_tab_group(&graph, &PanelId::parse("lists.issues").unwrap()));
+}
+
+#[test]
+fn the_graph_command_opens_the_panel_in_the_workspace_shown() {
+    let mut window = Window::new(None);
+    window.show("support");
+    let graph = graph_panel();
+    assert!(!window.app().dock().is_visible(&graph));
+
+    window.edit("layout.toggle_graph", &[]);
+
+    assert_eq!(window.app().dock().workspace(), Workspace::Support);
+    assert!(window.app().dock().panel_rect(&graph).is_some());
 }
 
 #[test]
@@ -1563,10 +1687,9 @@ fn with_auto_slice_off_nothing_starts() {
 }
 
 #[test]
-fn the_graph_workspace_opens_the_list_of_printers() {
+fn the_issues_open_the_list_of_printers() {
     let mut window = Window::over(scratch_dir(), None);
     window.change_project();
-    window.show("graph");
     assert!(!egui::Popup::is_any_open(&window.harness.ctx));
     let role = egui::accesskit::Role::Button;
     let button = window.harness.get_by_role_and_label(role, "Choose printer");
@@ -1616,7 +1739,15 @@ fn nothing_overlaps_in_the_smallest_window() {
     window.harness.set_size(size);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
     for workspace in ["prepare", "support", "preview", "graph"] {
-        window.show(workspace);
+        // The last round has the graph in front in Prepare.
+        match workspace {
+            "graph" => {
+                window.show("prepare");
+                window.app().dock.show_panel(&graph_panel());
+                window.frames();
+            }
+            _ => window.show(workspace),
+        }
         window.settle();
         window.finish_jobs();
         let reply = window.call(ControlRequest::ListControls);
@@ -1673,7 +1804,7 @@ fn nothing_overlaps_in_the_smallest_window() {
             found.map(|(_, rect, _)| rect.center().y)
         };
         let lists = row("Printer").expect("the bar shows");
-        for button in ["Resin", "Slice", "Save"] {
+        for button in ["Resin", "Slice", "Save print"] {
             let at = row(button).expect("the bar shows it whole");
             assert!(
                 (at - lists).abs() < 4.0,
@@ -1883,7 +2014,10 @@ fn every_control_says_what_it_does() {
     let mut judged = BTreeSet::new();
     let mut silent = Vec::new();
     for workspace in ["prepare", "support", "preview", "graph"] {
-        window.show(workspace);
+        match workspace {
+            "graph" => window.show_graph(),
+            _ => window.show(workspace),
+        }
         let Ok(ControlAnswer::Tools(tools)) = window.call(ControlRequest::ListTools) else {
             panic!("the tools are listed");
         };

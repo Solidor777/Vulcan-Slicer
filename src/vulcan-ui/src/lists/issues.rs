@@ -56,6 +56,7 @@ define_texts! {
             = "Leaves layers with nothing in them out of the print file; what is above moves down.",
         DropHelp => "issues.drop_help" = "Lowers the model, which hangs in mid-air, onto the plate.",
         Estimate => "issues.estimate" = "A guess, not tested on your printer.",
+        PeelHelp => "issues.peel_help" = "Turn or hollow the model, or lift more slowly. The force is a guess, not tested on your printer.",
         /// Placeholder: `layer`.
         Layer => "issues.layer" = "Layer {layer}",
         /// Placeholders: `first`, `last`.
@@ -98,6 +99,7 @@ define_texts! {
         /// Placeholder: `name`.
         Unchecked => "issues.unchecked" = "{name}: a step failed, not checked.",
         NoPrinter => "issues.no_printer" = "Choose a printer.",
+        NoResin => "issues.no_resin" = "Choose a resin.",
         ChoosePrinter => "issues.choose_printer" = "Choose printer",
         ChoosePrinterHelp => "issues.choose_printer_help"
             = "The checks need to know your printer. Opens the list of printers.",
@@ -274,7 +276,7 @@ impl IssuesPanel {
             }
             CheckState::NoResin => {
                 ui.horizontal(|ui| {
-                    ui.label(message(strings, "slice.no_resin"));
+                    ui.label(strings.text(IssueText::NoResin));
                     if ui
                         .button(strings.text(IssueText::ChooseResin))
                         .on_hover_text(strings.text(IssueText::ChooseResinHelp))

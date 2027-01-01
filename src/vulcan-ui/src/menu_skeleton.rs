@@ -166,19 +166,29 @@ pub(crate) const MENUS: [MenuSpec; 6] = [
                     Slot::Tool("cut"),
                     Slot::Tool("attach"),
                     Slot::Command("object.detach"),
-                    Slot::Command("shape.join"),
-                    Slot::Command("shape.subtract"),
-                    Slot::Command("shape.intersect"),
+                    submenu(
+                        Text::MenuCombine,
+                        &[shell_only(&[
+                            Slot::Command("shape.join"),
+                            Slot::Command("shape.subtract"),
+                            Slot::Command("shape.intersect"),
+                        ])],
+                    ),
                     Slot::Placed,
                 ],
             ),
             named(
                 OBJECT_SUPPORT,
                 &[
-                    Slot::Command("support.add"),
-                    Slot::Command("support.remove"),
-                    Slot::Command("support.brace"),
-                    Slot::Command("support.mirror"),
+                    submenu(
+                        Text::MenuSupports,
+                        &[shell_only(&[
+                            Slot::Command("support.add"),
+                            Slot::Command("support.remove"),
+                            Slot::Command("support.brace"),
+                            Slot::Command("support.mirror"),
+                        ])],
+                    ),
                     Slot::Kind(REPAIR),
                     Slot::Placed,
                 ],
@@ -188,10 +198,15 @@ pub(crate) const MENUS: [MenuSpec; 6] = [
                 &[
                     Slot::Command("object.rename"),
                     Slot::Command("object.copy"),
-                    Slot::Command("object.group"),
-                    Slot::Command("object.ungroup"),
-                    Slot::Command("object.set_parent"),
-                    Slot::Command("object.separate"),
+                    submenu(
+                        Text::MenuGrouping,
+                        &[shell_only(&[
+                            Slot::Command("object.group"),
+                            Slot::Command("object.ungroup"),
+                            Slot::Command("object.set_parent"),
+                            Slot::Command("object.separate"),
+                        ])],
+                    ),
                     Slot::Command("object.set_colour"),
                     Slot::Command("object.set_visible"),
                     Slot::Placed,

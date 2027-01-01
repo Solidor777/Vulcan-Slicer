@@ -287,9 +287,9 @@ struct Shared {
     tool_in: Option<Workspace>,
     /// What the view drawn last has to say in the status bar.
     told: ViewTold,
-    /// The model the wait for another one was started for, and the way the next click on another
-    /// model combines the two.
-    other: Option<(ObjectId, Combine)>,
+    /// The model the wait for another one was started for with the revision of the project then,
+    /// and the way the next click on another model combines the two.
+    other: Option<((ObjectId, u64), Combine)>,
     support_tool: SupportTool,
     /// The type and the shape of the supports the Add tool puts.
     add_type: String,
@@ -655,7 +655,8 @@ impl Mod for View3dUiMod {
             if let Some((other, ..)) = Combine::ALL.into_iter().find(|(_, known, ..)| *known == id)
             {
                 let mut shared = lock(&shared);
-                shared.other = model.map(|model| (model, other));
+                let revision = context.session().editor().document().revision();
+                shared.other = model.map(|model| ((model, revision), other));
                 // The click that is waited for is no dab of the brush.
                 if shared.other.is_some() && shared.tool == Tool::Paint {
                     shared.tool = Tool::Select;

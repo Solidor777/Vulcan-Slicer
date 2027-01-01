@@ -36,6 +36,9 @@ pub struct CutPlane {
     pub slab_mm: Option<f64>,
     /// Draws what is cut away faintly.
     pub ghost: bool,
+    /// The even `SceneItem::object` of the one object that is cut, with its supports; `None`
+    /// cuts every object.
+    pub of: Option<u32>,
 }
 
 /// The planes of a cut as a picture seen one way needs them.

@@ -162,6 +162,17 @@ fn a_models_checkbox_writes_through_its_command() {
 }
 
 #[test]
+fn a_models_settings_show_its_size() {
+    let mut bench = PanelBench::new(Box::new(PropertiesView));
+    bench.import_boxes(&[[[0.0; 3], [10.0, 20.0, 30.0]]]);
+    bench.wait_for_steps();
+    bench.draw();
+
+    let size = "Size 10.00 × 20.00 × 30.00 mm";
+    assert!(bench.harness.query_by_label(size).is_some());
+}
+
+#[test]
 fn a_changed_exposure_shows_the_profile_value_under_it() {
     let mut bench = PanelBench::new(Box::new(PropertiesView));
     // Tall enough that every setting of the step shows with no scroll bar over the arrows.

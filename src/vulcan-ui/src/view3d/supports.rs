@@ -16,9 +16,10 @@ use vulcan_profile::Kind;
 use vulcan_profile::support::rule_items;
 use vulcan_render::screen::ScreenRect;
 use vulcan_render::{Camera, CutPlane, ItemKind};
-use vulcan_support::pick::{self, FinPart, Grabbed, Part};
+use vulcan_support::pick::{self, FinPart, Grab, Grabbed, Part};
 use vulcan_support::{Maker, Shape};
 
+use self::ends::end_under;
 use self::fins::{Begun, handle_under};
 use self::kept::{Chosen, Kept, Marked};
 use super::bars::{View3dText, named};
@@ -31,6 +32,7 @@ use crate::PanelContext;
 use crate::support::{RePlace, ask_re_place, asked_re_place, pointed_rule, shown_model};
 use crate::theme::{self, Role};
 
+mod ends;
 mod fins;
 mod kept;
 
@@ -577,7 +579,8 @@ impl SupportView {
         self.kept.chosen(&held.supports.set, frame, spots, ends)
     }
 
-    /// The handle of a chosen fin at `pos`, else the support or fin the pointer meets there. The
+    /// The handle of a chosen fin or support at `pos`, else the support or fin the pointer meets
+    /// there. The
     /// handles lie over the picture, so no model hides them.
     fn met<'a>(
         &mut self,
@@ -600,6 +603,23 @@ impl SupportView {
                 part: on.part,
                 along_mm: (on.at - ray.from).dot(ray.direction) as f32,
             };
+            return Some(Met {
+                model: model.id,
+                held,
+                grabbed,
+                at: on.at,
+            });
+        }
+        if handles
+            && let Some(model) = model
+            && let Some(held) = held(model)
+            && let Some(on) = end_under(sight, held, &self.chosen(cx, model.id, held).tips, pos)
+        {
+            let grabbed = Grabbed::Support(Grab {
+                tree: on.tree,
+                part: on.part,
+                along_mm: (on.at - sight.ray(pos).from).dot(sight.ray(pos).direction) as f32,
+            });
             return Some(Met {
                 model: model.id,
                 held,
@@ -653,10 +673,30 @@ impl SupportView {
         }
         let chosen = cx.session().supports().model;
         let model = models.iter().find(|model| Some(model.id) == chosen);
-        if let Some(model) = model
-            && let Some(held) = held(model)
-            && let Some(current) = self.chosen(cx, model.id, held).type_name.clone()
-        {
+        let Some(model) = model else {
+            return next;
+        };
+        let Some(held) = held(model) else {
+            return next;
+        };
+        let chosen = self.chosen(cx, model.id, held);
+        let texts = [
+            (chosen.tips.len(), View3dText::OneChosen, View3dText::Chosen),
+            (
+                chosen.fins.len(),
+                View3dText::OneFinChosen,
+                View3dText::FinsChosen,
+            ),
+        ];
+        let current = chosen.type_name.clone();
+        for (count, one, many) in texts {
+            match count {
+                0 => {}
+                1 => drop(ui.label(strings.text(one))),
+                _ => drop(ui.label(strings.format(many, &[("count", &count.to_string())]))),
+            }
+        }
+        if let Some(current) = current {
             let names = type_names(cx, Some(model.id));
             if let Some(index) = drop_down(ui, label, &current, &names) {
                 let own = ParamValues::from([(name("type"), Value::Text(names[index].clone()))]);

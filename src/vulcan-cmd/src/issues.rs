@@ -228,7 +228,7 @@ impl Engine {
                         .is_some_and(|bounds| beside_plate(bounds, machine.size_mm))
             })
             .collect();
-        let unchecked = models
+        let unchecked: Vec<ObjectId> = models
             .extract_if(.., |(_, held)| held.broken)
             .map(|(model, _)| model)
             .collect();
@@ -247,6 +247,10 @@ impl Engine {
             self.out_of_room(plate, model, held, &machine, &mut issues);
         }
         let state = together(models.iter().map(|(_, held)| held.state));
+        // A plate with nothing on it is short of its resin all the same.
+        let no_resin = models.is_empty()
+            && unchecked.is_empty()
+            && plate::picked_resin(document, plate).is_none();
         // Where the slice leaves empty layers out, the print has none.
         if state == CheckState::Ready && !skips_empty {
             self.empty_layers(plate, &models, &mut issues);
@@ -261,7 +265,7 @@ impl Engine {
             issue.hidden = hidden.contains(issue.key.as_str());
         }
         let list = IssueList {
-            state,
+            state: if no_resin { CheckState::NoResin } else { state },
             issues,
             unchecked,
         };

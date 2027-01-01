@@ -469,6 +469,7 @@ impl Cut {
             at,
             slab_mm: None,
             ghost: false,
+            of: None,
         }
     }
 

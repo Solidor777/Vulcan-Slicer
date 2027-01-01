@@ -111,6 +111,19 @@ Remove an entry when it is done.
 - **Theme colours that make the window unreadable cannot be undone without seeing it,** since no menu or key chooses a theme.
 - **With a drain hole picked, Delete takes the hole but Ctrl+X and Ctrl+C take the whole step.**
 - **A fold that holds a template shows a lit mark that cannot be switched** while it is closed.
+- **A support of a rule comes back when the support added by hand in its place is moved away.**
+- **The Steps list counts the supports the rules made,** not those left after the changes by hand. The rule cards count what stands.
+- **Choosing hundreds of supports at once draws a handle on each of their ends.**
+- **Hollowing changes nothing in the 3D view,** so where the hollow lies shows only in the cross-section and in x-ray. A drain hole on a solid model is hard to see.
+- **"New resin" opens with the settings of the printer behind the field for its name.** The unchecked values are marked "!" without a word beside the resin's name.
+- **In Support, "Lift" shows 0.00 mm with the 5.00 mm of the profile under it,** without saying which one counts.
+- **The list of issues has no way to mend all issues of one kind,** and shows about five rows at its usual height.
+- **Preview opens on the layer seen last,** so after a visit to an issue that can be a plain white layer. Its tools for changing models stay in the bar at the side.
+- **The Help menu holds only "Find a command".** There are no first steps and no list of keys.
+- **The View menu is long,** and the History list names no models and speaks of "a side branch".
+- **Two long bars wrap onto a second line in a narrow view:** the one of Attach, and the one of a picked drain hole.
+- **In Support and Preview, the entries of View > Panels for panels of Prepare do nothing,** except Graph.
+- **The pictures of the Summary stay dark in a light theme.**
 
 ## Outside control
 

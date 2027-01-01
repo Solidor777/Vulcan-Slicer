@@ -1,6 +1,6 @@
 ---
 name: vulcan-codebase-window
-description: Use before reading, planning, writing or reviewing code under src/vulcan-ui/ (other than the 3D view) or src/vulcan/, or any work on Vulcan Slicer panels, menus, docking, dialogs, settings, the Support and Preview workspaces, rule cards, the settings of the shape steps, lists of drain holes, painted areas, the Profiles window, the machine and resin bar, the graph workspace, strings, themes, the profiler panel or simulated input. Says what lives where, the rules that bite and how to add a panel.
+description: Use before reading, planning, writing or reviewing code under src/vulcan-ui/ (other than the 3D view) or src/vulcan/, or any work on Vulcan Slicer panels, menus, docking, dialogs, settings, the Support and Preview workspaces, rule cards, the settings of the shape steps, lists of drain holes, painted areas, the Profiles window, the machine and resin bar, the graph panel, strings, themes, the profiler panel or simulated input. Says what lives where, the rules that bite and how to add a panel.
 ---
 
 # Vulcan codebase: the window
@@ -14,7 +14,7 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 | `app.rs` | `ShellApp`, `ShellConfig`, `run`, `default_slots`; applies what panels ask |
 | `ui_registry.rs` | `UiMod`, `UiRegistrar`, `UiRegistry`, `PanelView` |
 | `panel_context.rs` | `PanelContext` (what a panel reads and asks), `PanelEffect` |
-| `dock.rs` | The Prepare, Support, Preview and Graph workspaces and their saved layouts |
+| `dock.rs` | The Prepare, Support and Preview workspaces and their saved layouts |
 | `shell_mod.rs`, `shell_ui_mod.rs` | Window commands (`workspace`, `layout`, `app` namespaces), panel show and hide, the Settings panel |
 | `builtin_tree.rs`, `menu_skeleton.rs`, `menu.rs`, `sections.rs` | Menus |
 | `lists/` | Objects, Steps, History, Issues, Tasks (`ListsUiMod`). Issues is the one list of problems and issues: `problems.rs` draws the row of a problem, `issues::issue_buttons` the buttons of an issue, `fix_button` a `Fix` |
@@ -23,7 +23,7 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 | `support/` | `SupportUiMod`: the Rules panel and its cards, the Hand edits panel |
 | `profiles/` | The machine and resin bar (`plate_bar`, in every workspace) and `ProfilesWindow` (`app.profiles`) |
 | `pictures.rs` | `ViewPictures`, the preview pictures of print files, on the one graphics device they share |
-| `graph.rs`, `graph/` | The graph workspace (`GraphUiMod`) |
+| `graph.rs`, `graph/` | The graph panel (`GraphUiMod`) |
 | `properties.rs`, `editors.rs`, `units.rs` | The settings form drawn from schemas, and display units |
 | `strings.rs` | `define_texts!`, `Strings` |
 | `theme.rs`, `theme/` | Colour roles (`roles.rs`), the stock themes (`stock.rs`), own themes and their files (`files.rs`), the `theme.` commands, contrast |

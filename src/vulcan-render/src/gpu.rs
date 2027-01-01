@@ -83,6 +83,7 @@ const HOLDS_SUPPORTS: u32 = 1;
 const IS_SELECTED: u32 = 2;
 const IS_DIMMED: u32 = 4;
 const IS_SUPPORTED: u32 = 8;
+const IS_UNCUT: u32 = 16;
 
 /// How far toward the eye a finding is drawn: enough to pass the face it lies on, far less than
 /// the thickness of any wall.
@@ -484,6 +485,7 @@ fn push_instance(
     look: Look,
     selected: Rgb,
     supported: bool,
+    cut: Option<CutPlane>,
 ) {
     let placement = item.placement;
     for column in [
@@ -510,7 +512,13 @@ fn push_instance(
     };
     bytes.extend_from_slice(&[r, g, b, opacity]);
     bytes.extend_from_slice(&(item.object + 1).to_ne_bytes());
+    // A cut of one object leaves the other objects whole.
+    let uncut = matches!(item.kind, ItemKind::Solid | ItemKind::Faint)
+        && cut
+            .and_then(|cut| cut.of)
+            .is_some_and(|of| item.object / 2 != of / 2);
     let flags = [
+        (uncut, IS_UNCUT),
         (item.support, HOLDS_SUPPORTS),
         (item.selected, IS_SELECTED),
         (item.dimmed, IS_DIMMED),
@@ -1133,6 +1141,7 @@ impl ViewRenderer {
                 drawn.look,
                 drawn.palette.selected,
                 held,
+                drawn.cut,
             );
             let Some(held) = self.meshes.get_mut(&item.mesh.as_ptr().addr()) else {
                 continue;

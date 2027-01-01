@@ -1153,6 +1153,9 @@ fn the_cut_tool_makes_and_moves_one_step() {
         !steps_of_kind(engine, model, scene::CUT).is_empty()
     });
     bench.wait_for_steps();
+    // The tool is left after a cut; with it on again, the handles move the cut that was made.
+    assert_eq!(lock(&ui_mod.shared).tool, Tool::Select);
+    pick_tool(&mut bench, "cut");
     let step = steps_of_kind(bench.engine(), model, scene::CUT)[0];
     let at = |bench: &PanelBench| match setting(bench.engine(), step, "at") {
         Some(Value::Point3(at)) => at,
@@ -1248,6 +1251,24 @@ fn the_wait_for_another_model_ends_with_the_model_it_was_started_for() {
     bench.run("view.pick_other", &subtract());
     bench.draw();
     assert!(painted(&bench, "Click the model to cut with"));
+}
+
+#[test]
+fn undo_ends_the_wait_for_another_model() {
+    let (mut bench, _ui_mod, _, peg) = block_and_peg();
+    let objects = ("objects", Value::RefList(vec![peg]));
+    let by = ("by", Value::Point3(DVec3::new(20.0, 0.0, 0.0)));
+    bench.run("object.move", &[objects, by]);
+    bench.wait_for_steps();
+    let subtract = Value::Choice("subtract".to_owned());
+    bench.run("view.pick_other", &[("do", subtract)]);
+    bench.draw();
+    assert!(painted(&bench, "Click the model to cut with"));
+
+    bench.run("edit.undo", &[]);
+    bench.draw();
+
+    assert!(!painted(&bench, "Click the model to cut with"));
 }
 
 #[test]
@@ -1748,6 +1769,7 @@ fn a_tool_ray_passes_what_the_slab_hides() {
         at: DVec3::new(0.0, 0.0, 25.0),
         slab_mm: Some(10.0),
         ghost: false,
+        of: None,
     };
     let task = Pool::new(PoolConfig::default()).submit(Queue::LivePreview, "cast", move |task| {
         let surfaces = SurfaceCache::default();
@@ -1809,7 +1831,7 @@ fn every_control_added_for_looks_and_issues_says_what_it_does() {
     let menus: [Menu; 3] = [
         (
             "Look",
-            "How the models are drawn.",
+            "How the models are drawn: solid, see-through or only their edges.",
             &[
                 (
                     "Solid",
@@ -1824,7 +1846,7 @@ fn every_control_added_for_looks_and_issues_says_what_it_does() {
         ),
         (
             "Colours",
-            "What colours the models.",
+            "What the colours on the models show: their own colour, faces that may need supports, how hard layers pull and more.",
             &[
                 ("Model", "Each model in its own colour. (Shift+O)"),
                 (

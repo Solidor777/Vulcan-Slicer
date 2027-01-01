@@ -102,18 +102,11 @@ pub enum Workspace {
     Support,
     /// The layers of the slice and what printing it takes.
     Preview,
-    /// The step graph.
-    Graph,
 }
 
 impl Workspace {
     /// Every workspace.
-    const ALL: [Workspace; 4] = [
-        Workspace::Prepare,
-        Workspace::Support,
-        Workspace::Preview,
-        Workspace::Graph,
-    ];
+    const ALL: [Workspace; 3] = [Workspace::Prepare, Workspace::Support, Workspace::Preview];
 
     /// The workspace's name in the layouts file and in the id of its tree.
     pub(crate) fn key(self) -> &'static str {
@@ -121,7 +114,6 @@ impl Workspace {
             Workspace::Prepare => "prepare",
             Workspace::Support => "support",
             Workspace::Preview => "preview",
-            Workspace::Graph => "graph",
         }
     }
 
@@ -130,7 +122,6 @@ impl Workspace {
             Workspace::Prepare => 0,
             Workspace::Support => 1,
             Workspace::Preview => 2,
-            Workspace::Graph => 3,
         }
     }
 }
@@ -149,6 +140,11 @@ pub(crate) struct Slots {
     pub(crate) right: Vec<Vec<PanelId>>,
     /// The shares of the window's width of the left, middle and right columns.
     pub(crate) shares: [f32; 3],
+    /// The panels above that are hidden in the default layout.
+    pub(crate) closed: Vec<PanelId>,
+    /// The panels above that are shown in the default layout and hidden in a saved layout that
+    /// lacks them.
+    pub(crate) added_closed: Vec<PanelId>,
 }
 
 /// A side of the default layout.
@@ -279,10 +275,16 @@ fn default_tree(workspace: Workspace, slots: &Slots) -> Tree<Pane> {
         (middle, middle_share),
         (right, right_share),
     ];
-    match add_linear(&mut tiles, LinearDir::Horizontal, &columns) {
+    let mut tree = match add_linear(&mut tiles, LinearDir::Horizontal, &columns) {
         Some(root) => Tree::new(tree_id(workspace), root, tiles),
         None => Tree::empty(tree_id(workspace)),
+    };
+    for panel in &slots.closed {
+        if let Some(tile) = tile_of(&tree, &panel.to_string()) {
+            tree.tiles.set_visible(tile, false);
+        }
     }
+    tree
 }
 
 /// The panes of `tree` in layout order: left to right and top to bottom, with the tabs of one
@@ -351,13 +353,17 @@ fn add_panel(tree: &mut Tree<Pane>, slots: &Slots, side: Side, group: &[PanelId]
 }
 
 /// The tree of `layout`, without the panes of panels the workspace does not have, with each panel
-/// of `slots` it lacks added and the panels of its hidden list hidden. `None` when the tree is not
+/// of `slots` it lacks added and the panels of its hidden list hidden. An added panel that the
+/// slots close is hidden too. `None` when the tree is not
 /// usable: its panes name a panel of the workspace twice.
 ///
 /// Visibility comes from the hidden list alone, whatever the tree's own record of it says, and
 /// only a panel outside the centre is hidden.
 fn usable_tree(layout: SavedLayout, slots: &Slots) -> Option<Tree<Pane>> {
-    let SavedLayout { mut tree, hidden } = layout;
+    let SavedLayout {
+        mut tree,
+        mut hidden,
+    } = layout;
     let mut expected: BTreeSet<String> = slots
         .groups()
         .flat_map(|(_, group)| group.iter().map(ToString::to_string))
@@ -378,6 +384,9 @@ fn usable_tree(layout: SavedLayout, slots: &Slots) -> Option<Tree<Pane>> {
         for panel in group {
             if expected.contains(&panel.to_string()) {
                 add_panel(&mut tree, slots, side, group, panel);
+                if slots.closed.contains(panel) || slots.added_closed.contains(panel) {
+                    hidden.push(panel.to_string());
+                }
             }
         }
     }
@@ -404,9 +413,9 @@ pub(crate) struct Dock {
     /// save finds nothing can be written. `None` when the file was usable or missing.
     unusable: Option<String>,
     /// The panels of each workspace.
-    slots: [Slots; 4],
+    slots: [Slots; 3],
     /// The layout of each workspace.
-    trees: [Tree<Pane>; 4],
+    trees: [Tree<Pane>; 3],
     /// The workspace shown.
     workspace: Workspace,
     /// The panel the keyboard chose or the pointer last pressed in.
@@ -428,7 +437,7 @@ impl Dock {
     /// layouts and a message that names it, and is not written in this run. A workspace whose
     /// saved layout is not usable with its panels gets its default layout and a message, and the
     /// file stays writable.
-    pub(crate) fn load(path: PathBuf, slots: [Slots; 4], strings: &Strings) -> (Dock, Vec<String>) {
+    pub(crate) fn load(path: PathBuf, slots: [Slots; 3], strings: &Strings) -> (Dock, Vec<String>) {
         let trees = Workspace::ALL.map(|w| default_tree(w, &slots[w.index()]));
         let mut dock = Dock {
             file: SettingsFile::new(path, LAYOUTS_TAG, LAYOUTS_VERSION),

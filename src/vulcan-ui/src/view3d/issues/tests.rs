@@ -137,8 +137,8 @@ fn switched_off_only_the_chosen_issue_is_drawn() {
     bench.run("issue.go_to", &[("key", Value::Text(cup))]);
     settle(&mut bench);
 
-    // No finding is marked, the chosen issue has the twelve edges of its box and its bar.
-    assert_eq!(lock(&ui_mod.shared).issues_drawn, [0, 12]);
+    // Only the chosen issue is marked: its shape, the twelve edges of its box and its bar.
+    assert_eq!(lock(&ui_mod.shared).issues_drawn, [1, 12]);
     bench.harness.get_by_label("Next issue");
 }
 

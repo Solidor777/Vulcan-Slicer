@@ -107,6 +107,9 @@ define_texts! {
         FieldRowUnit => "field.row_unit" = "{name} ({unit})",
         PropertiesNothingSelected => "properties.nothing_selected" = "Nothing selected",
         PropertiesObjects => "properties.objects" = "{count} objects",
+        PropertiesSize => "properties.size" = "Size {width} × {depth} × {height} mm",
+        PropertiesSizeHelp => "properties.size_help"
+            = "Width, depth and height of the model as it stands on the plate.",
         PropertiesReset => "properties.reset" = "Reset {name} to default",
         PropertiesResetHelp => "properties.reset_help" = "Puts the standard value back.",
         MenuFile => "menu.file" = "File",
@@ -121,7 +124,6 @@ define_texts! {
         SupportHelp => "menu.support_help"
             = "Add supports, the thin struts that hold a model up while it prints.",
         PreviewHelp => "menu.preview_help" = "Look at the layers before you print.",
-        GraphHelp => "menu.graph_help" = "See the steps as boxes joined by lines.",
         /// Placeholders: `name`.
         MenuWorkspace => "menu.workspace" = "{name} workspace",
         /// An empty group.
@@ -133,6 +135,9 @@ define_texts! {
         MenuNoRecent => "menu.no_recent" = "No recent projects",
         MenuPanels => "menu.panels" = "Panels",
         MenuIssues => "menu.issues" = "Issues",
+        MenuCombine => "menu.combine" = "Combine",
+        MenuSupports => "menu.supports" = "Supports",
+        MenuGrouping => "menu.grouping" = "Grouping",
         MenuUndoNamed => "menu.undo_named" = "Undo {label}",
         MenuRedoNamed => "menu.redo_named" = "Redo {label}",
         MenuRecentEntry => "menu.recent_entry" = "{name} — {folder}",

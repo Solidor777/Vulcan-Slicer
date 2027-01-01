@@ -9,7 +9,7 @@ use egui::{Color32, Pos2, Rect};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use vulcan_cmd::control::{ControlAnswer, ControlReply, ControlRequest, WaitUntil};
-use vulcan_cmd::{CommandId, JobState};
+use vulcan_cmd::{CommandId, JobState, PanelId};
 use vulcan_graph::scene::{self, PLACE, SUPPORTS, steps_of};
 use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
 
@@ -119,6 +119,9 @@ impl Window {
             );
         let mut window = Window { harness, folder };
         window.frames();
+        // The lists that name the models and steps too are closed, so a name means a node.
+        window.run("layout.toggle_objects", &[]);
+        window.run("layout.toggle_steps", &[]);
         window
     }
 
@@ -133,6 +136,19 @@ impl Window {
         for _ in 0..6 {
             self.harness.step();
         }
+    }
+
+    /// Hides the graph panel if it shows, and shows it in front if it is hidden.
+    fn toggle_graph(&mut self) {
+        self.run("layout.toggle_graph", &[]);
+    }
+
+    /// Brings the graph in front of the panels it shares the bottom dock with, in a window tall
+    /// enough for a chain of steps to lie in the dock.
+    fn show_graph(&mut self) {
+        self.harness.set_size(egui::vec2(1600.0, 2400.0));
+        self.toggle_graph();
+        self.toggle_graph();
     }
 
     /// Sends `request` as a program outside the window does and draws until it is answered.
@@ -291,10 +307,7 @@ fn a_folded_node_is_pasted_onto_another_model() {
             ("name", Value::Text("Shell".to_owned())),
         ],
     );
-    window.run(
-        "workspace.show",
-        &[("workspace", Value::Choice("graph".to_owned()))],
-    );
+    window.show_graph();
 
     window.menu("a", "Open");
     window.click("Shell");
@@ -332,16 +345,36 @@ fn a_folded_node_is_pasted_onto_another_model() {
 }
 
 #[test]
+fn the_middle_of_the_graph_stays_in_the_middle_of_its_panel() {
+    let mut window = Window::new();
+    window.import("box.stl");
+    window.show_graph();
+    window.settle();
+    let graph = PanelId::parse("graph.view").unwrap();
+    let from_middle = |window: &mut Window| {
+        let node = window.harness.get_by_label("box").rect().center();
+        node - window.app().dock().panel_rect(&graph).unwrap().center()
+    };
+    let before = from_middle(&mut window);
+
+    let size = window.harness.ctx.content_rect().size();
+    window.harness.set_size(size + egui::vec2(400.0, 300.0));
+    window.frames();
+
+    let after = from_middle(&mut window);
+    assert!(
+        (after - before).length() < 2.0,
+        "{before:?} became {after:?}"
+    );
+}
+
+#[test]
 fn a_cut_takes_no_step_that_was_only_added_while_the_graph_was_away() {
     let mut window = Window::new();
     let a = window.import("a.stl");
-    let show = |window: &mut Window, workspace: &str| {
-        let workspace = Value::Choice(workspace.to_owned());
-        window.run("workspace.show", &[("workspace", workspace)]);
-    };
-    show(&mut window, "graph");
+    window.show_graph();
     window.menu("a", "Open");
-    show(&mut window, "prepare");
+    window.toggle_graph();
     for kind in ["step.hollow", "step.repair", "step.skin"] {
         let kind = Value::Text(kind.to_owned());
         window.run(
@@ -349,7 +382,7 @@ fn a_cut_takes_no_step_that_was_only_added_while_the_graph_was_away() {
             &[("model", Value::Ref(Some(a))), ("kind", kind)],
         );
     }
-    show(&mut window, "graph");
+    window.toggle_graph();
 
     window.press(egui::Event::Cut);
 

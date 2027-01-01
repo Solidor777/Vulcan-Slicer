@@ -57,6 +57,8 @@ define_texts! {
         /// Placeholders: `height`, `area`, `width`, `depth`, `zoom`.
         Measures => "preview.measures"
             = "Z {height} mm   {area} mm²   {width} × {depth} mm   {zoom} %",
+        MeasuresHelp => "preview.measures_help"
+            = "The height of this layer, the area that hardens, the width and depth of what hardens, and how large the picture is drawn: at 100 % one printer pixel is one dot on your screen.",
         /// Placeholders: `x`, `y`, `grey`.
         Place => "preview.place" = "X {x}  Y {y} mm   grey {grey}",
         Fit => "preview.fit" = "Fit",
@@ -582,7 +584,8 @@ impl LayerPanel {
         // The measures are those of the layer of the picture.
         let line = egui::RichText::new(line);
         let line = if dimmed { line.weak() } else { line };
-        ui.add(egui::Label::new(line).truncate());
+        ui.add(egui::Label::new(line).truncate())
+            .on_hover_text(strings.text(LayerText::MeasuresHelp));
         ui.horizontal_wrapped(|ui| {
             let fit = ui
                 .button(strings.text(LayerText::Fit))

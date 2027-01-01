@@ -12,6 +12,7 @@ use vulcan_support::Shape;
 use vulcan_support::fins::Fin;
 use vulcan_support::pick::FinPart;
 
+use super::ends::shown_ends;
 use super::{Held, Pending, SLACK_PT, Sight, SupportView, Then, Tooling, held};
 use crate::PanelContext;
 use crate::theme::{self, Role};
@@ -21,8 +22,8 @@ use crate::view3d::scene::Model;
 /// The radius of the ring at the first place of a fin being drawn, in points.
 const RING_PT: f32 = 6.0;
 
-/// The radius of a handle of a chosen fin, in points.
-const HANDLE_PT: f32 = 5.0;
+/// The radius of a handle of a chosen fin or support, in points.
+pub(super) const HANDLE_PT: f32 = 5.0;
 
 /// The first place of a fin being drawn, on a model.
 #[derive(Clone, Copy)]
@@ -183,8 +184,8 @@ impl SupportView {
     }
 
     /// The ring at the first place of a fin being drawn and, with `with_handles`, the handles of
-    /// the chosen fins.
-    pub(in crate::view3d) fn paint_fins(
+    /// the chosen fins and supports.
+    pub(in crate::view3d) fn paint_handles(
         &mut self,
         painter: &Painter,
         cx: &PanelContext<'_>,
@@ -214,8 +215,11 @@ impl SupportView {
             && let Some(model) = model
             && let Some(held) = held(model)
         {
-            let chosen = &self.chosen(cx, model.id, held).fins;
-            for (.., on) in shown_handles(&sight, held, chosen) {
+            let chosen = self.chosen(cx, model.id, held);
+            let fins = shown_handles(&sight, held, &chosen.fins);
+            let ends = shown_ends(&sight, held, &chosen.tips);
+            let places = fins.into_iter().map(|(.., on)| on);
+            for on in places.chain(ends.into_iter().map(|(_, on)| on)) {
                 painter.circle(on, HANDLE_PT, chosen_mark, dark);
             }
         }

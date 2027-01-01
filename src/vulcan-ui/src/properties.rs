@@ -436,6 +436,11 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
         }
     }
     setting_rows(ui, cx, &existing, focus_wanted);
+    if let [id] = existing[..]
+        && kind_is(first, MODEL)
+    {
+        size_line(ui, cx, id);
+    }
     if let [step] = existing[..] {
         if kind_is(first, HOLES) {
             holes::list(ui, cx, step);
@@ -447,6 +452,23 @@ pub(crate) fn object_fields(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, ids: &
             shape::cut_buttons(ui, cx, step);
         }
     }
+}
+
+/// The width, depth and height of the model `model` as it stands, which no field changes. Nothing
+/// for a model without a shape.
+fn size_line(ui: &mut egui::Ui, cx: &PanelContext<'_>, model: ObjectId) {
+    let Some(around) = cx.world_box(model) else {
+        return;
+    };
+    let strings = cx.strings();
+    let [width, depth, height] = around.size().to_array().map(units::number);
+    let args = [
+        ("width", width.as_str()),
+        ("depth", depth.as_str()),
+        ("height", height.as_str()),
+    ];
+    ui.label(strings.format(Text::PropertiesSize, &args))
+        .on_hover_text(strings.text(Text::PropertiesSizeHelp));
 }
 
 /// One line that counts the settings of the Slice step `step` that differ from the resin of

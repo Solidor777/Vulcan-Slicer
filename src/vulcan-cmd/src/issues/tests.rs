@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use glam::{DAffine3, DVec3, Vec3};
 use serde_json::{Value as Json, json};
 use vulcan_geom::Mesh;
+use vulcan_geom::view::Projection;
 use vulcan_graph::scene::{self, MODEL, PLATE};
 use vulcan_graph::{KindId, ParamName, ParamValues};
 use vulcan_io::write_stl;
@@ -379,7 +380,8 @@ fn next_goes_round_and_skips_hidden_ones() {
         let view = session.view_state();
         let key = session.issue().unwrap();
         let issue = list.issues.iter().find(|issue| issue.key == key).unwrap();
-        assert_eq!(view.cameras[&view.active].target, issue.at);
+        let middle = (issue.around.min + issue.around.max) / 2.0;
+        assert_eq!(view.cameras[&view.active].target, middle);
         assert_eq!(Some(view.layer), issue.layer);
         keys.iter().position(|&known| known == key).unwrap()
     };
@@ -395,6 +397,47 @@ fn next_goes_round_and_skips_hidden_ones() {
         plate.run("issue.hide", [("key", Value::Text(key.to_owned()))]);
     }
     assert_eq!(refusal(&mut plate, "issue.next"), "No issues.");
+}
+
+#[test]
+fn going_to_an_overhang_shows_it_from_below_with_its_model_round_it() {
+    // A slab on a pillar: its underside hangs over nothing.
+    let table: &[[[f32; 3]; 2]] = &[
+        [[8.0, 8.0, 0.0], [12.0, 12.0, 11.0]],
+        [[0.0, 0.0, 10.0], [20.0, 20.0, 12.0]],
+    ];
+    let mut plate = Plate::new("go-to-below", &[table]);
+    let issue = of_kind(&plate.issues(), IssueKind::Overhang).clone();
+    plate.run("issue.go_to", [("key", Value::Text(issue.key.clone()))]);
+
+    let view = plate.engine.session().view_state();
+    let pose = view.cameras[&view.active];
+    let Projection::Perspective { fov_y } = pose.projection else {
+        panic!("the free camera is in perspective");
+    };
+    assert!(pose.eye.z < pose.target.z, "seen from below: {pose:?}");
+    let look = pose.target - pose.eye;
+    let (low, high) = (issue.around.min, issue.around.max);
+    for x in [low.x, high.x] {
+        for y in [low.y, high.y] {
+            for z in [low.z, high.z] {
+                let corner = DVec3::new(x, y, z);
+                let aside = (corner - pose.eye).angle_between(look);
+                assert!(aside <= fov_y / 2.0, "{corner} is out of sight");
+            }
+        }
+    }
+    let model = plate.engine.world_box(plate.models[0]).unwrap();
+    let seen = look.length() * (fov_y / 2.0).sin();
+    assert!(seen >= (model.max - model.min).length() / 4.0, "{seen}");
+}
+
+#[test]
+fn an_empty_plate_without_a_resin_asks_for_one() {
+    let mut made = Plate::without_resin("no-resin-empty", &[]);
+    made.pump_until(Engine::is_settled);
+    let list = made.engine.issues(made.plate);
+    assert_eq!(list.state, CheckState::NoResin);
 }
 
 #[test]

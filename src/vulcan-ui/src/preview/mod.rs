@@ -128,7 +128,7 @@ const PANELS: [Panel; 4] = [
 fn register_peel_shows(registrar: &mut Registrar<'_>) -> Result<(), RegistryError> {
     let options = PeelValue::ALL.map(|value| {
         let label = match value {
-            PeelValue::Pull => "Pull",
+            PeelValue::Pull => "Peel",
             PeelValue::Area => "Area",
             PeelValue::Growth => "Area change",
             PeelValue::Shift => "Centre shift",

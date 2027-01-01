@@ -8,7 +8,7 @@ fn p(id: &str) -> PanelId {
     PanelId::parse(id).unwrap()
 }
 
-fn slots() -> [Slots; 4] {
+fn slots() -> [Slots; 3] {
     let prepare = Slots {
         centre: vec![p("t.view")],
         bottom: vec![p("t.problems")],
@@ -28,14 +28,7 @@ fn slots() -> [Slots; 4] {
         shares: [0.2, 0.6, 0.2],
         ..Slots::default()
     };
-    let graph = Slots {
-        left: vec![vec![p("t.view")]],
-        centre: vec![p("t.graph")],
-        right: vec![vec![p("t.settings")]],
-        shares: [0.35, 0.45, 0.2],
-        ..Slots::default()
-    };
-    [prepare, support, preview, graph]
+    [prepare, support, preview]
 }
 
 fn fresh() -> (ScratchDir, PathBuf, Dock) {
@@ -65,19 +58,19 @@ fn a_new_panel_keeps_a_saved_layout() {
 #[test]
 fn each_workspace_keeps_its_own_layout() {
     let (_scratch, path, mut dock) = fresh();
-    dock.toggle(&p("t.settings"));
-    dock.show_workspace(Workspace::Graph);
+    dock.toggle(&p("t.history"));
+    dock.show_workspace(Workspace::Support);
     assert!(dock.is_visible(&p("t.settings")));
-    assert!(!dock.toggle(&p("t.graph")));
-    dock.toggle(&p("t.view"));
+    assert!(!dock.toggle(&p("t.view")));
+    dock.toggle(&p("t.settings"));
     assert_eq!(dock.save(), Ok(true));
     let (mut again, _) = Dock::load(path, slots(), &strings());
+    assert!(!again.is_visible(&p("t.history")));
+    assert!(again.is_visible(&p("t.settings")));
+    again.show_workspace(Workspace::Support);
     assert!(!again.is_visible(&p("t.settings")));
-    assert!(again.is_visible(&p("t.view")));
-    again.show_workspace(Workspace::Graph);
-    assert!(!again.is_visible(&p("t.view")));
     again.reset();
-    assert!(again.is_visible(&p("t.view")));
+    assert!(again.is_visible(&p("t.settings")));
 }
 
 #[test]

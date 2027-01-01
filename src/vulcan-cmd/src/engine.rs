@@ -163,7 +163,9 @@ pub struct Engine {
     crashed: Vec<CrashedRun>,
     runs: SharedRuns,
     /// What went wrong in the jobs of the open project, by the command that started each.
-    job_problems: Vec<(CommandId, Problem)>,
+    pub(crate) job_problems: Vec<(CommandId, Option<String>, Problem)>,
+    /// The key of the issue that a running job was started to mend, by its job.
+    job_issues: BTreeMap<JobId, (ObjectId, String)>,
     /// The project, document revision, shown steps and templates the evaluator last took in.
     seen: Seen,
     /// Whether the finishes of jobs that change the project wait.
@@ -295,6 +297,7 @@ impl Engine {
             crashed,
             runs,
             job_problems: Vec::new(),
+            job_issues: BTreeMap::new(),
             seen: Seen::default(),
             held: false,
             models: BTreeMap::new(),
@@ -347,6 +350,7 @@ impl Engine {
         let ran = match work {
             None => Ran::Done,
             Some(work) => {
+                let about = self.issue_mended_by(command, &settings);
                 let job = self.jobs.start(
                     &self.pool,
                     self.session.project(),
@@ -354,6 +358,9 @@ impl Engine {
                     Message::new(command.name().clone()),
                     work,
                 );
+                if let Some(about) = about {
+                    self.job_issues.insert(job, about);
+                }
                 if is_save(command) {
                     let path = match settings.get(&target) {
                         Some(Value::Path(path)) if !path.as_os_str().is_empty() => {
@@ -430,6 +437,7 @@ impl Engine {
         changed |= self.poll_skins();
         changed |= self.attachments.poll();
         changed |= self.forget_gone_issue();
+        changed |= self.forget_mended_failures();
         changed |= self.autosave();
         self.answer_worker_calls();
         self.answer_waits();
@@ -448,6 +456,7 @@ impl Engine {
             return;
         };
         let command = job.command.clone();
+        let about = self.job_issues.remove(&id);
         let parts: Vec<Message> = job
             .parts
             .iter()
@@ -492,7 +501,7 @@ impl Engine {
                     self.jobs.say(id, self.session.said());
                 }
                 // A command that works again ends what it left to say.
-                self.job_problems.retain(|(failed, _)| {
+                self.job_problems.retain(|(failed, ..)| {
                     *failed != command && !(is_save(failed) && is_save(&command))
                 });
             }
@@ -508,10 +517,13 @@ impl Engine {
             }
         }
         if current {
+            // A failure to mend an issue names the model and goes with the issue.
+            let model = about.as_ref().map(|&(model, _)| model);
+            let key = about.map(|(_, key)| key);
             self.job_problems.extend(
                 problems
                     .into_iter()
-                    .map(|text| (command.clone(), problem(text, None, None))),
+                    .map(|text| (command.clone(), key.clone(), problem(text, model, None))),
             );
         }
     }
@@ -637,7 +649,11 @@ impl Engine {
                 .problems(self.session.editor().document(), &self.evaluator),
         );
         problems.extend(problems::unread_profiles(&self.library()));
-        problems.extend(self.job_problems.iter().map(|(_, problem)| problem.clone()));
+        problems.extend(
+            self.job_problems
+                .iter()
+                .map(|(.., problem)| problem.clone()),
+        );
         let autosave = self.autosave_problem.clone();
         problems.extend(autosave.map(|text| problem(text, None, None)));
         problems

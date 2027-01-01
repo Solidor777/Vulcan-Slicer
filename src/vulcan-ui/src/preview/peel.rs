@@ -26,13 +26,14 @@ use crate::panel_context::{follow_focus, plate_of};
 use crate::shell_mod::command_id;
 use crate::strings::{Strings, define_texts};
 use crate::theme::{self, Role};
+use crate::view3d::View3dText;
 use crate::{PanelContext, PanelView};
 
 define_texts! {
     pub(crate) enum PeelText {
         Show => "peel.show" = "Show",
         ShowHelp => "peel.show_help"
-            = "What the graph draws. Points near your printer's limit for Pull, or else near this print's highest, stand out.",
+            = "What the graph draws. Points near your printer's limit for Peel, or else near this print's highest, stand out.",
         Pull => "peel.pull" = "Peel",
         Area => "peel.area" = "Area",
         AreaHelp => "peel.area_help" = "How large the hardened part of each layer is.",
@@ -59,6 +60,7 @@ define_texts! {
         Limit => "peel.limit" = "limit {value}",
         FastLift => "peel.fast_lift" = "Fast lift on a large layer.",
         ShortLift => "peel.short_lift" = "Short lift on a large layer.",
+        CupColour => "peel.cup_colour" = "Suction cup",
         Unsliced => "peel.unsliced" = "Slice to see the pull.",
         Slice => "peel.slice" = "Slice",
         SliceHelp => "peel.slice_help" = "Cuts the models into the layers the printer needs.",
@@ -84,6 +86,8 @@ const BELOW: f32 = 20.0;
 const LEAST_HEIGHT: f32 = 80.0;
 /// The height of the bar of a cup, in logical pixels.
 const CUP_BAR: f32 = 6.0;
+/// The side of the square of a colour in the legend, in logical pixels.
+const SQUARE: f32 = 10.0;
 /// How much of its height a tinted level or band covers what is under it.
 const TINT: f32 = 0.35;
 
@@ -584,6 +588,79 @@ impl Graph {
         });
     }
 
+    /// What each colour of the graph stands for.
+    fn legend(&self, ui: &mut egui::Ui, strings: &Strings) {
+        let help = value_help(strings, self.value);
+        let [middle, high, top] =
+            level_starts(self.value, &self.figures, &self.changes, self.limit)
+                .map(|start| told(self.value, start));
+        let mut entries = vec![
+            (
+                Level::Low.role(),
+                1.0,
+                strings.format(View3dText::Under, &[("value", &middle)]),
+                help,
+            ),
+            (
+                Level::Middle.role(),
+                1.0,
+                strings.format(View3dText::Between, &[("low", &middle), ("high", &high)]),
+                help,
+            ),
+            (
+                Level::High.role(),
+                1.0,
+                strings.format(View3dText::Between, &[("low", &high), ("high", &top)]),
+                help,
+            ),
+            (
+                Level::Top.role(),
+                1.0,
+                strings.format(View3dText::Over, &[("value", &top)]),
+                help,
+            ),
+        ];
+        if !self.changes.growth.is_empty() {
+            let words = strings.text(View3dText::SuddenGrowth).to_owned();
+            let help = strings.text(View3dText::SuddenGrowthHelp);
+            entries.push((Level::Growth.role(), 1.0, words, help));
+        }
+        let [fast, short] = &self.bands;
+        for (runs, role, words) in [
+            (fast, Role::Warning, PeelText::FastLift),
+            (short, Role::Paint, PeelText::ShortLift),
+        ] {
+            if !runs.is_empty() {
+                let words = strings.text(words);
+                entries.push((role, TINT, words.to_owned(), words));
+            }
+        }
+        if !self.cups.is_empty() {
+            let words = strings.text(PeelText::CupColour).to_owned();
+            entries.push((Role::Cup, 1.0, words, strings.text(SummaryText::CupHelp)));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (role, strength, words, help) in entries {
+                let colour = theme::colour(ui.ctx(), role).gamma_multiply(strength);
+                let ink = ui.visuals().text_color();
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(words.clone(), FontId::proportional(11.0), ink);
+                let size = galley.size() + egui::vec2(SQUARE + 4.0, 0.0);
+                let (area, response) = ui.allocate_exact_size(size, Sense::hover());
+                let square = Rect::from_min_size(
+                    Pos2::new(area.left(), area.center().y - SQUARE / 2.0),
+                    egui::Vec2::splat(SQUARE),
+                );
+                ui.painter().rect_filled(square, 2.0, colour);
+                let at = Pos2::new(square.right() + 4.0, area.top());
+                ui.painter().galley(at, galley, ink);
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &words));
+                response.on_hover_text(help);
+            }
+        });
+    }
+
     /// Draws the graph in the room that is left, and takes its clicks, drags and keys.
     fn show(&self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
         let strings = cx.strings();
@@ -674,6 +751,7 @@ impl PanelView for PeelPanel {
             if !info.figures.is_empty() {
                 let graph = Graph::read(cx, &info);
                 graph.header(ui, cx);
+                graph.legend(ui, cx.strings());
                 graph.show(ui, cx);
             } else if info.state != SliceState::Running {
                 let strings = cx.strings();

@@ -64,8 +64,20 @@ pub(crate) fn opens_question(command: &CommandId) -> bool {
     asking.contains(&command.to_string().as_str())
 }
 
+/// The two models of a selection that holds two models and nothing else: the one chosen last,
+/// which a combination keeps, and the other.
+fn chosen_pair(session: &Session) -> Option<(ObjectId, ObjectId)> {
+    let document = session.editor().document();
+    match *session.selection().ids() {
+        [other, kept] if is_kind(document, other, MODEL) && is_kind(document, kept, MODEL) => {
+            Some((kept, other))
+        }
+        _ => None,
+    }
+}
+
 /// What an entry of the menu bar does. Join, Subtract and Intersect take the other model from the
-/// next click in the view while a model is selected. Every other entry, and those without one,
+/// next click in the view while one model is selected. Every other entry, and those without one,
 /// runs its command and asks for what that lacks, as the search does.
 pub(crate) fn menu_effect(session: &Session, command: CommandId) -> PanelEffect {
     let document = session.editor().document();
@@ -76,7 +88,9 @@ pub(crate) fn menu_effect(session: &Session, command: CommandId) -> PanelEffect 
         "shape.intersect" => Some("intersect"),
         _ => None,
     };
-    match combines.filter(|_| model.is_some_and(|model| is_kind(document, model, MODEL))) {
+    let one = chosen_pair(session).is_none()
+        && model.is_some_and(|model| is_kind(document, model, MODEL));
+    match combines.filter(|_| one) {
         Some(way) => {
             let way = Value::Choice(way.to_owned());
             let settings = ParamValues::from([(built_in_name("do"), way)]);
@@ -268,6 +282,11 @@ pub(crate) fn ask(
             prompt(&id, vec![kind], fixed)
         }
         "shape.join" | "shape.subtract" | "shape.intersect" => {
+            if let Some((kept, other)) = chosen_pair(session) {
+                let mut settings = one("model", Value::Ref(Some(kept)));
+                settings.insert(built_in_name("with"), Value::Ref(Some(other)));
+                return Some(Asked::Run(settings));
+            }
             let model = session
                 .selection()
                 .primary()

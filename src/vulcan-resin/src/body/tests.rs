@@ -18,7 +18,7 @@ fn cells_grow_until_the_body_holds_its_most_faces() {
 
     assert_eq!(fine.cell_mm, [1.0, 1.0]);
     assert_eq!(fine.gaps_mm(), None);
-    assert_eq!(coarse.gaps_mm(), Some(2.0));
+    assert_eq!(coarse.gaps_mm(), Some(4.0));
     assert_eq!(fine.cured.faces.len(), 32 * 12);
     assert_eq!(coarse.cell_mm, [2.0, 2.0]);
     // Every cell of 2 x 2 pixels holds one that is cured, so one box is left.

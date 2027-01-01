@@ -57,6 +57,7 @@ const TOGGLES: &[(&str, &str, &str)] = &[
     ("lists.steps", "layout.toggle_steps", "Steps"),
     ("lists.issues", "layout.toggle_issues", "Issues"),
     ("lists.tasks", "layout.toggle_tasks", "Tasks"),
+    ("graph.view", "layout.toggle_graph", "Graph"),
     (PANEL_PROPERTIES, "layout.toggle_properties", "Settings"),
     ("preview.layer", "layout.toggle_layer", "Layer"),
     (
@@ -143,7 +144,6 @@ impl Mod for WorkspaceMod {
             ("prepare", "Prepare"),
             ("support", "Support"),
             ("preview", "Preview"),
-            ("graph", "Graph"),
         ]
         .into_iter()
         .map(|(id, label)| ChoiceOption {
@@ -173,7 +173,6 @@ impl Mod for WorkspaceMod {
                 let workspace = match params.get(&name) {
                     Some(Value::Choice(id)) if id == "support" => Workspace::Support,
                     Some(Value::Choice(id)) if id == "preview" => Workspace::Preview,
-                    Some(Value::Choice(id)) if id == "graph" => Workspace::Graph,
                     _ => Workspace::Prepare,
                 };
                 bus.post(WindowRequest::Show(workspace));
@@ -183,8 +182,7 @@ impl Mod for WorkspaceMod {
         .with_params(params)
         .with_choice_shortcut("prepare", chord("Mod+1"))
         .with_choice_shortcut("support", chord("Mod+2"))
-        .with_choice_shortcut("preview", chord("Mod+3"))
-        .with_choice_shortcut("graph", chord("Mod+4"));
+        .with_choice_shortcut("preview", chord("Mod+3"));
         registrar.command(command)
     }
 }

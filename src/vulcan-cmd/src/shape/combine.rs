@@ -9,10 +9,12 @@ use vulcan_graph::{
 };
 
 use super::{
-    NO_SHAPE, command, kind_id, model_of, model_setting, named_model, refusal, required, step_of,
+    INTERSECTED, JOINED, NO_SHAPE, SUBTRACTED, command, kind_id, model_of, model_setting,
+    named_model, refusal, required, step_of,
 };
 use crate::command::setting;
 use crate::objects::{copy_model, free_offset};
+use crate::problems::{message, title};
 use crate::steps::{GraphMod, add_step};
 use crate::{CommandContext, CommandError, Registrar, RegistryError};
 
@@ -43,7 +45,19 @@ fn combine(
     let kind = kind_id(BOOLEAN);
     add_step(context, model, &kind, values, None, |edit, step| {
         check_loop(edit, with, step)
-    })
+    })?;
+    let done = match operation {
+        "join" => JOINED,
+        "subtract" => SUBTRACTED,
+        _ => INTERSECTED,
+    };
+    let document = context.session().editor().document();
+    let named = |id| Value::Text(document.object(id).map_or_else(String::new, title));
+    let said = message(done)
+        .with_arg(name("kept"), named(model))
+        .with_arg(name("other"), named(with));
+    context.say(said);
+    Ok(())
 }
 
 fn set_tool(context: &mut CommandContext<'_>, params: &ParamValues) -> Result<(), CommandError> {

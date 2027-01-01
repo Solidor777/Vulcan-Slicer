@@ -86,7 +86,7 @@ impl Mod for GraphMod {
         registrar.panel(PanelDef {
             id: PanelId::parse("graph.view").expect("a built-in panel id is valid"),
             label: "Graph".to_owned(),
-            default_dock: DockSide::Center,
+            default_dock: DockSide::Bottom,
         })
     }
 }

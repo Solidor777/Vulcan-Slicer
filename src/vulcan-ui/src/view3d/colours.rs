@@ -257,12 +257,8 @@ pub(super) fn legend(
             let strings = cx.strings();
             if let Some(peel) = &held {
                 let help = value_help(strings, peel.value);
-                // The pull is what the colours are named after.
-                let title = match peel.value {
-                    PeelValue::Pull => strings.text(View3dText::Peel),
-                    _ => strings.text(value_name(peel.value)),
-                };
-                ui.strong(title).on_hover_text(help);
+                ui.strong(strings.text(value_name(peel.value)))
+                    .on_hover_text(help);
                 if peel.old {
                     ui.weak(strings.text(View3dText::Old))
                         .on_hover_text(strings.text(View3dText::OldHelp));

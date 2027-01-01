@@ -789,7 +789,7 @@ fn check(
                 for (runs, pieces) in drawn {
                     task.check().ok()?;
                     vulcan_prof::scope!(crate::CMD, "checks.repair");
-                    ready.extend(repairer.push(runs, pieces));
+                    ready.extend(repairer.push(runs, pieces, Vec::new()));
                 }
                 mended(ready)?
             }

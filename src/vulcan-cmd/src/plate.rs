@@ -12,8 +12,8 @@ use vulcan_graph::{
 };
 use vulcan_profile::{Field, Group, Kind, MachineValues, Profile, photon_p1_max};
 use vulcan_resin::print::{
-    Exposures, FileKind, Format, LeftOut, MoveSetting, Moves, PrintSettings, Travel, narrowed,
-    states_movement,
+    Exposures, FileKind, Format, LeftOut, MoveSetting, Moves, PrintSettings, TimesWay, Travel,
+    narrowed, states_movement, ways_of,
 };
 use vulcan_resin::raster::{Edges, Screen};
 
@@ -135,7 +135,7 @@ pub fn raised_grey(machine: &Profile, resin: &Profile) -> Option<u8> {
 /// resin needs is.
 pub fn missing(machine: Option<&Profile>, resin: &Profile) -> Vec<&'static Field> {
     let mut missing = resin.missing();
-    if machine.is_some_and(|machine| !states_movement(&file_kind(MachineValues::of(machine)))) {
+    if machine.is_some_and(|machine| !states_movement(&file_kind(&MachineValues::of(machine)))) {
         missing.retain(|field| field.group != Some(Group::Movement));
     }
     missing
@@ -155,6 +155,7 @@ pub(crate) fn names_left_out(settings: &PrintSettings) -> Vec<ParamName> {
     let left_out = narrowed(settings).left_out.into_iter();
     left_out
         .map(|gone| match gone {
+            LeftOut::SupportExposure => name("support_exposure"),
             LeftOut::BottomLayers => name("bottom_layers"),
             LeftOut::FaintestGrey => name("faintest_grey"),
             LeftOut::Move { bottom, setting } => {
@@ -189,8 +190,39 @@ pub fn tried(machine: &Profile) -> bool {
     *machine == photon_p1_max()
 }
 
+/// The way the print files for `machine` give parts of a layer different times: the one the
+/// machine names, where `automatic` picks by the form of its files. `One` where that form cannot
+/// hold the choice.
+pub fn times_way(machine: &Profile) -> TimesWay {
+    times_way_of(&MachineValues::of(machine))
+}
+
+/// The ways the print files for `machine` can give parts of a layer different times.
+pub fn ways(machine: &Profile) -> &'static [TimesWay] {
+    ways_of(&file_kind(&MachineValues::of(machine)))
+}
+
+fn times_way_of(machine: &MachineValues) -> TimesWay {
+    let file = file_kind(machine);
+    let way = match machine.times_in_layer.as_str() {
+        "automatic" => match file.format {
+            Format::Ctb => TimesWay::Again,
+            Format::Pwsz => TimesWay::Second,
+            Format::Anycubic { .. } | Format::Goo | Format::Sl1 => TimesWay::One,
+        },
+        "again" => TimesWay::Again,
+        "second" => TimesWay::Second,
+        _ => TimesWay::One,
+    };
+    if ways_of(&file).contains(&way) {
+        way
+    } else {
+        TimesWay::One
+    }
+}
+
 /// The kind of print file that `machine` reads.
-fn file_kind(machine: MachineValues) -> FileKind {
+fn file_kind(machine: &MachineValues) -> FileKind {
     let format = match machine.file_type.as_str() {
         "anycubic" => Format::Anycubic {
             version: machine.file_version,
@@ -202,7 +234,7 @@ fn file_kind(machine: MachineValues) -> FileKind {
     };
     FileKind {
         format,
-        ending: machine.file_ending,
+        ending: machine.file_ending.clone(),
     }
 }
 
@@ -264,8 +296,12 @@ fn settings_of<'a>(
         machine: machine.print_name.clone(),
         layer_mm: number("layer_height")?,
         exposure_s: number("exposure")?,
-        exposures: Exposures::default(),
-        support_exposure_s: None,
+        exposures: Exposures {
+            way: times_way_of(&machine),
+            added_s: Vec::new(),
+        },
+        // A resin that leaves it empty holds no value, or 0.
+        support_exposure_s: number("support_exposure").filter(|&support_s| support_s > 0.0),
         bottom_exposure_s: number("bottom_exposure")?,
         bottom_layers: whole("bottom_layers")?,
         transition_layers: whole("transition_layers")?,
@@ -283,7 +319,7 @@ fn settings_of<'a>(
         film: words("film")?,
         density_g_ml: number("density")?,
         vat_celsius: number("vat_temperature")?,
-        file: file_kind(machine),
+        file: file_kind(&machine),
     })
 }
 

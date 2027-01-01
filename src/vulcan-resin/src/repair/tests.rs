@@ -57,7 +57,7 @@ fn repaired(settings: RepairSettings, layers: &[LayerRuns]) -> Vec<Repaired> {
         .flat_map(|layer| {
             let cured =
                 reads_pieces.then(|| cure(layer, [layer.width(), layer.height()], [PIXEL_MM; 2]));
-            repairer.push(layer.clone(), cured)
+            repairer.push(layer.clone(), cured, Vec::new())
         })
         .collect();
     done.extend(repairer.finish());
@@ -126,6 +126,57 @@ fn apply_gives_the_repaired_layer() {
             assert_eq!(apply(original, &done.repair), done.runs);
         }
     }
+}
+
+#[test]
+fn a_joined_gap_takes_the_time_of_its_piece() {
+    // Two loose pieces over the block after two empty layers, one of them in the first later
+    // picture too.
+    let long = ([4, 4, 8, 6], 255);
+    let short = ([9, 4, 11, 6], 255);
+    let layers = [
+        layer(&[BLOCK]),
+        layer(&[]),
+        layer(&[]),
+        layer(&[long, short]),
+    ];
+    let later = [layer(&[BLOCK]), layer(&[]), layer(&[]), layer(&[long])];
+    let mut repairer = Repairer::new(joining());
+    let mut done: Vec<Repaired> = layers
+        .iter()
+        .zip(&later)
+        .flat_map(|(runs, later)| {
+            let cured = cure(runs, [SIDE; 2], [PIXEL_MM; 2]);
+            repairer.push(runs.clone(), Some(cured), vec![later.clone()])
+        })
+        .collect();
+    done.extend(repairer.finish());
+
+    assert_eq!(done[3].repair.joins, 2);
+    for filled in &done[1..3] {
+        assert_eq!(filled.runs, layer(&[long, short]));
+        assert_eq!(filled.later, [layer(&[long])]);
+    }
+    for (original, done) in later.iter().zip(&done) {
+        let applied = apply_later(std::slice::from_ref(original), &done.repair);
+        assert_eq!(applied, done.later);
+    }
+}
+
+#[test]
+fn a_removed_speck_leaves_the_later_pictures() {
+    let mut repairer = Repairer::new(specks_of(0.03));
+    let lower = layer(&[BLOCK]);
+    let upper = layer(&[BLOCK, SPECK[0]]);
+    let mut done = Vec::new();
+    for runs in [&lower, &upper] {
+        let cured = cure(runs, [SIDE; 2], [PIXEL_MM; 2]);
+        done.extend(repairer.push(runs.clone(), Some(cured), vec![runs.clone()]));
+    }
+    done.extend(repairer.finish());
+
+    assert_eq!(done[1].later, std::slice::from_ref(&lower));
+    assert_eq!(apply_later(&[upper], &done[1].repair), [lower]);
 }
 
 /// A layer with the boxes from `low` to `high`, millimetres, on the same screen.

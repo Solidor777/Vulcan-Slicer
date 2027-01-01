@@ -3,13 +3,16 @@
 use std::time::{Duration, Instant};
 
 use vulcan_graph::scene::MODEL;
-use vulcan_graph::{KindId, ParamName, Value};
-use vulcan_profile::{Kind, Library, Profile};
-use vulcan_resin::print::{LayerFile, Picture, PrintFile, pack, picture_sizes, write_print};
+use vulcan_graph::{KindId, ParamName, Unit, Value};
+use vulcan_profile::{Kind, Library, Profile, photon_p1_max};
+use vulcan_resin::print::{
+    LayerFile, Picture, PrintFile, TimesWay, pack, picture_sizes, write_print,
+};
 use vulcan_resin::raster::{Rings, draw};
 
 use super::{
-    changes, left_out, left_out_of, machine, missing, picked_resin, print_settings, tried,
+    changes, left_out, left_out_of, machine, missing, picked_resin, print_settings, times_way,
+    tried, ways,
 };
 use crate::engine::Ran;
 use crate::fixtures::cmd;
@@ -264,6 +267,55 @@ fn import_solid(bench: &mut Bench) {
         bench.engine.pump();
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn a_support_time_is_left_out_of_a_one_time_file() {
+    let mut bench = Bench::new("support-time");
+    bench.resin("My grey", 2.0, 30.0);
+    bench.pick_resin("My grey");
+    let plate = bench.plate();
+    let document = bench.engine.session().editor().document();
+    let step = super::slice_step(document, plate).unwrap().id();
+    let time = Value::Number {
+        value: 3.0,
+        unit: Unit::Second,
+    };
+    let setting = Value::Text("support_exposure".to_owned());
+    let step = Value::Ref(Some(step));
+    bench.run(
+        "step.set",
+        &[("step", step), ("name", setting), ("value", time)],
+    );
+    let support_exposure = ParamName::new("support_exposure").unwrap();
+
+    for (printer, way, left) in [
+        ("Elegoo Saturn 3", TimesWay::One, true),
+        ("Elegoo Mars", TimesWay::Again, false),
+        (photon_p1_max().name.as_str(), TimesWay::Second, false),
+    ] {
+        let printer = Value::Text(printer.to_owned());
+        let on = Value::Ref(Some(plate));
+        bench.run("plate.set_machine", &[("plate", on), ("name", printer)]);
+
+        let document = bench.engine.session().editor().document();
+        let settings = print_settings(document, plate).unwrap();
+        assert_eq!(settings.exposures.way, way);
+        assert_eq!(settings.support_exposure_s, Some(3.0));
+        let names = left_out(document, plate);
+        assert_eq!(names.contains(&support_exposure), left, "{way:?}");
+    }
+
+    // A choice that the form of the files cannot hold gives one time.
+    let mut goo = lock(&bench.library)
+        .get(Kind::Machine, "Elegoo Saturn 3")
+        .cloned()
+        .unwrap();
+    let choice = ParamName::new("times_in_layer").unwrap();
+    goo.set(&choice, Value::Choice("second".to_owned()))
+        .unwrap();
+    assert_eq!(times_way(&goo), TimesWay::One);
+    assert_eq!(ways(&goo), [TimesWay::One, TimesWay::Again]);
 }
 
 #[test]

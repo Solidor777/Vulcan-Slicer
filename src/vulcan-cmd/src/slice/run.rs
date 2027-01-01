@@ -455,7 +455,7 @@ fn write_repaired(
             task.check()?;
             held_gaps.push_back(gaps);
             vulcan_prof::scope!(crate::CMD, "slice.repair");
-            ready.extend(repairer.push(runs, pieces));
+            ready.extend(repairer.push(runs, pieces, Vec::new()));
         }
         write(ready, &mut held_gaps)?;
     }

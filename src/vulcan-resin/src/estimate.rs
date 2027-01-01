@@ -22,13 +22,11 @@ impl PrintSettings {
         self.bottom_exposure_s + (self.exposure_s - self.bottom_exposure_s) * fraction
     }
 
-    /// The lowest layer from which on every layer is lit for the normal exposure.
+    /// The lowest layer above the bottom and transition layers. From it on every layer is lit for
+    /// the normal exposure, and it is the lowest that can have more than one time, also where the
+    /// bottom exposure equals the normal one.
     pub fn first_full_layer(&self) -> u32 {
-        if self.bottom_exposure_s == self.exposure_s {
-            0
-        } else {
-            self.bottom_layers + self.transition_layers
-        }
+        self.bottom_layers + self.transition_layers
     }
 
     /// The movement of layer `index`.

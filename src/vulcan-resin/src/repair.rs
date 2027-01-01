@@ -54,6 +54,9 @@ pub struct LayerRepair {
     pub removed: Vec<PixelRun>,
     /// The pixels that carry pieces of higher layers, in reading order.
     pub added: Vec<PixelRun>,
+    /// For each later picture of the layer, the pixels of `added` that are lit in it too, in
+    /// reading order; empty when no later picture got one. `removed` leaves every later picture.
+    pub added_later: Vec<Vec<PixelRun>>,
     /// The specks removed from this layer.
     pub specks: u32,
     /// The pieces of this layer that are joined to what lies under them; the pixels that join
@@ -70,6 +73,8 @@ pub struct Repaired {
     pub layer: u32,
     /// Its pixels after the repair.
     pub runs: LayerRuns,
+    /// Its later pictures after the repair.
+    pub later: Vec<LayerRuns>,
     /// What changed.
     pub repair: LayerRepair,
 }
@@ -116,8 +121,14 @@ impl Repairer {
 
     /// Takes the next layer, the first one lying on the plate, and gives the layers that can no
     /// longer change. `cured` is that layer's pieces, which joining and removing read: none
-    /// where neither is on.
-    pub fn push(&mut self, runs: LayerRuns, cured: Option<Cured>) -> Vec<Repaired> {
+    /// where neither is on. `later` holds the layer's later pictures, each the pixels of `runs`
+    /// that are lit longer.
+    pub fn push(
+        &mut self,
+        runs: LayerRuns,
+        cured: Option<Cured>,
+        later: Vec<LayerRuns>,
+    ) -> Vec<Repaired> {
         let holds = cured
             .as_ref()
             .map_or_else(Vec::new, |cured| vec![true; cured.pieces().len()]);
@@ -126,6 +137,7 @@ impl Repairer {
             done: Repaired {
                 layer: self.taken,
                 runs,
+                later,
                 repair: LayerRepair::default(),
             },
             holds,
@@ -170,7 +182,7 @@ impl Repairer {
             return;
         }
         let gaps = self.gaps(cured, &rests_on);
-        self.join(cured, &gaps);
+        self.join(cured, &gaps, &layer.done.later);
         // Over empty layers that are left out, a piece comes down to the last lit one.
         if self.settings.skip_empty
             && self
@@ -222,6 +234,9 @@ impl Repairer {
         if removed.contains(&true) {
             repair.removed = pixels_of(&layer.done.runs, cured, &removed);
             layer.done.runs = painted(&layer.done.runs, &repair.removed, |_| 0);
+            for picture in &mut layer.done.later {
+                *picture = painted(picture, &repair.removed, |_| 0);
+            }
         }
     }
 
@@ -239,9 +254,12 @@ impl Repairer {
     }
 
     /// Fills the empty layers under each piece of `layer` that has a gap, where the piece lies
-    /// over the cured pixels under them.
-    fn join(&mut self, layer: &Cured, gaps: &[Option<usize>]) {
+    /// over the cured pixels under them. A filled pixel goes into each later picture in which
+    /// `later`, those of the layer of the piece, has it lit.
+    fn join(&mut self, layer: &Cured, gaps: &[Option<usize>], later: &[LayerRuns]) {
         let mut columns: Vec<Vec<PixelRun>> = vec![Vec::new(); self.below.len()];
+        let mut later_columns: Vec<Vec<Vec<PixelRun>>> =
+            vec![vec![Vec::new(); later.len()]; self.below.len()];
         for (gap, under) in self.below.iter().enumerate().skip(1) {
             let Some((under, holds)) = under.support() else {
                 continue;
@@ -255,12 +273,30 @@ impl Repairer {
             for filled in &mut columns[..gap] {
                 filled.extend_from_slice(&column);
             }
+            for (k, picture) in later.iter().enumerate() {
+                let lit = lit_in(&column, picture);
+                for filled in &mut later_columns[..gap] {
+                    filled[k].extend_from_slice(&lit);
+                }
+            }
         }
         // The pieces of a filled layer are left as they were: every pixel of a column lies under
         // the newer piece it carries, which a later piece meets first.
-        for (below, mut column) in self.below.iter_mut().zip(columns) {
+        let filled = self.below.iter_mut().zip(columns).zip(later_columns);
+        for ((below, mut column), later_column) in filled {
             if column.is_empty() {
                 continue;
+            }
+            let pictures = below.done.later.iter_mut().zip(later_column);
+            for (k, (picture, mut lit)) in pictures.enumerate() {
+                if lit.is_empty() {
+                    continue;
+                }
+                lit.sort_by_key(|run| (run.row, run.x0));
+                *picture = painted(picture, &lit, |run| run.grey);
+                let added = &mut below.done.repair.added_later;
+                added.resize(added.len().max(k + 1), Vec::new());
+                added[k].append(&mut lit);
             }
             column.sort_by_key(|run| (run.row, run.x0));
             below.done.runs = painted(&below.done.runs, &column, |run| run.grey);
@@ -271,6 +307,13 @@ impl Repairer {
     /// A layer that nothing can change any more.
     fn close(&self, mut done: Repaired) -> Repaired {
         done.repair.added.sort_by_key(|run| (run.row, run.x0));
+        let added_later = &mut done.repair.added_later;
+        if !added_later.is_empty() {
+            added_later.resize(done.later.len(), Vec::new());
+            for added in added_later {
+                added.sort_by_key(|run| (run.row, run.x0));
+            }
+        }
         done.repair.skipped = self.settings.skip_empty && done.runs.lit_px() == 0;
         done
     }
@@ -281,6 +324,51 @@ pub fn apply(runs: &LayerRuns, repair: &LayerRepair) -> LayerRuns {
     // A removed pixel may be added again to carry a higher piece, so the removal comes first.
     let cleared = painted(runs, &repair.removed, |_| 0);
     painted(&cleared, &repair.added, |run| run.grey)
+}
+
+/// The later pictures that `repair` makes of `later`, those of a layer as they were before the
+/// repair.
+pub fn apply_later(later: &[LayerRuns], repair: &LayerRepair) -> Vec<LayerRuns> {
+    later
+        .iter()
+        .enumerate()
+        .map(|(k, picture)| {
+            let cleared = painted(picture, &repair.removed, |_| 0);
+            let added = repair.added_later.get(k).map_or(&[][..], Vec::as_slice);
+            painted(&cleared, added, |run| run.grey)
+        })
+        .collect()
+}
+
+/// The parts of `pixels`, which are in reading order and apart, that are lit in `picture`.
+fn lit_in(pixels: &[PixelRun], picture: &LayerRuns) -> Vec<PixelRun> {
+    let width = picture.width();
+    let mut pixels = pixels.iter().peekable();
+    let mut lit = Vec::new();
+    let mut at = 0;
+    for run in picture.runs() {
+        let end = at + run.length;
+        while let Some(&&over) = pixels.peek() {
+            let row = over.row * width;
+            let [from, to] = [row + over.x0, row + over.x1];
+            if from >= end {
+                break;
+            }
+            if run.grey > 0 && to > at {
+                lit.push(PixelRun {
+                    x0: from.max(at) - row,
+                    x1: to.min(end) - row,
+                    ..over
+                });
+            }
+            if to > end {
+                break;
+            }
+            pixels.next();
+        }
+        at = end;
+    }
+    lit
 }
 
 /// The lit pixels of `runs` that belong to the pieces of `cured` marked in `wanted`.

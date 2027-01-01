@@ -69,6 +69,23 @@ fn the_time_adds_exposure_rests_and_moves() {
 }
 
 #[test]
+fn bottom_and_transition_layers_have_one_time_also_at_the_normal_exposure() {
+    let mut settings = settings();
+    settings.bottom_exposure_s = settings.exposure_s;
+    let once_s = print_time_s(&settings, &rows_for(&settings, 5));
+
+    settings.exposures = Exposures {
+        way: TimesWay::Second,
+        added_s: vec![1.0],
+    };
+
+    assert_eq!(settings.first_full_layer(), 4);
+    let rows = rows_for(&settings, 5);
+    assert_eq!(rows.iter().filter(|row| row.time == 1).count(), 1);
+    assert!((print_time_s(&settings, &rows) - once_s - 1.0).abs() < 1e-9);
+}
+
+#[test]
 fn print_time_counts_every_exposure() {
     let mut settings = settings();
     settings.bottom_layers = 1;

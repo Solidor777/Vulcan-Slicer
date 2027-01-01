@@ -5,12 +5,14 @@
 //! and the movement of a printer that moves by itself. A printer that fades from the first layer on
 //! gets 1 bottom layer, and its fade is as long as the bottom and transition layers together:
 //! further bottom layers are lit for less than the full bottom exposure. A faintest grey below the
-//! least grey a form holds as lit is raised to it, so that no lit pixel is written as dark.
+//! least grey a form holds as lit is raised to it, so that no lit pixel is written as dark. A time
+//! of their own for supports is left out where every part of a layer gets the same time.
 
 use std::collections::BTreeSet;
 
 use super::form::{Holds, Moving, Resting, form_of};
-use super::{FileKind, Moves, PrintSettings};
+use super::times::SAME_TIME_S;
+use super::{FileKind, Moves, PrintSettings, TimesWay};
 
 #[cfg(test)]
 mod tests;
@@ -41,6 +43,8 @@ pub enum MoveSetting {
 /// A setting that the file does not state as it was set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeftOut {
+    /// The time of the supports.
+    SupportExposure,
     /// The number of bottom layers.
     BottomLayers,
     /// A setting of the movement.
@@ -140,6 +144,13 @@ pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
         }
     }
     let mut left_out = Vec::new();
+    if settings.exposures.way == TimesWay::One
+        && settings
+            .support_exposure_s
+            .is_some_and(|support_s| (support_s - settings.exposure_s).abs() > SAME_TIME_S)
+    {
+        left_out.push(LeftOut::SupportExposure);
+    }
     if holds.fades_from_first {
         out.transition_layers =
             (settings.bottom_layers + settings.transition_layers).saturating_sub(1);

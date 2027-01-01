@@ -15,6 +15,7 @@ use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
 
 use super::level::{Node, Shape as NodeShape, Status, step_icon};
 use super::{COLOURS, GraphView, draw};
+use crate::control::take_unanswered;
 use crate::fixtures::{PanelBench, ScratchDir, pick_printer, scratch_dir};
 use crate::icons::{ICON_FAMILY, install_fonts};
 use crate::theme::{Base, Themes, apply_theme, contrast_ratio};
@@ -132,9 +133,17 @@ impl Window {
             .expect("the window is open")
     }
 
+    /// Draws a few frames, and until a worker has laid out the nodes.
     fn frames(&mut self) {
-        for _ in 0..6 {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        let mut frames = 0;
+        let mut unanswered = true;
+        while frames < 6 || unanswered {
+            assert!(Instant::now() < deadline, "the nodes were never laid out");
+            take_unanswered(&self.harness.ctx);
             self.harness.step();
+            unanswered = take_unanswered(&self.harness.ctx);
+            frames += 1;
         }
     }
 

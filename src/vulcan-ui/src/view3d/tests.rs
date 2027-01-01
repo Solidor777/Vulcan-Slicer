@@ -16,7 +16,7 @@ use glam::{DAffine3, DQuat, DVec2, DVec3, Vec3};
 use vulcan_cmd::engine::Engine;
 use vulcan_cmd::slice::SliceState;
 use vulcan_cmd::supports::ghost::GhostAsk;
-use vulcan_cmd::{Action, KeyChord, Mod, Value};
+use vulcan_cmd::{Action, KeyChord, Mod, Platform, Value};
 use vulcan_geom::Mesh;
 use vulcan_geom::surface::SurfaceCache;
 use vulcan_geom::view::Projection;
@@ -772,6 +772,17 @@ fn click(bench: &mut PanelBench, at: Pos2) {
     bench.harness.step();
     bench.harness.drop_at(at);
     bench.harness.step();
+}
+
+/// Draws until the models show where they stand, as a click meets only what is drawn.
+fn until_drawn(bench: &mut PanelBench) {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    bench.harness.step();
+    while painted(bench, "Updating") {
+        assert!(Instant::now() < deadline, "the models are not drawn");
+        std::thread::sleep(Duration::from_millis(5));
+        bench.harness.step();
+    }
 }
 
 /// Draws long enough for a ghost to be worked out, and until each click has had its effect.
@@ -1803,6 +1814,17 @@ type Menu = (
     &'static [(&'static str, &'static str)],
 );
 
+/// `help`, with the keys in the brackets at its end written as this platform writes them.
+fn with_keys(help: &str) -> String {
+    let ends = help
+        .strip_suffix(')')
+        .and_then(|help| help.rsplit_once(" ("));
+    match ends.map(|(words, keys)| (words, KeyChord::parse(keys))) {
+        Some((words, Ok(keys))) => format!("{words} ({})", keys.label(Platform::current())),
+        _ => help.to_owned(),
+    }
+}
+
 /// Points at the control named `name` and finds `help` shown beside it.
 fn hover_shows(bench: &mut PanelBench, name: &str, help: &str) {
     bench.harness.get_by_label(name).hover();
@@ -1890,7 +1912,7 @@ fn every_control_added_for_looks_and_issues_says_what_it_does() {
         bench.harness.get_by_label(menu).click();
         bench.draw();
         for &(name, help) in entries {
-            hover_shows(&mut bench, name, help);
+            hover_shows(&mut bench, name, &with_keys(help));
         }
         bench.harness.key_press(egui::Key::Escape);
         bench.draw();
@@ -2075,6 +2097,7 @@ fn two_clicks_measure_a_known_edge() {
     bench.wait_for_steps();
     bench.run("view.measure", &[]);
     look_from(&mut bench, "top");
+    until_drawn(&mut bench);
 
     // Two places 9.8 mm apart, just inside an edge of the top face.
     for x in [0.1, 9.9] {
@@ -2158,6 +2181,7 @@ fn a_click_goes_to_the_layer_at_that_height_in_preview_only() {
     });
     bench.run("view.layer", &[("layer", Value::Int(10))]);
     look_from(&mut bench, "front");
+    until_drawn(&mut bench);
 
     // Before anything is sliced there is no layer to go to, so the click chooses the model.
     let at = on_screen(&ui_mod, placed(&bench, model, DVec3::new(5.0, 0.0, 0.28)));

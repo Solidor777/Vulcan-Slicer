@@ -4,7 +4,7 @@ use egui_kittest::kittest::Queryable;
 use vulcan_cmd::engine::Engine;
 use vulcan_cmd::plate::print_settings;
 use vulcan_cmd::slice::SliceState;
-use vulcan_cmd::{JobState, Value};
+use vulcan_cmd::{JobState, KeyChord, Platform, Value};
 use vulcan_graph::{ParamName, scene};
 use vulcan_profile::{Kind, Profile};
 use vulcan_render::CutPlane;
@@ -338,8 +338,14 @@ fn the_track_says_the_keys_of_the_layer_steps() {
     bench.harness.hover_at(at);
     bench.draw();
 
-    for line in ["Next: PageUp", "10 down: Shift+PageDown", "Last: "] {
-        let mut told = bench.harness.query_all_by_label_contains(line);
+    for (step, keys) in [
+        ("Next", "PageUp"),
+        ("10 down", "Shift+PageDown"),
+        ("Last", "Mod+PageUp"),
+    ] {
+        let keys = KeyChord::parse(keys).unwrap().label(Platform::current());
+        let line = format!("{step}: {keys}");
+        let mut told = bench.harness.query_all_by_label_contains(&line);
         assert!(told.next().is_some(), "{line}");
     }
 }

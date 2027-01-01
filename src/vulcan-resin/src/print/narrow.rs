@@ -119,8 +119,9 @@ pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
     match holds.resting {
         Resting::Each => {}
         Resting::OnePause => {
-            one_pause(&mut out.bottom, true, &mut gone);
-            one_pause(&mut out.normal, false, &mut gone);
+            let again = settings.exposures.way == TimesWay::Again;
+            one_pause(&mut out.bottom, true, again, &mut gone);
+            one_pause(&mut out.normal, false, again, &mut gone);
         }
         Resting::OneBeforeExposure => {
             let longer = out
@@ -207,10 +208,16 @@ fn no_moves(moves: &mut Moves, bottom: bool, gone: &mut Gone) {
     }
 }
 
-/// Adds the three rests into the one before exposure.
-fn one_pause(moves: &mut Moves, bottom: bool, gone: &mut Gone) {
+/// Adds the three rests into the one before exposure. Where layers are lit `again`, the settings
+/// keep them apart, as the pause of a repeated row has the rests round the lift and no rest before
+/// exposure. Those two are named as left out either way, as no file states them on their own.
+fn one_pause(moves: &mut Moves, bottom: bool, again: bool, gone: &mut Gone) {
+    let apart = *moves;
     moves.rest_before_exposure_s += moves.rest_before_lift_s + moves.rest_after_lift_s;
     no_rest_round_the_lift(moves, bottom, gone);
+    if again {
+        *moves = apart;
+    }
 }
 
 fn no_rest_round_the_lift(moves: &mut Moves, bottom: bool, gone: &mut Gone) {

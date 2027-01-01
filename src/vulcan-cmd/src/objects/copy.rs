@@ -21,7 +21,9 @@ use crate::{CommandContext, CommandError};
 pub(super) const GAP_MM: f64 = 3.0;
 
 /// The settings of a model that a copy takes from the model it was made of.
-const OWN_SETTINGS: [&str; 6] = ["name", "colour", "visible", "parent", "offset", "plate"];
+const OWN_SETTINGS: [&str; 7] = [
+    "name", "colour", "visible", "parent", "offset", "plate", "exposure",
+];
 
 /// The settings of `object.copy`.
 pub(super) fn copy_settings() -> Vec<ParamDef> {

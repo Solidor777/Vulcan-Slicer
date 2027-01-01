@@ -7,10 +7,8 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::print::layers::write_as;
 use crate::print::narrow::narrowed_to;
-use crate::print::{
-    Exposures, LayerFacts, LayerFile, Layers, Picture, PrintFile, Row, pack, picture_sizes,
-    write_print,
-};
+use crate::print::tests::write_lit_twice;
+use crate::print::{Exposures, LayerFacts, Layers, Picture, Row};
 
 /// A folder of a test's own, moved to the recycle bin at the end.
 struct Folder(PathBuf);
@@ -265,58 +263,25 @@ fn a_height_lit_twice_reads_back() {
     let folder = Folder::new("lit-twice");
     let target = folder.0.join("print.ctb");
     let mut settings = settings();
-    settings.exposure_s = 2.0;
-    settings.bottom_layers = 1;
-    settings.transition_layers = 0;
-    settings.exposures = Exposures {
-        way: TimesWay::Again,
-        added_s: vec![1.0],
-    };
-    let whole = layer(&[(100, 0), (400, 255)]);
-    let part = layer(&[(100, 0), (150, 255)]);
-    let mut packed = LayerFile::create(&folder.0.join("layers")).unwrap();
-    for later in [false, false, true, true] {
-        let later = if later {
-            vec![part.clone()]
-        } else {
-            Vec::new()
-        };
-        let picture = pack(
-            &whole,
-            &later,
-            &settings.exposures,
-            &settings.screen,
-            &settings.file,
-        );
-        packed.add(picture).unwrap();
-    }
-    let pictures: Vec<Picture> = picture_sizes(&settings.file)
-        .iter()
-        .map(|&size| Picture {
-            size,
-            rgba: vec![255; (size[0] * size[1] * 4) as usize],
-        })
-        .collect();
-    let layers = packed.finish().unwrap();
-    write_print(&target, &settings, &layers, &pictures, &mut |_| true).unwrap();
 
-    let mut file = PrintFile::open(&target).unwrap();
+    write_lit_twice(&target, &mut settings);
 
-    assert_eq!(file.layers(), 4);
-    assert_eq!(file.settings().exposures, settings.exposures);
-    assert_eq!(
-        file.exposures(2).unwrap(),
-        [(2.0, whole.clone()), (1.0, part)]
-    );
-    assert_eq!(file.exposures(0).unwrap(), [(33.0, whole.clone())]);
-    assert_eq!(file.layer(3).unwrap(), whole);
     let bytes = fs::read(&target).unwrap();
     // The number of rows and where their table starts, as the header states them.
     let word_at = |place: usize| u32::from_le_bytes(bytes[place..place + 4].try_into().unwrap());
+    let number_at = |place: usize| f32::from_bits(word_at(place));
     let table_at = word_at(16 * 4) as usize;
     assert_eq!(word_at(17 * 4), 6);
-    // The lift stands after the repeated row and the size of the long row, ahead of the data.
-    let data_at = word_at(table_at + 3 * ROW_BYTES as usize + 3 * 4);
-    let long_row = (data_at - LONG_ROW_BYTES + ROW_BYTES + 4) as usize;
-    assert_eq!(f32::from_bits(word_at(long_row)), 0.1);
+    // Row 3 lights the height of row 2 again. Its pause has the rests round the lift, 0.25 s and
+    // 0.5 s, and 0.1 mm up at 3 mm/s and down at the one way down of the file, the bottom layers'
+    // slower 0.75 mm/s, without the 1 s before the light.
+    let repeated = table_at + 3 * ROW_BYTES as usize;
+    assert_eq!(number_at(repeated + 2 * 4), 0.92);
+    // The long row stands ahead of the data: the row, its size, then the lift and its speed.
+    let data_at = word_at(repeated + 3 * 4);
+    let long_row = (data_at - LONG_ROW_BYTES) as usize;
+    let lift = long_row + ROW_BYTES as usize + 4;
+    assert_eq!([number_at(lift), number_at(lift + 4)], [0.1, 180.0]);
+    // The way down, after two words that are empty.
+    assert_eq!(number_at(lift + 4 * 4), 45.0);
 }

@@ -681,6 +681,11 @@ pub(crate) fn resin_from_print(file: &Path, name: &str) -> Result<Profile, Messa
         ("maker".to_owned(), text(&held.resin_maker)),
         ("machine".to_owned(), text(&held.machine)),
     ];
+    // One later picture is read as that of the supports, lit for its time as well as the first.
+    if let [added_s] = held.exposures.added_s[..] {
+        let support_s = held.exposure_s + added_s;
+        values.push(("support_exposure".to_owned(), Value::number(support_s)));
+    }
     for (prefix, moves) in [("bottom", &held.bottom), ("normal", &held.normal)] {
         values.extend(movement(prefix, moves));
     }

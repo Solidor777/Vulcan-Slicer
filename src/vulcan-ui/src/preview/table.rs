@@ -130,13 +130,13 @@ fn height_mm(info: &SliceInfo, layer: usize) -> f64 {
 /// The time and the exposure of layer `layer`, seconds; none for a layer that is left out of the
 /// print file, and while a needed value is missing.
 fn times(info: &SliceInfo, layer: usize) -> Option<[f64; 2]> {
-    let time = info.times.get(layer).copied().flatten()?;
+    let time = info.times.get(layer)?.as_ref()?;
     Some([time.time_s, time.exposure_s])
 }
 
 /// The movement of layer `layer`; none where the layer has no time.
 fn moves(info: &SliceInfo, layer: usize) -> Option<Moves> {
-    info.times.get(layer).copied().flatten()?.moves
+    info.times.get(layer)?.as_ref()?.moves
 }
 
 /// The cells of the row of layer `layer`, counted from 0, as a person reads them.

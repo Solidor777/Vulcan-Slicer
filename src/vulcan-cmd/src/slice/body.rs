@@ -65,7 +65,7 @@ fn build(
         .map_chunks(&layers, 1, |_, chunk| {
             let cells = chunk.iter().map(|&layer| {
                 let repair = repairs.get(&layer).unwrap_or(&none);
-                let (runs, _, _) = run::drawn(prepared, &plan, layer);
+                let runs = run::drawn(prepared, &plan, layer).runs;
                 grid.layer(&apply(&runs, repair), &repair.added, &repair.removed)
             });
             let cells = cells.collect::<Vec<_>>();

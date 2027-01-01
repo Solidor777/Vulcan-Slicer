@@ -220,6 +220,60 @@ fn a_save_that_cannot_be_written_keeps_the_old_file() {
     assert_eq!(fs::read(&target).unwrap(), b"the old file");
 }
 
+/// Writes four layers to `target`, the upper two lit again for 1 s over a part of their picture,
+/// and checks that they read back so. `settings` are changed to suit.
+pub(super) fn write_lit_twice(target: &Path, settings: &mut PrintSettings) {
+    settings.exposure_s = 2.0;
+    settings.bottom_layers = 1;
+    settings.transition_layers = 0;
+    settings.exposures = Exposures {
+        way: TimesWay::Again,
+        added_s: vec![1.0],
+    };
+    let [width, height] = settings.screen.pixels;
+    let picture = |lit: u32| {
+        let runs = [(100, 0), (lit, 255)].map(|(length, grey)| Run { length, grey });
+        LayerRuns::from_runs(width, height, runs)
+    };
+    let (whole, part) = (picture(400), picture(150));
+    let mut packed = LayerFile::create(&target.with_extension("layers")).unwrap();
+    for later in [false, false, true, true] {
+        let later = if later {
+            vec![part.clone()]
+        } else {
+            Vec::new()
+        };
+        let picture = pack(
+            &whole,
+            &later,
+            &settings.exposures,
+            &settings.screen,
+            &settings.file,
+        );
+        packed.add(picture).unwrap();
+    }
+    let pictures: Vec<Picture> = picture_sizes(&settings.file)
+        .iter()
+        .map(|&size| Picture {
+            size,
+            rgba: vec![255; (size[0] * size[1] * 4) as usize],
+        })
+        .collect();
+    let layers = packed.finish().unwrap();
+    write_print(target, settings, &layers, &pictures, &mut |_| true).unwrap();
+
+    let mut file = PrintFile::open(target).unwrap();
+
+    assert_eq!(file.layers(), 4);
+    assert_eq!(file.settings().exposures, settings.exposures);
+    assert_eq!(
+        file.exposures(2).unwrap(),
+        [(2.0, whole.clone()), (1.0, part)]
+    );
+    assert_eq!(file.exposures(0).unwrap(), [(33.0, whole.clone())]);
+    assert_eq!(file.layer(3).unwrap(), whole);
+}
+
 /// The FNV-1a hash of `bytes`, the same on every system and compiler.
 fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {

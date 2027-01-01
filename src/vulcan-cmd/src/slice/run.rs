@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use vulcan_geom::outlines::{CutPlan, Outlines};
 use vulcan_graph::{ObjectId, ParamValues};
 use vulcan_resin::checks::{Cured, Grip, LayerFigure, cure};
-use vulcan_resin::print::{Exposures, LayerFile, PackedLayer, PrintError, pack};
-use vulcan_resin::raster::{LayerRuns, Rings, Screen, draw};
-use vulcan_resin::repair::{LayerRepair, Repaired, Repairer, apply};
+use vulcan_resin::print::{LayerFile, PackedLayer, PrintError, pack};
+use vulcan_resin::raster::{LayerRuns, Rings, Screen, draw, later_picture};
+use vulcan_resin::repair::{LayerRepair, Repaired, Repairer, apply, apply_later};
 use vulcan_task::{Cancelled, Queue, TaskContext};
 
 use super::input::{Prepared, Unplanned};
@@ -31,17 +31,25 @@ const BATCH: usize = 64;
 /// What drawing a layer to look at gives: the plate it was drawn from and the picture.
 pub(super) type Looked = Result<(Arc<Prepared>, SeenLayer), Unplanned>;
 
-/// Draws layer `layer` of `prepared`, changed as `repair` says.
+/// Draws layer `layer` of `prepared`, which is layer `number` of the file, changed as `repair`
+/// says.
 pub(super) fn look(
     prepared: Arc<Prepared>,
     layer: u32,
+    number: u32,
     repair: LayerRepair,
     task: &TaskContext,
 ) -> Looked {
     let plan = prepared.plan(task)?;
     task.check()?;
-    let (runs, _, _) = drawn(&prepared, &plan, layer);
+    let DrawnLayer {
+        runs, mut later, ..
+    } = drawn(&prepared, &plan, layer);
+    if number < prepared.key.split_from {
+        later.clear();
+    }
     let runs = apply(&runs, &repair);
+    let later = apply_later(&later, &repair);
     let [across, along] = pixel_mm(&prepared);
     let pixel_mm2 = across * along;
     let seen = SeenLayer {
@@ -49,6 +57,7 @@ pub(super) fn look(
         z_mm: (f64::from(layer) + 0.5) * prepared.layer_mm,
         area_mm2: runs.area_px() * pixel_mm2,
         runs,
+        later,
         repair,
         old: false,
     };
@@ -66,13 +75,21 @@ pub(super) fn pixel_mm(prepared: &Prepared) -> [f64; 2] {
 /// of a layer, mm^2.
 type Areas = BTreeMap<ObjectId, f64>;
 
-/// The pixels of layer `layer`, with the gaps closed in the outlines of each model. The areas are
-/// left empty where one model stands on the plate, whose area is that of the layer.
-pub(super) fn drawn(
-    prepared: &Prepared,
-    plan: &CutPlan,
-    layer: u32,
-) -> (LayerRuns, BTreeMap<ObjectId, usize>, Areas) {
+/// One layer as its shapes make it.
+pub(super) struct DrawnLayer {
+    /// All the pixels of the layer.
+    pub(super) runs: LayerRuns,
+    /// The later pictures, each the pixels of `runs` that are lit longer; none on a layer with
+    /// one time.
+    later: Vec<LayerRuns>,
+    /// The gaps closed in the outlines of each model.
+    gaps: BTreeMap<ObjectId, usize>,
+    /// Left empty where one model stands on the plate, whose area is that of the layer.
+    areas: Areas,
+}
+
+/// Draws layer `layer`.
+pub(super) fn drawn(prepared: &Prepared, plan: &CutPlan, layer: u32) -> DrawnLayer {
     vulcan_prof::scope!(crate::CMD, "slice.draw");
     let first = (layer * prepared.cuts) as usize;
     let cuts: Vec<Outlines> = (first..first + prepared.cuts as usize)
@@ -91,13 +108,6 @@ pub(super) fn drawn(
             *most = count.max(*most);
         }
     }
-    let rings: Vec<Rings<'_>> = cuts
-        .iter()
-        .map(|cut| Rings {
-            points: &cut.points,
-            ring_ends: &cut.ring_ends,
-        })
-        .collect();
     let mut areas = Areas::new();
     let several = prepared
         .stands_on
@@ -113,7 +123,58 @@ pub(super) fn drawn(
             }
         }
     }
-    (draw(&rings, &prepared.screen, &prepared.edges), gaps, areas)
+    let runs = picture(prepared, &cuts);
+    let later = later_pictures(prepared, &cuts, layer, &runs);
+    DrawnLayer {
+        runs,
+        later,
+        gaps,
+        areas,
+    }
+}
+
+/// The pixels inside the outlines of `cuts`, the cuts of one layer.
+fn picture(prepared: &Prepared, cuts: &[Outlines]) -> LayerRuns {
+    let rings: Vec<Rings<'_>> = cuts
+        .iter()
+        .map(|cut| Rings {
+            points: &cut.points,
+            ring_ends: &cut.ring_ends,
+        })
+        .collect();
+    draw(&rings, &prepared.screen, &prepared.edges)
+}
+
+/// The later pictures of layer `layer`, whose cuts are `cuts` and whose pixels are `whole`.
+fn later_pictures(
+    prepared: &Prepared,
+    cuts: &[Outlines],
+    layer: u32,
+    whole: &LayerRuns,
+) -> Vec<LayerRuns> {
+    let ranks = &prepared.key.ranks;
+    if ranks.is_empty() || layer < prepared.key.split_from {
+        return Vec::new();
+    }
+    // The places that `keep` is true for, told whether one is a support and its rank, alone.
+    let alone = |keep: &dyn Fn(bool, u8) -> bool| {
+        let kept: Vec<Outlines> = cuts
+            .iter()
+            .map(|cut| {
+                cut.only(|solid, place| keep(prepared.supports[solid][place], ranks[solid][place]))
+            })
+            .collect();
+        picture(prepared, &kept)
+    };
+    let models = alone(&|support, _| !support);
+    (1..)
+        .take(prepared.exposures.added_s.len())
+        .map(|k: u8| {
+            let models_more = alone(&|support, rank| !support && rank >= k);
+            let supports_more = alone(&|support, rank| support && rank >= k);
+            later_picture(whole, &models, &models_more, &supports_more)
+        })
+        .collect()
 }
 
 /// The job that slices the plate the run names.
@@ -323,10 +384,10 @@ fn figure(prepared: &Prepared, runs: &LayerRuns) -> (LayerFigure, Cured) {
     (cured.figure(), cured)
 }
 
-fn packed(prepared: &Prepared, runs: &LayerRuns) -> PackedLayer {
+fn packed(prepared: &Prepared, runs: &LayerRuns, later: &[LayerRuns]) -> PackedLayer {
     vulcan_prof::scope!(crate::CMD, "slice.pack");
-    let once = Exposures::default();
-    pack(runs, &[], &once, &prepared.screen, &prepared.file)
+    let exposures = &prepared.exposures;
+    pack(runs, later, exposures, &prepared.screen, &prepared.file)
 }
 
 /// Draws every layer and writes it, each on the worker that drew it.
@@ -345,9 +406,14 @@ fn write_as_drawn(
             if writing().fault.is_some() {
                 return;
             }
-            let (runs, gaps, areas) = drawn(prepared, plan, layer);
+            let DrawnLayer {
+                runs,
+                later,
+                gaps,
+                areas,
+            } = drawn(prepared, plan, layer);
             let (figure, cured) = figure(prepared, &runs);
-            let packed = Some(packed(prepared, &runs));
+            let packed = Some(packed(prepared, &runs, &later));
             coverage.add(prepared, &runs);
             let mut writer = writing();
             let drawn = Drawn {
@@ -389,16 +455,19 @@ fn write_repaired(
      -> Result<(), Cancelled> {
         let numbered: Vec<(Option<u32>, Repaired)> = ready
             .into_iter()
-            .map(|layer| {
+            .map(|mut layer| {
                 let number = (!layer.repair.skipped).then_some(index);
                 index += u32::from(number.is_some());
+                if number.is_some_and(|number| number < prepared.key.split_from) {
+                    layer.later.clear();
+                }
                 (number, layer)
             })
             .collect();
         let made: Vec<((LayerFigure, Cured), Option<PackedLayer>)> = task
             .map_chunks(&numbered, 1, |_, chunk| {
                 let made = chunk.iter().map(|(number, layer)| {
-                    let packed = number.map(|_| packed(prepared, &layer.runs));
+                    let packed = number.map(|_| packed(prepared, &layer.runs, &layer.later));
                     if number.is_some() {
                         coverage.add(prepared, &layer.runs);
                     }
@@ -441,9 +510,14 @@ fn write_repaired(
         let cured: Vec<_> = task
             .map_chunks(batch, 1, |_, chunk| {
                 let cured = chunk.iter().map(|&layer| {
-                    let (runs, gaps, areas) = drawn(prepared, plan, layer);
+                    let DrawnLayer {
+                        runs,
+                        later,
+                        gaps,
+                        areas,
+                    } = drawn(prepared, plan, layer);
                     let pieces = reads_pieces.then(|| measure(prepared, &runs));
-                    (runs, pieces, (gaps, areas))
+                    (runs, later, pieces, (gaps, areas))
                 });
                 cured.collect::<Vec<_>>()
             })?
@@ -451,11 +525,11 @@ fn write_repaired(
             .flatten()
             .collect();
         let mut ready = Vec::new();
-        for (runs, pieces, gaps) in cured {
+        for (runs, later, pieces, gaps) in cured {
             task.check()?;
             held_gaps.push_back(gaps);
             vulcan_prof::scope!(crate::CMD, "slice.repair");
-            ready.extend(repairer.push(runs, pieces, Vec::new()));
+            ready.extend(repairer.push(runs, pieces, later));
         }
         write(ready, &mut held_gaps)?;
     }

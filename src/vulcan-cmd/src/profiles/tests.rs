@@ -8,7 +8,7 @@ use vulcan_graph::scene::PLATE;
 use vulcan_graph::{KindId, ObjectId, ParamName, ParamValues, Value};
 use vulcan_profile::{Kind, Profile};
 use vulcan_resin::print::{Exposures, FileKind, Format, LayerFile, Moves, Picture};
-use vulcan_resin::print::{PrintSettings, Travel};
+use vulcan_resin::print::{PrintSettings, TimesWay, Travel};
 use vulcan_resin::print::{pack, picture_sizes, write_print};
 use vulcan_resin::raster::{Edges, LayerRuns, Run, Screen};
 use vulcan_task::PoolConfig;
@@ -453,4 +453,96 @@ fn a_resin_is_read_from_each_kind_of_file() {
             "{ending}"
         );
     }
+}
+
+#[test]
+fn a_later_picture_of_a_print_file_reads_as_the_support_exposure() {
+    let mut bench = Bench::new("support-time");
+    let travel = |height_mm, speed_mm_s| Travel {
+        height_mm,
+        speed_mm_s,
+    };
+    let moves = Moves {
+        lift: [travel(6.0, 1.0), travel(0.0, 0.0)],
+        down_speed_mm_s: [2.0, 0.0],
+        rest_before_exposure_s: 1.0,
+        rest_before_lift_s: 0.0,
+        rest_after_lift_s: 0.0,
+    };
+    let settings = PrintSettings {
+        machine: "Elegoo Saturn".to_owned(),
+        screen: Screen {
+            pixels: [64, 48],
+            size_mm: [64.0, 48.0],
+            mirrored: true,
+        },
+        build_height_mm: 100.0,
+        layer_mm: 0.05,
+        exposure_s: 2.5,
+        exposures: Exposures {
+            way: TimesWay::Again,
+            added_s: vec![1.0],
+        },
+        support_exposure_s: Some(3.5),
+        bottom_exposure_s: 33.0,
+        bottom_layers: 1,
+        transition_layers: 0,
+        bottom: moves,
+        normal: moves,
+        edges: Edges {
+            smooth: false,
+            faintest_grey: 0,
+            blur_mm: 0.0,
+        },
+        smooth_between_layers: false,
+        resin: "Two times".to_owned(),
+        resin_maker: String::new(),
+        resin_type: String::new(),
+        film: String::new(),
+        density_g_ml: 1.15,
+        vat_celsius: 30.0,
+        file: FileKind {
+            format: Format::Ctb,
+            ending: "ctb".to_owned(),
+        },
+    };
+    let path = bench.folder.join("two.ctb");
+    let mut file = LayerFile::create(&bench.folder.join("layers.bin")).unwrap();
+    let lit = Run {
+        length: 64 * 48,
+        grey: 255,
+    };
+    let runs = LayerRuns::from_runs(64, 48, [lit]);
+    for index in 0..3 {
+        let later = if index == 0 {
+            Vec::new()
+        } else {
+            vec![runs.clone()]
+        };
+        file.add(pack(
+            &runs,
+            &later,
+            &settings.exposures,
+            &settings.screen,
+            &settings.file,
+        ))
+        .unwrap();
+    }
+    let previews: Vec<Picture> = picture_sizes(&settings.file)
+        .iter()
+        .map(|&size| Picture {
+            size,
+            rgba: vec![255; (size[0] * size[1] * 4) as usize],
+        })
+        .collect();
+    let layers = file.finish().unwrap();
+    write_print(&path, &settings, &layers, &previews, &mut |_| true).unwrap();
+
+    bench.run("profile.import", &[("path", Value::Path(path))]);
+
+    let resins = lock(&bench.library);
+    let resin = resins.get(Kind::Resin, "two").unwrap();
+    let value = |setting: &str| resin.values[&ParamName::new(setting).unwrap()].clone();
+    assert_eq!(number(&value("exposure")), 2.5);
+    assert_eq!(number(&value("support_exposure")), 3.5);
 }

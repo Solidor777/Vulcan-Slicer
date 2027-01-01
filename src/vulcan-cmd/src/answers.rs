@@ -460,7 +460,7 @@ impl Engine {
     ) -> Result<Task<Option<Picture>>, ControlError> {
         let plate = self.plate_named(plate)?;
         slice::lock(&self.slices)
-            .draw_picture(self.pool(), plate, layer, longest_side)
+            .draw_picture(self.pool(), plate, layer, None, longest_side)
             .map_err(|why| refused(self.session().registry().text(&why)))
     }
 

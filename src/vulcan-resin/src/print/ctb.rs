@@ -220,7 +220,8 @@ fn move_s(moves: &Moves) -> f64 {
 
 /// The pause the file states, seconds, to the hundredth as the source states it.
 fn pause_s(moves: &Moves) -> f64 {
-    ((moves.rest_before_exposure_s + move_s(moves)) * 100.0).round() / 100.0
+    let rests_s = moves.rest_before_exposure_s + moves.rest_before_lift_s + moves.rest_after_lift_s;
+    ((rests_s + move_s(moves)) * 100.0).round() / 100.0
 }
 
 /// The print parameters.

@@ -21,7 +21,9 @@ use vulcan_resin::raster::{Edges, LayerRuns, Rings, Screen, draw};
 use vulcan_resin::repair::LayerRepair;
 use vulcan_task::{Pool, PoolConfig, Queue, TaskContext};
 
-use super::{RepairSum, SeenLayer, SliceInfo, SliceState, lock, run};
+use super::{
+    BodyState, ExposureOf, RepairSum, SeenLayer, SliceInfo, SliceState, TimesWay, lock, run,
+};
 use crate::checks::CheckState;
 use crate::engine::{Engine, EngineConfig, Ran};
 use crate::fixtures::{cmd, pick_printer};
@@ -1161,7 +1163,13 @@ fn repairs_off_leave_the_layer_file_as_it_was() {
     let mut alone = pool.submit(Queue::Background, "test", move |task: &TaskContext| {
         let mut file = LayerFile::create(&to).unwrap();
         for layer in 0..prepared.layers {
-            let looked = run::look(Arc::clone(&prepared), layer, LayerRepair::default(), task);
+            let looked = run::look(
+                Arc::clone(&prepared),
+                layer,
+                layer,
+                LayerRepair::default(),
+                task,
+            );
             let Ok((_, seen)) = looked else {
                 panic!("layer {layer} cannot be drawn");
             };
@@ -1393,4 +1401,268 @@ fn a_price_shows_only_for_a_priced_resin() {
 
     plate.set_step(step, "price", price(0.0));
     assert_eq!(plate.info().numbers.unwrap().price, None);
+}
+
+/// A number of seconds, as a setting holds it.
+fn seconds(value: f64) -> Value {
+    Value::Number {
+        value,
+        unit: vulcan_graph::Unit::Second,
+    }
+}
+
+impl Plate {
+    /// A 10 mm box on fine pixels, lifted on a support under the middle of its underside.
+    fn supported(folder: &Folder) -> Plate {
+        let mut plate = Plate::fine(folder, &[CUBE]);
+        let spot = Value::Spot {
+            at: DVec3::new(5.0, 5.0, 0.0),
+            facing: -DVec3::Z,
+            origin: 0,
+        };
+        let model = Value::Ref(Some(plate.model));
+        let ran = plate.run("support.place", &[("model", model), ("spot", spot)]);
+        plate.finish(ran);
+        plate
+    }
+
+    fn set_support_exposure(&mut self, value_s: f64) {
+        let step = first(&self.engine, SLICE);
+        self.set_step(step, "support_exposure", seconds(value_s));
+        self.settle();
+    }
+
+    fn set_exposure_of(&mut self, model: ObjectId, value_s: f64) {
+        self.run(
+            "object.set",
+            &[
+                ("objects", Value::RefList(vec![model])),
+                ("name", Value::Text("exposure".to_owned())),
+                ("value", seconds(value_s)),
+            ],
+        );
+        self.settle();
+    }
+
+    /// Makes the printer of the plate one that reads .ctb files.
+    fn reads_ctb(&mut self) {
+        self.set_machine(&[
+            ("file_type", Value::Choice("ctb".to_owned())),
+            ("file_ending", Value::Text("ctb".to_owned())),
+        ]);
+        self.settle();
+    }
+
+    /// Imports the box file once more and gives the new model.
+    fn second_model(&mut self, folder: &Folder) -> ObjectId {
+        let paths = Value::List(vec![Value::Path(folder.0.join("box.stl"))]);
+        let import = self.run("file.import", &[("paths", paths)]);
+        self.finish(import);
+        let kind = KindId::parse(MODEL).unwrap();
+        let document = self.engine.session().editor().document();
+        let mut models = document.objects_of_kind(&kind).map(|model| model.id());
+        models.find(|&model| model != self.model).unwrap()
+    }
+
+    /// Saves the slice as `name` and reads the file.
+    fn saved(&mut self, folder: &Folder, name: &str) -> PrintFile {
+        let path = folder.0.join(name);
+        assert_eq!(self.save(&path), Some(JobState::Done));
+        PrintFile::open(&path).unwrap()
+    }
+}
+
+#[test]
+fn a_second_time_changes_no_figure() {
+    let folder = Folder::new("same-figures");
+    let mut plate = Plate::supported(&folder);
+    // The printer is then the built-in one again, whose files are tried.
+    let printer = photon_p1_max();
+    let pixels = ["pixels_x", "pixels_y"].map(|setting| {
+        let value = printer.values[&ParamName::new(setting).unwrap()].clone();
+        (setting, value)
+    });
+    plate.set_machine(&pixels);
+    plate.settle();
+    let sliced = |plate: &mut Plate| {
+        plate.slice();
+        let id = plate.plate;
+        plate.engine.want_body(id, true);
+        plate.pump_until(|engine| engine.body_state(id) == BodyState::Ready);
+        let all_layers = plate.engine.all_layers(id).unwrap();
+        let body = plate.engine.sliced_body(id).unwrap();
+        (plate.info(), all_layers, body)
+    };
+    let (once, once_all, once_body) = sliced(&mut plate);
+
+    plate.set_support_exposure(3.0);
+    let (twice, twice_all, twice_body) = sliced(&mut plate);
+
+    assert_eq!(once.exposures.len(), 1);
+    assert_eq!(twice.exposures.len(), 2);
+    assert!(once.tried);
+    assert!(!twice.tried);
+    assert_eq!(once.figures, twice.figures);
+    assert_eq!(once.volume, twice.volume);
+    assert_eq!(once_all, twice_all);
+    let resin_ml = |info: &SliceInfo| info.numbers.as_ref().unwrap().resin_ml;
+    assert_eq!(resin_ml(&once), resin_ml(&twice));
+    assert!(once_body.cured == twice_body.cured, "the 3D bodies differ");
+}
+
+#[test]
+fn supports_get_their_time_in_the_file() {
+    for name in ["kit.ctb", "kit.pp1m"] {
+        let folder = Folder::new(name);
+        let mut plate = Plate::supported(&folder);
+        if name.ends_with("ctb") {
+            plate.reads_ctb();
+        }
+        let step = first(&plate.engine, SLICE);
+        plate.set_step(step, "bottom_layers", Value::Int(3));
+        plate.set_step(step, "transition_layers", Value::Int(2));
+        plate.set_support_exposure(3.0);
+        plate.slice();
+        let info = plate.info();
+        let model = plate.model;
+        let lit = |seconds, models| ExposureOf {
+            seconds,
+            supports: true,
+            models,
+        };
+        assert_eq!(
+            info.exposures,
+            [lit(2.0, vec![model]), lit(1.0, Vec::new())],
+            "{name}"
+        );
+        assert_eq!(info.lost_times, []);
+
+        let mut print = plate.saved(&folder, name);
+        let split_from = print.settings().first_full_layer();
+        assert_eq!(split_from, 5, "{name}");
+        // The top layer holds the box alone, and no support reaches it. The box is the highest
+        // 100 layers; below it are the supports and their raft.
+        let alone = print.layer(print.layers() - 1).unwrap();
+        let box_from = print.layers() - 100;
+        assert!(box_from > split_from, "{name}: nothing under the box");
+        for index in 0..print.layers() {
+            let exposures = print.exposures(index).unwrap();
+            if index < split_from {
+                assert_eq!(exposures.len(), 1, "{name}: layer {index}");
+                continue;
+            }
+            let whole = print.layer(index).unwrap();
+            let expected = if index >= box_from {
+                whole.where_dark(&alone)
+            } else {
+                whole.clone()
+            };
+            match &exposures[..] {
+                [_, (added_s, later)] => {
+                    assert_eq!(*added_s, 1.0);
+                    assert!(*later == expected, "{name}: layer {index}");
+                }
+                // A file that lights a layer again leaves an empty picture out.
+                [_] => assert_eq!(expected.lit_px(), 0, "{name}: layer {index}"),
+                _ => panic!("{name}: layer {index} has {} exposures", exposures.len()),
+            }
+        }
+        let under = print.exposures(split_from).unwrap();
+        assert!(under[1].1.lit_px() > 0, "{name}: no support pixels");
+    }
+}
+
+#[test]
+fn new_times_keep_the_slice_until_their_order_changes() {
+    let folder = Folder::new("new-times");
+    let mut plate = Plate::supported(&folder);
+    plate.reads_ctb();
+    plate.set_support_exposure(3.0);
+    plate.slice();
+    let top = plate.info().layers - 1;
+    let model = plate.model;
+    plate.set_exposure_of(model, 2.0);
+
+    plate.set_support_exposure(4.0);
+    assert_eq!(plate.info().state, SliceState::Ready);
+    let bottom_time = |plate: &Plate| plate.info().times[20].clone().unwrap();
+    assert_eq!(bottom_time(&plate).added_s, [2.0]);
+    let mut print = plate.saved(&folder, "kit.ctb");
+    let times: Vec<f64> = print.exposures(20).unwrap().iter().map(|of| of.0).collect();
+    assert_eq!(times, [2.0, 2.0]);
+    assert!(top > 20);
+
+    plate.set_support_exposure(1.0);
+    assert_eq!(plate.out_of_date(), "the exposure times were changed");
+    // The held layers keep the times they were made with, also when fewer are asked for now.
+    plate.set_support_exposure(0.0);
+    assert_eq!(plate.out_of_date(), "the exposure times were changed");
+    assert_eq!(bottom_time(&plate).exposure_s, 2.0);
+    assert_eq!(bottom_time(&plate).added_s, [1.0]);
+}
+
+#[test]
+fn skipped_layers_do_not_split_a_transition_layer() {
+    let folder = Folder::new("split-skipped");
+    let slabs = [
+        (Vec3::ZERO, Vec3::new(5.0, 5.0, 0.1)),
+        (Vec3::new(0.0, 0.0, 0.2), Vec3::new(5.0, 5.0, 1.0)),
+    ];
+    let mut plate = Plate::holding(&folder, 2, &resin(""), &slabs);
+    plate.reads_ctb();
+    let step = first(&plate.engine, SLICE);
+    plate.set_step(step, "bottom_layers", Value::Int(2));
+    plate.set_step(step, "transition_layers", Value::Int(2));
+    plate.set_step(step, "skip_empty", Value::Bool(true));
+    let second = plate.second_model(&folder);
+    plate.set_exposure_of(second, 3.0);
+    plate.slice();
+
+    // Layer 4 of the plate is the first above the transition, and layer 3 of the file.
+    assert_eq!(plate.layer(4).later, []);
+    assert_eq!(plate.layer(5).later.len(), 1);
+    let mut print = plate.saved(&folder, "kit.ctb");
+    assert_eq!(print.layers(), 9);
+    let counts: Vec<usize> = (0..6)
+        .map(|index| print.exposures(index).unwrap().len())
+        .collect();
+    assert_eq!(counts, [1, 1, 1, 1, 2, 2]);
+}
+
+#[test]
+fn two_models_get_their_own_times() {
+    let folder = Folder::new("two-times");
+    let mut plate = Plate::fine(&folder, &[CUBE]);
+    plate.reads_ctb();
+    let (one, other) = (plate.model, plate.second_model(&folder));
+    plate.set_exposure_of(other, 3.0);
+    plate.slice();
+    let info = plate.info();
+    let lit = |seconds, models| ExposureOf {
+        seconds,
+        supports: false,
+        models,
+    };
+    assert_eq!(
+        info.exposures,
+        [lit(2.0, vec![one, other]), lit(1.0, vec![other])]
+    );
+    let mut print = plate.saved(&folder, "kit.ctb");
+    let exposures = print.exposures(50).unwrap();
+    let [(first_s, whole), (added_s, later)] = &exposures[..] else {
+        panic!("the layer has {} exposures", exposures.len());
+    };
+    assert_eq!((*first_s, *added_s), (2.0, 1.0));
+    // Of the two boxes of one size, the later picture holds one.
+    let share = later.area_px() / whole.area_px();
+    assert!((0.48..0.52).contains(&share), "{share}");
+    assert_eq!(whole.brightest(later), *whole);
+
+    // A printer that gives every part one time leaves the other model the resin's.
+    plate.set_machine(&[("times_in_layer", Value::Choice("one".to_owned()))]);
+    plate.settle();
+    let info = plate.info();
+    assert_eq!(info.way, TimesWay::One);
+    assert_eq!(info.lost_times, [other]);
+    assert_eq!(info.exposures, [lit(2.0, vec![one, other])]);
 }

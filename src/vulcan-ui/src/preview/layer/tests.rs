@@ -265,6 +265,7 @@ fn layer(lit: &[u32], removed: Vec<PixelRun>) -> Arc<SeenLayer> {
         z_mm: 0.275,
         area_mm2: 0.0,
         runs: LayerRuns::from_runs(8, 4, runs),
+        later: Vec::new(),
         repair: LayerRepair {
             removed,
             ..LayerRepair::default()

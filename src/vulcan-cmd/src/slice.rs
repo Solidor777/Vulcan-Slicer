@@ -28,7 +28,9 @@ use vulcan_io::MeshStore;
 use vulcan_profile::file_endings;
 use vulcan_resin::checks::{LayerFigure, PullVolume};
 use vulcan_resin::estimate::{layer_times_s, resin_ml};
-use vulcan_resin::print::{Format, Layers, layer_png, narrowed, states_movement};
+use vulcan_resin::print::{
+    Format, Layers, PrintSettings, Row, layer_png, narrowed, states_movement,
+};
 use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
@@ -43,6 +45,8 @@ pub use vulcan_resin::checks::{Cured, PieceOutline, borders, cure, outlines, tri
 /// A picture of the plate as a print file shows it.
 pub use vulcan_resin::print::Moves;
 pub use vulcan_resin::print::Picture as PreviewPicture;
+/// How a print file gives parts of a layer different times.
+pub use vulcan_resin::print::TimesWay;
 /// What the pixels of a [`SeenLayer`] are made of.
 pub use vulcan_resin::raster::{LayerRuns, Run};
 /// What the layer fixes changed on a [`SeenLayer`].
@@ -104,12 +108,14 @@ const ANTI_ALIASING: &str = "slice.anti_aliasing";
 const MACHINE: &str = "slice.machine";
 const RESIN: &str = "slice.resin";
 const REPAIRS: &str = "slice.repairs";
+const TIMES: &str = "slice.times";
+const KEEPS_RESIN_TIME: &str = "slice.keeps_resin_time";
 const FILL_IN: &str = "slice.fill_in";
 const AGAIN: &str = "slice.again";
 const START: &str = "slice.start";
 const SHOW: &str = "slice.show";
 
-const TEXTS: [(&str, &str); 33] = [
+const TEXTS: [(&str, &str); 35] = [
     (TOOL, "{name} now shapes another model"),
     (NOTHING, "Nothing to slice. Add a model in Prepare."),
     (NO_RESIN, "Choose a resin first."),
@@ -151,6 +157,11 @@ const TEXTS: [(&str, &str); 33] = [
     (MACHINE, "the printer was changed"),
     (RESIN, "the resin was changed"),
     (REPAIRS, "the layer fixes were changed"),
+    (TIMES, "the exposure times were changed"),
+    (
+        KEEPS_RESIN_TIME,
+        "This printer can use two times in a layer. The model {model} keeps the resin's time.",
+    ),
     (FILL_IN, "Fill in"),
     (AGAIN, "Slice again"),
     (START, "Slice now"),
@@ -224,8 +235,15 @@ pub struct SliceInfo {
     /// The ending of the print files of the plate's machine, without the point.
     pub ending: Option<String>,
     /// Whether print files for the plate's machine have been compared with those of its maker's
-    /// program.
+    /// program. False when parts have different times.
     pub tried: bool,
+    /// The exposures of a normal layer with the values in use now, in the order they are lit:
+    /// the first picture, which lights everything, then each later one.
+    pub exposures: Vec<ExposureOf>,
+    /// How the files of the plate's machine give parts of a layer different times.
+    pub way: TimesWay,
+    /// The models that cannot have their own time and get the resin's.
+    pub lost_times: Vec<ObjectId>,
     /// The resin settings in use that the machine's files cannot hold as they are, in the order of
     /// the settings.
     pub left_out: Vec<ParamName>,
@@ -263,13 +281,26 @@ pub struct Stand {
     pub largest_mm2: f64,
 }
 
+/// One exposure of a normal layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExposureOf {
+    /// How long it lasts, seconds.
+    pub seconds: f64,
+    /// Whether it lights supports.
+    pub supports: bool,
+    /// The models it lights.
+    pub models: Vec<ObjectId>,
+}
+
 /// How long one layer takes.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LayerTime {
     /// The whole of the layer, its exposure with the rests and moves, seconds.
     pub time_s: f64,
-    /// How long it is lit, seconds.
+    /// How long its first picture is lit, seconds.
     pub exposure_s: f64,
+    /// The time each later picture adds, seconds, in the order they are lit.
+    pub added_s: Vec<f64>,
     /// How the plate moves and rests around the exposure, as it goes into the print file; none for
     /// a kind of file that states no movement.
     pub moves: Option<Moves>,
@@ -398,6 +429,26 @@ fn peel(figures: &[LayerFigure], limit_n: Option<f64>) -> Option<Peel> {
     })
 }
 
+/// For each layer of `rows`, from the bottom, the time each of its later pictures adds with
+/// `settings`, seconds.
+fn added_s(settings: &PrintSettings, rows: &[Row]) -> Vec<Vec<f64>> {
+    let exposures = &settings.exposures;
+    let first_full = settings.first_full_layer();
+    let mut layers: Vec<Vec<f64>> = Vec::new();
+    for row in rows {
+        if row.time == 0 {
+            let second = exposures.way == TimesWay::Second && row.layer >= first_full;
+            let lit_on = exposures.added_s.first().filter(|_| second);
+            layers.push(lit_on.copied().into_iter().collect());
+        } else if exposures.way == TimesWay::Again
+            && let Some(layer) = layers.last_mut()
+        {
+            layer.push(exposures.added_s[usize::from(row.time) - 1]);
+        }
+    }
+    layers
+}
+
 /// The gaps closed in the outlines of one model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayerGaps {
@@ -420,6 +471,9 @@ pub struct SeenLayer {
     pub area_mm2: f64,
     /// The pixels.
     pub runs: LayerRuns,
+    /// The later pictures, each the pixels of `runs` that are lit longer; none on a layer with
+    /// one time.
+    pub later: Vec<LayerRuns>,
     /// What the layer fixes of the slice changed on this layer; nothing before the plate is
     /// sliced.
     pub repair: LayerRepair,
@@ -729,23 +783,37 @@ impl PlateSlice {
             .incomplete
             .is_none()
             .then(|| narrowed(settings).settings);
+        // The held pictures go by the times they were made with, unless only the times changed.
+        let (of, ranks) = (&made.prepared, &self.now.key.ranks);
+        let same_pictures = of.key.ranks == *ranks
+            && of.key.split_from == self.now.key.split_from
+            && (ranks.is_empty() || of.exposures.way == settings.exposures.way);
+        let complete = complete.map(|mut held| {
+            if !same_pictures {
+                held.exposure_s = of.exposure_s;
+                held.exposures = of.exposures.clone();
+            }
+            held
+        });
         let file_times = complete
             .as_ref()
             .map(|of| layer_times_s(of, &made.layers.rows));
         let times = match (&complete, &file_times) {
             (Some(of), Some(file_times)) => {
                 // The layers of the file are those of the plate without the skipped ones.
-                let mut in_file = (0..).zip(file_times);
+                let mut in_file = (0..).zip(file_times.iter().zip(added_s(of, &made.layers.rows)));
                 (0..made.figures.len() as u32)
                     .map(|layer| {
                         let skipped = made
                             .repairs
                             .get(&layer)
                             .is_some_and(|repair| repair.skipped);
-                        let (index, &time_s) = (!skipped).then(|| in_file.next()).flatten()?;
+                        let (index, (&time_s, added_s)) =
+                            (!skipped).then(|| in_file.next()).flatten()?;
                         Some(LayerTime {
                             time_s,
                             exposure_s: of.exposure_of_layer_s(index),
+                            added_s,
                             moves: states_movement(&of.file).then(|| *of.moves_of_layer(index)),
                         })
                     })
@@ -787,6 +855,30 @@ impl PlateSlice {
             .unwrap_or_default()
     }
 
+    /// The number that layer `layer` of the plate, as `of` draws it, has in the file: the layers
+    /// the slice leaves out under it do not count.
+    fn number_of(&self, of: &Prepared, layer: u32) -> u32 {
+        let made = self.made.as_ref();
+        let left_out = made
+            .filter(|made| made.prepared.key == of.key)
+            .map_or(0, |made| {
+                let below = made.repairs.range(..layer);
+                below.filter(|(_, repair)| repair.skipped).count() as u32
+            });
+        layer - left_out
+    }
+
+    /// Whether the picture `seen`, drawn from `of`, is what drawing its layer gives now.
+    fn drawn_now(&self, of: &Prepared, seen: &SeenLayer) -> bool {
+        // A layer left out below moves this one down in the file, where it may have one time.
+        let later = if self.number_of(of, seen.index) < of.key.split_from {
+            0
+        } else {
+            of.exposures.added_s.len()
+        };
+        seen.later.len() == later && seen.repair == self.repair_of(of, seen.index)
+    }
+
     /// Marks the picture shown as old once the plate differs from what it was drawn from.
     fn mark_seen(&mut self) {
         let Some((prepared, _)) = &self.look.seen else {
@@ -806,9 +898,8 @@ impl PlateSlice {
             return;
         };
         // A picture drawn before the slice was made lacks what its fixes changed.
-        let repair = self.repair_of(prepared, *layer);
         let kept = self.look.pictures.iter().find(|(of, seen)| {
-            of.key == prepared.key && seen.index == *layer && seen.repair == repair
+            of.key == prepared.key && seen.index == *layer && self.drawn_now(of, seen)
         });
         if let Some((of, seen)) = kept {
             self.look.seen = Some((Arc::clone(of), Arc::clone(seen)));
@@ -820,8 +911,10 @@ impl PlateSlice {
             return;
         }
         let (prepared, layer) = (Arc::clone(prepared), *layer);
+        let repair = self.repair_of(&prepared, layer);
+        let number = self.number_of(&prepared, layer);
         self.look.task = Some(pool.submit(Queue::LivePreview, "slice.look", move |task| {
-            run::look(prepared, layer, repair, task)
+            run::look(prepared, layer, number, repair, task)
         }));
     }
 
@@ -839,9 +932,8 @@ impl PlateSlice {
         layer: u32,
     ) -> Option<&'a (Arc<Prepared>, Arc<SeenLayer>)> {
         let (prepared, _) = self.look.seen.as_ref()?;
-        let repair = self.repair_of(prepared, layer);
         pictures.find(|(of, seen)| {
-            of.key == prepared.key && seen.index == layer && seen.repair == repair
+            of.key == prepared.key && seen.index == layer && self.drawn_now(of, seen)
         })
     }
 
@@ -873,9 +965,10 @@ impl PlateSlice {
             return;
         };
         let repair = self.repair_of(prepared, layer);
+        let number = self.number_of(prepared, layer);
         let prepared = Arc::clone(prepared);
         self.look.near_task = Some(pool.submit(Queue::LivePreview, "slice.look", move |task| {
-            run::look(prepared, layer, repair, task)
+            run::look(prepared, layer, number, repair, task)
         }));
     }
 
@@ -1046,19 +1139,26 @@ impl Slices {
 
     /// Draws layer `layer` of `plate`, counted from 0, as a PNG picture whose longer side is
     /// `longest_side` dots; a layer above the top gives the top one. What is drawn is what
-    /// [`Engine::look_at`] would show, apart from the view.
+    /// [`Engine::look_at`] would show, apart from the view. `exposure` picks one picture of the
+    /// layer: none the whole of it, 0 the first, `k` the later picture `k`. A picture the layer
+    /// does not have gives none.
     pub(crate) fn draw_picture(
         &self,
         pool: &Pool,
         plate: ObjectId,
         layer: u32,
+        exposure: Option<u8>,
         longest_side: u32,
     ) -> Result<Task<Option<Picture>>, Message> {
-        let (prepared, layer, repair) = self.to_draw(plate, layer)?;
+        let (prepared, layer, number, repair) = self.to_draw(plate, layer)?;
         Ok(
             pool.submit(Queue::LivePreview, "slice.picture", move |task| {
-                let (prepared, seen) = run::look(prepared, layer, repair, task).ok()?;
-                let square = squared(&seen.runs, run::pixel_mm(&prepared), longest_side);
+                let (prepared, seen) = run::look(prepared, layer, number, repair, task).ok()?;
+                let runs = match exposure {
+                    None | Some(0) => &seen.runs,
+                    Some(k) => seen.later.get(usize::from(k) - 1)?,
+                };
+                let square = squared(runs, run::pixel_mm(&prepared), longest_side);
                 let png = layer_png(&square, longest_side);
                 // The PNG format puts the width and the height at these places.
                 let side = |at: usize| {
@@ -1084,7 +1184,7 @@ impl Slices {
         from: [f64; 2],
         to: Option<[f64; 2]>,
     ) -> Result<Task<Option<Measured>>, Message> {
-        let (prepared, layer, repair) = self.to_draw(plate, layer)?;
+        let (prepared, layer, number, repair) = self.to_draw(plate, layer)?;
         Ok(
             pool.submit(Queue::LivePreview, "slice.measure", move |task| {
                 vulcan_prof::scope!(crate::CMD, "slice.measure");
@@ -1096,19 +1196,20 @@ impl Slices {
                     return Some(Measured::Distance(distance));
                 }
                 let mirrored = prepared.screen.mirrored;
-                let (_, seen) = run::look(prepared, layer, repair, task).ok()?;
+                let (_, seen) = run::look(prepared, layer, number, repair, task).ok()?;
                 let wall = wall_mm(&seen.runs, mirrored, pixel(from), pixel_mm);
                 Some(Measured::Wall(wall))
             }),
         )
     }
 
-    /// What draws layer `layer` of `plate`, or the top one above the top.
+    /// What draws layer `layer` of `plate`, or the top one above the top: the plate, the layer,
+    /// its number in the file and what the fixes changed on it.
     fn to_draw(
         &self,
         plate: ObjectId,
         layer: u32,
-    ) -> Result<(Arc<Prepared>, u32, LayerRepair), Message> {
+    ) -> Result<(Arc<Prepared>, u32, u32, LayerRepair), Message> {
         let held = self.plates.get(&plate).ok_or_else(|| message(NOTHING))?;
         let prepared = held.looked_at().filter(|of| of.layers > 0).ok_or_else(|| {
             let refusal = held.now.ready.as_ref().err();
@@ -1116,7 +1217,8 @@ impl Slices {
         })?;
         let layer = layer.min(prepared.layers - 1);
         let repair = held.repair_of(&prepared, layer);
-        Ok((prepared, layer, repair))
+        let number = held.number_of(&prepared, layer);
+        Ok((prepared, layer, number, repair))
     }
 
     /// The models that stand where they cannot be printed, and the gaps and hard peels of the
@@ -1165,6 +1267,9 @@ impl Slices {
                 numbers: None,
                 ending: None,
                 tried: false,
+                exposures: Vec::new(),
+                way: TimesWay::One,
+                lost_times: Vec::new(),
                 left_out: Vec::new(),
                 gaps: Vec::new(),
                 stands: Arc::default(),
@@ -1204,6 +1309,13 @@ impl Slices {
             numbers,
             ending: held.now.ending.clone(),
             tried: held.now.tried,
+            exposures: held.now.times.exposures.clone(),
+            way: held
+                .now
+                .print
+                .as_ref()
+                .map_or(TimesWay::One, |print| print.exposures.way),
+            lost_times: held.now.times.lost.clone(),
             left_out: held
                 .now
                 .print

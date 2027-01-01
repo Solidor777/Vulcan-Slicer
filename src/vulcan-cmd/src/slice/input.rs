@@ -17,15 +17,15 @@ use vulcan_graph::{
 };
 use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_profile::MachineValues;
-use vulcan_resin::print::{FileKind, PrintSettings, narrowed};
+use vulcan_resin::print::{Exposures, FileKind, PrintSettings, narrowed, plan_times};
 use vulcan_resin::raster::{Edges, Screen};
 use vulcan_resin::repair::RepairSettings;
 use vulcan_task::{Cancelled, TaskContext};
 
 use super::{
-    ADDED, ANTI_ALIASING, BROKEN, BUSY, CHANGED, FILL_IN, HIDDEN, LAYER_HEIGHT, LAYER_RANGE,
-    MACHINE, MISSING, MOVED, NO_LAYER_HEIGHT, NO_MACHINE, NO_RESIN, NOTHING, OUTSIDE, REMOVED,
-    REPAIRS, RESIN, Refusal, SHOW, TOOL, UNREADABLE,
+    ADDED, ANTI_ALIASING, BROKEN, BUSY, CHANGED, ExposureOf, FILL_IN, HIDDEN, LAYER_HEIGHT,
+    LAYER_RANGE, MACHINE, MISSING, MOVED, NO_LAYER_HEIGHT, NO_MACHINE, NO_RESIN, NOTHING, OUTSIDE,
+    REMOVED, REPAIRS, RESIN, Refusal, SHOW, TIMES, TOOL, UNREADABLE,
 };
 use crate::balance::stands_on;
 use crate::mesh_facts::Lookup;
@@ -53,6 +53,8 @@ pub(super) struct Body {
     pub(super) placement: DAffine3,
     pub(super) colour: [f32; 3],
     skin: Option<Arc<Skin>>,
+    role: BodyRole,
+    model: ObjectId,
 }
 
 /// The skin as the outlines are cut where layers are `layer_mm` high: a first layer that is to
@@ -115,6 +117,11 @@ pub(super) struct SliceKey {
     /// The fixes made to the drawn layers.
     pub(super) repairs: RepairSettings,
     models: Vec<ModelKey>,
+    /// For each solid, the time of each of its places, by its place among the times the parts
+    /// get; empty where all parts get one time.
+    pub(super) ranks: Vec<Vec<u8>>,
+    /// The lowest layer of the file that has more than one time; 0 where `ranks` is empty.
+    pub(super) split_from: u32,
 }
 
 /// The fixes that the Slice step `step` makes to the layers; none without the step.
@@ -160,6 +167,13 @@ pub(super) struct Prepared {
     plan: Mutex<Option<Arc<CutPlan>>>,
     /// For each solid, the model of each of its places.
     pub(super) owners: Vec<Vec<ObjectId>>,
+    /// For each solid, whether each of its places is a support.
+    pub(super) supports: Vec<Vec<bool>>,
+    /// How long the first picture of a normal layer is lit, seconds, as the plate was made
+    /// ready.
+    pub(super) exposure_s: f64,
+    /// The exposures of the later pictures, as the plate was made ready.
+    pub(super) exposures: Exposures,
     /// For each model, the one it stands on the plate with.
     pub(super) stands_on: BTreeMap<ObjectId, ObjectId>,
     pub(super) screen: Screen,
@@ -237,7 +251,9 @@ impl Prepared {
 /// What one plate holds now.
 pub(super) struct Input {
     pub(super) key: SliceKey,
-    /// What the print file states, with the values in use now.
+    /// The times the parts on the plate get.
+    pub(super) times: Times,
+    /// What the print file states, with the values in use now and the times of the parts.
     pub(super) print: Option<PrintSettings>,
     /// The ending of the print files of the plate's machine.
     pub(super) ending: Option<String>,
@@ -276,7 +292,6 @@ struct Found {
     keys: Vec<ModelKey>,
     names: BTreeMap<ObjectId, String>,
     bodies: Vec<Body>,
-    owners: Vec<ObjectId>,
     stands_on: BTreeMap<ObjectId, ObjectId>,
     unplaced: BTreeSet<ObjectId>,
     waiting: BTreeSet<ObjectId>,
@@ -304,7 +319,7 @@ pub(super) fn read(
     tools: &BTreeSet<ObjectId>,
 ) -> Input {
     vulcan_prof::scope!(crate::CMD, "slice.read");
-    let print = plate::print_settings(document, plate);
+    let mut print = plate::print_settings(document, plate);
     let profile = plate::machine(document, plate);
     let peel_limit_n =
         profile
@@ -323,6 +338,15 @@ pub(super) fn read(
     let volume = machine.as_ref().map(|machine| machine.size_mm);
     let ending = machine.as_ref().map(|machine| machine.file_ending.clone());
     let found = find(document, evaluator, plate, volume, facts, tools);
+    let times = print.as_mut().map_or_else(Times::default, |print| {
+        give_times(document, &found.bodies, print)
+    });
+    let tried = tried
+        && print
+            .as_ref()
+            .is_none_or(|print| print.exposures.added_s.is_empty());
+    let solids = solids(&found.bodies, &times.ranks);
+    let several = times.ranks.iter().any(|&rank| rank > 0);
     let key = SliceKey {
         cut: print.as_ref().map(|print| Cut {
             screen: print.screen,
@@ -334,12 +358,30 @@ pub(super) fn read(
         file: print.as_ref().map(|print| print.file.clone()),
         repairs: repairs(plate::slice_step(document, plate)),
         models: found.keys.clone(),
+        ranks: if several {
+            solids.ranks.clone()
+        } else {
+            Vec::new()
+        },
+        split_from: print
+            .as_ref()
+            .filter(|_| several)
+            .map_or(0, PrintSettings::first_full_layer),
     };
     let incomplete = incomplete(document, plate);
     let layer_range_mm = machine.map(|machine| machine.layer_mm);
-    let ready = prepare(&key, print.as_ref(), layer_range_mm, &found, plate, meshes);
+    let ready = prepare(
+        &key,
+        print.as_ref(),
+        layer_range_mm,
+        &found,
+        solids,
+        plate,
+        meshes,
+    );
     Input {
         key,
+        times,
         print,
         ending,
         tried,
@@ -428,6 +470,8 @@ fn find(
                     hash,
                     placement: *placement,
                     skin: skin.clone(),
+                    role: *role,
+                    model: id,
                     colour: match role {
                         BodyRole::Part | BodyRole::Cavity | BodyRole::Infill => colour,
                         BodyRole::Support => SUPPORT_COLOUR,
@@ -489,7 +533,6 @@ fn find(
             found.top_mm = found.top_mm.max(bounds.max.z);
         }
         found.stands_on.insert(id, stands_on(document, id));
-        found.owners.extend(own.iter().map(|_| id));
         found.bodies.extend(own);
         found.keys.push(ModelKey {
             model: id,
@@ -524,6 +567,7 @@ fn prepare(
     print: Option<&PrintSettings>,
     layer_range_mm: Option<[f64; 2]>,
     found: &Found,
+    solids: Solids,
     plate: ObjectId,
     meshes: &Arc<MeshStore>,
 ) -> Result<Arc<Prepared>, Box<Refusal>> {
@@ -584,13 +628,21 @@ fn prepare(
             fix: Some(run_on(ARRANGE, "plate.arrange", plate)),
         }));
     }
-    let (solids, owners) = solids(&found.bodies, &found.owners);
+    let Solids {
+        solids,
+        owners,
+        supports,
+        ranks: _,
+    } = solids;
     Ok(Arc::new(Prepared {
         key: key.clone(),
         solids,
         meshes: Arc::clone(meshes),
         plan: Mutex::default(),
         owners,
+        supports,
+        exposure_s: print.exposure_s,
+        exposures: print.exposures.clone(),
         stands_on: found.stands_on.clone(),
         screen: print.screen,
         edges: narrowed(print).settings.edges,
@@ -601,13 +653,97 @@ fn prepare(
     }))
 }
 
+/// The times the parts on a plate get.
+#[derive(Debug, Default)]
+pub(super) struct Times {
+    /// For each body, its time by its place among the times, shortest first.
+    ranks: Vec<u8>,
+    /// The first picture of a normal layer, then each later one.
+    pub(super) exposures: Vec<ExposureOf>,
+    /// The models that cannot have their own time and get the resin's.
+    pub(super) lost: Vec<ObjectId>,
+}
+
+/// Gives each of `bodies` its time: a model its own exposure, else the resin's; a support the
+/// resin's support exposure, else the time of its model. `print`, which holds the resin's time,
+/// is given the shortest time and what each later picture adds.
+fn give_times(document: &Document, bodies: &[Body], print: &mut PrintSettings) -> Times {
+    if bodies.is_empty() {
+        return Times::default();
+    }
+    let parts_s: Vec<f64> = bodies
+        .iter()
+        .map(|body| {
+            let model = document.object(body.model);
+            let model_s = match model.and_then(|model| model.value(&name("exposure"))) {
+                Some(&Value::Number { value, .. }) if value > 0.0 => value,
+                _ => print.exposure_s,
+            };
+            match body.role {
+                BodyRole::Support => print.support_exposure_s.unwrap_or(model_s),
+                BodyRole::Part | BodyRole::Cavity | BodyRole::Infill => model_s,
+            }
+        })
+        .collect();
+    let plan = plan_times(print.exposures.way, print.exposure_s, &parts_s);
+    print.exposure_s = plan.base_s();
+    print.exposures.added_s = plan.added_s();
+
+    // Each model once, in the order of the bodies.
+    let models = |wanted: &dyn Fn(usize) -> bool| {
+        let mut models: Vec<ObjectId> = Vec::new();
+        for (at, body) in bodies.iter().enumerate() {
+            if body.role != BodyRole::Support && wanted(at) && !models.contains(&body.model) {
+                models.push(body.model);
+            }
+        }
+        models
+    };
+    let seconds = std::iter::once(print.exposure_s).chain(print.exposures.added_s.iter().copied());
+    let exposures = (0..)
+        .zip(seconds)
+        .map(|(picture, seconds): (u8, f64)| ExposureOf {
+            seconds,
+            supports: bodies
+                .iter()
+                .zip(&plan.ranks)
+                .any(|(body, &rank)| body.role == BodyRole::Support && rank >= picture),
+            models: models(&|at| plan.ranks[at] >= picture),
+        })
+        .collect();
+    let lost = models(&|at| plan.lost.contains(&at));
+    Times {
+        ranks: plan.ranks,
+        exposures,
+        lost,
+    }
+}
+
+/// The solids of a plate, and what each of their places is.
+struct Solids {
+    solids: Vec<Solid>,
+    /// For each solid, the model of each of its places.
+    owners: Vec<Vec<ObjectId>>,
+    /// For each solid, whether each of its places is a support.
+    supports: Vec<Vec<bool>>,
+    /// For each solid, the rank of the time of each of its places.
+    ranks: Vec<Vec<u8>>,
+}
+
 /// The bodies as solids to cut: those with one mesh whose placements differ only by a turn about
-/// the vertical and a shift are one solid with several places.
-fn solids(bodies: &[Body], models: &[ObjectId]) -> (Vec<Solid>, Vec<Vec<ObjectId>>) {
-    let mut solids: Vec<Solid> = Vec::new();
-    let mut owners: Vec<Vec<ObjectId>> = Vec::new();
-    for (body, &model) in bodies.iter().zip(models) {
-        let known = solids.iter().enumerate().find_map(|(at, solid)| {
+/// the vertical and a shift are one solid with several places. `ranks` are those of the bodies;
+/// empty where they have none.
+fn solids(bodies: &[Body], ranks: &[u8]) -> Solids {
+    let mut made = Solids {
+        solids: Vec::new(),
+        owners: Vec::new(),
+        supports: Vec::new(),
+        ranks: Vec::new(),
+    };
+    for (at, body) in bodies.iter().enumerate() {
+        let support = body.role == BodyRole::Support;
+        let rank = ranks.get(at).copied().unwrap_or(0);
+        let known = made.solids.iter().enumerate().find_map(|(at, solid)| {
             (solid.hash == body.hash && solid.skin == body.skin)
                 .then(|| spot(body.placement * solid.shape.inverse()))
                 .flatten()
@@ -615,11 +751,13 @@ fn solids(bodies: &[Body], models: &[ObjectId]) -> (Vec<Solid>, Vec<Vec<ObjectId
         });
         match known {
             Some((at, spot)) => {
-                solids[at].places.push(spot);
-                owners[at].push(model);
+                made.solids[at].places.push(spot);
+                made.owners[at].push(body.model);
+                made.supports[at].push(support);
+                made.ranks[at].push(rank);
             }
             None => {
-                solids.push(Solid {
+                made.solids.push(Solid {
                     mesh: body.mesh.clone(),
                     hash: body.hash,
                     shape: body.placement,
@@ -629,11 +767,13 @@ fn solids(bodies: &[Body], models: &[ObjectId]) -> (Vec<Solid>, Vec<Vec<ObjectId
                         shift: glam::DVec2::ZERO,
                     }],
                 });
-                owners.push(vec![model]);
+                made.owners.push(vec![body.model]);
+                made.supports.push(vec![support]);
+                made.ranks.push(vec![rank]);
             }
         }
     }
-    (solids, owners)
+    made
 }
 
 /// `apart` as a turn about the vertical and a shift over the plate, when it is nothing else.
@@ -734,8 +874,11 @@ pub(super) fn difference(
     }
     let new = now.key.models.iter().find(|new| {
         !now.unplaced.contains(&new.model) && !key.models.iter().any(|old| old.model == new.model)
-    })?;
-    Some(named(ADDED, called(new.model)))
+    });
+    if let Some(new) = new {
+        return Some(named(ADDED, called(new.model)));
+    }
+    (key.ranks != now.key.ranks || key.split_from != now.key.split_from).then(|| message(TIMES))
 }
 
 /// The name of a model that is not in `key` and whose shape is still being worked out: it may turn

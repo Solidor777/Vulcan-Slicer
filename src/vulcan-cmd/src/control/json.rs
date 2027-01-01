@@ -1323,8 +1323,8 @@ fn figures_json(figures: &[LayerFigure], times: &[Option<LayerTime>]) -> Json {
         "shift_mm": changes.shift_mm,
         "risk": changes.risk,
         "growth": changes.growth,
-        "time_s": times.iter().map(|of| of.map(|of| of.time_s)).collect::<Vec<_>>(),
-        "exposure_s": times.iter().map(|of| of.map(|of| of.exposure_s)).collect::<Vec<_>>(),
+        "time_s": times.iter().map(|of| of.as_ref().map(|of| of.time_s)).collect::<Vec<_>>(),
+        "exposure_s": times.iter().map(|of| of.as_ref().map(|of| of.exposure_s)).collect::<Vec<_>>(),
     })
 }
 

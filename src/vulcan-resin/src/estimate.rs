@@ -2,7 +2,7 @@
 // Copyright (c) Encrust contributors
 //! What a print takes: its time and its resin.
 
-use crate::print::{AGAIN_LIFT_MM, LayerFacts, Moves, PrintSettings, Row, TimesWay};
+use crate::print::{LayerFacts, Moves, PrintSettings, Row, TimesWay};
 
 #[cfg(test)]
 mod tests;
@@ -63,8 +63,8 @@ pub fn print_time_s(settings: &PrintSettings, rows: &[Row]) -> f64 {
 
 /// Seconds each layer of `rows` takes, from the bottom: its exposure, the three rests and the
 /// travel of every stage, then what its later pictures add. A layer lit again adds, for each such
-/// row, its exposure, a lift of 0.1 mm and the way back, and the rests round the lift. A second
-/// picture adds its time to every layer from
+/// row, its exposure, rests and travel, as that row has them. A second picture adds its time to
+/// every layer from
 /// [`first_full_layer`](PrintSettings::first_full_layer) on.
 ///
 /// The formula is Encrust's. Acceleration and the printer's own overheads are not in it, so the
@@ -78,39 +78,38 @@ pub fn layer_times_s(settings: &PrintSettings, rows: &[Row]) -> Vec<f64> {
             0.0
         }
     };
+    // The exposure of a row, its rests and its travel.
+    let row_s = |row: Row| {
+        let (lit_s, moves) = settings.of_row(row);
+        let rests_s =
+            moves.rest_before_exposure_s + moves.rest_before_lift_s + moves.rest_after_lift_s;
+        let moving_s: f64 = moves
+            .stages()
+            .iter()
+            .map(|stage| {
+                travel_s(stage.height_mm, stage.up_mm_s)
+                    + travel_s(stage.height_mm, stage.down_mm_s)
+            })
+            .sum();
+        lit_s + rests_s + moving_s
+    };
     let exposures = &settings.exposures;
     let first_full = settings.first_full_layer();
     let mut times = Vec::new();
     // The rows of one layer stand together, the one of its first picture ahead.
-    for row in rows {
-        let moves = settings.moves_of_layer(row.layer);
+    for &row in rows {
         if row.time == 0 {
-            let rests_s =
-                moves.rest_before_exposure_s + moves.rest_before_lift_s + moves.rest_after_lift_s;
-            let moving_s: f64 = moves
-                .stages()
-                .iter()
-                .map(|stage| {
-                    travel_s(stage.height_mm, stage.up_mm_s)
-                        + travel_s(stage.height_mm, stage.down_mm_s)
-                })
-                .sum();
             let second_s = match exposures.way {
                 TimesWay::Second if row.layer >= first_full => {
                     exposures.added_s.first().copied().unwrap_or(0.0)
                 }
                 _ => 0.0,
             };
-            times.push(settings.exposure_of_layer_s(row.layer) + rests_s + moving_s + second_s);
+            times.push(row_s(row) + second_s);
         } else if exposures.way == TimesWay::Again
             && let Some(layer_s) = times.last_mut()
         {
-            let [near, _] = moves.stages();
-            *layer_s += exposures.added_s[usize::from(row.time) - 1]
-                + travel_s(AGAIN_LIFT_MM, near.up_mm_s)
-                + travel_s(AGAIN_LIFT_MM, near.down_mm_s)
-                + moves.rest_before_lift_s
-                + moves.rest_after_lift_s;
+            *layer_s += row_s(row);
         }
     }
     times

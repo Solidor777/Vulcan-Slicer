@@ -190,10 +190,13 @@ fn the_second_picture_reads_back() {
         let runs = code::decode(&coded).unwrap();
         assert!(runs.iter().all(|run| run.grey == 0));
     }
-    assert_eq!(
-        read.exposures(3).unwrap(),
-        [(2.0, whole.clone()), (1.0, supports)]
-    );
+    // Layer 2 is the first with a second picture.
+    for index in [2, 3] {
+        assert_eq!(
+            read.exposures(index).unwrap(),
+            [(2.0, whole.clone()), (1.0, supports.clone())]
+        );
+    }
     assert_eq!(read.layer(3).unwrap(), whole);
     drop((read, zip));
     vulcan_io::recycle(&folder).unwrap();

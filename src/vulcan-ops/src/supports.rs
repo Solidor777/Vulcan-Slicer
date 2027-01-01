@@ -87,6 +87,9 @@ pub(crate) const UNSUPPORTED: [(NoStand, &str, &str); 3] = [
 /// The share of the work that is done when only the mesh is left.
 const MESHING: f32 = 0.9;
 
+/// A corner no higher than this rests on the plate, mm: more than rounding moves one.
+const ON_PLATE_MM: f64 = 1e-3;
+
 /// How far beyond half a tip's width the skin starts to come back round a tip, mm.
 const CALM_MARGIN_MM: f32 = 0.2;
 
@@ -313,7 +316,7 @@ pub fn finished(
     };
     let mesh = mesher::mesh(&mut set, &placed, task)?;
     let facts = facts(set.fins.len(), set.tips.len(), &mesh);
-    let warnings = warnings(&set);
+    let warnings = warnings(&set, model);
     let mut bodies: Vec<Body> = input
         .bodies
         .iter()
@@ -408,8 +411,17 @@ fn facts(fins: usize, tips: usize, mesh: &Mesh) -> String {
     format!("{fins}{tips} {what}, {:.1} ml", mm3 / 1000.0)
 }
 
-/// One warning for each reason a spot got no support, and one for a raft that does not fit.
-fn warnings(set: &SupportSet) -> Vec<Message> {
+/// Whether `model` rests on the plate.
+fn stands(model: &ModelParts) -> bool {
+    model.parts.iter().any(|(mesh, _, placement, _)| {
+        let mut corners = mesh.vertices.iter();
+        corners.any(|corner| placement.transform_point3(corner.as_dvec3()).z <= ON_PLATE_MM)
+    })
+}
+
+/// One warning for each reason a spot got no support, and one for a raft that does not fit under
+/// a lifted `model`.
+fn warnings(set: &SupportSet, model: &ModelParts) -> Vec<Message> {
     let message = |key| Message::parse(key).expect("a built-in message key is valid");
     let mut warnings: Vec<Message> = UNSUPPORTED
         .iter()
@@ -427,9 +439,7 @@ fn warnings(set: &SupportSet) -> Vec<Message> {
             }
         })
         .collect();
-    if let Raft::Plate { thickness_mm } | Raft::Strips { thickness_mm } = set.base.raft
-        && set.base.lift_mm < thickness_mm
-    {
+    if set.base.raft() != set.base.raft && !stands(model) {
         warnings.push(message(RAFT_LEFT_OUT));
     }
     warnings

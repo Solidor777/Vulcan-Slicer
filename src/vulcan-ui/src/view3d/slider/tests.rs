@@ -8,7 +8,7 @@ use vulcan_graph::{ParamName, scene};
 use vulcan_profile::{Kind, Profile};
 use vulcan_render::CutPlane;
 
-use super::super::tests::view_with_commands;
+use super::super::tests::{painted, view_with_commands};
 use super::super::{View3dUiMod, lock};
 use crate::fixtures::PanelBench;
 
@@ -182,6 +182,52 @@ fn the_knob_says_its_height_share_and_time() {
     });
     bench.draw();
     bench.harness.get_by_label_contains("2.00 mm\n20 %\n0 h ");
+    assert!(bench.harness.query_by_label_contains("min, old").is_none());
+
+    // The time is that of the slice, which an edit leaves behind.
+    let settings = [
+        ("step", Value::Ref(Some(step))),
+        ("name", Value::Text("layer_height".to_owned())),
+        ("value", Value::mm(0.1)),
+    ];
+    bench.run("step.set", &settings);
+    bench.draw();
+    bench.harness.get_by_label_contains("min, old");
+}
+
+#[test]
+fn the_track_says_what_a_right_click_offers() {
+    let (mut bench, _ui_mod) = preview();
+
+    let at = on_track(&bench, 40);
+    bench.harness.hover_at(at);
+    for _ in 0..8 {
+        bench.harness.step();
+    }
+    let words = "Right click to go to the smallest or largest layer.";
+    assert!(painted(&bench, words), "{words}");
+}
+
+#[test]
+fn the_knob_label_is_not_cut_off() {
+    let (bench, _ui_mod) = preview();
+
+    let shapes = &bench.harness.output().shapes;
+    let (clip, words) = shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text().contains(" mm\n") => {
+                Some((clipped.clip_rect, text.visual_bounding_rect()))
+            }
+            _ => None,
+        })
+        .expect("the knob has a label");
+    assert!(clip.contains_rect(words), "{words:?} in {clip:?}");
+    // The view ends at the room between two controls left of the knob's column.
+    let knob = bench.harness.get_by_label("Layer knob").rect();
+    let room = bench.harness.ctx.global_style().spacing.item_spacing.x;
+    let view_right = knob.center().x - super::WIDTH / 2.0 - room;
+    assert!(words.right() <= view_right, "{words:?} past {view_right}");
 }
 
 #[test]
@@ -225,5 +271,19 @@ fn the_menu_goes_to_the_smallest_and_largest_layers() {
         bench.harness.get_by_label(entry).click();
         bench.draw();
         assert_eq!(shown(&bench).0, layer, "{entry}");
+    }
+}
+
+#[test]
+fn the_track_says_the_keys_of_the_layer_steps() {
+    let (mut bench, _) = preview();
+    let at = on_track(&bench, 100);
+
+    bench.harness.hover_at(at);
+    bench.draw();
+
+    for line in ["Next: PageUp", "10 down: Shift+PageDown", "Last: "] {
+        let mut told = bench.harness.query_all_by_label_contains(line);
+        assert!(told.next().is_some(), "{line}");
     }
 }

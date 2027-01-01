@@ -50,6 +50,7 @@ impl Xray {
             depth_write: true,
             blend: None,
             write_mask: wgpu::ColorWrites::empty(),
+            bias: wgpu::DepthBiasState::default(),
         };
         let glass = MeshPipeline {
             label: "x-ray glass",

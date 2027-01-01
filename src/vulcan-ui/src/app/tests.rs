@@ -1855,3 +1855,36 @@ fn every_control_says_what_it_does() {
     }
     assert!(silent.is_empty(), "{}", silent.join("\n"));
 }
+
+#[test]
+fn keys_walk_the_layers_and_change_the_look_of_the_view() {
+    let mut window = Window::new(None);
+    window.ready_to_slice();
+    window.slice();
+    window.wait_for_label("Layer 51 of 100");
+    let shift = egui::Modifiers::SHIFT;
+    // The toolkit reports the main shortcut key as `command` beside the platform's own key.
+    let ends = egui::Modifiers {
+        ctrl: !cfg!(target_os = "macos"),
+        mac_cmd: cfg!(target_os = "macos"),
+        ..egui::Modifiers::COMMAND
+    };
+    for (held, key, layer) in [
+        (ends, egui::Key::PageUp, 99),
+        (shift, egui::Key::PageDown, 89),
+        (ends, egui::Key::PageDown, 0),
+        (shift, egui::Key::PageUp, 10),
+    ] {
+        window.harness.key_press_modifiers(held, key);
+        window.frames();
+        assert_eq!(window.app().session().view_state().layer, layer, "{key:?}");
+    }
+
+    window.harness.key_press_modifiers(shift, egui::Key::W);
+    window.frames();
+    window.click("Look");
+
+    let wireframe = window.harness.get_by_label("Wireframe");
+    let on = wireframe.accesskit_node().toggled();
+    assert_eq!(on, Some(egui::accesskit::Toggled::True));
+}

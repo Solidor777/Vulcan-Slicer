@@ -28,6 +28,9 @@ const CMD_REDO: &str = "edit.redo";
 const CMD_TOOL: &str = "view.tool";
 /// The command that shows a workspace.
 const CMD_WORKSPACE: &str = "workspace.show";
+/// The commands of the 3D view whose choices a menu offers without marking one: the layer is a
+/// step, and the view holds the look and the colours itself.
+const CMD_VIEW_CHOICES: [&str; 4] = ["view.layer", "view.look", "view.body", "view.colours"];
 
 /// What the right-click menu of a model offers, top to bottom, in the 3D view and in the Objects
 /// panel.
@@ -507,12 +510,13 @@ impl MenuBar<'_> {
         })
     }
 
-    /// The submenu of the tool or workspace command: one entry for each choice, with the one
-    /// that is on marked. `None` for any other command.
+    /// The submenu of a command whose choices a menu offers: one entry for each, with its key.
+    /// The tool and the workspace mark the one that is on. `None` for any other command.
     fn choices(&self, def: &CommandDef) -> Option<MenuEntry> {
         let current = match def.id.to_string().as_str() {
-            CMD_TOOL => self.tool,
-            CMD_WORKSPACE => self.workspace.key(),
+            CMD_TOOL => Some(self.tool),
+            CMD_WORKSPACE => Some(self.workspace.key()),
+            id if CMD_VIEW_CHOICES.contains(&id) => None,
             _ => return None,
         };
         let options = def.params.defs().iter().find_map(|param| match &param.ty {
@@ -520,7 +524,9 @@ impl MenuBar<'_> {
             _ => None,
         })?;
         let session = self.env.session();
-        let entries = options.iter().map(|option| {
+        // The layer command's "none" is the one for a number in place of a step.
+        let offered = options.iter().filter(|option| option.id != "none");
+        let entries = offered.map(|option| {
             let action = Action::Choice {
                 command: def.id.clone(),
                 option: option.id.clone(),
@@ -529,7 +535,7 @@ impl MenuBar<'_> {
                 shortcut: self.shortcut(&action),
                 text: option.label.clone(),
                 enabled: session.is_enabled(&def.id),
-                check: Some((CheckKind::Choice, option.id == current)),
+                check: current.map(|current| (CheckKind::Choice, option.id == current)),
                 reason: None,
                 action,
             }

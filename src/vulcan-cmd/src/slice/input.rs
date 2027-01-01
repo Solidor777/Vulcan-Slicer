@@ -27,6 +27,7 @@ use super::{
     MACHINE, MISSING, MOVED, NO_LAYER_HEIGHT, NO_MACHINE, NO_RESIN, NOTHING, OUTSIDE, REMOVED,
     REPAIRS, RESIN, Refusal, SHOW, TOOL, UNREADABLE,
 };
+use crate::balance::stands_on;
 use crate::mesh_facts::Lookup;
 use crate::problems::{ARRANGE, Side, Stray, button, message, named, run_on, title};
 use crate::shapes::{SUPPORT_COLOUR, model_colour};
@@ -159,6 +160,8 @@ pub(super) struct Prepared {
     plan: Mutex<Option<Arc<CutPlan>>>,
     /// For each solid, the model of each of its places.
     pub(super) owners: Vec<Vec<ObjectId>>,
+    /// For each model, the one it stands on the plate with.
+    pub(super) stands_on: BTreeMap<ObjectId, ObjectId>,
     pub(super) screen: Screen,
     pub(super) edges: Edges,
     /// The kind of print file the layers are coded for.
@@ -274,6 +277,7 @@ struct Found {
     names: BTreeMap<ObjectId, String>,
     bodies: Vec<Body>,
     owners: Vec<ObjectId>,
+    stands_on: BTreeMap<ObjectId, ObjectId>,
     unplaced: BTreeSet<ObjectId>,
     waiting: BTreeSet<ObjectId>,
     top_mm: f64,
@@ -484,6 +488,7 @@ fn find(
         if let Some(bounds) = bounds {
             found.top_mm = found.top_mm.max(bounds.max.z);
         }
+        found.stands_on.insert(id, stands_on(document, id));
         found.owners.extend(own.iter().map(|_| id));
         found.bodies.extend(own);
         found.keys.push(ModelKey {
@@ -586,6 +591,7 @@ fn prepare(
         meshes: Arc::clone(meshes),
         plan: Mutex::default(),
         owners,
+        stands_on: found.stands_on.clone(),
         screen: print.screen,
         edges: narrowed(print).settings.edges,
         file: print.file.clone(),

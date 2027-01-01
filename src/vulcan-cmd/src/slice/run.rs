@@ -10,7 +10,7 @@ use vulcan_geom::outlines::{CutPlan, Outlines};
 use vulcan_graph::{ObjectId, ParamValues};
 use vulcan_resin::checks::{Cured, Grip, LayerFigure, cure};
 use vulcan_resin::print::{LayerFile, PackedLayer, PrintError, pack};
-use vulcan_resin::raster::{LayerRuns, Rings, draw};
+use vulcan_resin::raster::{LayerRuns, Rings, Screen, draw};
 use vulcan_resin::repair::{LayerRepair, Repaired, Repairer, apply};
 use vulcan_task::{Cancelled, Queue, TaskContext};
 
@@ -18,7 +18,7 @@ use super::input::{Prepared, Unplanned};
 use super::save::preview_pictures;
 use super::{
     ALL_LAYERS_SIDE, AllLayers, LayerGaps, LayerPath, Made, NOTHING, RepairSum, Running, SeenLayer,
-    SharedSlices, lock, plate_in, square_greys,
+    SharedSlices, Stand, lock, plate_in, square_greys,
 };
 use crate::command::plain;
 use crate::problems::message;
@@ -40,7 +40,7 @@ pub(super) fn look(
 ) -> Looked {
     let plan = prepared.plan(task)?;
     task.check()?;
-    let (runs, _) = drawn(&prepared, &plan, layer);
+    let (runs, _, _) = drawn(&prepared, &plan, layer);
     let runs = apply(&runs, &repair);
     let [across, along] = pixel_mm(&prepared);
     let pixel_mm2 = across * along;
@@ -62,12 +62,17 @@ pub(super) fn pixel_mm(prepared: &Prepared) -> [f64; 2] {
     [width / f64::from(across), depth / f64::from(along)]
 }
 
-/// The pixels of layer `layer`, with the gaps closed in the outlines of each model.
-fn drawn(
+/// For each model that stands on the plate by itself, what it and the models attached to it cover
+/// of a layer, mm^2.
+type Areas = BTreeMap<ObjectId, f64>;
+
+/// The pixels of layer `layer`, with the gaps closed in the outlines of each model. The areas are
+/// left empty where one model stands on the plate, whose area is that of the layer.
+pub(super) fn drawn(
     prepared: &Prepared,
     plan: &CutPlan,
     layer: u32,
-) -> (LayerRuns, BTreeMap<ObjectId, usize>) {
+) -> (LayerRuns, BTreeMap<ObjectId, usize>, Areas) {
     vulcan_prof::scope!(crate::CMD, "slice.draw");
     let first = (layer * prepared.cuts) as usize;
     let cuts: Vec<Outlines> = (first..first + prepared.cuts as usize)
@@ -93,7 +98,22 @@ fn drawn(
             ring_ends: &cut.ring_ends,
         })
         .collect();
-    (draw(&rings, &prepared.screen, &prepared.edges), gaps)
+    let mut areas = Areas::new();
+    let several = prepared
+        .stands_on
+        .values()
+        .any(|on| Some(on) != prepared.stands_on.values().next());
+    if several {
+        for cut in &cuts {
+            for (owners, area_mm2) in prepared.owners.iter().zip(&cut.areas_mm2) {
+                for model in owners {
+                    let on = prepared.stands_on[model];
+                    *areas.entry(on).or_default() += area_mm2 / f64::from(prepared.cuts);
+                }
+            }
+        }
+    }
+    (draw(&rings, &prepared.screen, &prepared.edges), gaps, areas)
 }
 
 /// The job that slices the plate the run names.
@@ -160,6 +180,7 @@ struct Drawn {
     /// None for a layer that is left out of the file.
     packed: Option<PackedLayer>,
     gaps: BTreeMap<ObjectId, usize>,
+    areas: Areas,
     figure: LayerFigure,
     cured: Cured,
 }
@@ -170,6 +191,8 @@ struct Coverage {
     counts: Vec<AtomicU32>,
     /// The longer side of the squares, in squares.
     side: u32,
+    /// The box round what the layers cure, as the screen draws it: left, top, right and bottom.
+    lit: [AtomicU32; 4],
 }
 
 impl Coverage {
@@ -185,12 +208,20 @@ impl Coverage {
                 .take(squares)
                 .collect(),
             side,
+            lit: [u32::MAX, u32::MAX, 0, 0].map(AtomicU32::new),
         }
     }
 
     /// Counts the squares that the layer `runs` of `prepared` cures.
     fn add(&self, prepared: &Prepared, runs: &LayerRuns) {
         vulcan_prof::scope!(crate::CMD, "slice.cover");
+        if let Some([[x0, y0], [x1, y1]]) = runs.lit_bounds() {
+            let [left, top, right, bottom] = &self.lit;
+            left.fetch_min(x0, Ordering::Relaxed);
+            top.fetch_min(y0, Ordering::Relaxed);
+            right.fetch_max(x1, Ordering::Relaxed);
+            bottom.fetch_max(y1, Ordering::Relaxed);
+        }
         let (_, greys) = square_greys(runs, pixel_mm(prepared), self.side);
         for (count, grey) in self.counts.iter().zip(greys) {
             if grey > 0 {
@@ -200,7 +231,13 @@ impl Coverage {
     }
 
     /// The picture of `layers` layers, turned back where the screen is mirrored.
-    fn picture(self, layers: u32, mirrored: bool) -> AllLayers {
+    fn picture(self, layers: u32, screen: &Screen) -> AllLayers {
+        let mirrored = screen.mirrored;
+        let [mut left, top, mut right, bottom] = self.lit.map(AtomicU32::into_inner);
+        let cures = left < right;
+        if mirrored && cures {
+            [left, right] = [screen.pixels[0] - right, screen.pixels[0] - left];
+        }
         let layers = u64::from(layers.max(1));
         let mut share: Vec<u8> = self
             .counts
@@ -218,6 +255,7 @@ impl Coverage {
         AllLayers {
             size: self.size,
             share,
+            lit: cures.then_some([[left, top], [right, bottom]]),
         }
     }
 }
@@ -229,6 +267,7 @@ struct Writer {
     next: u32,
     fault: Option<PrintError>,
     gaps: BTreeMap<ObjectId, LayerGaps>,
+    stands: BTreeMap<ObjectId, Stand>,
     /// The figure of each layer taken in.
     figures: Vec<LayerFigure>,
     /// Where the layers taken in are pulled.
@@ -247,6 +286,17 @@ impl Writer {
             {
                 vulcan_prof::scope!(crate::CMD, "slice.grip");
                 self.grip.push(drawn.cured);
+            }
+            for (model, area_mm2) in drawn.areas {
+                let held = self.stands.entry(model).or_insert(Stand {
+                    model,
+                    contact_mm2: 0.0,
+                    largest_mm2: 0.0,
+                });
+                if self.next == 0 {
+                    held.contact_mm2 = area_mm2;
+                }
+                held.largest_mm2 = held.largest_mm2.max(area_mm2);
             }
             for (model, count) in drawn.gaps {
                 let held = self.gaps.entry(model).or_insert(LayerGaps {
@@ -294,7 +344,7 @@ fn write_as_drawn(
             if writing().fault.is_some() {
                 return;
             }
-            let (runs, gaps) = drawn(prepared, plan, layer);
+            let (runs, gaps, areas) = drawn(prepared, plan, layer);
             let (figure, cured) = figure(prepared, &runs);
             let packed = Some(packed(prepared, layer, &runs));
             coverage.add(prepared, &runs);
@@ -302,6 +352,7 @@ fn write_as_drawn(
             let drawn = Drawn {
                 packed,
                 gaps,
+                areas,
                 figure,
                 cured,
             };
@@ -328,12 +379,12 @@ fn write_repaired(
     let reads_pieces = settings.speck_mm2 > 0.0 || settings.join_layers > 0;
     let mut repairer = Repairer::new(settings);
     let mut repairs = BTreeMap::new();
-    // The closed gaps of the layers the repairer holds, from the lowest up.
+    // The closed gaps and the areas of the layers the repairer holds, from the lowest up.
     let mut held_gaps = VecDeque::new();
     // The number in the file of the next layer that is written.
     let mut index = 0;
     let mut write = |ready: Vec<Repaired>,
-                     held_gaps: &mut VecDeque<BTreeMap<ObjectId, usize>>|
+                     held_gaps: &mut VecDeque<(BTreeMap<ObjectId, usize>, Areas)>|
      -> Result<(), Cancelled> {
         let numbered: Vec<(Option<u32>, Repaired)> = ready
             .into_iter()
@@ -359,10 +410,11 @@ fn write_repaired(
             .collect();
         let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
         for ((_, layer), ((figure, cured), packed)) in numbered.into_iter().zip(made) {
-            let gaps = held_gaps.pop_front().unwrap_or_default();
+            let (gaps, areas) = held_gaps.pop_front().unwrap_or_default();
             let drawn = Drawn {
                 packed,
                 gaps,
+                areas,
                 figure,
                 cured,
             };
@@ -388,9 +440,9 @@ fn write_repaired(
         let cured: Vec<_> = task
             .map_chunks(batch, 1, |_, chunk| {
                 let cured = chunk.iter().map(|&layer| {
-                    let (runs, gaps) = drawn(prepared, plan, layer);
+                    let (runs, gaps, areas) = drawn(prepared, plan, layer);
                     let pieces = reads_pieces.then(|| measure(prepared, &runs));
-                    (runs, pieces, gaps)
+                    (runs, pieces, (gaps, areas))
                 });
                 cured.collect::<Vec<_>>()
             })?
@@ -447,6 +499,7 @@ fn slice(
         next: 0,
         fault: None,
         gaps: BTreeMap::new(),
+        stands: BTreeMap::new(),
         figures: Vec::new(),
         grip: Grip::new(
             prepared.screen.size_mm,
@@ -472,9 +525,10 @@ fn slice(
     Ok(Made {
         layers: writer.file.finish().map_err(failed)?,
         gaps: writer.gaps.into_values().collect(),
+        stands: Arc::new(writer.stands.into_values().collect()),
         figures: Arc::new(writer.figures),
         volume: Arc::new(writer.grip.finish()),
-        all_layers: Arc::new(coverage.picture(printed, prepared.screen.mirrored)),
+        all_layers: Arc::new(coverage.picture(printed, &prepared.screen)),
         pictures: Arc::default(),
         repaired,
         repairs,

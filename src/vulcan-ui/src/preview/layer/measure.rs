@@ -16,9 +16,10 @@ define_texts! {
     enum MeasureText {
         Measure => "preview.measure" = "Measure",
         MeasureHelp => "preview.measure_help"
-            = "Click twice for a distance; one click in a piece shows its wall. Escape ends.",
-        /// Placeholders: `length`.
-        Distance => "preview.measured" = "{length} mm",
+            = "Click two places for the distance, or once in a piece to see how thick it is there. Escape ends.",
+        /// Placeholders: `length`, `across`, `deep`, `angle`.
+        Distance => "preview.measured"
+            = "{length} mm\nAcross {across} mm, deep {deep} mm\nAngle {angle}°",
         /// Placeholders: `length`.
         Wall => "preview.measured_wall" = "Wall {length} mm",
     }
@@ -65,10 +66,19 @@ impl Measure {
                 painter.line_segment([from, to], Stroke::new(1.5, colour));
                 painter.circle_filled(to, 3.0, colour);
                 let length = format!("{:.2}", distance_mm(first, second, pixel_mm));
-                Some((
-                    to,
-                    strings.format(MeasureText::Distance, &[("length", &length)]),
-                ))
+                let [across, deep] =
+                    [0, 1].map(|axis| (second[axis] - first[axis]).abs() * pixel_mm[axis]);
+                // The angle to the across side, 0 to 90 degrees. Source: UVtools,
+                // `Measure2DDetailText`.
+                let angle = format!("{:.1}", deep.atan2(across).to_degrees());
+                let [across, deep] = [across, deep].map(|side| format!("{side:.2}"));
+                let args = [
+                    ("length", length.as_str()),
+                    ("across", &across),
+                    ("deep", &deep),
+                    ("angle", &angle),
+                ];
+                Some((to, strings.format(MeasureText::Distance, &args)))
             }
             None => wall_mm(runs, frame.part.mirrored, first, pixel_mm).map(|wall| {
                 let length = format!("{wall:.2}");
@@ -90,6 +100,11 @@ pub(crate) fn tag(painter: &Painter, at: Pos2, text: String) {
     let colour = theme::colour(painter.ctx(), Role::Measure);
     let galley = painter.layout_no_wrap(text, font, colour);
     let area = Align2::LEFT_BOTTOM.anchor_size(at + vec2(6.0, -6.0), galley.size());
+    // Kept inside the picture, so that a place near its right or top edge is still read in full.
+    let picture = painter.clip_rect();
+    let left = (picture.right() - 3.0 - area.right()).min(0.0);
+    let down = (picture.top() + 3.0 - area.top()).max(0.0);
+    let area = area.translate(vec2(left, down));
     let plate = theme::colour(painter.ctx(), Role::Panel);
     painter.rect_filled(area.expand(3.0), 2.0, plate);
     painter.galley(area.min, galley, colour);

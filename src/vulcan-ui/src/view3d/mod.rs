@@ -3,6 +3,7 @@
 
 mod attach;
 mod bars;
+mod body;
 mod colours;
 mod cube;
 mod cut;
@@ -18,6 +19,7 @@ mod paint;
 mod picture;
 mod play;
 mod save;
+pub(crate) use save::Shot;
 mod scene;
 mod section;
 mod slider;
@@ -26,7 +28,6 @@ mod supports;
 pub(super) mod tests;
 mod view;
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use eframe::egui::{self, Pos2, Rect};
@@ -297,8 +298,8 @@ struct Shared {
     requests: Vec<Request>,
     /// What the Measure tool measures.
     measure: measure::Measure,
-    /// The file a picture of the view is to be saved to.
-    save: Option<PathBuf>,
+    /// Where a picture of the view is to go.
+    save: Option<save::PictureTo>,
     /// The picture that `view.write_picture` is to write.
     picture: Option<egui::ColorImage>,
     /// The camera, area and cut of the view drawn last.
@@ -785,6 +786,7 @@ impl UiMod for View3dUiMod {
         registrar.menu_item(VIEW_MORE, &command_id("view.section"))?;
         for command in [
             "view.look",
+            "view.body",
             "view.xray",
             "view.colours",
             "view.light",
@@ -792,6 +794,7 @@ impl UiMod for View3dUiMod {
             "view.play",
             "view.turntable",
             "view.save_picture",
+            "view.copy_picture",
         ] {
             registrar.menu_item(VIEW_MORE, &command_id(command))?;
         }

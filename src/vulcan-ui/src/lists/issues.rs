@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The Issues panel: all that can spoil the print of the plate, one row each.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use vulcan_cmd::checks::CheckState;
 use vulcan_cmd::{FixAct, Issue, IssueKind, IssueList, IssueSize, IssueSort, ListRow};
-use vulcan_graph::{Message, ObjectId, Value, built_in_name};
+use vulcan_graph::{Message, Value, built_in_name};
 
 use super::problems::{fix_button, problem_row};
 use super::{glyph, icon_text, run, text_of};
@@ -39,13 +38,13 @@ define_texts! {
             = "A hollow that opens downward and sticks to the film each time the plate lifts.",
         BoundsHelp => "issues.bounds_help"
             = "The model reaches the edge of the screen, so detail there is cut off.",
-        HeightHelp => "issues.height_help" = "The model is taller than your printer can print.",
+        HeightHelp => "issues.height_help" = "The model reaches higher than your printer can print.",
         EmptyHelp => "issues.empty_help" = "Layers with nothing in them to harden.",
         SupportHelp => "issues.support_help" = "Adds supports (thin struts that hold the model up while it prints) here.",
         RemoveSpeckHelp => "issues.remove_speck_help"
             = "Leaves this tiny dot, and every one its size or smaller, out of the print. Nothing \
                holds it up, so it would float in the resin.",
-        CloseGapHelp => "issues.close_gap_help" = "Fills the small gap below this piece, so it joins the part under it.",
+        CloseGapHelp => "issues.close_gap_help" = "Fills this small gap and every gap up to its height on the whole plate. Moving parts may stick together.",
         VentHelp => "issues.vent_help" = "Adds a hole that lets air in, so the hollow cannot stick to the film.",
         FillHelp => "issues.fill_help" = "Makes this hollow solid, so no resin is trapped in it.",
         DrainHelp => "issues.drain_help"
@@ -521,9 +520,9 @@ fn go_on(cx: &mut PanelContext<'_>, forward: bool) {
     run(cx, command, &[]);
 }
 
-/// The supports of the Support button of each issue of `rows`, in one run for each model.
+/// The supports of the Support button of each issue of `rows`, in one run.
 fn support_all(cx: &mut PanelContext<'_>, rows: &[&Issue]) {
-    let mut places: BTreeMap<ObjectId, Vec<Value>> = BTreeMap::new();
+    let (mut models, mut places) = (Vec::new(), Vec::new());
     for issue in rows {
         // An issue without buttons is of a shape that is being checked anew.
         let held = issue.fixes.iter().find_map(|fix| match &fix.act {
@@ -533,12 +532,16 @@ fn support_all(cx: &mut PanelContext<'_>, rows: &[&Issue]) {
             _ => None,
         });
         if let (Some(model), Some(Value::List(at))) = (issue.model, held) {
-            places.entry(model).or_default().extend_from_slice(at);
+            models.resize(models.len() + at.len(), model);
+            places.extend_from_slice(at);
         }
     }
-    for (model, at) in places {
-        let settings = [("model", Value::Ref(Some(model))), ("at", Value::List(at))];
-        run(cx, "support.place_under", &settings);
+    if !places.is_empty() {
+        let settings = [
+            ("models", Value::RefList(models)),
+            ("at", Value::List(places)),
+        ];
+        run(cx, "support.place_all", &settings);
     }
 }
 

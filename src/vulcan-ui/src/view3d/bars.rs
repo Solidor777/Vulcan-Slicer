@@ -22,6 +22,7 @@ use super::{Tool, command_id, name};
 use crate::editors::{show_field, take_cancelled_gestures, taken_back, with_help};
 use crate::invoke::select_all;
 use crate::labels::shortcut_text;
+use crate::lists::kind_is;
 use crate::palette::PaletteText;
 use crate::shortcuts::claim_escape;
 use crate::strings::{Text, define_texts};
@@ -131,8 +132,29 @@ define_texts! {
         Peel => "view3d.peel" = "Peel",
         PeelHelp => "view3d.peel_help" = "Each layer in the colour of the value the Peel panel shows.",
         SliceFirst => "view3d.slice_first" = "Slice first.",
+        SliceAgain => "view3d.slice_again" = "The slice is old. Slice again.",
+        Body => "view3d.body" = "Models or layers",
+        Models => "view3d.models" = "Models",
+        ModelsHelp => "view3d.models_help" = "Shows the models and supports as you made them.",
+        SlicedLayers => "view3d.sliced_layers" = "Sliced layers",
+        SlicedLayersHelp => "view3d.sliced_layers_help"
+            = "Shows what the printer will harden, layer by layer. Very fine detail shows only in the layer picture.",
+        LayersNotInSupport => "view3d.layers_not_in_support" = "Supports are changed on the models.",
+        LayersNoWire => "view3d.layers_no_wire"
+            = "Sliced layers have no edges of their own to draw.",
+        LayersNoOverhang => "view3d.layers_no_overhang"
+            = "Layer steps face only up, down or sideways, so slopes cannot be read.",
+        LayersRemoved => "view3d.layers_removed" = "Not printed",
+        LayersRemovedHelp => "view3d.layers_removed_help"
+            = "Tiny loose bits that are left out of the print.",
+        LayersAdded => "view3d.layers_added" = "Added",
+        LayersAddedHelp => "view3d.layers_added_help"
+            = "Material added to hold loose pieces.",
         Old => "view3d.old" = "Old",
         OldHelp => "view3d.old_help" = "The plate has changed since it was sliced.",
+        /// Placeholder: `value`.
+        OldValue => "view3d.old_value" = "{value}, old",
+        OfModel => "view3d.of_model" = "{model}: {words}",
         /// Placeholder: `value`.
         Under => "view3d.under" = "Under {value}",
         /// Placeholders: `low`, `high`.
@@ -169,6 +191,8 @@ define_texts! {
         PullHelp => "view3d.pull_help"
             = "Peel force: how hard the printer pulls when it lifts a layer off the clear film. Each part has the colour of its own pull. A suction cup, a hollow that sticks to the film, adds its pull to the walls round it.",
         Largest => "view3d.largest_pull" = "Largest: {value}",
+        /// Placeholders: `value`, `limit`.
+        LargestOfLimit => "view3d.largest_pull_of_limit" = "Largest: {value} of {limit}",
         LargestHelp => "view3d.largest_pull_help" = "The strongest pull on any one part.",
         Stable => "view3d.stable" = "Stable",
         Tipping => "view3d.tipping" = "Likely to tip",
@@ -238,6 +262,18 @@ define_texts! {
             = "How deep the model is along its own sides, also when it lies turned.",
         HeightHelp => "view3d.height_help"
             = "How tall the model is along its own sides, also when it lies turned.",
+        MoveManyHelp => "view3d.move_many_help"
+            = "Moves all the chosen models together. X goes left to right, Y front to back, Z up.",
+        TurnManyHelp => "view3d.turn_many_help"
+            = "Turns all the chosen models together around one line. X goes left to right, Y front to back, Z up.",
+        ScaleManyHelp => "view3d.scale_many_help"
+            = "Makes all the chosen models larger or smaller together.",
+        WidthManyHelp => "view3d.width_many_help"
+            = "How wide the chosen models are together, left to right on the plate.",
+        DepthManyHelp => "view3d.depth_many_help"
+            = "How deep the chosen models are together, front to back on the plate.",
+        HeightManyHelp => "view3d.height_many_help"
+            = "How tall the chosen models are together.",
         FillHelp => "view3d.fill_help"
             = "One click paints a whole area, up to where the surface bends sharply.",
         Erase => "view3d.erase" = "Erase",
@@ -260,6 +296,7 @@ define_texts! {
         SpeedHelp => "view3d.speed_help" = "How fast to play; 1× is 10 layers a second.",
         Turntable => "view3d.turntable" = "Turntable",
         SavePicture => "view3d.save_picture" = "Save picture",
+        CopyPicture => "view3d.copy_picture" = "Copy picture",
         /// Placeholder: `side`.
         CubeHelp => "view3d.cube_help" = "Look from: {side}",
         /// Placeholder: `percent`.
@@ -306,6 +343,17 @@ pub(super) fn named<R>(
     inner
 }
 
+/// The hover text `help` of a control that does `action`, with the key of the action where it has
+/// one.
+pub(super) fn hint(cx: &PanelContext<'_>, action: &Action, help: &str) -> String {
+    match shortcut_text(cx.session(), action, cx.platform()) {
+        Some(key) => cx
+            .strings()
+            .format(View3dText::ToolHint, &[("help", help), ("key", &key)]),
+        None => help.to_owned(),
+    }
+}
+
 /// The column of tool buttons, all as wide as the column.
 pub(super) fn tool_rail(
     ui: &mut Ui,
@@ -324,16 +372,10 @@ pub(super) fn tool_rail(
                 command: command_id(command),
                 option: id.to_owned(),
             };
-            let help = cx.strings().text(help);
-            let hint = match shortcut_text(cx.session(), &action, cx.platform()) {
-                Some(key) => cx
-                    .strings()
-                    .format(View3dText::ToolHint, &[("help", help), ("key", &key)]),
-                None => help.to_owned(),
-            };
+            let help = hint(cx, &action, cx.strings().text(help));
             if ui
                 .selectable_label(id == active, label)
-                .on_hover_text(hint)
+                .on_hover_text(help)
                 .clicked()
             {
                 let settings = ParamValues::from([(name("tool"), Value::Choice(id.to_owned()))]);
@@ -602,6 +644,13 @@ fn numbers(
     keep_on_plate: bool,
     drag: &mut Option<NumberDrag>,
 ) {
+    // Several models, or a group, are sized along the plate and not along a model's own sides.
+    let many = match target.nodes[..] {
+        [only] => (cx.session().editor().document().object(only))
+            .is_some_and(|object| kind_is(object, scene::GROUP)),
+        _ => true,
+    };
+    let pick = |one, several| if many { several } else { one };
     let (label, help, unit, held) = match tool {
         Tool::Select
         | Tool::LayOnFace
@@ -612,19 +661,19 @@ fn numbers(
         | Tool::Measure => return,
         Tool::Move => (
             View3dText::Move,
-            View3dText::MoveFieldHelp,
+            pick(View3dText::MoveFieldHelp, View3dText::MoveManyHelp),
             Unit::Millimetre,
             target.moved,
         ),
         Tool::Turn => (
             View3dText::Turn,
-            View3dText::TurnFieldHelp,
+            pick(View3dText::TurnFieldHelp, View3dText::TurnManyHelp),
             Unit::Radian,
             target.turn,
         ),
         Tool::Scale => (
             View3dText::Scale,
-            View3dText::ScaleFieldHelp,
+            pick(View3dText::ScaleFieldHelp, View3dText::ScaleManyHelp),
             Unit::Dimensionless,
             target.scale,
         ),
@@ -693,9 +742,18 @@ fn numbers(
         ui.end_row();
         let unit = Unit::Millimetre;
         let sides = [
-            (View3dText::Width, View3dText::WidthHelp),
-            (View3dText::Depth, View3dText::DepthHelp),
-            (View3dText::Height, View3dText::HeightHelp),
+            (
+                View3dText::Width,
+                pick(View3dText::WidthHelp, View3dText::WidthManyHelp),
+            ),
+            (
+                View3dText::Depth,
+                pick(View3dText::DepthHelp, View3dText::DepthManyHelp),
+            ),
+            (
+                View3dText::Height,
+                pick(View3dText::HeightHelp, View3dText::HeightManyHelp),
+            ),
         ];
         for (axis, (side, help)) in sides.into_iter().enumerate() {
             let help = cx.strings().text(help);

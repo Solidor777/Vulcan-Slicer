@@ -682,7 +682,7 @@ impl SupportView {
         let shown = shown_model(cx.session());
         // The model the click is on, when it is not the one the tools work on.
         let other = front
-            .map(|hit| hit.model)
+            .and_then(|hit| hit.model)
             .filter(|&model| Some(model) != shown);
         if let Some(wanted) = asked_re_place(ui.ctx()) {
             if !wanted.on_support {
@@ -721,7 +721,10 @@ impl SupportView {
                 choose(cx, model, &[], &[]);
             }
             match front {
-                Some(hit) => select_model(cx, hit.model),
+                Some(Hit {
+                    model: Some(model), ..
+                }) => select_model(cx, *model),
+                Some(_) => {}
                 None if none_chosen && !toggle => select(cx, None),
                 None => {}
             }
@@ -826,7 +829,9 @@ impl SupportView {
         if tooling.draws_fins() {
             let model = shown_model(cx.session())?;
             // A press on another model selects it, as a click does.
-            if front.is_some_and(|hit| hit.model != model) || asked_re_place(ui.ctx()).is_some() {
+            if front.is_some_and(|hit| hit.model != Some(model))
+                || asked_re_place(ui.ctx()).is_some()
+            {
                 return None;
             }
             if !self.drawing_fin() {

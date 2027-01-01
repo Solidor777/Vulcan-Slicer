@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Pos2, Rect, Ui, Vec2};
 use glam::DVec3;
-use vulcan_cmd::slice::SliceInfo;
+use vulcan_cmd::slice::{SliceInfo, SliceState};
 use vulcan_cmd::{Issue, IssueKind, LayerHeights, ListRow};
 use vulcan_geom::Box3;
 use vulcan_geom::surface::SurfaceCache;
@@ -16,14 +16,15 @@ use vulcan_graph::ObjectId;
 use vulcan_render::{GizmoLine, ItemKind, Rgba};
 use vulcan_task::{Queue, Task, TaskEnd};
 
+use super::bars::View3dText;
 use super::cube;
 use super::holes::{Target, cast};
 use super::picture::{Extra, Hit};
 use super::supports::Sight;
-use crate::PanelContext;
 use crate::lists::issues::{close_button, issue_buttons, kind_name, size_text, step_arrow};
 use crate::strings::define_texts;
 use crate::theme;
+use crate::{PanelContext, units};
 
 #[cfg(test)]
 mod tests;
@@ -216,7 +217,7 @@ pub(super) fn tick_layer(
 /// that is, percent, as they are told.
 fn height_and_share(slice: &SliceInfo, layer: u32) -> (String, String) {
     let count = f64::from(layer + 1);
-    let height = format!("{:.2}", count * slice.layer_mm);
+    let height = units::number(count * slice.layer_mm);
     let share = format!("{:.0}", count * 100.0 / f64::from(slice.layers));
     (height, share)
 }
@@ -272,7 +273,10 @@ pub(super) fn knob_text(cx: &PanelContext<'_>, slice: &SliceInfo, layer: u32) ->
         } else {
             TickText::KnobTime
         };
-        let time = strings.format(key, &[("hours", &hours), ("minutes", &minutes)]);
+        let mut time = strings.format(key, &[("hours", &hours), ("minutes", &minutes)]);
+        if slice.state != SliceState::Ready {
+            time = strings.format(View3dText::OldValue, &[("value", &time)]);
+        }
         text = format!("{text}\n{time}");
     }
     text
@@ -441,7 +445,7 @@ impl IssueMarks {
             return Some(key);
         }
         let hit = hit?;
-        past_the_line(rows, hit.model, hit.point, plate).map(|issue| issue.key.clone())
+        past_the_line(rows, hit.model?, hit.point, plate).map(|issue| issue.key.clone())
     }
 
     /// Whether a click waits for its ray.

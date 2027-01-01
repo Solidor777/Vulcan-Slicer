@@ -189,6 +189,10 @@ impl LayerCompare {
 pub enum LayerOutline {
     /// A box round each piece.
     Bounds,
+    /// A box round all that the layer cures.
+    LayerBox,
+    /// A box round all that the layers of the sliced print cure.
+    PrintBox,
     /// The border of each piece.
     Pieces,
     /// The border of each hollow.
@@ -203,8 +207,10 @@ pub enum LayerOutline {
 
 impl LayerOutline {
     /// Every outline, in the order of the discriminants.
-    pub const ALL: [LayerOutline; 6] = [
+    pub const ALL: [LayerOutline; 8] = [
         LayerOutline::Bounds,
+        LayerOutline::LayerBox,
+        LayerOutline::PrintBox,
         LayerOutline::Pieces,
         LayerOutline::Hollows,
         LayerOutline::Middles,
@@ -216,6 +222,8 @@ impl LayerOutline {
     pub fn choice_id(self) -> &'static str {
         match self {
             LayerOutline::Bounds => "bounds",
+            LayerOutline::LayerBox => "layer_box",
+            LayerOutline::PrintBox => "print_box",
             LayerOutline::Pieces => "pieces",
             LayerOutline::Hollows => "hollows",
             LayerOutline::Middles => "middles",
@@ -268,7 +276,7 @@ pub struct LayerView {
     /// layer of a split; 0 for the usual one.
     pub compare_layers: i32,
     /// Which outlines are drawn, in the order of [`LayerOutline::ALL`].
-    pub outlines: [bool; 6],
+    pub outlines: [bool; 8],
     /// What is shown in place of the greys.
     pub filter: LayerFilter,
     /// Whether the picture is turned a quarter clockwise.

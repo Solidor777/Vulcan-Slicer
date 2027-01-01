@@ -74,6 +74,9 @@ pub struct Outlines {
     pub ring_ends: Vec<u32>,
     /// The gaps that straight lines closed in these rings.
     pub closed_gaps: Vec<ClosedGap>,
+    /// For each solid, the area that its rings at one of its places go round, mm^2: holes count
+    /// against it. Source: the shoelace formula.
+    pub areas_mm2: Vec<f64>,
 }
 
 /// A straight line of a ring that stands where the mesh has a gap.
@@ -178,6 +181,14 @@ impl CutPlan {
                     (pushed.collect(), loops.gaps)
                 }
             };
+            let twice: f64 = rings
+                .iter()
+                .flat_map(|ring| {
+                    let next = ring.iter().cycle().skip(1);
+                    ring.iter().zip(next).map(|(a, b)| a.perp_dot(*b))
+                })
+                .sum();
+            outlines.areas_mm2.push(twice / 2.0);
             for (place, spot) in planned.places.iter().enumerate() {
                 let turn = DVec2::from_angle(spot.turn);
                 let stand = |point: DVec2| (turn.rotate(point) + spot.shift).as_vec2();

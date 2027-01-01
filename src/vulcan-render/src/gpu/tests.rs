@@ -743,10 +743,56 @@ fn a_low_underside_is_marked_unless_its_model_has_supports() {
     assert_eq!(shown(&[at(60.0)]), [51, 153, 102]);
     // A support of the same model, out of the picture.
     let support = SceneItem {
+        object: 1,
         support: true,
         ..item(&mesh, DAffine3::from_translation(dvec3(500.0, 0.0, 52.0)))
     };
     assert_eq!(shown(&[at(52.0), support]), [51, 153, 102]);
+}
+
+#[test]
+fn a_finding_on_a_face_is_drawn_whole() {
+    let mesh = Arc::new(cube());
+    let handles = GizmoDrawing::default();
+    // A view aslant, in which faces that share a plane do not share the depth of every pixel.
+    let camera = Camera {
+        eye: dvec3(170.0, -290.0, 510.0),
+        target: dvec3(0.0, 0.0, 100.0),
+        up: DVec3::Z,
+        ..top()
+    };
+    let (device, queue) = fixtures::device();
+    // A finding half as wide as the model's top face, `lifted` millimetres above it.
+    let red = |lifted: f64| -> Vec<bool> {
+        let wall = item(&mesh, DAffine3::from_translation(dvec3(0.0, 0.0, 50.0)));
+        let finding = SceneItem {
+            colour: [1.0, 0.0, 0.0],
+            kind: ItemKind::Finding,
+            object: UNPICKED,
+            ..item(
+                &mesh,
+                DAffine3::from_translation(dvec3(0.0, 0.0, 75.0 + lifted))
+                    * DAffine3::from_scale(DVec3::splat(0.5)),
+            )
+        };
+        let items = [wall, finding];
+        let shown = Scene {
+            light: Light::Flat,
+            ..scene(&items, DVec3::ZERO, &handles)
+        };
+        let dots = picture(&device, &queue, &camera, [SIDE, SIDE], &shown);
+        let (pixels, _) = dots.as_chunks::<4>();
+        pixels
+            .iter()
+            .map(|pixel| pixel[..3] == [255, 0, 0])
+            .collect()
+    };
+    let above = red(0.001);
+    let missed = above
+        .iter()
+        .zip(red(0.0))
+        .filter(|&(&above, on)| above && !on);
+    assert_eq!(missed.count(), 0);
 }
 
 #[test]

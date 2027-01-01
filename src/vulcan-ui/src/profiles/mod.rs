@@ -104,11 +104,11 @@ define_texts! {
         /// Placeholder: `setting`.
         NormalOf => "profiles.normal_of" = "Normal {setting}",
         OwnMoves => "profiles.own_moves" =
-            "The printer moves by its own settings. Only the first layer gets the full bottom exposure; the next ones fade.",
+            "This printer moves by its own settings, not the file's. Only the first layer is lit for the full bottom time; the next ones get a little less each.",
         NotInFile => "profiles.not_in_file" = "not in file",
         Raised => "profiles.raised" = "raised",
         /// Placeholder: `value`.
-        RaisedHint => "profiles.raised_hint" = "Files for this printer hold no grey under {value}.",
+        RaisedHint => "profiles.raised_hint" = "Files for this printer cannot hold edge grey fainter than {value}, so that is used.",
         /// Placeholder: `ending`.
         NotInEnding => "profiles.not_in_ending" = "Not in .{ending} files",
         Untried => "profiles.untried" = "Files for this printer have not been tried on a real one.",

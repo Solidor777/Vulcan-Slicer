@@ -68,7 +68,7 @@ const TEXTS: [(&str, &str); 12] = [
     ("step.own_command", "This setting has its own command."),
     (
         "step.set_before_supports",
-        "Set this in the Place before the supports.",
+        "Set this in Tilt and size, before the supports.",
     ),
     (
         "step.place_with_tools",
@@ -207,7 +207,7 @@ fn commands() -> Vec<CommandDef> {
                 def("value", "Value", ParamType::Any, None, "Its new value."),
             ]))
             .internal(),
-        command("step.set_on", "Set step on", set_on)
+        command("step.set_on", "Switch step", set_on)
             .with_params(schema(vec![
                 step(),
                 def("on", "On", ParamType::Bool, None, "Whether it runs."),

@@ -138,12 +138,29 @@ fn the_colours_change_with_the_value_chosen() {
         lock(&table).as_ref().unwrap().detail,
         Detail::Parts(_)
     ));
-    bench.harness.get_by_label("Under 7.5 N");
+    bench.harness.get_by_label_contains("Under ");
 
     choose(&mut bench, "preview.peel_shows", "value", "area");
     assert_eq!(colours(&table), stacked(colour(Level::Top), post_colour()));
     bench.harness.get_by_label("Under 100 mm\u{b2}");
-    assert!(bench.harness.query_by_label("Under 7.5 N").is_none());
+}
+
+#[test]
+fn the_strongest_part_of_a_print_stands_out() {
+    let (mut bench, table) = stepped();
+    slice(&mut bench);
+    choose(&mut bench, "view.colours", "colours", "peel");
+
+    let plate = plate_of(bench.engine().session());
+    let volume = bench.engine().slice(plate).volume.expect("a pull volume");
+    // The printer states 30 N, far more than any part of this shape is pulled with.
+    assert!(volume.largest_n() < 30.0, "{}", volume.largest_n());
+    let held = lock(&table).clone().expect("peel has colours");
+    let Detail::Parts(parts) = &held.detail else {
+        panic!("no parts: {held:?}");
+    };
+    assert_eq!(parts.whole, volume.largest_n() / volume.unit_n);
+    bench.harness.get_by_label_contains(" N of 30 N");
 }
 
 #[test]
@@ -182,6 +199,39 @@ fn plate_contact_says_how_well_the_print_is_held() {
         "Contact: 400 mm\u{b2}",
         "100 % of largest layer",
         "Excellent",
+    ] {
+        bench.harness.get_by_label(words);
+    }
+    assert!(bench.harness.query_by_label("Old").is_none());
+
+    // The area is that of the slice, which an edit leaves behind.
+    let step = Value::Ref(Some(bench.first_of(scene::SLICE)));
+    let height = [
+        ("step", step),
+        ("name", Value::Text("layer_height".to_owned())),
+        ("value", Value::mm(0.1)),
+    ];
+    bench.run("step.set", &height);
+    bench.draw();
+    bench.harness.get_by_label("Old");
+}
+
+#[test]
+fn a_weakly_held_model_is_named_beside_one_that_holds() {
+    let (mut bench, _) = stepped();
+    // A table on a post 5 mm each way, beside the models of the bench.
+    bench.import_boxes(&[
+        [[40.0, 0.0, 0.0], [45.0, 5.0, 2.0]],
+        [[32.0, -8.0, 2.0], [52.0, 12.0, 4.0]],
+    ]);
+    choose(&mut bench, "view.colours", "colours", "contact");
+    slice(&mut bench);
+    bench.draw();
+    // 25 mm2 of the 400 mm2 of the table top.
+    for words in [
+        "Contact: 25 mm\u{b2}",
+        "6 % of largest layer",
+        "boxes: Weak",
     ] {
         bench.harness.get_by_label(words);
     }

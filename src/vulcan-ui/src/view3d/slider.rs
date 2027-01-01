@@ -7,14 +7,17 @@ use eframe::egui::{
     self, EventFilter, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextEdit,
     Ui, WidgetInfo,
 };
-use vulcan_cmd::LayerFigure;
 use vulcan_cmd::plate::print_settings;
 use vulcan_cmd::slice::SliceInfo;
+use vulcan_cmd::{Action, LayerFigure};
+use vulcan_graph::ParamType;
 
 use super::bars::View3dText;
+use super::command_id;
 use super::issues::{knob_text, shown_issues, tick_layer, tick_text, ticks};
 use super::section::{show_layer, show_range};
 use crate::PanelContext;
+use crate::labels::shortcut_text;
 use crate::lists::issues::kind_colour;
 use crate::panel_context::plate_of;
 use crate::shortcuts::claim_escape;
@@ -55,7 +58,32 @@ define_texts! {
         LargestHelp => "view3d.largest_layer_help"
             = "Goes to the layer above the bottom ones that prints the most area.",
         NotSliced => "view3d.not_sliced" = "Slice first.",
+        RightClick => "view3d.slider_right_click"
+            = "Right click to go to the smallest or largest layer.",
     }
+}
+
+/// What the track says on hover: how to jump, and the key of each step of the layer shown.
+fn track_help(cx: &PanelContext<'_>) -> String {
+    let mut text = cx.strings().text(SliderText::RightClick).to_owned();
+    let command = command_id("view.layer");
+    let def = cx.session().registry().command(&command);
+    let options = def.and_then(|def| {
+        def.params.defs().iter().find_map(|param| match &param.ty {
+            ParamType::Choice { options } => Some(options),
+            _ => None,
+        })
+    });
+    for option in options.into_iter().flatten() {
+        let action = Action::Choice {
+            command: command.clone(),
+            option: option.id.clone(),
+        };
+        if let Some(key) = shortcut_text(cx.session(), &action, cx.platform()) {
+            text = format!("{text}\n{}: {key}", option.label);
+        }
+    }
+    text
 }
 
 /// One of the two knobs.
@@ -133,7 +161,9 @@ fn beside_knob(ui: &Ui, column: Rect, at: f32, ceiling: f32, text: String) {
     let size = galley.size() + egui::Vec2::splat(6.0);
     let lowest = (column.bottom() - size.y).max(ceiling);
     let top = (at - size.y / 2.0).clamp(ceiling, lowest);
-    let area = Rect::from_min_size(Pos2::new(column.left() - size.x - 4.0, top), size);
+    // The view ends at the room between the controls left of the column.
+    let right = column.left() - ui.spacing().item_spacing.x - 4.0;
+    let area = Rect::from_min_size(Pos2::new(right - size.x, top), size);
     let said = ui.interact(area, ui.scope_id().with("knob_place"), Sense::hover());
     said.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, galley.text()));
     let fill = theme::veil(ui.ctx(), Role::Panel, 210);
@@ -301,6 +331,7 @@ impl Slider {
                 let part = Rect::from_x_y_ranges(line, y(done.end as f32)..=y(done.start as f32));
                 painter.rect_filled(part, 0.0, ui.visuals().selection.bg_fill);
             }
+            let mut on_tick = false;
             if shows_issues && slice.layers > 0 {
                 let rows = shown_issues(cx);
                 let heights = cx.layer_heights();
@@ -315,9 +346,13 @@ impl Slider {
                     tick_layer(&rows, heights, slice.layers, height, above)
                 });
                 if let Some(layer) = pointed {
+                    on_tick = true;
                     let text = tick_text(cx, slice, layer);
                     response.clone().on_hover_text_at_pointer(text);
                 }
+            }
+            if !on_tick {
+                response.clone().on_hover_text(track_help(cx));
             }
             let knob_at = |layer: u32| {
                 Rect::from_center_size(

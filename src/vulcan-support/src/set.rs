@@ -56,6 +56,20 @@ pub struct Base {
     pub on_model: bool,
 }
 
+impl Base {
+    /// The raft that is built: none where the lift leaves no room for it under the model.
+    pub fn raft(&self) -> Raft {
+        match self.raft {
+            Raft::Plate { thickness_mm } | Raft::Strips { thickness_mm }
+                if self.lift_mm < thickness_mm =>
+            {
+                Raft::None
+            }
+            raft => raft,
+        }
+    }
+}
+
 /// What put a tip where it is. `pass` counts the support steps that ran before the one that made
 /// the tip, as steps can be chained.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

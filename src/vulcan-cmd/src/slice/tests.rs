@@ -30,10 +30,10 @@ use crate::plate::missing;
 use crate::{CommandError, FixAct, Issue, IssueKind, IssueSize, JobId, JobState, Problem};
 
 /// A folder for one test, moved to the recycle bin at the end.
-struct Folder(PathBuf);
+pub(super) struct Folder(PathBuf);
 
 impl Folder {
-    fn new(test: &str) -> Folder {
+    pub(super) fn new(test: &str) -> Folder {
         let name = format!("vulcan-slice-{test}-{}", std::process::id());
         let path = std::env::temp_dir().join(name);
         fs::create_dir_all(&path).unwrap();
@@ -51,9 +51,9 @@ impl Drop for Folder {
 }
 
 /// An engine with a 10 mm box in the middle of a plate of 200 x 200 pixels.
-struct Plate {
-    engine: Engine,
-    plate: ObjectId,
+pub(super) struct Plate {
+    pub(super) engine: Engine,
+    pub(super) plate: ObjectId,
     model: ObjectId,
 }
 
@@ -102,7 +102,7 @@ fn boxes_mesh(boxes: &[(Vec3, Vec3)]) -> Mesh {
 }
 
 /// A resin with every needed value, except the one called `without`.
-fn resin(without: &str) -> Profile {
+pub(super) fn resin(without: &str) -> Profile {
     let mut resin = Profile::new(Kind::Resin, "My grey");
     let mut needed = vec![
         ("layer_height".to_owned(), 0.1),
@@ -131,7 +131,7 @@ fn resin(without: &str) -> Profile {
     resin
 }
 
-fn first(engine: &Engine, kind: &str) -> ObjectId {
+pub(super) fn first(engine: &Engine, kind: &str) -> ObjectId {
     let kind = KindId::parse(kind).unwrap();
     let document = engine.session().editor().document();
     document.objects_of_kind(&kind).next().unwrap().id()
@@ -150,7 +150,12 @@ impl Plate {
     }
 
     /// An engine with the `boxes` as one model in the middle of the plate.
-    fn holding(folder: &Folder, workers: usize, resin: &Profile, boxes: &[(Vec3, Vec3)]) -> Plate {
+    pub(super) fn holding(
+        folder: &Folder,
+        workers: usize,
+        resin: &Profile,
+        boxes: &[(Vec3, Vec3)],
+    ) -> Plate {
         pick_printer(&folder.0.join(format!("data-{workers}")));
         let mut engine = Engine::new(EngineConfig {
             data: folder.0.join(format!("data-{workers}")),
@@ -208,7 +213,7 @@ impl Plate {
     }
 
     /// Changes settings of the machine the plate holds.
-    fn set_machine(&mut self, changes: &[(&str, Value)]) {
+    pub(super) fn set_machine(&mut self, changes: &[(&str, Value)]) {
         let document = self.engine.session().editor().document();
         let machine = ParamName::new("machine").unwrap();
         let held = document.object(self.plate).unwrap().value(&machine);
@@ -223,7 +228,7 @@ impl Plate {
         self.set_plate("machine", machine.to_text());
     }
 
-    fn set_step(&mut self, step: ObjectId, setting: &str, value: Value) {
+    pub(super) fn set_step(&mut self, step: ObjectId, setting: &str, value: Value) {
         self.run(
             "step.set",
             &[
@@ -235,7 +240,7 @@ impl Plate {
     }
 
     /// Moves the box `x` millimetres further along x.
-    fn move_box(&mut self, x: f64) {
+    pub(super) fn move_box(&mut self, x: f64) {
         let document = self.engine.session().editor().document();
         let place = scene::steps_of(document, self.model)[1];
         let setting = ParamName::new("move").unwrap();
@@ -246,7 +251,7 @@ impl Plate {
         self.settle();
     }
 
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.engine.pump();
@@ -287,7 +292,7 @@ impl Plate {
         self.run("slice.run", &[("plate", plate)])
     }
 
-    fn slice(&mut self) {
+    pub(super) fn slice(&mut self) {
         let ran = self.start();
         self.finish(ran);
         assert_eq!(self.info().state, SliceState::Ready);
@@ -612,7 +617,7 @@ fn a_wide_layer_is_reported_with_its_force() {
         panic!("{problems:?}");
     };
     let want = format!(
-        "Layer {} pulls with about {:.0} N, over the limit of 5 N.",
+        "Layer {} pulls on the film with about {:.0} N, over the limit of 5 N.",
         peel.layer + 1,
         peel.force_n
     );
@@ -715,7 +720,7 @@ impl Plate {
         *steps.last().unwrap()
     }
 
-    fn pump_until(&mut self, done: impl Fn(&Engine) -> bool) {
+    pub(super) fn pump_until(&mut self, done: impl Fn(&Engine) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.engine.pump();

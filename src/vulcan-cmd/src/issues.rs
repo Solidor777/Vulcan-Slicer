@@ -32,7 +32,7 @@ pub(crate) use rows::SMALL_MM2;
 pub use shape::IssueShape;
 
 /// The empty pixels of the screen a model has to keep from its edge.
-const SPARE_PX: f64 = 5.0;
+pub const SPARE_PX: f64 = 5.0;
 /// A box past a line by less than this stands on it, mm: more than rounding moves a corner.
 pub(crate) const SAME_MM: f64 = 1e-4;
 /// What can spoil a print.

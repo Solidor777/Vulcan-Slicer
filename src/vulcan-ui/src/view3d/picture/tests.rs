@@ -8,12 +8,12 @@ use eframe::egui::Color32;
 use vulcan_cmd::Value;
 use vulcan_graph::eval::MeshSource;
 use vulcan_graph::scene::steps_of;
-use vulcan_render::ItemKind;
+use vulcan_render::{Detail, ItemKind, LayerColours};
 
 use super::Worn;
 use crate::ThemeChoice;
 use crate::fixtures::{PanelBench, scratch_dir};
-use crate::theme::{Base, Role, Theme, Themes, apply_theme};
+use crate::theme::{Base, Role, Theme, Themes, apply_theme, stock};
 use crate::view3d::tests::{graphics, view_with_commands};
 use crate::view3d::{View3dUiMod, lock};
 
@@ -47,6 +47,37 @@ fn the_view_wears_the_theme() {
     apply_theme(&bench.harness.ctx, &chosen, &themes);
     let scene = worn(&mut bench, &ui_mod);
     assert_eq!(scene.palette.background, [9, 9, 9]);
+}
+
+#[test]
+fn the_colours_by_layer_follow_the_theme_and_the_choice() {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.harness.state_mut().gpu = Some(graphics());
+    bench.import();
+    bench.pick_resin();
+    let themes = Themes::load(&scratch_dir(), Base::Dark);
+    let colours_of = |choice: &str, bench: &mut PanelBench| {
+        bench.run(
+            "view.colours",
+            &[("colours", Value::Choice(choice.to_owned()))],
+        );
+        worn(bench, &ui_mod).layers.expect("colours by layer")
+    };
+    let [dark, light] =
+        [Base::Dark, Base::Light].map(|base| stock(base, Role::Contact).to_array()[..3].to_vec());
+    let on_plate = |table: &LayerColours| match &table.detail {
+        Detail::Undersides(under) => under.on_plate.to_vec(),
+        other => panic!("no undersides: {other:?}"),
+    };
+
+    apply_theme(&bench.harness.ctx, &ThemeChoice::Dark, &themes);
+    assert_eq!(on_plate(&colours_of("contact", &mut bench)), dark);
+    apply_theme(&bench.harness.ctx, &ThemeChoice::Light, &themes);
+    assert_eq!(on_plate(&colours_of("contact", &mut bench)), light);
+    // Both have the same colour for every layer.
+    let zones = colours_of("zones", &mut bench);
+    assert!(matches!(zones.detail, Detail::None), "{:?}", zones.detail);
+    assert_eq!(on_plate(&colours_of("contact", &mut bench)), light);
 }
 
 #[test]

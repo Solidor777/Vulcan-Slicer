@@ -22,6 +22,11 @@ define_texts! {
         OutlinesHelp => "preview.outlines_help" = "Draws over the pieces of the layer.",
         Bounds => "preview.outline_box" = "Outline box",
         BoundsHelp => "preview.outline_box_help" = "A box round each piece and hollow.",
+        LayerBox => "preview.outline_layer_box" = "Layer box",
+        LayerBoxHelp => "preview.outline_layer_box_help" = "One box round all of this layer.",
+        PrintBox => "preview.outline_print_box" = "Print box",
+        PrintBoxHelp => "preview.outline_print_box_help"
+            = "One box round all layers of the sliced print.",
         Pieces => "preview.outline_pieces" = "Pieces",
         PiecesHelp => "preview.outline_pieces_help" = "The border of each piece.",
         Hollows => "preview.outline_hollows" = "Hollows",
@@ -36,12 +41,24 @@ define_texts! {
 }
 
 /// Each outline with its name, hover text and the role whose colour it is drawn in.
-const ENTRIES: [(LayerOutline, OutlineText, OutlineText, Role); 6] = [
+const ENTRIES: [(LayerOutline, OutlineText, OutlineText, Role); 8] = [
     (
         LayerOutline::Bounds,
         OutlineText::Bounds,
         OutlineText::BoundsHelp,
         Role::Bottom,
+    ),
+    (
+        LayerOutline::LayerBox,
+        OutlineText::LayerBox,
+        OutlineText::LayerBoxHelp,
+        Role::Focus,
+    ),
+    (
+        LayerOutline::PrintBox,
+        OutlineText::PrintBox,
+        OutlineText::PrintBoxHelp,
+        Role::Warning,
     ),
     (
         LayerOutline::Pieces,
@@ -84,6 +101,8 @@ pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryErro
         id: outline.choice_id().to_owned(),
         label: match outline {
             LayerOutline::Bounds => "Outline box",
+            LayerOutline::LayerBox => "Layer box",
+            LayerOutline::PrintBox => "Print box",
             LayerOutline::Pieces => "Pieces",
             LayerOutline::Hollows => "Hollows",
             LayerOutline::Middles => "Centres",
@@ -152,6 +171,30 @@ pub(super) fn menu(ui: &mut Ui, cx: &mut PanelContext<'_>) {
     response.on_hover_text(help);
 }
 
+/// Draws the boxes that `on` names round all that the layer cures, whose box is `layer`, and round
+/// all that the print cures, whose box is `print`, each as the plate is seen from above.
+pub(super) fn boxes(
+    painter: &Painter,
+    frame: Frame,
+    on: [bool; 8],
+    layer: Option<[[u32; 2]; 2]>,
+    print: Option<[[u32; 2]; 2]>,
+) {
+    for (outline, around) in [
+        (LayerOutline::PrintBox, print),
+        (LayerOutline::LayerBox, layer),
+    ] {
+        let Some(around) = around.filter(|_| on[outline as usize]) else {
+            continue;
+        };
+        let [first, past] = around.map(|corner| frame.at(corner.map(f64::from)));
+        let colour = theme::colour(painter.ctx(), ENTRIES[outline as usize].3);
+        let around = egui::Rect::from_two_pos(first, past);
+        let stroke = Stroke::new(1.0, colour);
+        painter.rect_stroke(around, 0.0, stroke, egui::StrokeKind::Outside);
+    }
+}
+
 /// The borders of a layer and what is told of them, as the plate is seen from above.
 pub(super) struct Traced {
     pub(super) of: Arc<SeenLayer>,
@@ -215,7 +258,7 @@ impl Traced {
         &self,
         painter: &Painter,
         frame: Frame,
-        on: [bool; 6],
+        on: [bool; 8],
         triangles: &[[[f64; 2]; 3]],
     ) {
         let shows = |outline: LayerOutline| on[outline as usize];

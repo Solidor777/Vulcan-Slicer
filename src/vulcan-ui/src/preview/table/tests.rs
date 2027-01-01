@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use egui_kittest::kittest::Queryable;
+use eframe::egui;
+use egui_kittest::kittest::{NodeT, Queryable};
 use vulcan_cmd::checks::CheckState;
 use vulcan_cmd::slice::SliceState;
 use vulcan_cmd::{IssueKind, Mod};
-use vulcan_graph::{Value, scene};
+use vulcan_graph::{Unit, Value, scene};
 
 use super::super::PreviewUiMod;
 use super::super::summary::SummaryPanel;
@@ -76,4 +77,71 @@ fn a_cup_leads_to_its_height_in_an_outdated_slice() {
     show.expect("the line has a button").click();
     bench.draw();
     assert_eq!(bench.engine().session().view_state().layer, shown);
+}
+
+/// Sets the slice setting `name` and slices again.
+fn slice_with(bench: &mut PanelBench, settings: &[(&str, Value)]) {
+    let step = bench.first_of(scene::SLICE);
+    for (name, value) in settings {
+        let set = [
+            ("step", Value::Ref(Some(step))),
+            ("name", Value::Text((*name).to_owned())),
+            ("value", value.clone()),
+        ];
+        bench.run("step.set", &set);
+    }
+    bench.run("slice.run", &[]);
+    let plate = plate_of(bench.engine().session());
+    bench.wait_until("the plate is sliced again", |engine| {
+        engine.slice(plate).state == SliceState::Ready
+    });
+    bench.draw();
+}
+
+#[test]
+fn a_lift_that_differs_has_a_column_and_one_that_does_not_is_told_once() {
+    let mut bench = table();
+    // A print file needs the exposures and the movement, which a new profile leaves at 0.
+    let second = |value| Value::Number {
+        value,
+        unit: Unit::Second,
+    };
+    let speed = Value::Number {
+        value: 2.0,
+        unit: Unit::MillimetrePerSecond,
+    };
+    let settings = [
+        ("bottom_layers", Value::Int(2)),
+        ("exposure", second(2.0)),
+        ("bottom_exposure", second(30.0)),
+        ("bottom_lift_1", Value::mm(8.0)),
+        ("normal_lift_1", Value::mm(6.0)),
+        ("bottom_lift_1_speed", speed.clone()),
+        ("normal_lift_1_speed", speed.clone()),
+        ("bottom_return_1_speed", speed.clone()),
+        ("normal_return_1_speed", speed),
+    ];
+
+    // Wide enough that no column is past the edge.
+    bench.harness.set_size(egui::vec2(2000.0, 700.0));
+    slice_with(&mut bench, &settings);
+
+    bench.harness.get_by_label("Lift distance stage 1");
+    assert!(bench.harness.query_by_label("Lift speed stage 1").is_none());
+    bench.harness.get_by_label("Same on every layer:");
+    bench.harness.get_by_label("Lift speed stage 1 2.00 mm/s");
+    for (row, lift) in [("Layer 2:", "8.00 mm"), ("Layer 3:", "6.00 mm")] {
+        let row = bench.harness.get_by_label_contains(row);
+        let told = row.accesskit_node().label().unwrap();
+        assert!(told.contains(lift), "{told}");
+    }
+}
+
+#[test]
+fn a_height_shows_its_third_decimal() {
+    let mut bench = table();
+
+    slice_with(&mut bench, &[("layer_height", Value::mm(0.025))]);
+
+    bench.harness.get_by_label_contains("Layer 5: 0.125 mm");
 }

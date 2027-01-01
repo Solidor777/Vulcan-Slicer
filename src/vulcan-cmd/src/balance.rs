@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Where the weight of the models on a plate falls, and the area with which they touch it. Each
-//! model is weighed by itself in the background.
+//! model is weighed by itself in the background, and judged with those attached to it.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,8 +10,9 @@ use glam::{DAffine3, DMat3, DVec2, DVec3};
 use vulcan_geom::mass::mass;
 use vulcan_geom::{Box3, Mesh, placed_bounds};
 use vulcan_graph::eval::{ShapeKey, StepState, visible};
+use vulcan_graph::frames::attachment;
 use vulcan_graph::scene::{self, MODEL};
-use vulcan_graph::{BodyPart, KindId, ObjectId, Value, built_in_name as name};
+use vulcan_graph::{BodyPart, Document, KindId, ObjectId, Value, built_in_name as name};
 use vulcan_io::MeshStore;
 use vulcan_profile::MachineValues;
 use vulcan_task::{Queue, Task, TaskContext, TaskEnd};
@@ -31,9 +32,15 @@ const LAYER_MM: f64 = 0.05;
 /// still count as stable, millimetres.
 const REACH_MM: f64 = 1.0;
 
-/// The weight of the models of a plate over the area that holds them.
+/// The weight of one model of a plate over the area that holds it: of the models that stand on the
+/// plate by themselves, each with what is attached to it and its supports, the one that is nearest
+/// to tipping or furthest past it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Balance {
+    /// The model that stands on the plate, to which the others of its stack are attached.
+    pub model: ObjectId,
+    /// Whether more than one model of the plate was judged.
+    pub several: bool,
     /// The middle of the weight, millimetres on the plate.
     pub middle: DVec3,
     /// The corners, lowest and highest, of the box round the places lower than one layer,
@@ -67,6 +74,8 @@ struct MadeFrom {
 /// One visible model that is not a tool.
 struct Held {
     plate: ObjectId,
+    /// The model it stands on the plate with: itself, unless it is attached.
+    on: ObjectId,
     /// Where it stands along the plate, millimetres.
     shift: DVec2,
     /// Where the share stands along the plate. A turn about a point moves the origin of the model,
@@ -122,7 +131,7 @@ impl Balances {
             {
                 continue;
             }
-            let Some(&Value::Ref(Some(on))) = model.value(&name("plate")) else {
+            let Some(&Value::Ref(Some(plate_of))) = model.value(&name("plate")) else {
                 continue;
             };
             let Some(shape) = evaluator.shape_key(id) else {
@@ -137,8 +146,10 @@ impl Balances {
                 layer_mm: if layer_mm > 0.0 { layer_mm } else { LAYER_MM },
             };
             let shift = frame.translation.truncate();
+            let on = stands_on(document, id);
             let mut held = before.remove(&id).unwrap_or(Held {
-                plate: on,
+                plate: plate_of,
+                on,
                 shift,
                 share_shift: shift,
                 since: self.refreshes,
@@ -149,7 +160,8 @@ impl Balances {
             if held.wanted != wanted {
                 held.since = self.refreshes;
             }
-            held.plate = on;
+            held.plate = plate_of;
+            held.on = on;
             held.shift = shift;
             held.wanted = wanted;
             if held.made_from == Some(wanted) {
@@ -234,23 +246,34 @@ impl Balances {
         }
     }
 
-    /// Puts the shares of each plate together. True when a balance has changed.
+    /// Judges the models of each plate. True when a balance has changed.
     fn combine(&mut self, sources: &Sources<'_>) -> bool {
-        let mut shares: BTreeMap<ObjectId, Vec<(DVec2, Share)>> = BTreeMap::new();
+        let mut shares: BTreeMap<ObjectId, BTreeMap<ObjectId, Vec<(DVec2, Share)>>> =
+            BTreeMap::new();
         for held in self.models.values() {
             if let Some(share) = held.share {
                 shares
                     .entry(held.plate)
+                    .or_default()
+                    .entry(held.on)
                     .or_default()
                     .push((held.share_shift, share));
             }
         }
         let plates = shares
             .into_iter()
-            .filter_map(|(on, shares)| {
+            .filter_map(|(on, models)| {
                 let screen_mm = plate::machine(sources.document, on)
                     .map(|machine| MachineValues::of(&machine).size_mm);
-                Some((on, Arc::new(together(&shares, screen_mm)?)))
+                let judged: Vec<Balance> = models
+                    .into_iter()
+                    .filter_map(|(model, shares)| together(model, &shares, screen_mm))
+                    .collect();
+                let several = judged.len() > 1;
+                let worst = judged
+                    .into_iter()
+                    .max_by(|a, b| past_edge_mm(a).total_cmp(&past_edge_mm(b)))?;
+                Some((on, Arc::new(Balance { several, ..worst })))
             })
             .collect();
         let changed = self.plates != plates;
@@ -259,10 +282,41 @@ impl Balances {
     }
 }
 
-/// The balance of `shares`, each moved along the plate by its shift. A model beside the plate of a
-/// build volume of `volume_mm` does not print and has no part in it. None without volume or
-/// without a place lower than one layer.
-fn together(shares: &[(DVec2, Share)], volume_mm: Option<DVec3>) -> Option<Balance> {
+/// The model that `model` stands on the plate with: the one at the end of the chain of
+/// attachments that starts at it.
+pub(crate) fn stands_on(document: &Document, model: ObjectId) -> ObjectId {
+    let mut at = model;
+    // The document refuses a chain that comes back to a model.
+    while let Some(object) = document.object(at)
+        && attachment(document, object).is_some()
+        && let Some(&Value::Ref(Some(parent))) = object.value(&name("parent"))
+    {
+        at = parent;
+    }
+    at
+}
+
+/// How far the middle of the weight of `balance` falls outside the box round what touches the
+/// plate, millimetres; below 0, how far inside its nearest side.
+fn past_edge_mm(balance: &Balance) -> f64 {
+    let over = balance.middle.truncate();
+    let [min, max] = balance.contact;
+    let outside = over.distance(over.clamp(min, max));
+    if outside > 0.0 {
+        outside
+    } else {
+        -(over - min).min(max - over).min_element()
+    }
+}
+
+/// The balance of `model`, whose stack has `shares`, each moved along the plate by its shift. A
+/// part beside the plate of a build volume of `volume_mm` does not print and has no part in it.
+/// None without volume or without a place lower than one layer.
+fn together(
+    model: ObjectId,
+    shares: &[(DVec2, Share)],
+    volume_mm: Option<DVec3>,
+) -> Option<Balance> {
     let mut volume_mm3 = 0.0;
     let mut moment = DVec3::ZERO;
     let mut contact: Option<[DVec2; 2]> = None;
@@ -288,6 +342,8 @@ fn together(shares: &[(DVec2, Share)], volume_mm: Option<DVec3>) -> Option<Balan
     let middle = moment / volume_mm3;
     let over = middle.truncate();
     Some(Balance {
+        model,
+        several: false,
         middle,
         contact: [min, max],
         stable: over.distance(over.clamp(min, max)) <= REACH_MM,

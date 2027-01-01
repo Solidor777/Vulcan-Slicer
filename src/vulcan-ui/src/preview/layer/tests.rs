@@ -2,11 +2,12 @@
 
 use egui::epaint::Shape;
 use egui_kittest::kittest::Queryable;
+use glam::DVec3;
 use vulcan_cmd::checks::CheckState;
 use vulcan_cmd::engine::Ran;
 use vulcan_cmd::slice::{LayerRepair, PixelRun, Run, distance_mm, wall_mm};
 use vulcan_cmd::{Issue, IssueKind, JobState, Mod};
-use vulcan_graph::scene::{PLATE, SLICE};
+use vulcan_graph::scene::{MODEL, PLATE, SLICE};
 use vulcan_graph::{KindId, ObjectId, Value};
 
 use super::*;
@@ -296,7 +297,7 @@ fn scene(seen: Arc<SeenLayer>, compare: Compare, near: Vec<(i32, Arc<SeenLayer>)
             mirrored: false,
             turn: Turn::default(),
         },
-        outlines: [false; 6],
+        outlines: [false; 8],
         filter: LayerFilter::None,
         map: false,
         inks: inks(),
@@ -644,5 +645,189 @@ fn an_issue_is_marked_at_the_layer_of_an_outdated_slice() {
     assert_eq!(
         marks.at(&seen, inside, true).map(|issue| &issue.key),
         Some(&found.key)
+    );
+}
+
+/// Clicks the screen point `at`.
+fn click_at(bench: &mut PanelBench, at: Pos2) {
+    bench.harness.hover_at(at);
+    bench.harness.drag_at(at);
+    bench.harness.drop_at(at);
+    bench.draw();
+}
+
+/// Where the pixel `at` of a layer of `seen` is in the layer picture with the whole layer fitted
+/// into it, on a screen of pixels `tall` times as long as wide.
+fn fitted(bench: &PanelBench, seen: &SeenLayer, at: [f64; 2], tall: f64) -> Pos2 {
+    let rect = bench.harness.get_by_label("Layer picture").rect();
+    let layer = [seen.runs.width(), seen.runs.height()].map(f64::from);
+    let zoom =
+        (f64::from(rect.width()) / layer[0]).min(f64::from(rect.height()) / (layer[1] * tall));
+    rect.center()
+        + egui::vec2(
+            ((at[0] - layer[0] / 2.0) * zoom) as f32,
+            ((at[1] - layer[1] / 2.0) * zoom * tall) as f32,
+        )
+}
+
+#[test]
+fn a_model_at_the_edge_of_the_screen_is_marked_there_and_a_click_chooses_its_issue() {
+    let (mut bench, seen) = disc();
+    let pixel_mm = [
+        218.88 / f64::from(seen.runs.width()),
+        122.88 / f64::from(seen.runs.height()),
+    ];
+    // The Saturn 3 is mirrored, so the leftmost pixel seen from above is the last one stored.
+    let [_, [x1, _]] = seen.runs.lit_bounds().unwrap();
+    let left_mm = f64::from(seen.runs.width() - x1) * pixel_mm[0];
+    let plate = first(&bench, PLATE);
+    let model = first(&bench, MODEL);
+    let by = [
+        ("objects", Value::RefList(vec![model])),
+        ("by", Value::Point3(DVec3::new(0.02 - left_mm, 0.0, 0.0))),
+    ];
+    bench.run("object.move", &by);
+    bench.wait_until("the disc is found at the edge", |engine| {
+        let issues = engine.issues(plate);
+        issues
+            .issues
+            .iter()
+            .any(|issue| issue.kind == IssueKind::Bounds)
+    });
+    bench.harness.state_mut().engine_mut().look_at(plate, 5);
+    bench.wait_until("the moved layer is drawn", |engine| {
+        let seen = engine.seen_layer(plate);
+        seen.is_some_and(|seen| !seen.old && seen.runs.lit_bounds().unwrap()[1][0] > x1)
+    });
+    let list = bench.engine().issues(plate);
+    let issue = list
+        .issues
+        .iter()
+        .find(|issue| issue.kind == IssueKind::Bounds);
+    let issue = issue.unwrap();
+
+    // The third column of pixels, halfway up the disc, is cured and nearer the edge than a model
+    // may stand.
+    let row = f64::from(seen.runs.height()) - issue.at.y / pixel_mm[1];
+    let at = fitted(
+        &bench,
+        &seen,
+        [2.5, row.floor() + 0.5],
+        pixel_mm[1] / pixel_mm[0],
+    );
+    assert_eq!(bench.engine().session().issue(), None);
+    click_at(&mut bench, at);
+
+    assert_eq!(bench.engine().session().issue(), Some(issue.key.as_str()));
+}
+
+/// The widths of the boxes outlined in the colour of `role`.
+fn boxes_in(bench: &PanelBench, role: Role) -> Vec<f32> {
+    let colour = theme::colour(&bench.harness.ctx, role);
+    let shapes = bench.harness.output().shapes.iter();
+    shapes
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Rect(shape)
+                if shape.stroke.color == colour
+                    && shape.stroke.width == 1.0
+                    && shape.stroke_kind == egui::StrokeKind::Outside =>
+            {
+                Some(shape.rect.width())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_print_box_is_round_more_than_the_box_of_a_lower_layer() {
+    let (mut bench, _, _) = island();
+    let plate = first(&bench, PLATE);
+    job(
+        &mut bench,
+        "slice.run",
+        &[("plate", Value::Ref(Some(plate)))],
+    );
+    // Below the floating slab, only the slab on the plate is cured.
+    bench.run("view.layer", &[("layer", Value::Int(5))]);
+    bench.harness.state_mut().engine_mut().look_at(plate, 5);
+    bench.wait_until("the lower layer is drawn", |engine| {
+        engine.seen_layer(plate).is_some_and(|seen| seen.index == 5)
+    });
+    for what in ["layer_box", "print_box"] {
+        let settings = [
+            ("what", Value::Choice(what.to_owned())),
+            ("on", Value::Bool(true)),
+        ];
+        bench.run("preview.outlines", &settings);
+    }
+    bench.draw();
+
+    let (layer, print) = (
+        boxes_in(&bench, Role::Focus),
+        boxes_in(&bench, Role::Warning),
+    );
+
+    assert_eq!([layer.len(), print.len()], [1, 1]);
+    assert!(print[0] > 2.0 * layer[0], "{layer:?} {print:?}");
+}
+
+#[test]
+fn measuring_tells_across_deep_and_angle() {
+    let (mut bench, _) = disc();
+    bench.run("preview.measure", &[]);
+    let middle = bench.harness.get_by_label("Layer picture").rect().center();
+
+    click_at(&mut bench, middle);
+    click_at(&mut bench, middle + egui::vec2(40.0, 30.0));
+
+    let told = bench.harness.output().shapes.iter().find_map(|clipped| {
+        let Shape::Text(text) = &clipped.shape else {
+            return None;
+        };
+        let text = text.galley.text();
+        text.contains("Angle").then(|| text.to_owned())
+    });
+    let told = told.expect("the distance is told");
+    assert!(
+        told.contains("Across ") && told.contains("Angle 36.9°"),
+        "{told}"
+    );
+}
+
+#[test]
+fn copy_picture_puts_the_layer_picture_on_the_clipboard() {
+    let (mut bench, _) = disc();
+    let picture = bench.harness.get_by_label("Layer picture").rect();
+    bench.harness.get_by_label("Copy picture").click();
+
+    // The bench draws no window, so the test answers the request for its picture.
+    let window = Arc::new(egui::ColorImage::filled([1000, 1000], Color32::RED));
+    let mut copied = None;
+    for _ in 0..10 {
+        bench.harness.step();
+        let output = bench.harness.output();
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyImage(image) = command {
+                copied = Some(image.resolution());
+            }
+        }
+        let viewports = output.viewport_output.values();
+        let commands: Vec<_> = viewports.flat_map(|of| of.commands.clone()).collect();
+        for command in commands {
+            if let egui::ViewportCommand::Screenshot(callback) = command {
+                callback.complete(Arc::clone(&window));
+            }
+        }
+    }
+
+    let size = copied.expect("a picture is copied").map(|side| side as f32);
+    assert!(
+        (size[0] - picture.width()).abs() <= 1.0,
+        "{size:?} {picture:?}"
+    );
+    assert!(
+        (size[1] - picture.height()).abs() <= 1.0,
+        "{size:?} {picture:?}"
     );
 }

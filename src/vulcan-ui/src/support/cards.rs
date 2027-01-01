@@ -69,7 +69,7 @@ define_texts! {
             = "Fins need an area. Use Islands, Overhangs or a painted area.",
         FinToFin => "support.fin_to_fin" = "Fin to fin",
         JoinFill => "support.join_fill"
-            = "Whether the supports that fill in may run into earlier ones.",
+            = "Lets tree supports added with the fins branch off thicker supports made by earlier rules.",
         On => "support.on" = "On",
         /// Placeholder: `number`.
         OnRule => "support.on_rule" = "Rule {number} on",

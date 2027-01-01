@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Where on the plate the film is pulled hardest: the plate cut into cells, each with the
-//! largest pull of a piece of a layer that reaches into it, and a suction cup's force added to
-//! the pieces that close it.
+//! largest pull of a piece of a layer that reaches into it, a suction cup's force counted with
+//! the pull of the pieces that close it.
 //!
 //! Algorithm: each piece's pull is that of [`super::pull`]; a cup's force is a full vacuum over
-//! its hole on that layer, as [`super::cups`] reads it. Chosen because one small volume, filled
-//! while the layers are read, colours a mesh of any size at any zoom.
+//! its hole on that layer, as [`super::cups`] reads it, from the layer at which the cup holds
+//! resin enough to be named. A hollow that is closed later pulls alike until the layer that
+//! closes it. Chosen because one small volume, filled while the layers are read, colours a mesh
+//! of any size at any zoom.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -16,7 +18,6 @@ mod tests;
 use super::cups::{Cups, VACUUM_N_PER_MM2};
 use super::extent::{Cells, fewest};
 use super::pieces::{Cured, Span};
-use super::pockets::Pockets;
 
 /// The width and depth of a cell, and the least height of one, millimetres.
 const CELL_MM: f64 = 1.0;
@@ -36,6 +37,8 @@ pub struct PullVolume {
     pub unit_n: f64,
     /// The counts, along x first, then y, then z. 0 where nothing is cured.
     pub cells: Arc<Vec<u16>>,
+    /// The largest of `cells`.
+    largest: u16,
 }
 
 impl PullVolume {
@@ -52,7 +55,7 @@ impl PullVolume {
 
     /// The largest pull of any part, newtons.
     pub fn largest_n(&self) -> f64 {
-        f64::from(self.cells.iter().copied().max().unwrap_or(0)) * self.unit_n
+        f64::from(self.largest) * self.unit_n
     }
 }
 
@@ -67,10 +70,7 @@ pub struct Grip {
     layer_mm: f64,
     layers_per_cell: u32,
     cells: Vec<u16>,
-    /// The force each cup adds to each cell of its walls, newtons.
-    walls: HashMap<(usize, u32), f64>,
     cups: Cups,
-    pockets: Pockets,
     below: Option<Cured>,
     index: u32,
 }
@@ -91,7 +91,6 @@ impl Grip {
             fewest(screen_mm[1], CELL_MM),
             layers.div_ceil(layers_per_cell).max(1),
         ];
-        let extent = Cells::of(pixel_mm, layer_mm);
         Grip {
             size,
             cell_mm: [CELL_MM, CELL_MM, f64::from(layers_per_cell) * layer_mm],
@@ -100,9 +99,7 @@ impl Grip {
             layer_mm,
             layers_per_cell,
             cells: vec![0; size.iter().map(|&cells| cells as usize).product()],
-            walls: HashMap::new(),
-            cups: Cups::new(extent),
-            pockets: Pockets::new(extent),
+            cups: Cups::new(Cells::of(pixel_mm, layer_mm)),
             below: None,
             index: 0,
         }
@@ -114,51 +111,41 @@ impl Grip {
         self.index += 1;
         let below = self.below.as_ref();
         self.cups.push(index, &layer, below, self.layer_mm);
-        self.pockets
-            .push(index, &layer, below, self.cups.of_holes(), self.layer_mm);
         let step = (index / self.layers_per_cell).min(self.size[2] - 1) as usize;
-        let walls = self.wall_forces(&layer);
+        let cup_n = self.cup_forces(&layer);
         for span in layer.spans() {
-            let pull_n = layer.pieces()[span.piece as usize].pull_n;
+            let piece = span.piece as usize;
+            let pull_n = layer.pieces()[piece].pull_n + cup_n[piece];
             let count = (pull_n / UNIT_N).round().clamp(1.0, f64::from(u16::MAX)) as u16;
-            let cups = walls.get(&span.piece);
             for at in self.cells_of(&layer, span, step) {
                 self.cells[at] = self.cells[at].max(count);
-                for &(cup, force_n) in cups.into_iter().flatten() {
-                    let held = self.walls.entry((at, cup)).or_default();
-                    *held = held.max(force_n);
-                }
             }
         }
         self.below = Some(layer);
     }
 
-    /// The volume of the layers taken. A cup too shallow to name, and a hollow closed all round,
-    /// add nothing.
-    pub fn finish(mut self) -> PullVolume {
-        let (_, closed): (_, HashSet<u32>) = self.pockets.found();
-        let cups = self.cups.kept(&closed);
-        for ((at, cup), force_n) in self.walls {
-            if cups.contains(&cup) {
-                let more = (force_n / UNIT_N).round() as u16;
-                self.cells[at] = self.cells[at].saturating_add(more);
-            }
-        }
+    /// The volume of the layers taken. A cup too shallow to name adds nothing.
+    pub fn finish(self) -> PullVolume {
         PullVolume {
             cell_mm: self.cell_mm,
             size: self.size,
             unit_n: UNIT_N,
+            largest: self.cells.iter().copied().max().unwrap_or(0),
             cells: Arc::new(self.cells),
         }
     }
 
-    /// For each piece of `layer` that goes round a cup's hole on it, those cups with the force of a
-    /// vacuum over their holes there, newtons.
-    fn wall_forces(&self, layer: &Cured) -> HashMap<u32, Vec<(u32, f64)>> {
-        let mut walls: HashMap<u32, Vec<(u32, f64)>> = HashMap::new();
-        let of_holes: Vec<Option<u32>> = self.cups.open_below().collect();
+    /// For each piece of `layer`, the force of a vacuum over the holes there of every cup that
+    /// it goes round, newtons.
+    fn cup_forces(&self, layer: &Cured) -> Vec<f64> {
+        let mut of_pieces = vec![0.0; layer.pieces().len()];
+        let of_holes: Vec<Option<u32>> = self
+            .cups
+            .open_below()
+            .map(|cup| cup.filter(|&cup| self.cups.deep(cup)))
+            .collect();
         if of_holes.iter().all(Option::is_none) {
-            return walls;
+            return of_pieces;
         }
         let [pixel_x, pixel_y] = layer.pixel_mm();
         let mut forces: HashMap<u32, f64> = HashMap::new();
@@ -169,6 +156,7 @@ impl Grip {
             }
         }
         let spans = layer.spans();
+        let mut walls: Vec<(u32, u32)> = Vec::new();
         let mut read = vec![false; of_holes.len()];
         for gap in layer.holes().gaps() {
             let hole = gap.hole as usize;
@@ -182,13 +170,15 @@ impl Grip {
             }
             // The lit run that ends where the hole starts.
             let before = spans.partition_point(|span| (span.row, span.x0) < (gap.row, gap.x0));
-            let piece = spans[before - 1].piece;
-            let held = walls.entry(piece).or_default();
-            if held.iter().all(|&(other, _)| other != cup) {
-                held.push((cup, forces[&cup]));
-            }
+            walls.push((spans[before - 1].piece, cup));
         }
-        walls
+        // A piece round several holes of one cup takes its force once.
+        walls.sort_unstable();
+        walls.dedup();
+        for (piece, cup) in walls {
+            of_pieces[piece as usize] += forces[&cup];
+        }
+        of_pieces
     }
 
     /// The cells of the step `step` that the lit pixels of `span` reach into.

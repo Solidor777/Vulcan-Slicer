@@ -117,7 +117,7 @@ define_texts! {
         PaintHint => "shell.paint_hint" = "Drag to paint; Shift erases.",
         SelectSupportHint => "shell.select_support_hint" = "Click a support; drag its ends",
         AddSupportHint => "shell.add_support_hint" = "Click the model to add a support there.",
-        BraceHint => "shell.brace_hint" = "Click two supports to brace",
+        BraceHint => "shell.brace_hint" = "Click two supports to join them with a cross bar",
         ClearTitle => "shell.clear_title" = "Clear history",
         /// Placeholders: `size`.
         ClearAsk => "shell.clear_ask" = "This removes every earlier state for good and frees {size} of disk space. The project stays as it is now.",
@@ -840,6 +840,7 @@ impl ShellApp {
                 self.core.engine.skinned(model);
             }
             PanelEffect::LookNear(plate, offsets) => self.core.engine.look_near(plate, &offsets),
+            PanelEffect::WantBody(plate, wanted) => self.core.engine.want_body(plate, wanted),
             PanelEffect::Reveal(workspace, panel) => {
                 self.dock.show_workspace(workspace);
                 self.dock.reveal(&panel);

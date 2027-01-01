@@ -464,7 +464,7 @@ fn resin_fields() -> Vec<Field> {
             "exposure",
             "Exposure",
             600.0,
-            "How long each layer is lit so that it hardens. Too short, layers come apart; too long, details swell.",
+            "How long a normal layer is lit so that it hardens; bottom and transition layers have their own times. Too short, layers come apart; too long, details swell.",
         )),
         needed(seconds(
             "bottom_exposure",

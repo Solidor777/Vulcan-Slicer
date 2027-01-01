@@ -29,7 +29,7 @@ define_texts! {
         Working => "support.working" = "{percent}%",
         Stop => "support.stop" = "Stop",
         Update => "support.update" = "Update",
-        UpdateHelp => "support.update_help" = "Works the step out again with this version.",
+        UpdateHelp => "support.update_help" = "Makes these supports again, the way this version of Vulcan does.",
         Older => "support.older" = "Made by an older version.",
         RuleList => "support.rule_list" = "Rule list",
         RuleListHelp => "support.rule_list_help"

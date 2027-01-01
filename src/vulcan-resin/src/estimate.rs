@@ -23,7 +23,7 @@ impl PrintSettings {
     }
 
     /// The movement of layer `index`.
-    pub(crate) fn moves_of_layer(&self, index: u32) -> &Moves {
+    pub fn moves_of_layer(&self, index: u32) -> &Moves {
         if index < self.bottom_layers {
             &self.bottom
         } else {

@@ -24,7 +24,8 @@ const END_SHARE: i32 = 3;
 const CORNER_TURN_COS: f32 = 0.707;
 
 /// How far a place of a piece that supports are spread over, `spacing_mm` apart, can be from the
-/// nearest of them, millimetres.
+/// nearest of them, millimetres. The check for overhangs takes this as the reach of a support, so
+/// that what supports as far apart as the rules put them leave between them counts as held.
 ///
 /// Each point of the grid that fills the gaps is nearer to a support than `FILL_REACH` of the
 /// spacing, and a place between those points is at most half a diagonal of the grid from one.

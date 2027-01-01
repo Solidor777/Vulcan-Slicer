@@ -287,13 +287,13 @@ pub fn add_scene_kinds(catalog: &mut Catalog) -> Result<(), CatalogError> {
                 max: 10000.0,
             },
             Some(Value::number(1.0)),
-            "One factor for all directions.",
+            "One number that resizes the group the same in every direction.",
         ),
         point(
             "pivot",
             "Pivot",
             DVec3::ZERO,
-            "The point that turning and scaling keep still.",
+            "The point that stays still when you turn or resize.",
         ),
     ]);
 

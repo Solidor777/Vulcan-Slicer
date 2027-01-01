@@ -168,13 +168,9 @@ impl Cups {
         holes.map(|&(vented, cup)| cup.filter(|_| !vented))
     }
 
-    /// The numbers of the cups that [`found`](Cups::found) gives.
-    pub(super) fn kept(&self, closed: &HashSet<u32>) -> HashSet<u32> {
-        (0..)
-            .zip(&self.traced)
-            .filter(|(number, cup)| !closed.contains(number) && cup.volume_mm3 >= MIN_CUP_MM3)
-            .map(|(number, _)| number)
-            .collect()
+    /// Whether cup `cup` holds resin enough to be named, up to the layer read last.
+    pub(super) fn deep(&self, cup: u32) -> bool {
+        self.traced[cup as usize].volume_mm3 >= MIN_CUP_MM3
     }
 
     /// Every sealed hole deep enough to name, without the cups numbered in `closed`.

@@ -1811,31 +1811,34 @@ fn every_control_added_for_looks_and_issues_says_what_it_does() {
             "Look",
             "How the models are drawn.",
             &[
-                ("Solid", "Shaded surfaces that hide what is behind them."),
+                (
+                    "Solid",
+                    "Shaded surfaces that hide what is behind them. (Shift+S)",
+                ),
                 (
                     "X-ray",
                     "See-through surfaces, so that what is inside shows. Shift+X switches it.",
                 ),
-                ("Wireframe", "Only the edges of the triangles."),
+                ("Wireframe", "Only the edges of the triangles. (Shift+W)"),
             ],
         ),
         (
             "Colours",
             "What colours the models.",
             &[
-                ("Model", "Each model in its own colour."),
+                ("Model", "Each model in its own colour. (Shift+O)"),
                 (
                     "Overhang",
-                    "Marks faces that look down, the flatter ones more strongly. They may need supports.",
+                    "Marks faces that look down, the flatter ones more strongly. They may need supports. (Shift+H)",
                 ),
                 (
                     "Exposure zones",
                     "Marks the bottom layers and the transition layers after them. \
-                     Needs a printer and a resin.",
+                     Needs a printer and a resin. (Shift+Z)",
                 ),
                 (
                     "Plate contact",
-                    "Whether the print will stay on the build plate: the more of it that lies on the plate, the better. Needs a printer and a resin.",
+                    "Whether the print will stay on the build plate: the more of it that lies on the plate, the better. Needs a printer and a resin. (Shift+C)",
                 ),
             ],
         ),
@@ -1999,6 +2002,19 @@ fn balance_says_its_verdict_and_the_contact_area() {
     });
     bench.draw();
     bench.harness.get_by_label("Stable, 100 mm\u{b2} on plate");
+
+    // The area is that of the slice, which an edit leaves behind.
+    let step = Value::Ref(Some(bench.first_of(scene::SLICE)));
+    let height = [
+        ("step", step),
+        ("name", Value::Text("layer_height".to_owned())),
+        ("value", Value::mm(0.1)),
+    ];
+    bench.run("step.set", &height);
+    bench.draw();
+    bench
+        .harness
+        .get_by_label("Stable, 100 mm\u{b2} on plate, old");
 }
 
 #[test]
@@ -2121,7 +2137,19 @@ fn a_click_goes_to_the_layer_at_that_height_in_preview_only() {
     bench.run("view.layer", &[("layer", Value::Int(10))]);
     look_from(&mut bench, "front");
 
+    // Before anything is sliced there is no layer to go to, so the click chooses the model.
     let at = on_screen(&ui_mod, placed(&bench, model, DVec3::new(5.0, 0.0, 0.28)));
+    bench.run("select.set", &[("objects", Value::RefList(Vec::new()))]);
+    click(&mut bench, at);
+    settle(&mut bench);
+    assert_eq!(bench.engine().session().selection().ids(), [model]);
+    assert_eq!(bench.engine().session().view_state().layer, 10);
+
+    bench.run("slice.run", &[]);
+    bench.wait_until("the plate is sliced", |engine| {
+        engine.slice(plate).state == SliceState::Ready
+    });
+    bench.draw();
     click(&mut bench, at);
     settle(&mut bench);
 

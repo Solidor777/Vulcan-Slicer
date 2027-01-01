@@ -54,19 +54,11 @@ pub struct SupportProfile {
 impl SupportProfile {
     /// The profile of `group` on `base`.
     pub fn of(group: &Group, base: &Base) -> SupportProfile {
-        let raft = match base.raft {
-            Raft::Plate { thickness_mm } | Raft::Strips { thickness_mm }
-                if base.lift_mm < thickness_mm =>
-            {
-                Raft::None
-            }
-            raft => raft,
-        };
         SupportProfile {
             size: group.size.clone(),
             shape: group.shape,
             lean_deg: group.lean_deg,
-            raft,
+            raft: base.raft(),
             braces: base.braces,
             on_model: base.on_model,
         }

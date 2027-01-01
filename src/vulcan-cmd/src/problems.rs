@@ -94,11 +94,11 @@ const TEXTS: [(&str, &str); 37] = [
     (GAPS, "{name}: {count} gaps closed, layers {first}-{last}."),
     (
         PEEL,
-        "Layer {layer} pulls with about {force} N, over the limit of {limit} N.",
+        "Layer {layer} pulls on the film with about {force} N, over the limit of {limit} N.",
     ),
     (
         UNCHECKED,
-        "{name}: its layers could not be checked for islands and cups.",
+        "{name}: its layers could not be checked for islands and suction cups.",
     ),
     (GO_TO, "Go to"),
     (LOST_SUPPORT, "{name}: 1 support lost its place."),

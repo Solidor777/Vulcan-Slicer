@@ -65,7 +65,7 @@ define_texts! {
         /// Placeholder: `amount`.
         Price => "preview.price" = "Price: {amount}",
         StrongestPullHelp => "preview.strongest_pull_help"
-            = "A guess, not tested on your printer.",
+            = "The hardest any layer pulls on the film as it comes off. A guess, not tested on your printer.",
         /// Placeholders: `name`, `layer`, `force`.
         Cup => "preview.cup"
             = "{name}: cup at layer {layer}, ~{force}",
@@ -87,11 +87,11 @@ define_texts! {
         Smallest => "preview.smallest" = "Smallest",
         /// Placeholders: `layer`, `area`.
         SmallestHelp => "preview.smallest_help"
-            = "Goes to the layer that cures least, layer {layer}: {area}.",
+            = "Goes to the layer that hardens least, layer {layer}: {area}.",
         Largest => "preview.largest" = "Largest",
         /// Placeholders: `layer`, `area`.
         LargestHelp => "preview.largest_help"
-            = "Goes to the layer that cures most, layer {layer}: {area}.",
+            = "Goes to the layer that hardens most, layer {layer}: {area}.",
         /// Placeholder: `part`.
         ToThisLayer => "preview.to_this_layer" = "To this layer: {part}",
         ToThisLayerHelp => "preview.to_this_layer_help"
@@ -106,7 +106,7 @@ define_texts! {
         TableHelp => "preview.table_help" = "Height, area, pull and time of every layer.",
         AllLayers => "preview.all_layers" = "All layers",
         AllLayersHelp => "preview.all_layers_help"
-            = "One picture of the print: brighter is cured in more layers.",
+            = "One picture of the print: brighter is hardened in more layers.",
         Back => "preview.back" = "Back",
         BackHelp => "preview.back_help" = "Back to the summary.",
     }

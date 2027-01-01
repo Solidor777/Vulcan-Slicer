@@ -66,3 +66,31 @@ fn a_leaning_model_is_not_stable() {
     assert_eq!(balance.contact, foot);
     assert!(!balance.stable);
 }
+
+#[test]
+fn a_model_that_tips_is_told_beside_one_that_stands() {
+    let mut scene = Scene::new("beside", &[]);
+    let folder = std::env::temp_dir().join(format!("vulcan-beside-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let folder = Folder(folder);
+    // A wide low block, which holds the weight of both over itself, and the leaning L.
+    let mut block = Mesh::default();
+    add_box(&mut block, [0.0, 0.0, 0.0], [60.0, 60.0, 20.0]);
+    let mut leaning = Mesh::default();
+    add_box(&mut leaning, [0.0, 0.0, 0.0], [4.0, 10.0, 20.0]);
+    add_box(&mut leaning, [4.0, 0.0, 10.0], [40.0, 10.0, 20.0]);
+    let paths = [("block.stl", block), ("leaning.stl", leaning)].map(|(name, mesh)| {
+        let file = folder.0.join(name);
+        write_stl(&file, &[(mesh.into(), DAffine3::IDENTITY)], &mut |_| true).unwrap();
+        Value::Path(file)
+    });
+    scene.run("file.import", &[("paths", Value::List(paths.into()))]);
+    let kind = KindId::parse(PLATE).unwrap();
+    let document = scene.engine.session().editor().document();
+    let plate = document.objects_of_kind(&kind).next().unwrap().id();
+    scene.pump_until(|engine| engine.balance(plate).is_some_and(|balance| balance.several));
+
+    let leaning = scene.all()[1];
+    scene.pump_until(|engine| engine.balance(plate).is_some_and(|it| it.model == leaning));
+    assert!(!scene.engine.balance(plate).unwrap().stable);
+}

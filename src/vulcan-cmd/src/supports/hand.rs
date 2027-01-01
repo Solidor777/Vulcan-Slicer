@@ -42,6 +42,9 @@ const WORKSPACE: &str = "support";
 /// How far from the mirrored place the surface may be for a mirrored support, millimetres.
 const MIRROR_REACH_MM: f32 = 1.0;
 
+/// Tips nearer to each other than this are one support, millimetres.
+const SAME_TIP_MM: f64 = 0.5;
+
 const SELECT_FIRST: &str = "support.select_first";
 const TWO: &str = "support.two";
 const NO_MATCH: &str = "support.no_match";
@@ -50,7 +53,10 @@ const RING_MIRROR: &str = "support.ring_mirror";
 
 const TEXTS: [(&str, &str); 5] = [
     (SELECT_FIRST, "Select a support first."),
-    (TWO, "Select two supports to brace them."),
+    (
+        TWO,
+        "Select two supports to join them with a brace (a cross bar).",
+    ),
     (
         NO_MATCH,
         "{lost} of {of} have no matching place on the other side.",
@@ -317,6 +323,40 @@ fn message(key: &str) -> Message {
     Message::parse(key).expect("a built-in message key is valid")
 }
 
+/// Whether `one` and `other` are so near that a tip at each would be one support twice.
+pub(super) fn same_tip(one: DVec3, other: DVec3) -> bool {
+    one.distance(other) < SAME_TIP_MM
+}
+
+/// The places of the tips that the hand edits of `model` have put in and left there.
+pub(super) fn held_by_hand(document: &Document, model: ObjectId) -> Vec<DVec3> {
+    let mut held: Vec<DVec3> = Vec::new();
+    let edits = scene::steps_of(document, model)
+        .into_iter()
+        .filter(|&step| is_kind(document, step, EDIT_SUPPORTS) && is_live(document, step))
+        .flat_map(|step| items(document, step, "edits"))
+        .filter(|item| item.on);
+    for item in edits {
+        let at = |setting| spot_of(&item.values, setting).map(|spot| spot.at);
+        match item.kind.as_str() {
+            "add" => held.extend(at("spot")),
+            "move_tip" => {
+                if let (Some(from), Some(to)) = (at("spot"), at("to")) {
+                    held.iter_mut()
+                        .filter(|held| same_tip(**held, from))
+                        .for_each(|held| *held = to);
+                }
+            }
+            "remove" => {
+                let gone = spot_list(&item.values, "spots");
+                held.retain(|&held| !gone.iter().any(|spot| same_tip(held, spot.at)));
+            }
+            _ => {}
+        }
+    }
+    held
+}
+
 /// The spots the list setting `setting` of the run holds.
 fn spot_list(params: &ParamValues, setting: &str) -> Vec<Spot> {
     let Some(Value::List(spots)) = params.get(&name(setting)) else {
@@ -480,7 +520,7 @@ pub(super) fn tried_types(
 /// Records the edits `new`, each a kind with its values, for `model` in one history entry, with the
 /// steps that are needed to hold them. The step gets a copy of each of the types `copied`. A
 /// Supports step that is added lifts the model as such a step starts, or, with `on_plate`, leaves
-/// it standing on the plate with no raft, for which there is no room.
+/// it standing on the plate.
 pub(super) fn push_edits(
     context: &mut CommandContext<'_>,
     model: ObjectId,
@@ -498,7 +538,6 @@ pub(super) fn push_edits(
             let mut settings = ParamValues::from([(name("layer"), layer)]);
             if on_plate {
                 settings.insert(name("lift"), Value::mm(0.0));
-                settings.insert(name("raft"), Value::Choice("none".to_owned()));
             }
             copies::add_supports(edit, model, settings)?;
         }

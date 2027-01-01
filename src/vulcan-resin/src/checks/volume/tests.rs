@@ -70,33 +70,45 @@ fn a_thin_post_beside_a_wide_block_stays_calm() {
     }
 }
 
+/// A box 20 mm each way with walls of 1 mm and a post inside it, on a floor of `floor` solid
+/// layers and under a roof of two. The vent goes through one wall on the first layers above the
+/// floor. The pull of the wall and of the post 10 mm up, and of the roof.
+fn hollow_box(floor: u32, vented: bool) -> [f64; 3] {
+    let mut grip = Grip::new(SCREEN_MM, PIXEL_MM, false, 0.5, 40);
+    for index in 0..40 {
+        let mut rings = vec![ring([5.0, 5.0], [25.0, 25.0], true)];
+        if (floor..38).contains(&index) {
+            rings.push(ring([6.0, 6.0], [24.0, 24.0], false));
+            rings.push(ring([14.0, 14.0], [15.5, 15.5], true));
+        }
+        if vented && (floor..floor + 4).contains(&index) {
+            rings.push(ring([4.0, 14.0], [7.0, 16.0], false));
+        }
+        grip.push(layer(&rings, false));
+    }
+    let volume = grip.finish();
+    [
+        volume.pull_n([5.5, 20.5, 10.0]),
+        volume.pull_n([14.5, 14.5, 10.0]),
+        volume.pull_n([10.5, 10.5, 19.5]),
+    ]
+}
+
+/// A full vacuum over 18 mm each way less the post, newtons.
+const CUP_N: f64 = (18.0 * 18.0 - 1.5 * 1.5) * 0.101;
+
 #[test]
 fn the_wall_of_a_cup_is_pulled_harder_than_with_a_vent() {
-    // A box 20 mm each way with walls of 1 mm, its last two layers solid, and a post inside it.
-    // The vent goes through one wall on the first layers.
-    let wall = |vented: bool| {
-        let mut grip = Grip::new(SCREEN_MM, PIXEL_MM, false, 0.5, 40);
-        for index in 0..40 {
-            let mut rings = vec![ring([5.0, 5.0], [25.0, 25.0], true)];
-            if index < 38 {
-                rings.push(ring([6.0, 6.0], [24.0, 24.0], false));
-                rings.push(ring([14.0, 14.0], [15.5, 15.5], true));
-            }
-            if vented && index < 4 {
-                rings.push(ring([4.0, 14.0], [7.0, 16.0], false));
-            }
-            grip.push(layer(&rings, false));
-        }
-        let volume = grip.finish();
-        [
-            volume.pull_n([5.5, 20.5, 10.0]),
-            volume.pull_n([14.5, 14.5, 10.0]),
-        ]
-    };
-    let [sealed, post] = wall(false);
-    let [vented, post_beside_vent] = wall(true);
-    // A full vacuum over 18 mm each way less the post.
-    let cup_n = (18.0 * 18.0 - 1.5 * 1.5) * 0.101;
-    assert!((sealed - vented - cup_n).abs() < 0.5, "{sealed} {vented}");
+    let [sealed, post, _] = hollow_box(0, false);
+    let [vented, post_beside_vent, _] = hollow_box(0, true);
+    assert!((sealed - vented - CUP_N).abs() < 0.5, "{sealed} {vented}");
     assert_eq!(post, post_beside_vent);
+}
+
+#[test]
+fn a_hollow_closed_all_round_pulls_until_it_is_closed() {
+    let [closed, _, roof] = hollow_box(2, false);
+    let [vented, _, roof_beside_vent] = hollow_box(2, true);
+    assert!((closed - vented - CUP_N).abs() < 0.5, "{closed} {vented}");
+    assert_eq!(roof, roof_beside_vent);
 }

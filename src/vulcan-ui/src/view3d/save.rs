@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Saving a picture of the view as a PNG file: what the window shows of the view's area, at the
-//! screen's own size.
+//! Pictures of a part of the window, at the screen's own size: saving the view's as a PNG file or
+//! copying it, and what the layer picture needs to copy its own.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{ColorImage, Rect, Ui};
+use eframe::egui::{ColorImage, Context, Rect, Ui};
 use egui_inspection::EncodedPng;
 use vulcan_cmd::{
     CommandDef, CommandError, JobKind, JobWork, MessageDef, ParamValues, Registrar, RegistryError,
@@ -21,12 +21,14 @@ use super::{Shared, command_id, lock, name};
 use crate::control::{crop, input_unanswered};
 use crate::{PanelContext, TextKey};
 
+#[cfg(test)]
+mod tests;
+
 /// The key of the message of a write without a picture.
 const NO_PICTURE: &str = "view.no_picture";
 
-/// A picture asked for and not yet taken.
-pub(super) struct Saving {
-    path: PathBuf,
+/// A picture of a part of the window, not yet delivered.
+pub(crate) struct Shot {
     /// The frame the request was first seen in. The picture is asked of the toolkit in a later
     /// one, so that the menu that asked for it has closed.
     seen: u64,
@@ -35,48 +37,76 @@ pub(super) struct Saving {
     shot: Arc<Mutex<Option<Arc<ColorImage>>>>,
 }
 
-impl Saving {
-    pub(super) fn new(path: PathBuf, frame: u64) -> Saving {
-        Saving {
-            path,
-            seen: frame,
+impl Shot {
+    /// A picture asked for in the frame that is being drawn.
+    pub(crate) fn new(ctx: &Context) -> Shot {
+        Shot {
+            seen: ctx.cumulative_pass_nr(),
             asked: false,
             shot: Arc::default(),
         }
     }
 
-    /// Carries the picture of the view `rect` on. Once it is there, the part of the view goes to
-    /// `view.write_picture`; `false` then.
-    pub(super) fn step(
-        &self,
-        asked: bool,
-        ui: &Ui,
-        cx: &mut PanelContext<'_>,
-        rect: Rect,
-        shared: &Mutex<Shared>,
-    ) -> bool {
-        let ctx = ui.ctx();
+    /// Carries the picture on in this frame; gives the part `rect` of the window once it is there.
+    pub(crate) fn take(&mut self, ctx: &Context, rect: Rect) -> Option<ColorImage> {
         if let Some(image) = lock(&self.shot).take() {
-            lock(shared).picture = Some(crop(&image, rect, ctx.pixels_per_point()));
-            let path = Value::Path(self.path.clone());
-            let values = ParamValues::from([(name("path"), path)]);
-            cx.run_command(command_id("view.write_picture"), values, None);
-            return false;
+            return Some(crop(&image, rect, ctx.pixels_per_point()));
         }
-        if asked {
+        if !self.asked && ctx.cumulative_pass_nr() > self.seen {
+            self.asked = true;
             let put = Arc::clone(&self.shot);
             ctx.request_screenshot(move |image| *lock(&put) = Some(image));
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
         input_unanswered(ctx);
-        true
+        None
+    }
+}
+
+/// Where a picture of the view goes.
+#[derive(Debug)]
+pub(super) enum PictureTo {
+    /// Into a PNG file.
+    File(PathBuf),
+    /// Onto the clipboard.
+    Clipboard,
+}
+
+/// A picture of the view that is wanted and not yet taken.
+pub(super) struct Saving {
+    to: PictureTo,
+    shot: Shot,
+}
+
+impl Saving {
+    pub(super) fn new(to: PictureTo, ctx: &Context) -> Saving {
+        Saving {
+            to,
+            shot: Shot::new(ctx),
+        }
     }
 
-    /// Whether the toolkit is to be asked for the picture in the frame `frame`; true once.
-    pub(super) fn due(&mut self, frame: u64) -> bool {
-        let due = !self.asked && frame > self.seen;
-        self.asked |= due;
-        due
+    /// Carries the picture of the view `rect` on. Once it is there, the part of the view goes to
+    /// the clipboard or to `view.write_picture`; `false` then.
+    pub(super) fn step(
+        &mut self,
+        ui: &Ui,
+        cx: &mut PanelContext<'_>,
+        rect: Rect,
+        shared: &Mutex<Shared>,
+    ) -> bool {
+        let Some(image) = self.shot.take(ui.ctx(), rect) else {
+            return true;
+        };
+        match &self.to {
+            PictureTo::Clipboard => ui.ctx().copy_image(image),
+            PictureTo::File(path) => {
+                lock(shared).picture = Some(image);
+                let values = ParamValues::from([(name("path"), Value::Path(path.clone()))]);
+                cx.run_command(command_id("view.write_picture"), values, None);
+            }
+        }
+        false
     }
 }
 
@@ -117,7 +147,8 @@ fn path_of(params: &ParamValues) -> PathBuf {
     }
 }
 
-/// Registers `view.save_picture` and the job that writes the file, `view.write_picture`.
+/// Registers `view.save_picture`, `view.copy_picture` and the job that writes the file,
+/// `view.write_picture`.
 pub(super) fn register(
     registrar: &mut Registrar<'_>,
     shared: &Arc<Mutex<Shared>>,
@@ -129,10 +160,18 @@ pub(super) fn register(
     let id = command_id("view.save_picture");
     let label = View3dText::SavePicture.english();
     let save = CommandDef::new(id, label, move |_, params| {
-        lock(&held).save = Some(path_of(params));
+        lock(&held).save = Some(PictureTo::File(path_of(params)));
         Ok(())
     });
     registrar.command(save.with_params(schema(vec![path_param()])))?;
+
+    let held = Arc::clone(shared);
+    let id = command_id("view.copy_picture");
+    let copy = CommandDef::new(id, View3dText::CopyPicture.english(), move |_, _| {
+        lock(&held).save = Some(PictureTo::Clipboard);
+        Ok(())
+    });
+    registrar.command(copy)?;
 
     let held = Arc::clone(shared);
     let id = command_id("view.write_picture");

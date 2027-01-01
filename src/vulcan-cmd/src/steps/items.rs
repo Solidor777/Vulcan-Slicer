@@ -139,7 +139,7 @@ fn commands(library: SharedLibrary) -> Vec<CommandDef> {
         ),
         with(
             "step.switch_item",
-            "Set item on",
+            "Switch item",
             switch,
             vec![
                 item(),

@@ -5,7 +5,7 @@
 use egui::Color32;
 use glam::DVec2;
 use vulcan_cmd::slice::{LayerRuns, PixelRun, Run, SeenLayer};
-use vulcan_cmd::{Issue, IssueKind, IssueList, LayerHeights};
+use vulcan_cmd::{Issue, IssueKind, IssueList, LayerHeights, SPARE_PX};
 
 use super::{Inks, Part, Turn, greys, scales};
 use crate::theme::{contrast_ratio, readable_on};
@@ -62,12 +62,12 @@ impl Tint {
 }
 
 /// Whether an issue of the kind `kind` marks cured pixels or those that stay liquid; none for a
-/// kind that marks no pixel.
+/// kind that marks no pixel. A model out of bounds marks the cured pixels at the screen's edge.
 fn marks_cured(kind: IssueKind) -> Option<bool> {
     match kind {
-        IssueKind::Island | IssueKind::Overhang => Some(true),
+        IssueKind::Island | IssueKind::Overhang | IssueKind::Bounds => Some(true),
         IssueKind::Trap | IssueKind::Cup => Some(false),
-        IssueKind::Bounds | IssueKind::Height | IssueKind::Empty => None,
+        IssueKind::Height | IssueKind::Empty => None,
     }
 }
 
@@ -161,7 +161,11 @@ impl<'a> Marks<'a> {
             .iter()
             .filter(|issue| !issue.hidden)
             .filter_map(|issue| {
-                let counted = self.heights.counted(layer, issue.layers.as_ref()?)?;
+                // A model out of bounds is so on every layer it cures.
+                let counted = match issue.kind {
+                    IssueKind::Bounds => layer,
+                    _ => self.heights.counted(layer, issue.layers.as_ref()?)?,
+                };
                 Some((issue, counted))
             })
             .collect();
@@ -170,15 +174,26 @@ impl<'a> Marks<'a> {
     }
 
     /// Whether `issue` marks the pixel at `at`, printer pixels from the top left as the plate is
-    /// seen from above, of a layer of `rows` rows, when the pixel is `lit`. An island or an
-    /// overhang marks what cures, a trap or a cup what stays liquid.
-    fn marks(&self, issue: &Issue, layer: u32, rows: u32, at: [f64; 2], lit: bool) -> bool {
+    /// seen from above, of a screen of `size` pixels, when the pixel is `lit`. An island or an
+    /// overhang marks what cures, a trap or a cup what stays liquid, and a model out of bounds
+    /// what cures nearer the screen's edge than a model may stand.
+    fn marks(&self, issue: &Issue, layer: u32, size: [u32; 2], at: [f64; 2], lit: bool) -> bool {
         let Some(cured) = marks_cured(issue.kind) else {
             return false;
         };
         let [wide, deep] = self.pixel_mm;
-        let at_mm = DVec2::new(at[0] * wide, (f64::from(rows) - at[1]) * deep);
-        cured == lit && issue.holds(layer, at_mm)
+        let at_mm = DVec2::new(at[0] * wide, (f64::from(size[1]) - at[1]) * deep);
+        let there = match issue.kind {
+            IssueKind::Bounds => {
+                let (min, max) = (issue.around.min, issue.around.max);
+                let near_edge = [0, 1]
+                    .into_iter()
+                    .any(|axis| at[axis] < SPARE_PX || at[axis] > f64::from(size[axis]) - SPARE_PX);
+                near_edge && at_mm.cmpge(min.truncate()).all() && at_mm.cmple(max.truncate()).all()
+            }
+            _ => issue.holds(layer, at_mm),
+        };
+        cured == lit && there
     }
 
     /// The box round `issue` on a screen of `rows` rows: its first corner and the one opposite,
@@ -202,7 +217,8 @@ impl<'a> Marks<'a> {
         part: Part,
         inks: &Inks,
     ) {
-        let rows = seen.runs.height();
+        let size = [seen.runs.width(), seen.runs.height()];
+        let rows = size[1];
         let scale = scales(part.zoom, part.tall);
         let width = part.size[0] as usize;
         for (issue, counted) in self.on(seen.index) {
@@ -221,7 +237,7 @@ impl<'a> Marks<'a> {
             // A dot is lit by any cured pixel under it, so a mark of what cures is looked for all
             // over the dot, and one of what stays liquid in its middle, as a dark dot is all dark.
             let places: [u32; 2] = match issue.kind {
-                IssueKind::Island | IssueKind::Overhang => [0, 1].map(|axis| {
+                IssueKind::Island | IssueKind::Overhang | IssueKind::Bounds => [0, 1].map(|axis| {
                     (self.pixel_mm[axis] / scale[axis] / MARK_MM)
                         .ceil()
                         .max(1.0) as u32
@@ -236,7 +252,7 @@ impl<'a> Marks<'a> {
                             let share = (f64::from(inside[axis]) + 0.5) / f64::from(places[axis]);
                             part.from[axis] + (dot[axis] as f64 + share) / scale[axis]
                         });
-                        self.marks(issue, counted, rows, at, lit)
+                        self.marks(issue, counted, size, at, lit)
                     })
                 })
             };
@@ -265,10 +281,11 @@ impl<'a> Marks<'a> {
         };
         let lit = greys(&seen.runs, one)[0] > 0;
         let centre = pixel.map(|px| px + 0.5);
+        let size = [seen.runs.width(), seen.runs.height()];
         self.on(seen.index)
             .into_iter()
             .rev()
-            .find(|&(issue, counted)| self.marks(issue, counted, seen.runs.height(), centre, lit))
+            .find(|&(issue, counted)| self.marks(issue, counted, size, centre, lit))
             .map(|(issue, _)| issue)
     }
 }

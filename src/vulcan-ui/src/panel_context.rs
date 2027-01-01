@@ -13,7 +13,7 @@ use glam::DAffine3;
 use vulcan_cmd::engine::Engine;
 use vulcan_cmd::ghosts::{HoleAsk, HoleGhost};
 use vulcan_cmd::slice::LostEdit;
-use vulcan_cmd::slice::{AllLayers, SeenLayer, SliceInfo};
+use vulcan_cmd::slice::{AllLayers, SeenLayer, SliceInfo, SliceState, SlicedBody};
 use vulcan_cmd::supports::ghost::{Ghost, GhostAsk};
 use vulcan_cmd::{
     Balance, CommandId, IssueList, JobId, Jobs, LayerHeights, ListRow, MeshFacts, PanelId,
@@ -55,6 +55,8 @@ pub(crate) enum PanelEffect {
     AskSkin(ObjectId),
     /// Draw the layers beside the one looked at on a plate, at these offsets from it.
     LookNear(ObjectId, Vec<i32>),
+    /// Build the body the slice of a plate cures, or free it.
+    WantBody(ObjectId, bool),
     /// Show a workspace with this panel in sight: not hidden and the open tab of its group.
     Reveal(Workspace, PanelId),
 }
@@ -284,6 +286,22 @@ impl<'a> PanelContext<'a> {
     pub(crate) fn look_near(&mut self, offsets: Vec<i32>) {
         self.effects
             .push(PanelEffect::LookNear(self.plate(), offsets));
+    }
+
+    /// The body the slice of the project's plate cures, once built.
+    pub(crate) fn sliced_body(&self) -> Option<Arc<SlicedBody>> {
+        self.env.engine.sliced_body(self.plate())
+    }
+
+    /// Queues asking for that body, or freeing it, when that changes what is held.
+    pub(crate) fn want_body(&mut self, wanted: bool) {
+        let plate = self.plate();
+        let held = self.env.engine.holds_body(plate);
+        // A body of a slice that no longer fits is held on, and nothing new is built for it.
+        let ready = self.env.engine.slice(plate).state == SliceState::Ready;
+        if wanted && ready && !held || !wanted && held {
+            self.effects.push(PanelEffect::WantBody(plate, wanted));
+        }
     }
 
     /// The last ghost of a change to supports that was worked out.

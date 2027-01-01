@@ -57,11 +57,11 @@ define_texts! {
         FirstSets => "properties.first_supports_sets"
             = "Lift, raft and braces are set by the first Supports step.",
         SetInPlaceBefore => "properties.set_before_supports"
-            = "Set tilt, scale and height in the Place before the supports.",
+            = "Set tilt, scale and height in Tilt and size, before the supports.",
         SetWithTools => "properties.place_with_tools"
             = "Use the tools to tilt, scale or raise.",
         SetWithToolsHelp => "properties.place_with_tools_help"
-            = "The tools add a Place step before the supports, so the supports are not resized.",
+            = "The tools add a Tilt and size step before the supports, so the supports are not resized.",
     }
 }
 
@@ -617,6 +617,12 @@ pub(crate) fn setting_rows(
                         let (change, response) =
                             show_field_axes(ui, def, &value, &env, Suffix::Hidden, open);
                         attach_label(&response, &label, name, def);
+                        // A box can be too narrow for its whole text.
+                        if let FieldValue::Single(Value::Text(text)) = &value
+                            && !text.is_empty()
+                        {
+                            response.clone().on_hover_text(text);
+                        }
                         follow_focus(&response);
                         if focus_wanted && enabled {
                             response.request_focus();

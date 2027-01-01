@@ -190,6 +190,9 @@ impl BenchState {
                 }
                 // A bench holds one panel and no dock.
                 PanelEffect::Reveal(..) => {}
+                PanelEffect::WantBody(plate, wanted) => {
+                    self.engine_mut().want_body(plate, wanted);
+                }
                 PanelEffect::LookNear(plate, offsets) => {
                     self.engine_mut().look_near(plate, &offsets);
                 }

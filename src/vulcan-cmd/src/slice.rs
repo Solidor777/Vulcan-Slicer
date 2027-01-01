@@ -2,6 +2,7 @@
 //! The slice held for each plate: whether it still fits the plate, the layer looked at, and the
 //! commands that make the slice and save it as a print file.
 
+mod body;
 mod input;
 mod measure;
 mod run;
@@ -27,15 +28,18 @@ use vulcan_io::MeshStore;
 use vulcan_profile::file_endings;
 use vulcan_resin::checks::{LayerFigure, PullVolume};
 use vulcan_resin::estimate::{layer_times_s, resin_ml};
-use vulcan_resin::print::{Format, Layers, layer_png, narrowed};
+use vulcan_resin::print::{Format, Layers, layer_png, narrowed, states_movement};
 use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
 /// Reading a layer as the plate is seen from above and measuring on it.
 pub use self::measure::{Measured, distance_mm, seen_greys, wall_mm};
+/// What a print cures, as meshes, which [`Engine::sliced_body`](crate::engine::Engine) gives.
+pub use vulcan_resin::body::Body as SlicedBody;
 /// The borders of the pieces of a [`SeenLayer`] and what is measured on them.
 pub use vulcan_resin::checks::{Cured, PieceOutline, borders, cure, outlines, triangles};
 /// A picture of the plate as a print file shows it.
+pub use vulcan_resin::print::Moves;
 pub use vulcan_resin::print::Picture as PreviewPicture;
 /// What the pixels of a [`SeenLayer`] are made of.
 pub use vulcan_resin::raster::{LayerRuns, Run};
@@ -225,6 +229,9 @@ pub struct SliceInfo {
     pub left_out: Vec<ParamName>,
     /// The gaps of broken meshes that slicing closed.
     pub gaps: Vec<LayerGaps>,
+    /// How each model that stands on the plate by itself is held on it in the last slice; empty
+    /// where one does.
+    pub stands: Arc<Vec<Stand>>,
     /// What each layer of the last slice cures, from the bottom up, as the fixes left it.
     pub figures: Arc<Vec<LayerFigure>>,
     /// The height of one layer of `figures`, millimetres. It differs from `layer_mm` from a change
@@ -242,6 +249,18 @@ pub struct SliceInfo {
     pub pictures: Arc<Vec<PreviewPicture>>,
 }
 
+/// What one model that stands on the plate, with the models attached to it and its supports,
+/// covers of the layers of a slice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stand {
+    /// The model that stands on the plate.
+    pub model: ObjectId,
+    /// What it covers of the first layer, mm^2.
+    pub contact_mm2: f64,
+    /// What it covers of the layer of which it covers most, mm^2.
+    pub largest_mm2: f64,
+}
+
 /// How long one layer takes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayerTime {
@@ -249,6 +268,9 @@ pub struct LayerTime {
     pub time_s: f64,
     /// How long it is lit, seconds.
     pub exposure_s: f64,
+    /// How the plate moves and rests around the exposure, as it goes into the print file; none for
+    /// a kind of file that states no movement.
+    pub moves: Option<Moves>,
 }
 
 /// What some of the layers of a slice take.
@@ -291,6 +313,10 @@ pub struct AllLayers {
     /// For each square, row by row as the plate is seen from above with its far edge first, the
     /// share of the layers of the print file that cure it: 0 for none, 255 for all.
     pub share: Vec<u8>,
+    /// The box round all that the layers of the print file cure: its first corner and the one past
+    /// it, printer pixels from the top left as the plate is seen from above. None where they cure
+    /// nothing.
+    pub lit: Option<[[u32; 2]; 2]>,
 }
 
 /// What printing a slice takes, with the values in use now.
@@ -432,6 +458,7 @@ struct Made {
     prepared: Arc<Prepared>,
     layers: Layers,
     gaps: Vec<LayerGaps>,
+    stands: Arc<Vec<Stand>>,
     /// What each layer cures, from the bottom, skipped layers too.
     figures: Arc<Vec<LayerFigure>>,
     /// Where the plate is pulled.
@@ -563,6 +590,8 @@ struct PlateSlice {
     names: BTreeMap<ObjectId, String>,
     /// The hand edits of the models on the plate that lost their place.
     lost: Vec<LostEdit>,
+    /// The body of the slice, while the view asks for it.
+    body: Option<body::Held>,
 }
 
 /// The slices of the open project.
@@ -596,6 +625,7 @@ impl PlateSlice {
             stopped: None,
             look: Look::default(),
             lost: Vec::new(),
+            body: None,
         }
     }
 
@@ -713,6 +743,7 @@ impl PlateSlice {
                         Some(LayerTime {
                             time_s,
                             exposure_s: of.exposure_of_layer_s(index),
+                            moves: states_movement(&of.file).then(|| *of.moves_of_layer(index)),
                         })
                     })
                     .collect()
@@ -1005,6 +1036,7 @@ impl Slices {
             }
             changed |= held.take_picture(pool);
             changed |= held.take_near(pool);
+            changed |= held.poll_body(pool);
         }
         changed
     }
@@ -1132,6 +1164,7 @@ impl Slices {
                 tried: false,
                 left_out: Vec::new(),
                 gaps: Vec::new(),
+                stands: Arc::default(),
                 figures: Arc::default(),
                 figures_layer_mm: 0.0,
                 volume: None,
@@ -1176,6 +1209,10 @@ impl Slices {
             gaps: held
                 .current()
                 .map_or_else(Vec::new, |made| made.gaps.clone()),
+            stands: held
+                .made
+                .as_ref()
+                .map_or_else(Arc::default, |made| Arc::clone(&made.stands)),
             figures: held
                 .made
                 .as_ref()

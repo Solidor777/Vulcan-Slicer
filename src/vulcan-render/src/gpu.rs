@@ -84,6 +84,14 @@ const IS_SELECTED: u32 = 2;
 const IS_DIMMED: u32 = 4;
 const IS_SUPPORTED: u32 = 8;
 
+/// How far toward the eye a finding is drawn: enough to pass the face it lies on, far less than
+/// the thickness of any wall.
+const FINDING_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState {
+    constant: -16,
+    slope_scale: -1.0,
+    clamp: 0.0,
+};
+
 /// The attributes of an instance.
 const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
     1 => Float32x3, 2 => Float32x3, 3 => Float32x3, 4 => Float32x3, 5 => Unorm8x4, 6 => Uint32,
@@ -147,7 +155,8 @@ const GHOST_OPACITY: u8 = 128;
 /// One object of the scene.
 #[derive(Clone, Debug)]
 pub struct SceneItem {
-    /// The number a pick answers with; below `u32::MAX`.
+    /// The number a pick answers with; below `u32::MAX`. An object has an even number, and its
+    /// supports have that number or the next one.
     pub object: u32,
     /// The object's mesh; nothing is drawn once it is dropped.
     pub mesh: Weak<Mesh>,
@@ -619,6 +628,7 @@ struct MeshPipeline {
     depth_write: bool,
     blend: Option<wgpu::BlendState>,
     write_mask: wgpu::ColorWrites,
+    bias: wgpu::DepthBiasState,
 }
 
 impl MeshPipeline {
@@ -667,7 +677,7 @@ impl MeshPipeline {
                 depth_write_enabled: Some(self.depth_write),
                 depth_compare: Some(self.depth_compare),
                 stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
+                bias: self.bias,
             }),
             multisample: wgpu::MultisampleState {
                 count: self.samples,
@@ -811,8 +821,11 @@ impl ViewRenderer {
             immediate_size: 0,
         });
         let make = |label, fragment, format: wgpu::TextureFormat, samples, kind| {
-            // A marking has the depth of the face it lies on, and so may a finding. A ghost hides
-            // nothing.
+            // A marking has the depth of the face it lies on, and so may a finding. A finding's
+            // triangles need not be those of that face, whose depth differs from theirs by a
+            // rounding at some pixels, so a finding is drawn a little toward the eye (polygon
+            // offset; Akenine-Moller et al., Real-Time Rendering, 4th ed., 2018, "Layering").
+            // A ghost hides nothing.
             let (depth_compare, depth_write, blend) = match kind {
                 ItemKind::Solid => (wgpu::CompareFunction::Less, true, None),
                 ItemKind::Marking | ItemKind::Finding => {
@@ -834,6 +847,10 @@ impl ViewRenderer {
                 depth_write,
                 blend,
                 write_mask: wgpu::ColorWrites::ALL,
+                bias: match kind {
+                    ItemKind::Finding => FINDING_BIAS,
+                    _ => wgpu::DepthBiasState::default(),
+                },
             }
             .build(device, &layout, &module)
         };
@@ -847,6 +864,7 @@ impl ViewRenderer {
             depth_write: false,
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
+            bias: wgpu::DepthBiasState::default(),
         };
         let cut_part = MeshPipeline {
             label: "view cut part",
@@ -1106,9 +1124,9 @@ impl ViewRenderer {
         let mut around: Option<Box3> = None;
         let mut instances = Vec::new();
         let supports = drawn.items.iter().filter(|item| item.support);
-        let supported: HashSet<u32> = supports.map(|item| item.object).collect();
+        let supported: HashSet<u32> = supports.map(|item| item.object / 2).collect();
         for (instance, item) in drawn.items.iter().enumerate() {
-            let held = supported.contains(&item.object);
+            let held = supported.contains(&(item.object / 2));
             push_instance(
                 &mut instances,
                 item,

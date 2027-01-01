@@ -8,13 +8,16 @@ use std::fmt::Write as _;
 
 use egui::{Align2, Rect, Sense, TextStyle};
 use vulcan_cmd::IssueSize;
-use vulcan_cmd::slice::SliceInfo;
+use vulcan_cmd::slice::{Moves, SliceInfo};
+use vulcan_graph::{Unit, built_in_name as name};
+use vulcan_profile::{Field, Kind, fields};
 
 use super::peel::go_to;
 use super::summary::grouped;
 use crate::PanelContext;
 use crate::lists::issues::size_text;
 use crate::strings::{Strings, define_texts};
+use crate::units;
 
 define_texts! {
     enum TableText {
@@ -34,10 +37,11 @@ define_texts! {
         ExposureHelp => "preview.table_exposure_help" = "How long the layer is lit.",
         RowHelp => "preview.table_row_help" = "Goes to this layer.",
         Copy => "preview.table_copy" = "Copy",
-        CopyHelp => "preview.table_copy_help" = "Copies the table as text with tabs.",
+        CopyHelp => "preview.table_copy_help" = "Copies the table, ready to paste into a spreadsheet.",
         /// The columns of the copied text, parted by tabs.
         CopyHead => "preview.table_copy_head"
             = "Layer\tHeight mm\tArea mm\u{b2}\tPull N\tTime s\tExposure s",
+        Same => "preview.table_same" = "Same on every layer:",
     }
 }
 
@@ -52,6 +56,71 @@ const COLUMNS: [(TableText, TableText); 6] = [
 ];
 /// The least width of a column, points.
 const LEAST_COLUMN: f32 = 80.0;
+/// The room the name of a column has beside it, points.
+const HEAD_ROOM: f32 = 16.0;
+
+/// A movement setting: the resin setting that names it, its unit and its value on a layer.
+type Movement = (&'static str, Unit, fn(&Moves) -> f64);
+
+/// The movement of a layer, in the order of the resin profile.
+const MOVEMENTS: [Movement; 9] = [
+    ("normal_lift_1", Unit::Millimetre, |of| of.lift[0].height_mm),
+    ("normal_lift_1_speed", Unit::MillimetrePerSecond, |of| {
+        of.lift[0].speed_mm_s
+    }),
+    ("normal_lift_2", Unit::Millimetre, |of| of.lift[1].height_mm),
+    ("normal_lift_2_speed", Unit::MillimetrePerSecond, |of| {
+        of.lift[1].speed_mm_s
+    }),
+    ("normal_return_1_speed", Unit::MillimetrePerSecond, |of| {
+        of.down_speed_mm_s[0]
+    }),
+    ("normal_return_2_speed", Unit::MillimetrePerSecond, |of| {
+        of.down_speed_mm_s[1]
+    }),
+    ("normal_rest_before_exposure", Unit::Second, |of| {
+        of.rest_before_exposure_s
+    }),
+    ("normal_rest_before_lift", Unit::Second, |of| {
+        of.rest_before_lift_s
+    }),
+    ("normal_rest_after_lift", Unit::Second, |of| {
+        of.rest_after_lift_s
+    }),
+];
+
+/// The movement settings of a print: those that differ between layers, which are columns, and
+/// those with one value on all layers.
+#[derive(Default)]
+struct Movements {
+    columns: Vec<(&'static Field, Movement)>,
+    same: Vec<(&'static Field, Unit, f64)>,
+}
+
+impl Movements {
+    /// The movement settings of `info`; none for a print file that states no movement.
+    fn of(info: &SliceInfo) -> Movements {
+        let mut all = Movements::default();
+        let mut moves = info.times.iter().flatten().filter_map(|of| of.moves);
+        let Some(first) = moves.next() else {
+            return all;
+        };
+        let moves: Vec<Moves> = moves.collect();
+        for movement in MOVEMENTS {
+            let (setting, unit, value) = movement;
+            let field = fields(Kind::Resin)
+                .iter()
+                .find(|field| field.def.name == name(setting))
+                .expect("a resin profile holds the setting");
+            if moves.iter().all(|of| value(of) == value(&first)) {
+                all.same.push((field, unit, value(&first)));
+            } else {
+                all.columns.push((field, movement));
+            }
+        }
+        all
+    }
+}
 
 /// The height of the top of layer `layer`, counted from 0, millimetres.
 fn height_mm(info: &SliceInfo, layer: usize) -> f64 {
@@ -65,26 +134,49 @@ fn times(info: &SliceInfo, layer: usize) -> Option<[f64; 2]> {
     Some([time.time_s, time.exposure_s])
 }
 
+/// The movement of layer `layer`; none where the layer has no time.
+fn moves(info: &SliceInfo, layer: usize) -> Option<Moves> {
+    info.times.get(layer).copied().flatten()?.moves
+}
+
 /// The cells of the row of layer `layer`, counted from 0, as a person reads them.
-fn cells(info: &SliceInfo, layer: usize) -> [String; 6] {
+fn cells(info: &SliceInfo, movements: &Movements, layer: usize) -> Vec<String> {
     let figure = &info.figures[layer];
     let [time, exposure] = times(info, layer).map_or_else(
         || ["-".to_owned(), "-".to_owned()],
         |times| times.map(|seconds| format!("{seconds:.1} s")),
     );
-    [
+    let mut cells = vec![
         grouped(layer as u64 + 1),
-        format!("{:.2} mm", height_mm(info, layer)),
+        format!("{} mm", units::number(height_mm(info, layer))),
         size_text(&IssueSize::AreaMm2(figure.area_mm2)),
         size_text(&IssueSize::ForceN(figure.pull_n)),
         time,
         exposure,
-    ]
+    ];
+    let moves = moves(info, layer);
+    cells.extend(movements.columns.iter().map(|&(_, (_, unit, value))| {
+        moves.map_or_else(
+            || "-".to_owned(),
+            |of| units::display_number(unit, value(&of)),
+        )
+    }));
+    cells
 }
 
 /// The whole table as text, a line for each layer and its cells parted by tabs.
 fn text(strings: &Strings, info: &SliceInfo) -> String {
     let mut text = strings.text(TableText::CopyHead).to_owned();
+    // The copied table holds every movement setting, also one with a single value.
+    let stated = info.times.iter().flatten().any(|of| of.moves.is_some());
+    let movements = if stated { &MOVEMENTS[..] } else { &[] };
+    for &(setting, unit, _) in movements {
+        let field = fields(Kind::Resin)
+            .iter()
+            .find(|field| field.def.name == name(setting))
+            .expect("a resin profile holds the setting");
+        let _ = write!(text, "\t{} {}", field.def.label, units::suffix(unit));
+    }
     text.push('\n');
     for (layer, figure) in info.figures.iter().enumerate() {
         let [time, exposure] = times(info, layer).map_or_else(
@@ -92,7 +184,7 @@ fn text(strings: &Strings, info: &SliceInfo) -> String {
             |times| times.map(|seconds| format!("{seconds:.2}")),
         );
         // Writing to a string does not fail.
-        let _ = writeln!(
+        let _ = write!(
             text,
             "{}\t{:.3}\t{:.3}\t{:.2}\t{time}\t{exposure}",
             layer + 1,
@@ -100,17 +192,43 @@ fn text(strings: &Strings, info: &SliceInfo) -> String {
             figure.area_mm2,
             figure.pull_n,
         );
+        let moves = moves(info, layer);
+        for &(_, unit, value) in movements {
+            let value = moves.map_or_else(String::new, |of| {
+                units::number(units::to_display(unit, value(&of)))
+            });
+            let _ = write!(text, "\t{value}");
+        }
+        text.push('\n');
     }
     text
 }
 
-/// The place of each column in the row `row`.
-fn columns(row: Rect) -> [Rect; 6] {
-    let width = row.width() / COLUMNS.len() as f32;
-    std::array::from_fn(|column| {
-        let left = row.left() + width * column as f32;
-        Rect::from_x_y_ranges(left..=left + width, row.y_range())
+/// The place of each column in the row `row`: each has its least width of `least` and an equal
+/// share of what is left.
+fn columns(row: Rect, least: &[f32]) -> impl Iterator<Item = Rect> {
+    let spare = (row.width() - least.iter().sum::<f32>()) / least.len() as f32;
+    least.iter().scan(row.left(), move |left, width| {
+        let right = *left + width + spare;
+        let place = Rect::from_x_y_ranges(*left..=right, row.y_range());
+        *left = right;
+        Some(place)
     })
+}
+
+/// Writes the movement settings that have one value on all layers.
+fn same_line(ui: &mut egui::Ui, strings: &Strings, movements: &Movements) {
+    if movements.same.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(strings.text(TableText::Same));
+        for &(field, unit, value) in &movements.same {
+            let value = units::display_number(unit, value);
+            ui.label(format!("{} {value}", field.def.label))
+                .on_hover_text(&field.def.help);
+        }
+    });
 }
 
 /// Draws the button that copies the table, the names of the columns and the rows in view. A click
@@ -124,23 +242,44 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, info: &SliceInf
     {
         ui.ctx().copy_text(text(strings, info));
     }
+    let movements = Movements::of(info);
+    same_line(ui, strings, &movements);
     let shown = cx.session().view_state().layer as usize;
-    let width = ui
-        .available_width()
-        .max(LEAST_COLUMN * COLUMNS.len() as f32);
+    let heads: Vec<(&str, &str)> = COLUMNS
+        .iter()
+        .map(|&(label, help)| (strings.text(label), strings.text(help)))
+        .chain(
+            movements
+                .columns
+                .iter()
+                .map(|(field, _)| (field.def.label.as_str(), field.def.help.as_str())),
+        )
+        .collect();
+    let font = TextStyle::Body.resolve(ui.style());
+    let least: Vec<f32> = heads
+        .iter()
+        .map(|&(label, _)| {
+            let colour = ui.visuals().text_color();
+            let galley = ui
+                .painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), colour);
+            (galley.size().x + HEAD_ROOM).max(LEAST_COLUMN)
+        })
+        .collect();
+    let width = ui.available_width().max(least.iter().sum());
     let height = ui.spacing().interact_size.y;
     egui::ScrollArea::horizontal().show(ui, |ui| {
         ui.set_width(width);
         let (head, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-        for (place, (label, help)) in columns(head).into_iter().zip(COLUMNS) {
-            let label = egui::Label::new(egui::RichText::new(strings.text(label)).strong());
-            ui.put(place, label).on_hover_text(strings.text(help));
+        for (place, (label, help)) in columns(head, &least).zip(heads) {
+            let label = egui::Label::new(egui::RichText::new(label).strong());
+            ui.put(place, label).on_hover_text(help);
         }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show_rows(ui, height, info.figures.len(), |ui, rows| {
                 for layer in rows {
-                    let cells = cells(info, layer);
+                    let cells = cells(info, &movements, layer);
                     let size = egui::vec2(width, height);
                     let (row, response) = ui.allocate_exact_size(size, Sense::click());
                     let called = format!(
@@ -158,8 +297,7 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, info: &SliceInf
                         ui.painter()
                             .rect_filled(row, 0.0, visuals.widgets.hovered.weak_bg_fill);
                     }
-                    let font = TextStyle::Body.resolve(ui.style());
-                    for (place, cell) in columns(row).into_iter().zip(cells) {
+                    for (place, cell) in columns(row, &least).zip(cells) {
                         let at = place.center();
                         let colour = visuals.text_color();
                         ui.painter()

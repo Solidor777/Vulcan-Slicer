@@ -84,7 +84,7 @@ pub(crate) fn raft(
         return Ok(None);
     }
     let mut mesh = Mesh::default();
-    match base.raft {
+    match base.raft() {
         Raft::None => return Ok(None),
         Raft::Plate { thickness_mm } => {
             let mut points = footprint(placed, task)?;

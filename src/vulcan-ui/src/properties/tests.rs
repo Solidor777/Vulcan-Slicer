@@ -120,7 +120,7 @@ fn a_place_after_supports_offers_no_tilt_scale_or_height() {
     for label in ["Scale X", "Scale Y", "Scale Z", "Keep proportions"] {
         assert!(bench.harness.query_by_label(label).is_none(), "{label}");
     }
-    let note = "Set tilt, scale and height in the Place before the supports.";
+    let note = "Set tilt, scale and height in Tilt and size, before the supports.";
     assert!(bench.harness.query_by_label(note).is_some());
 }
 

@@ -36,7 +36,7 @@ impl PartialEq for Colours {
 }
 
 /// A colour for each layer.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LayerColours {
     /// The height of one layer, in millimetres. The first layer starts at z = 0.
     pub layer_mm: f64,
@@ -49,7 +49,7 @@ pub struct LayerColours {
 }
 
 /// What the colours by layer tell beyond the height.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Detail {
     /// Nothing: every face has the colour of its height.
     #[default]
@@ -61,7 +61,7 @@ pub enum Detail {
 }
 
 /// A number for each cell of the space over the plate, and the colours the numbers blend through.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PartColours {
     /// The width, depth and height of one cell, millimetres. The first cell starts at the corner
     /// of the plate at the origin.
@@ -78,7 +78,7 @@ pub struct PartColours {
 }
 
 /// The colours of faces that look down.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UndersideColours {
     /// Of a face that lies on the plate.
     pub on_plate: [u8; 3],

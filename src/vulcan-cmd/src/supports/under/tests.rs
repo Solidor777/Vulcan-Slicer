@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_geom::Mesh;
-use vulcan_graph::{KindId, ObjectId, Value, scene};
+use vulcan_graph::{BodyRole, KindId, ObjectId, ParamValues, Value, built_in_name as name, scene};
 use vulcan_io::write_stl;
 
 use crate::checks::CheckState;
-use crate::fixtures::{Scene, link};
+use crate::fixtures::{Scene, cmd, link};
 use crate::issues::tests::save_resin;
 use crate::supports::tests::Bench;
 use crate::{FixAct, IssueKind, IssueSize};
@@ -226,16 +226,162 @@ fn a_flat_underside_is_held_by_supports_as_far_apart_as_the_rules_put_them() {
     bench.close();
 }
 
+/// The width of what the supports of `model` print, its raft included.
+fn supports_width(bench: &Bench, model: ObjectId) -> f64 {
+    let bodies = bench.engine.evaluator().bodies(model, None).unwrap();
+    let mut bodies = bodies.bodies.iter();
+    let supports = bodies.find(|body| body.role == BodyRole::Support).unwrap();
+    let bounds = supports.mesh.bounds().unwrap();
+    bounds.max.x - bounds.min.x
+}
+
+/// How many warnings the steps of `model` give.
+fn warnings(bench: &Bench, model: ObjectId) -> usize {
+    let document = bench.engine.session().editor().document();
+    scene::steps_of(document, model)
+        .into_iter()
+        .map(|step| bench.engine.evaluator().state(model, step).warnings.len())
+        .sum()
+}
+
 #[test]
-fn a_support_under_a_model_that_stands_brings_no_raft_to_warn_of() {
-    let (mut bench, _) = table("no-raft");
-    hold(&mut bench, &[15.0], &[15.0]);
+fn a_support_under_a_standing_model_keeps_the_raft_for_when_it_is_lifted() {
+    let (mut bench, _) = table("raft");
+    hold(&mut bench, &[5.0, 25.0], &[15.0]);
     let model = bench.model();
     let document = bench.engine.session().editor().document();
-    let warnings: Vec<_> = scene::steps_of(document, model)
+    let step = scene::steps_of(document, model)
         .into_iter()
-        .flat_map(|step| bench.engine.evaluator().state(model, step).warnings)
+        .find(|&step| {
+            *document.object(step).unwrap().kind() == KindId::parse(scene::SUPPORTS).unwrap()
+        })
+        .unwrap();
+    // Standing, there is no raft and nothing to say of it.
+    assert_eq!(warnings(&bench, model), 0);
+    assert!(supports_width(&bench, model) < 30.0);
+
+    let lift = |bench: &mut Bench, mm: f64| {
+        let set = [
+            ("step", link(step)),
+            ("name", Value::Text("lift".to_owned())),
+            ("value", Value::mm(mm)),
+        ];
+        bench.run("step.set", &set);
+    };
+    lift(&mut bench, 5.0);
+    // The raft reaches past the table of 30 mm.
+    assert!(supports_width(&bench, model) > 30.0);
+    assert_eq!(warnings(&bench, model), 0);
+
+    lift(&mut bench, 0.5);
+    assert!(warnings(&bench, model) > 0);
+    bench.close();
+}
+
+/// Runs a command without waiting for its job.
+fn press(bench: &mut Bench, command: &str, settings: &[(&str, Value)]) {
+    let settings: ParamValues = settings
+        .iter()
+        .map(|(id, value)| (name(id), value.clone()))
         .collect();
-    assert!(warnings.is_empty(), "{warnings:?}");
+    bench.engine.run(&cmd(command), &settings, None).unwrap();
+}
+
+/// Every model of the project.
+fn models(bench: &Bench) -> Vec<ObjectId> {
+    let document = bench.engine.session().editor().document();
+    document
+        .objects_of_kind(&KindId::parse(scene::MODEL).unwrap())
+        .map(|model| model.id())
+        .collect()
+}
+
+/// The places under the top of each of `models`, as `support.place_all` takes them.
+fn under_each(bench: &Bench, models: &[ObjectId]) -> [(&'static str, Value); 2] {
+    let (mut each, mut at) = (Vec::new(), Vec::new());
+    for &model in models {
+        let low = bench.engine.world_box(model).unwrap().min;
+        for x in [5.0, 25.0] {
+            each.push(model);
+            at.push(Value::Point3(low + DVec3::new(x, 15.0, 8.0)));
+        }
+    }
+    [("models", Value::RefList(each)), ("at", Value::List(at))]
+}
+
+/// Waits for every job, then counts the tips of each model.
+fn tips(bench: &mut Bench) -> Vec<usize> {
+    bench.pump_until(|engine| {
+        let mut jobs = engine.jobs().iter();
+        !jobs.any(|job| job.state == crate::JobState::Running) && engine.is_settled()
+    });
+    models(bench)
+        .into_iter()
+        .map(|model| {
+            let bodies = bench.engine.evaluator().bodies(model, None).unwrap();
+            let supports = bodies.supports.as_ref();
+            supports.map_or(0, |supports| supports.set.tips.len())
+        })
+        .collect()
+}
+
+#[test]
+fn linked_copies_get_each_support_once() {
+    let (mut bench, _) = table("linked");
+    let original = bench.model();
+    bench.run(
+        "object.copy",
+        &[("objects", Value::RefList(vec![original]))],
+    );
+    let both = models(&bench);
+    // Turned a quarter, as filling the plate may turn a copy, its places fall on other spots.
+    let turn = [
+        ("objects", Value::RefList(vec![both[1]])),
+        (
+            "by",
+            Value::Rotation(DVec3::Z * std::f64::consts::FRAC_PI_2),
+        ),
+    ];
+    bench.run("object.turn", &turn);
+    let all = under_each(&bench, &both);
+    let low = bench.engine.world_box(original).unwrap().min;
+    let places = [5.0, 25.0].map(|x| Value::Point3(low + DVec3::new(x, 15.0, 8.0)));
+    let one = [
+        ("model", link(original)),
+        ("at", Value::List(places.to_vec())),
+    ];
+
+    // Each press is made before the one before it is done.
+    press(&mut bench, "support.place_all", &all);
+    press(&mut bench, "support.place_all", &all);
+    press(&mut bench, "support.place_under", &one);
+
+    assert_eq!(tips(&mut bench), [2, 2]);
+    bench.close();
+}
+
+#[test]
+fn supports_under_several_models_are_one_undo() {
+    let (mut bench, _) = table("several");
+    let original = bench.model();
+    bench.run(
+        "object.copy",
+        &[("objects", Value::RefList(vec![original]))],
+    );
+    let copy = models(&bench)[1];
+    bench.run(
+        "object.separate",
+        &[("objects", Value::RefList(vec![copy]))],
+    );
+    let entries = |bench: &Bench| bench.engine.session().editor().history().undo_len();
+    let before = entries(&bench);
+    let all = under_each(&bench, &models(&bench));
+
+    press(&mut bench, "support.place_all", &all);
+
+    assert_eq!(tips(&mut bench), [2, 2]);
+    assert_eq!(entries(&bench), before + 1);
+    bench.run("edit.undo", &[]);
+    assert_eq!(tips(&mut bench), [0, 0]);
     bench.close();
 }

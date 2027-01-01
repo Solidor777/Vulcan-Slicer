@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::containers::menu::MenuButton;
 use eframe::egui::{self, Ui};
 use vulcan_cmd::plate::print_settings;
-use vulcan_cmd::{CommandDef, KeyChord, ParamValues, Registrar, RegistryError, Value};
+use vulcan_cmd::slice::SliceState;
+use vulcan_cmd::{Action, CommandDef, KeyChord, ParamValues, Registrar, RegistryError, Value};
 use vulcan_graph::{KindId, ObjectId, scene};
 use vulcan_render::{Colours, CutPlane, Detail, LayerColours, Light, Look};
 
-use super::bars::View3dText;
+use super::bars::{View3dText, hint};
 use super::colours;
 use super::section::{options, param, schema};
 use super::{Shared, chosen, command_id, lock, name};
@@ -55,6 +56,8 @@ pub(super) struct Show {
 pub(super) struct Choices {
     pub(super) look: Look,
     pub(super) colours: ColourChoice,
+    /// The sliced layers stand in place of the models.
+    pub(super) layers: bool,
     pub(super) light: Light,
     pub(super) show: Show,
     /// The cross-section keeps the other side.
@@ -70,6 +73,7 @@ impl Choices {
         Choices {
             look: Look::default(),
             colours: ColourChoice::default(),
+            layers: false,
             light: Light::default(),
             show: Show {
                 issues,
@@ -158,6 +162,17 @@ const LOOKS: [MenuChoice<Look>; 3] = [
         "wire",
         View3dText::Wireframe,
         View3dText::WireframeHelp,
+    ),
+];
+
+/// What is drawn: the models, or the layers sliced from them.
+const BODIES: [MenuChoice<bool>; 2] = [
+    (false, "models", View3dText::Models, View3dText::ModelsHelp),
+    (
+        true,
+        "layers",
+        View3dText::SlicedLayers,
+        View3dText::SlicedLayersHelp,
     ),
 ];
 
@@ -258,18 +273,43 @@ fn choice_command<T: Copy + Send + Sync + 'static>(
     )]))
 }
 
-/// Registers `view.look`, `view.xray`, `view.colours`, `view.light` and `view.show`.
+/// `command` with the shortcut of each of the choices in `keys`.
+fn with_keys(command: CommandDef, keys: &[(&str, &str)]) -> CommandDef {
+    keys.iter().fold(command, |command, &(option, key)| {
+        let chord = KeyChord::parse(key).expect("a built-in shortcut is valid");
+        command.with_choice_shortcut(option, chord)
+    })
+}
+
+/// Registers `view.look`, `view.body`, `view.xray`, `view.colours`, `view.light` and `view.show`.
 pub(super) fn register(
     registrar: &mut Registrar<'_>,
     shared: &Arc<Mutex<Shared>>,
 ) -> Result<(), RegistryError> {
-    registrar.command(choice_command(
+    let look = choice_command(
         shared,
         "view.look",
         View3dText::Look,
         "look",
         &LOOKS,
         |choices, look| choices.look = look,
+    );
+    // X-ray has the key of `view.xray`.
+    registrar.command(with_keys(
+        look,
+        &[("solid", "Shift+S"), ("wire", "Shift+W")],
+    ))?;
+    let body = choice_command(
+        shared,
+        "view.body",
+        View3dText::Body,
+        "body",
+        &BODIES,
+        |choices, layers| choices.layers = layers,
+    );
+    registrar.command(with_keys(
+        body,
+        &[("models", "Shift+M"), ("layers", "Shift+L")],
     ))?;
     let held = Arc::clone(shared);
     let id = command_id("view.xray");
@@ -285,13 +325,23 @@ pub(super) fn register(
     });
     let chord = KeyChord::parse("Shift+X").expect("a built-in shortcut is valid");
     registrar.command(xray.with_shortcut(chord))?;
-    registrar.command(choice_command(
+    let colours = choice_command(
         shared,
         "view.colours",
         View3dText::Colours,
         "colours",
         &COLOURS,
         |choices, colours| choices.colours = colours,
+    );
+    registrar.command(with_keys(
+        colours,
+        &[
+            ("own", "Shift+O"),
+            ("peel", "Shift+P"),
+            ("overhang", "Shift+H"),
+            ("zones", "Shift+Z"),
+            ("contact", "Shift+C"),
+        ],
     ))?;
     registrar.command(choice_command(
         shared,
@@ -386,12 +436,40 @@ pub(super) fn bar(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shared>
     // The menus draw from a copy, so no lock is held while they run commands.
     let held = *lock(shared).choices();
     let shown = lock(shared).show();
-    let lit = held.look != Look::default();
+    let supporting = {
+        let shared = lock(shared);
+        shared.support && !shared.preview
+    };
+    // Why the sliced layers cannot show now.
+    let refused = {
+        let slice = cx.slice();
+        if supporting {
+            Some(View3dText::LayersNotInSupport)
+        } else if slice.figures.is_empty() {
+            Some(View3dText::SliceFirst)
+        } else {
+            (slice.state != SliceState::Ready).then_some(View3dText::SliceAgain)
+        }
+    };
+    let layered = held.layers && refused.is_none();
+    let lit = held.look != Look::default() || held.layers;
     let texts = (View3dText::Look, View3dText::LookHelp);
     menu(ui, cx, texts, lit, |ui, cx| {
         for (look, id, text, help) in LOOKS {
             let on = held.look == look;
-            entry(ui, cx, on, (text, help), "view.look", ("look", id));
+            if look == Look::Wire && layered {
+                greyed(ui, cx, on, text, View3dText::LayersNoWire);
+            } else {
+                entry(ui, cx, on, (text, help), "view.look", ("look", id));
+            }
+        }
+        ui.separator();
+        for (layers, id, text, help) in BODIES {
+            let on = held.layers == layers;
+            match refused {
+                Some(why) if layers => greyed(ui, cx, on, text, why),
+                _ => entry(ui, cx, on, (text, help), "view.body", ("body", id)),
+            }
         }
     });
     let lit = held.colours != ColourChoice::default();
@@ -401,9 +479,9 @@ pub(super) fn bar(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shared>
         for (colours, id, text, help) in COLOURS {
             let on = held.colours == colours;
             if colours == ColourChoice::Peel && !sliced {
-                let button = egui::Button::selectable(on, cx.strings().text(text));
-                ui.add_enabled(false, button)
-                    .on_disabled_hover_text(cx.strings().text(View3dText::SliceFirst));
+                greyed(ui, cx, on, text, View3dText::SliceFirst);
+            } else if colours == ColourChoice::Overhang && layered {
+                greyed(ui, cx, on, text, View3dText::LayersNoOverhang);
             } else {
                 entry(ui, cx, on, (text, help), "view.colours", ("colours", id));
             }
@@ -453,6 +531,13 @@ fn menu(
     response.on_hover_text(help);
 }
 
+/// A choice that cannot be made now, which says `why` on hover.
+fn greyed(ui: &mut Ui, cx: &PanelContext<'_>, on: bool, text: View3dText, why: View3dText) {
+    let button = egui::Button::selectable(on, cx.strings().text(text));
+    ui.add_enabled(false, button)
+        .on_disabled_hover_text(cx.strings().text(why));
+}
+
 /// One choice of a menu, which runs `command` with `setting`.
 fn entry(
     ui: &mut Ui,
@@ -462,9 +547,14 @@ fn entry(
     command: &str,
     (param, id): (&str, &str),
 ) {
+    let action = Action::Choice {
+        command: command_id(command),
+        option: id.to_owned(),
+    };
+    let help = hint(cx, &action, cx.strings().text(help));
     let response = ui
         .selectable_label(on, cx.strings().text(text))
-        .on_hover_text(cx.strings().text(help));
+        .on_hover_text(help);
     if response.clicked() {
         let values = ParamValues::from([(name(param), Value::Choice(id.to_owned()))]);
         cx.run_command(command_id(command), values, None);

@@ -36,8 +36,9 @@ pub(super) struct Extra {
 
 /// What a pick saw at a pixel.
 pub(super) struct Hit {
-    /// The model, whether the pixel shows its supports, and the point seen.
-    pub(super) model: ObjectId,
+    /// The model, none on the sliced layers; whether the pixel shows its supports, and the point
+    /// seen.
+    pub(super) model: Option<ObjectId>,
     pub(super) support: bool,
     pub(super) point: DVec3,
 }
@@ -56,6 +57,9 @@ pub(super) struct Surroundings<'a> {
     pub(super) cut: Option<CutPlane>,
     /// What is drawn over the models.
     pub(super) extras: &'a [Extra],
+    /// What is drawn in place of the models, once its meshes are on the graphics card; empty
+    /// where the models show.
+    pub(super) body: &'a [Extra],
     pub(super) look: Look,
     pub(super) light: Light,
     pub(super) colours: Colours,
@@ -78,6 +82,8 @@ pub(super) struct Worn {
     pub(super) models: Vec<(ObjectId, [f32; 3])>,
     /// Each part of a template that is drawn: its model, how it is drawn and its mesh.
     pub(super) templates: Vec<(ObjectId, ItemKind, Arc<Mesh>)>,
+    /// The table of colours by layer the models are painted with.
+    pub(super) layers: Option<Arc<LayerColours>>,
 }
 
 /// What a worker builds of one block of a mesh.
@@ -143,6 +149,7 @@ impl Picture {
                 palette: Palette::PRINT,
                 models: Vec::new(),
                 templates: Vec::new(),
+                layers: None,
             },
             texture: None,
         }
@@ -177,20 +184,8 @@ impl Picture {
                 Some(TaskEnd::Cancelled) | None => {}
             }
         }
-        let extras: Vec<SceneItem> = scene
-            .extras
-            .iter()
-            .map(|extra| SceneItem {
-                object: 0,
-                mesh: Arc::downgrade(&extra.mesh),
-                placement: extra.placement,
-                colour: extra.colour,
-                selected: false,
-                dimmed: false,
-                kind: extra.kind,
-                support: false,
-            })
-            .collect();
+        let extras: Vec<SceneItem> = scene.extras.iter().map(extra_item).collect();
+        let body: Vec<SceneItem> = scene.body.iter().map(extra_item).collect();
         // A mesh of one block is built here, so that a ghost that changes with the pointer does
         // not go out of the picture while a worker builds it.
         for (mesh, index) in self.renderer.missing_blocks(&extras) {
@@ -203,6 +198,7 @@ impl Picture {
             .iter()
             .flat_map(|model| items(&model.look, 0).chain(items(&model.templates, UNPICKED)))
             .chain(extras.iter().cloned())
+            .chain(body.iter().cloned())
             .collect();
         let blocks = self.renderer.missing_blocks(&wanted);
         let wires = if scene.look == Look::Wire {
@@ -275,8 +271,16 @@ impl Picture {
             self.worn.models.clear();
             self.worn.templates.clear();
         }
-        let mut drawn = Vec::new();
-        for model in models {
+        // The models stay until all of what takes their place can be drawn.
+        let coming = scene.body.iter().any(|extra| {
+            let address = Arc::as_ptr(&extra.mesh).addr();
+            keys.iter()
+                .any(|&(held, _, part)| held == address && part == Part::Block)
+        });
+        behind |= coming;
+        let replaced = !body.is_empty() && !coming;
+        let mut drawn = if replaced { body } else { Vec::new() };
+        for model in models.iter().filter(|_| !replaced) {
             let Some((parts, own)) = self.ready.get(&model.id) else {
                 continue;
             };
@@ -330,11 +334,13 @@ impl Picture {
         drawn.extend(extras);
         let colours = match &scene.colours {
             Colours::Layers(wanted) => {
-                let same = self.layers.as_ref().filter(|held| {
-                    held.layer_mm == wanted.layer_mm && held.colours == wanted.colours
-                });
+                let same = self.layers.as_ref().filter(|held| **held == *wanted);
                 let table = Arc::clone(same.unwrap_or(wanted));
                 self.layers = Some(Arc::clone(&table));
+                #[cfg(test)]
+                {
+                    self.worn.layers = Some(Arc::clone(&table));
+                }
                 Colours::Layers(table)
             }
             other => other.clone(),
@@ -393,13 +399,14 @@ impl Picture {
     pub(super) fn take_pick(&mut self) -> Option<Vec<Hit>> {
         let hits = self.renderer.take_pick()?;
         let hit = |hit: PickHit| {
-            Some(Hit {
-                model: *self.numbers.get(hit.object as usize / 2)?,
-                support: hit.object % 2 == 1,
+            let model = self.numbers.get(hit.object as usize / 2).copied();
+            Hit {
+                model,
+                support: model.is_some() && hit.object % 2 == 1,
                 point: hit.point,
-            })
+            }
         };
-        Some(hits.into_iter().filter_map(hit).collect())
+        Some(hits.into_iter().map(hit).collect())
     }
 }
 
@@ -408,6 +415,19 @@ impl Drop for Picture {
         if let Some((id, _)) = self.texture {
             self.state.renderer.write().free_texture(&id);
         }
+    }
+}
+
+fn extra_item(extra: &Extra) -> SceneItem {
+    SceneItem {
+        object: 0,
+        mesh: Arc::downgrade(&extra.mesh),
+        placement: extra.placement,
+        colour: extra.colour,
+        selected: false,
+        dimmed: false,
+        kind: extra.kind,
+        support: false,
     }
 }
 

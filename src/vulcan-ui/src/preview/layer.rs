@@ -27,6 +27,7 @@ use crate::properties::slice_step;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
 use crate::theme::{self, Role};
+use crate::view3d::Shot;
 use crate::{PanelContext, PanelView, units};
 
 mod compare;
@@ -48,6 +49,9 @@ pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryErro
 
 define_texts! {
     enum LayerText {
+        CopyPicture => "preview.copy_layer_picture" = "Copy picture",
+        CopyPictureHelp => "preview.copy_layer_picture_help"
+            = "Puts this picture on the clipboard, ready to paste.",
         /// Placeholders: `number`, `count`.
         Heading => "preview.layer_of" = "Layer {number} of {count}",
         /// Placeholders: `height`, `area`, `width`, `depth`, `zoom`.
@@ -278,7 +282,7 @@ struct Scene {
     heights: LayerHeights,
     part: Part,
     /// Which outlines are drawn.
-    outlines: [bool; 6],
+    outlines: [bool; 8],
     filter: LayerFilter,
     /// Whether the map is drawn.
     map: bool,
@@ -500,6 +504,8 @@ pub(super) struct LayerPanel {
     below: Option<f32>,
     /// The picture of another layer than the one asked for, and since when it is shown.
     behind: Option<(f64, Arc<SeenLayer>)>,
+    /// A copy of the picture on its way to the clipboard.
+    copying: Option<Shot>,
 }
 
 impl Default for LayerPanel {
@@ -516,6 +522,7 @@ impl Default for LayerPanel {
             measure: Measure::default(),
             below: None,
             behind: None,
+            copying: None,
         }
     }
 }
@@ -596,8 +603,20 @@ impl LayerPanel {
             outlines::menu(ui, cx);
             filters::menu(ui, cx);
             measure::button(ui, cx);
+            let copy = ui
+                .button(strings.text(LayerText::CopyPicture))
+                .on_hover_text(strings.text(LayerText::CopyPictureHelp));
+            if copy.clicked() {
+                self.copying = Some(Shot::new(ui.ctx()));
+            }
         });
         self.below = Some(ui.cursor().top() - top);
+        if let Some(shot) = &mut self.copying
+            && let Some(image) = shot.take(ui.ctx(), rect)
+        {
+            ui.ctx().copy_image(image);
+            self.copying = None;
+        }
     }
 
     /// Whether the picture drawn has been that of another layer than `wanted` for too long to
@@ -916,6 +935,17 @@ impl LayerPanel {
                 .map_or(&[][..], |drawn| &drawn.triangles);
             traced.paint(&painter, frame, view.outlines, triangles);
         }
+        let lit = seen.runs.lit_bounds().map(|[[x0, y0], [x1, y1]]| {
+            let width = seen.runs.width();
+            let [x0, x1] = if mirrored {
+                [width - x1, width - x0]
+            } else {
+                [x0, x1]
+            };
+            [[x0, y0], [x1, y1]]
+        });
+        let print = cx.all_layers().and_then(|all| all.lit);
+        outlines::boxes(&painter, frame, view.outlines, lit, print);
         if let Some(x) = split_line {
             let stroke = Stroke::new(1.0, grid);
             painter.vline(x, rect.y_range(), stroke);

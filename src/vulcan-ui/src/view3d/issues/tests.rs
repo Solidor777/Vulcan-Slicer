@@ -143,6 +143,21 @@ fn switched_off_only_the_chosen_issue_is_drawn() {
 }
 
 #[test]
+fn over_a_colour_view_only_the_chosen_issue_has_its_shape() {
+    let (mut bench, ui_mod, cup, _) = view_of_a_cup();
+    assert!(lock(&ui_mod.shared).issues_drawn[0] > 0);
+
+    let choice = Value::Choice("overhang".to_owned());
+    bench.run("view.colours", &[("colours", choice)]);
+    settle(&mut bench);
+    assert_eq!(lock(&ui_mod.shared).issues_drawn[0], 0);
+
+    bench.run("issue.go_to", &[("key", Value::Text(cup))]);
+    settle(&mut bench);
+    assert_eq!(lock(&ui_mod.shared).issues_drawn[0], 1);
+}
+
+#[test]
 fn the_issue_bar_closes() {
     let (mut bench, _ui_mod, cup, _) = view_of_a_cup();
     bench.run("issue.go_to", &[("key", Value::Text(cup))]);
@@ -299,4 +314,27 @@ fn the_bar_of_the_chosen_issue_covers_no_handle() {
             assert!(!bar.contains(at), "{bar:?} covers a handle at {at:?}");
         }
     }
+}
+
+#[test]
+fn the_height_beside_the_slider_shows_its_third_decimal() {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.import_boxes(&CUP);
+    bench.pick_resin();
+    let height = [
+        ("step", Value::Ref(Some(bench.first_of(scene::SLICE)))),
+        ("name", Value::Text("layer_height".to_owned())),
+        ("value", Value::mm(0.025)),
+    ];
+    bench.run("step.set", &height);
+    ui_mod.set_in_preview(true);
+    let plate = bench.first_of(scene::PLATE);
+    bench.wait_until("the layers are counted", |engine| {
+        engine.slice(plate).layers > 0 && engine.slice(plate).layer_mm == 0.025
+    });
+
+    bench.run("view.layer", &[("layer", Value::Int(4))]);
+    settle(&mut bench);
+
+    bench.harness.get_by_label_contains("0.125 mm");
 }

@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{Id, Painter, Pos2, Rect, Stroke, Ui};
 use glam::{DVec2, DVec3};
 use vulcan_cmd::slice::SliceInfo;
-use vulcan_cmd::{CommandDef, KeyChord, ParamValues, Registrar, RegistryError, Value};
+use vulcan_cmd::{Action, CommandDef, KeyChord, ParamValues, Registrar, RegistryError, Value};
 use vulcan_geom::Box3;
 use vulcan_graph::project::{Section, SectionAxis};
 use vulcan_graph::{ChoiceOption, ParamDef, ParamSchema, ParamType, Unit};
 use vulcan_render::{Camera, CutPlane};
 
-use super::bars::View3dText;
+use super::bars::{View3dText, hint};
 use super::{Shared, chosen, command_id, lock, name};
 use crate::editors::{show_field, taken_back};
 use crate::theme::{self, Role};
@@ -78,6 +78,9 @@ fn stepped(layer: u32, step: &str, number: u32) -> u32 {
         "down" => layer.saturating_sub(1),
         "up_ten" => layer.saturating_add(10),
         "down_ten" => layer.saturating_sub(10),
+        "first" => 0,
+        // The view brings it down to the top layer.
+        "last" => u32::MAX,
         _ => number,
     }
 }
@@ -156,6 +159,8 @@ pub(super) fn register(
         ("down", "Previous"),
         ("up_ten", "10 up"),
         ("down_ten", "10 down"),
+        ("first", "First"),
+        ("last", "Last"),
     ]);
     let number = ParamType::Int {
         min: 0,
@@ -183,6 +188,8 @@ pub(super) fn register(
         ("down", "PageDown"),
         ("up_ten", "Shift+PageUp"),
         ("down_ten", "Shift+PageDown"),
+        ("first", "Mod+PageDown"),
+        ("last", "Mod+PageUp"),
     ] {
         layer = layer.with_choice_shortcut(option, chord(key));
     }
@@ -315,6 +322,7 @@ pub(super) fn shown(cx: &PanelContext<'_>, shared: &Shared) -> Option<Section> {
 pub(super) fn section_switch(ui: &mut Ui, cx: &mut PanelContext<'_>, held: Option<Section>) {
     let label = cx.strings().text(View3dText::Section);
     let help = cx.strings().text(View3dText::SectionHelp);
+    let help = hint(cx, &Action::Command(command_id("view.section")), help);
     let switch = ui.selectable_label(held.is_some(), label);
     if switch.on_hover_text(help).clicked() {
         cx.run_command(command_id("view.section"), ParamValues::new(), None);

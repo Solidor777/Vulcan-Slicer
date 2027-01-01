@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use egui::{Color32, CursorIcon, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
 use vulcan_cmd::plate::machine;
-use vulcan_cmd::slice::{LayerRuns, SeenLayer, SliceInfo, seen_greys as read};
+use vulcan_cmd::slice::{LayerRuns, SeenLayer, SliceInfo, TimesWay, seen_greys as read};
 use vulcan_cmd::{
     IssueKind, IssueList, LayerFilter, LayerHeights, LayerView, ParamValues, Registrar,
     RegistryError,
@@ -68,6 +68,8 @@ define_texts! {
         ExposureFirst => "preview.exposure_first" = "{seconds} s everything",
         /// Placeholders: `line`, `seconds`, `parts`.
         ExposureThen => "preview.exposure_then" = "{line}, then {seconds} s {parts}",
+        /// Placeholders: `line`, `seconds`, `parts`.
+        ExposureDarker => "preview.exposure_darker" = "{line}, {parts} darker for {seconds} s",
         Supports => "preview.exposure_supports" = "supports",
         /// Placeholders: `count`.
         Models => "preview.exposure_models" = "{count} models",
@@ -75,6 +77,8 @@ define_texts! {
         SupportsAnd => "preview.exposure_supports_and" = "supports and {models}",
         ExposureHelp => "preview.exposure_help"
             = "The layer is lit more than once. Tinted parts get more light.",
+        ExposureGreyHelp => "preview.exposure_grey_help"
+            = "The layer is lit once. Parts that need less time are drawn darker; tinted parts get more light.",
         Actual => "preview.actual" = "1:1",
         ActualHelp => "preview.actual_help" = "Shows each printer pixel as one dot on your screen.",
         Picture => "preview.picture" = "Layer picture",
@@ -606,8 +610,13 @@ impl LayerPanel {
         if let Some(line) = exposure_line(cx, &info, &seen) {
             let line = egui::RichText::new(line);
             let line = if dimmed { line.weak() } else { line };
+            let help = if info.way == TimesWay::Grey {
+                LayerText::ExposureGreyHelp
+            } else {
+                LayerText::ExposureHelp
+            };
             ui.add(egui::Label::new(line).truncate())
-                .on_hover_text(strings.text(LayerText::ExposureHelp));
+                .on_hover_text(strings.text(help));
         }
         ui.horizontal_wrapped(|ui| {
             let fit = ui
@@ -1098,14 +1107,27 @@ impl LayerPanel {
 }
 
 /// What lights the layer `seen` and for how long, such as "2.0 s everything, then 1.0 s
-/// supports"; none for a layer lit once.
+/// supports", or, where less time is drawn darker, "3.0 s everything, supports darker for 1.5 s";
+/// none for a layer on which every part gets the same time.
 fn exposure_line(cx: &PanelContext<'_>, info: &SliceInfo, seen: &SeenLayer) -> Option<String> {
     let strings = cx.strings();
     let (first, later) = info.exposures.split_first()?;
+    let greys = info.way == TimesWay::Grey;
+    // Each later picture with the one that holds it.
+    let pictures = std::iter::once(&seen.runs)
+        .chain(&seen.later)
+        .zip(&seen.later);
     let mut lit = later
         .iter()
-        .zip(&seen.later)
-        .filter(|(_, picture)| picture.lit_bounds().is_some())
+        .zip(pictures)
+        .filter(|(_, (outer, picture))| {
+            if greys {
+                // The parts of this shorter time are those the later picture leaves.
+                outer.lit_px() > picture.lit_px()
+            } else {
+                picture.lit_bounds().is_some()
+            }
+        })
         .peekable();
     lit.peek()?;
     let seconds = format!("{:.1}", first.seconds);
@@ -1132,7 +1154,12 @@ fn exposure_line(cx: &PanelContext<'_>, info: &SliceInfo, seen: &SeenLayer) -> O
             ("seconds", &seconds),
             ("parts", &parts),
         ];
-        strings.format(LayerText::ExposureThen, &args)
+        let text = if greys {
+            LayerText::ExposureDarker
+        } else {
+            LayerText::ExposureThen
+        };
+        strings.format(text, &args)
     }))
 }
 

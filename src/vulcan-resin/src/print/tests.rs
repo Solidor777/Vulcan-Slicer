@@ -229,6 +229,7 @@ pub(super) fn write_lit_twice(target: &Path, settings: &mut PrintSettings) {
     settings.exposures = Exposures {
         way: TimesWay::Again,
         added_s: vec![1.0],
+        shades: Vec::new(),
     };
     let [width, height] = settings.screen.pixels;
     let picture = |lit: u32| {

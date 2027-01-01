@@ -179,7 +179,7 @@ fn later_pictures(
     };
     let models = alone(&|support, _| !support);
     (1..)
-        .take(prepared.exposures.added_s.len())
+        .take(prepared.exposures.later_pictures())
         .map(|k: u8| {
             let models_more = alone(&|support, rank| !support && rank >= k);
             let supports_more = alone(&|support, rank| support && rank >= k);

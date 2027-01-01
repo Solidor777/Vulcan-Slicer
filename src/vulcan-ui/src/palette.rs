@@ -30,6 +30,8 @@ define_texts! {
         DuplicateHelp => "palette.duplicate_help" = "Adds a copy beside the model. Both change together.",
         /// The hover text of Fill plate.
         FillPlateHelp => "palette.fill_plate_help" = "Adds copies until the plate is full.",
+        /// The hover text of Exposure test.
+        ExposureTestHelp => "palette.exposure_test_help" = "Makes copies of a model with rising times, each with a tag of its time.",
         /// The name of a tool that a command also has. Placeholder: `name`.
         ToolEntry => "palette.tool_entry" = "{name} tool",
         /// The name of a kind of step that a command also has. Placeholder: `name`.
@@ -302,6 +304,7 @@ fn help(command: &CommandId) -> Option<PaletteText> {
         "slice.save" => Some(PaletteText::SavePrintHelp),
         "object.copy" => Some(PaletteText::DuplicateHelp),
         "plate.fill" => Some(PaletteText::FillPlateHelp),
+        "plate.exposure_test" => Some(PaletteText::ExposureTestHelp),
         "object.move" => Some(PaletteText::MoveHelp),
         "object.turn" => Some(PaletteText::TurnHelp),
         "object.scale" => Some(PaletteText::ScaleHelp),

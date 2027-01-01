@@ -53,7 +53,8 @@ pub use vulcan_resin::raster::{LayerRuns, Run};
 pub use vulcan_resin::repair::{LayerRepair, PixelRun};
 
 pub(crate) use self::input::{
-    Facts, beside_plate, failed_step, mesh_of, repairs, skin_to_cut, smooth_below_mm, strays,
+    Facts, beside_plate, failed_step, mesh_of, part_times, repairs, skin_to_cut, smooth_below_mm,
+    strays,
 };
 use self::input::{Input, Prepared, Unplanned};
 use self::run::Looked;
@@ -238,7 +239,9 @@ pub struct SliceInfo {
     /// program. False when parts have different times.
     pub tried: bool,
     /// The exposures of a normal layer with the values in use now, in the order they are lit:
-    /// the first picture, which lights everything, then each later one.
+    /// the first picture, which lights everything, then each later one. With [`TimesWay::Grey`]
+    /// a layer is lit once: the first is that exposure, and each after it a shorter time, shortest
+    /// first, with the parts drawn darker to get it.
     pub exposures: Vec<ExposureOf>,
     /// How the files of the plate's machine give parts of a layer different times.
     pub way: TimesWay,
@@ -281,7 +284,7 @@ pub struct Stand {
     pub largest_mm2: f64,
 }
 
-/// One exposure of a normal layer.
+/// One time of a normal layer, and what [`SliceInfo::exposures`] says it is for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExposureOf {
     /// How long it lasts, seconds.
@@ -452,7 +455,7 @@ pub struct SeenLayer {
     /// The pixels.
     pub runs: LayerRuns,
     /// The later pictures, each the pixels of `runs` that are lit longer; none on a layer with
-    /// one time.
+    /// one time. With [`TimesWay::Grey`] they are not lit: they shade the one picture.
     pub later: Vec<LayerRuns>,
     /// What the layer fixes of the slice changed on this layer; nothing before the plate is
     /// sliced.
@@ -872,7 +875,7 @@ impl PlateSlice {
         let later = if self.number_of(of, seen.index) < of.key.split_from {
             0
         } else {
-            of.exposures.added_s.len()
+            of.exposures.later_pictures()
         };
         seen.later.len() == later && seen.repair == self.repair_of(of, seen.index)
     }
@@ -1152,8 +1155,11 @@ impl Slices {
         Ok(
             pool.submit(Queue::LivePreview, "slice.picture", move |task| {
                 let (prepared, seen) = run::look(prepared, layer, number, repair, task).ok()?;
+                // Where less time is drawn darker, the layer is lit once.
+                let once = !prepared.exposures.shades.is_empty();
                 let runs = match exposure {
                     None | Some(0) => &seen.runs,
+                    Some(_) if once => return None,
                     Some(k) => seen.later.get(usize::from(k) - 1)?,
                 };
                 let square = squared(runs, run::pixel_mm(&prepared), longest_side);

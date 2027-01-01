@@ -12,7 +12,7 @@ use super::form::{Form, Job, form_of};
 use super::narrow::narrowed_to;
 use super::{Exposures, FileKind, Picture, PrintError, PrintSettings, TimesWay};
 use crate::estimate::{print_time_s, resin_ml};
-use crate::raster::{LayerRuns, Screen};
+use crate::raster::{LayerRuns, Screen, dimmed};
 
 /// What one layer cures.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,10 +31,10 @@ pub struct PackedLayer {
 }
 
 /// Packs one layer for a print file of the kind `file`: its `whole` picture, which its facts
-/// count, and the `later` ones, one per entry of `exposures.added_s`. This is the costly part of
+/// count, and the `later` ones, [`Exposures::later_pictures`] of them or none. This is the costly part of
 /// writing a layer and needs no file, so it runs on the worker that drew the layer.
 ///
-/// A layer lit again has a row for each later picture that is not empty. A layer with a second
+/// With greys the one picture is shaded by the later ones. A layer lit again has a row for each later picture that is not empty. A layer with a second
 /// picture has its row whenever the print has a second time, blank where the picture is empty.
 pub fn pack(
     whole: &LayerRuns,
@@ -46,9 +46,18 @@ pub fn pack(
     let pixel_mm2 = (screen.size_mm[0] / f64::from(screen.pixels[0]))
         * (screen.size_mm[1] / f64::from(screen.pixels[1]));
     let form = form_of(file);
-    let mut codes = vec![(0, form.code(whole))];
+    // Below the first layer that tells parts apart, a layer is coded as it is drawn.
+    let darker = (!exposures.shades.is_empty() && !later.is_empty()).then(|| {
+        let shades = exposures
+            .shades
+            .iter()
+            .map(|&shade| form.nearest_grey(shade));
+        let shades: Vec<u8> = shades.collect();
+        dimmed(whole, later, &shades, form.holds().least_grey)
+    });
+    let mut codes = vec![(0, form.code(darker.as_ref().unwrap_or(whole)))];
     match exposures.way {
-        TimesWay::One => {}
+        TimesWay::One | TimesWay::Grey => {}
         TimesWay::Again => {
             for (time, picture) in (1..).zip(later) {
                 if picture.lit_px() > 0 {

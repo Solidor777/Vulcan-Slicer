@@ -15,7 +15,7 @@ mod scanline;
 
 use glam::Vec2;
 
-pub use parts::later_picture;
+pub use parts::{dimmed, later_picture};
 pub use runs::{LayerRuns, Run};
 
 /// The exposure screen a layer is drawn for. The plate's origin is at a corner of the screen.

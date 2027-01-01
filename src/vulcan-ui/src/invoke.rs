@@ -387,6 +387,8 @@ pub(crate) struct ParamPrompt {
     stand_for: BTreeMap<ParamName, BTreeMap<String, Value>>,
     /// The window's title: the command's name.
     title: String,
+    /// What is shown above the fields, about the command and the project as they are.
+    pub(crate) note: Option<String>,
     /// The value of each parameter, in schema order. A required parameter starts missing.
     values: Vec<FieldValue>,
     /// What stops the command running, shown inside the prompt.
@@ -448,6 +450,7 @@ impl ParamPrompt {
             fixed,
             stand_for: BTreeMap::new(),
             title,
+            note: None,
             values,
             problem: None,
             focus_first: true,
@@ -514,6 +517,9 @@ impl ParamPrompt {
         let mut focus_wanted = self.focus_first;
         let modal = egui::Modal::new(egui::Id::unique(PROMPT_ID)).show(ctx, |ui| {
             ui.heading(&self.title);
+            if let Some(note) = &self.note {
+                ui.label(note);
+            }
             for (index, param) in self.schema.defs().iter().enumerate() {
                 let name = &param.label;
                 let label = ui.label(name);

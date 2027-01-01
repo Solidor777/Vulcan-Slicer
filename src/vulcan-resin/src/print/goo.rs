@@ -80,7 +80,7 @@ impl Form for Goo {
     }
 
     fn ways(&self) -> &'static [TimesWay] {
-        &[TimesWay::One, TimesWay::Again]
+        &[TimesWay::One, TimesWay::Again, TimesWay::Grey]
     }
 
     fn code(&self, runs: &LayerRuns) -> Vec<u8> {
@@ -144,7 +144,7 @@ fn header(job: &Job<'_>) -> Vec<u8> {
     // The kind of machine, as the source states it where it knows no other.
     text_field(&mut out, "DLP", 32);
     text_field(&mut out, &settings.resin, 32);
-    let level = if settings.edges.smooth {
+    let level = if settings.edges.smooth || !settings.exposures.shades.is_empty() {
         SMOOTH_LEVEL
     } else {
         PLAIN_LEVEL

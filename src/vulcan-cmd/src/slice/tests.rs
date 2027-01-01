@@ -1629,6 +1629,93 @@ fn skipped_layers_do_not_split_a_transition_layer() {
     assert_eq!(counts, [1, 1, 1, 1, 2, 2]);
 }
 
+/// The grey of each pixel, row by row.
+fn greys_of(runs: &LayerRuns) -> Vec<u8> {
+    runs.runs()
+        .flat_map(|run| std::iter::repeat_n(run.grey, run.length as usize))
+        .collect()
+}
+
+#[test]
+fn less_time_is_drawn_darker() {
+    let folder = Folder::new("darker");
+    let mut plate = Plate::supported(&folder);
+    plate.set_machine(&[
+        ("file_type", Value::Choice("anycubic".to_owned())),
+        ("file_version", Value::Choice("516".to_owned())),
+        ("file_ending", Value::Text("pwmx".to_owned())),
+    ]);
+    let step = first(&plate.engine, SLICE);
+    plate.set_step(step, "exposure", seconds(3.0));
+    plate.set_step(step, "bottom_layers", Value::Int(3));
+    plate.set_step(step, "transition_layers", Value::Int(2));
+    plate.set_step(step, "half_grey", Value::Int(190));
+    plate.set_support_exposure(1.5);
+    let sliced = |plate: &mut Plate, name: &str| {
+        plate.slice();
+        let id = plate.plate;
+        plate.engine.want_body(id, true);
+        plate.pump_until(|engine| engine.body_state(id) == BodyState::Ready);
+        let body = plate.engine.sliced_body(id).unwrap();
+        (plate.info(), body, plate.saved(&folder, name))
+    };
+    // This printer gives every part one time unless told otherwise.
+    let (once, once_body, mut once_file) = sliced(&mut plate, "once.pwmx");
+
+    plate.set_machine(&[("times_in_layer", Value::Choice("grey".to_owned()))]);
+    plate.settle();
+    let (darker, darker_body, mut darker_file) = sliced(&mut plate, "darker.pwmx");
+
+    let model = plate.model;
+    let lit = |seconds, models| ExposureOf {
+        seconds,
+        supports: true,
+        models,
+    };
+    assert_eq!(once.lost_times, []);
+    assert_eq!(
+        darker.exposures,
+        [lit(3.0, vec![model]), lit(1.5, Vec::new())]
+    );
+    assert_eq!(darker.lost_times, []);
+    assert!(once_body.cured == darker_body.cured, "the 3D bodies differ");
+
+    let split_from = darker_file.settings().first_full_layer();
+    assert_eq!(split_from, 5);
+    assert_eq!(darker_file.layers(), once_file.layers());
+    // The box is the highest 100 layers; below it are the supports and their raft.
+    let box_from = darker_file.layers() - 100;
+    assert!(box_from > split_from, "nothing under the box");
+    for index in 0..darker_file.layers() {
+        let exposures = darker_file.exposures(index).unwrap();
+        assert_eq!(exposures.len(), 1, "layer {index}");
+        let time = darker.times[index as usize].clone().unwrap();
+        assert!(time.added_s.is_empty(), "layer {index}");
+        if index >= split_from {
+            assert_eq!(
+                (exposures[0].0, time.exposure_s),
+                (3.0, 3.0),
+                "layer {index}"
+            );
+        }
+        let drawn = greys_of(&exposures[0].1);
+        let plain = greys_of(&once_file.layer(index).unwrap());
+        if index < split_from || index == darker_file.layers() - 1 {
+            assert!(drawn == plain, "layer {index}");
+        } else if index < box_from {
+            // Supports alone: 187 is the grey of the file nearest to 190.
+            for (&drawn, &plain) in drawn.iter().zip(&plain) {
+                match plain {
+                    0 => assert_eq!(drawn, 0, "layer {index}"),
+                    255 => assert_eq!(drawn, 187, "layer {index}"),
+                    _ => assert!(drawn > 0 && drawn <= plain, "layer {index}"),
+                }
+            }
+            assert!(drawn.contains(&187), "layer {index}: no full support pixel");
+        }
+    }
+}
+
 #[test]
 fn two_models_get_their_own_times() {
     let folder = Folder::new("two-times");

@@ -153,6 +153,7 @@ pub(crate) const MENUS: [MenuSpec; 6] = [
                     Slot::Command("shape.lay_on_cut"),
                     Slot::Command("plate.arrange"),
                     Slot::Command("plate.fill"),
+                    Slot::Command("plate.exposure_test"),
                     Slot::Placed,
                 ],
             ),

@@ -15,6 +15,11 @@ const MAX_LONG_RUN: u32 = 0x0FFF;
 /// Longest run the one-byte form can carry: four bits of length.
 const MAX_SHORT_RUN: u32 = 0x000F;
 
+/// The grey nearest to `grey` that PW0 code holds.
+pub(super) fn nearest_grey(grey: u8) -> u8 {
+    grey.saturating_add(GREY_STEP / 2) / GREY_STEP * GREY_STEP
+}
+
 /// Compresses a layer into PW0 code.
 ///
 /// The code carries four bits of grey. A grey takes the next of the sixteen steps at or above it,

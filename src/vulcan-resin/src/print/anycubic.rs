@@ -64,7 +64,7 @@ impl Form for Anycubic {
     }
 
     fn ways(&self) -> &'static [TimesWay] {
-        &[TimesWay::One]
+        &[TimesWay::One, TimesWay::Grey]
     }
 
     fn code(&self, runs: &LayerRuns) -> Vec<u8> {
@@ -72,6 +72,14 @@ impl Form for Anycubic {
             planes::encode(runs)
         } else {
             code::encode(runs)
+        }
+    }
+
+    fn nearest_grey(&self, grey: u8) -> u8 {
+        if self.on_off {
+            planes::nearest_grey(grey)
+        } else {
+            code::nearest_grey(grey)
         }
     }
 
@@ -83,8 +91,11 @@ impl Form for Anycubic {
     ) -> io::Result<bool> {
         let (settings, layers, version) = (job.settings, job.layers, self.version);
         let count = layers.facts.len() as u32;
-        // Without smooth or blurred edges a layer holds no greys, which the format states as 1.
-        let greys = settings.edges.smooth || settings.edges.blur_mm > 0.0;
+        // Without smooth or blurred edges and without greys for less time, a layer holds no greys,
+        // which the format states as 1.
+        let greys = settings.edges.smooth
+            || settings.edges.blur_mm > 0.0
+            || !settings.exposures.shades.is_empty();
         let anti_aliasing = match (self.on_off, greys) {
             (true, _) => u32::from(planes::PLANES),
             (false, true) => 16,

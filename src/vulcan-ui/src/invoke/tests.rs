@@ -10,10 +10,12 @@ use vulcan_graph::Editor;
 use vulcan_graph::project::ViewState;
 
 use super::*;
+use crate::asks::{Asked, ask};
 use crate::fixtures::PanelBench;
 use crate::fixtures::say_registry;
 use crate::profiles::{OpenProfiles, ProfilesWindow};
 use crate::properties::PropertiesView;
+use crate::{GraphUiMod, View3dUiMod};
 use vulcan_graph::scene::steps_of;
 use vulcan_profile::Kind;
 
@@ -214,4 +216,49 @@ fn a_settings_help_shows_on_hover_in_the_panel_the_profiles_window_and_a_dialog(
     );
     dialog.run();
     hovers(&mut dialog, "Name", "The new name.");
+}
+
+#[test]
+fn the_exposure_test_asks_from_the_resin_and_says_what_the_printer_can_do() {
+    let mut bench = PanelBench::new(Box::new(PropertiesView));
+    bench.import();
+    bench.pick_resin();
+    let plate = Value::Ref(Some(bench.first_of(vulcan_graph::scene::SLICE)));
+    let exposure = [
+        ("step", plate),
+        ("name", Value::Text("exposure".to_owned())),
+        (
+            "value",
+            Value::Number {
+                value: 2.5,
+                unit: vulcan_graph::Unit::Second,
+            },
+        ),
+    ];
+    bench.run("step.set", &exposure);
+    let session = bench.engine().session();
+    let id = CommandId::parse("plate.exposure_test").unwrap();
+    let def = session.registry().command(&id).unwrap();
+    let strings = Strings::new(Arc::clone(session.registry()));
+    let (graph, view) = (GraphUiMod::default(), View3dUiMod::default());
+    let asked = ask(def, session, &strings, &graph, &view, None);
+    let Some(Asked::Prompt(mut prompt)) = asked else {
+        panic!("the command asks for its times");
+    };
+    let mut harness = Harness::new_ui(|ui| {
+        let env = PromptEnv {
+            strings: &strings,
+            dialogs: None,
+            session,
+        };
+        prompt.show(ui.ctx(), &env);
+    });
+    harness.run();
+    harness.get_by_label("This printer can test two times at once.");
+    for (name, shown) in [("First time", "2.5"), ("Step", "0.5"), ("Copies", "2")] {
+        let field = harness.get_by_label(name);
+        let value = field.value().unwrap_or_default();
+        println!("{name}: {value}");
+        assert!(value.starts_with(shown), "{name}: {value}");
+    }
 }

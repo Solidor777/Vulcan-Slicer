@@ -482,6 +482,7 @@ fn a_later_picture_of_a_print_file_reads_as_the_support_exposure() {
         exposures: Exposures {
             way: TimesWay::Again,
             added_s: vec![1.0],
+            shades: Vec::new(),
         },
         support_exposure_s: Some(3.5),
         bottom_exposure_s: 33.0,

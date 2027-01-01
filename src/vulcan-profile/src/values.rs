@@ -34,7 +34,7 @@ pub struct MachineValues {
     pub file_ending: String,
     /// The version of the file, which only the file type `anycubic` has.
     pub file_version: u32,
-    /// How parts of a layer get different times: `automatic`, `one`, `again` or `second`.
+    /// How parts of a layer get different times: `automatic`, `one`, `again`, `second` or `grey`.
     pub times_in_layer: String,
 }
 

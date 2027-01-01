@@ -300,6 +300,7 @@ fn machine_fields() -> Vec<Field> {
                 ("one", "One time only"),
                 ("again", "Light again"),
                 ("second", "Second picture"),
+                ("grey", "Darker grey"),
             ],
             "How the printer gives parts of a layer different times. Automatic picks what its files allow.",
         )),
@@ -492,6 +493,14 @@ fn resin_fields() -> Vec<Field> {
                 "How long supports are lit in each normal layer. Longer makes them stronger. Empty: as long as the model.",
             )
         },
+        whole(
+            "half_grey",
+            "Grey for half time",
+            1,
+            254,
+            128,
+            "The grey, from 1 to 254, that cures as much as white does in half the time. Find it with Exposure test.",
+        ),
         layers(
             "bottom_layers",
             "Bottom layers",

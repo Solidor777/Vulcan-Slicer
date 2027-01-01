@@ -143,6 +143,10 @@ pub(super) fn rows(
         if name.as_str() == "times_in_layer" && goo_lit_again(&draft.values) {
             ui.weak(strings.text(ProfileText::GooAgain));
         }
+        let grey = Value::Choice("grey".to_owned());
+        if name.as_str() == "times_in_layer" && draft.values.get(name) == Some(&grey) {
+            ui.weak(strings.text(ProfileText::GreyUntried));
+        }
     }
     footer(ui, strings, group, &draft, plate.second_time);
 }
@@ -260,6 +264,7 @@ fn row(
                 let way = match id {
                     "again" => TimesWay::Again,
                     "second" => TimesWay::Second,
+                    "grey" => TimesWay::Grey,
                     _ => return None,
                 };
                 (!ways.contains(&way)).then(|| strings.text(ProfileText::CannotHold).to_owned())

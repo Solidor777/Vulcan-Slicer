@@ -77,7 +77,7 @@ impl Form for Sl1 {
     }
 
     fn ways(&self) -> &'static [TimesWay] {
-        &[TimesWay::One]
+        &[TimesWay::One, TimesWay::Grey]
     }
 
     /// The layer's PNG, turned to portrait.
@@ -196,7 +196,10 @@ fn slicer(settings: &PrintSettings) -> String {
             "faded_layers",
             (settings.transition_layers + FADE_ENDS).to_string(),
         ),
-        ("gamma_correction", flag(settings.edges.smooth)),
+        (
+            "gamma_correction",
+            flag(settings.edges.smooth || !settings.exposures.shades.is_empty()),
+        ),
         (
             "initial_exposure_time",
             settings.bottom_exposure_s.to_string(),

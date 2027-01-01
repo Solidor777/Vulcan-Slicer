@@ -315,7 +315,7 @@ fn a_support_time_is_left_out_of_a_one_time_file() {
     goo.set(&choice, Value::Choice("second".to_owned()))
         .unwrap();
     assert_eq!(times_way(&goo), TimesWay::One);
-    assert_eq!(ways(&goo), [TimesWay::One, TimesWay::Again]);
+    assert_eq!(ways(&goo), [TimesWay::One, TimesWay::Again, TimesWay::Grey]);
 }
 
 #[test]

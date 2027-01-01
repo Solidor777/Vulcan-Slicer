@@ -47,7 +47,7 @@ impl Form for Pwsz {
     }
 
     fn ways(&self) -> &'static [TimesWay] {
-        &[TimesWay::One, TimesWay::Second]
+        &[TimesWay::One, TimesWay::Second, TimesWay::Grey]
     }
 
     /// A ZIP of the picture's one entry, so that the entry can be moved into the file without
@@ -58,6 +58,10 @@ impl Form for Pwsz {
             .and_then(|()| zip.finish())
             .expect("a ZIP is written to memory")
             .into_inner()
+    }
+
+    fn nearest_grey(&self, grey: u8) -> u8 {
+        code::nearest_grey(grey)
     }
 
     fn write(

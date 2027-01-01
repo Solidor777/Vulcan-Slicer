@@ -16,7 +16,7 @@ use vulcan_profile::{Kind, Profile};
 
 use super::cutters::{Cutters, edit_keeping};
 use super::place::{self, Transform};
-use super::{arrange, copy, fill, lay};
+use super::{arrange, copy, exposure_test, fill, lay};
 use super::{
     attach, command_id, given_objects, given_ref, is_attached, is_kind, is_node, link, name,
     schema, setting,
@@ -37,7 +37,7 @@ const NOT_SETTABLE: &str = "object.not_settable";
 const PLATE_SIZE: &str = "object.plate_size";
 const NO_GROUP: &str = "object.no_group";
 
-const TEXTS: [(&str, &str); 19] = [
+const TEXTS: [(&str, &str); 23] = [
     (NOTHING, "Select a model or group first."),
     (NO_NAME, "A name needs at least one character."),
     (BAD_COLOUR, "A colour is written as #rrggbb."),
@@ -63,6 +63,19 @@ const TEXTS: [(&str, &str); 19] = [
     (fill::FULL, "The plate is full."),
     (fill::ADDED_ONE, "{count} copy added."),
     (fill::ADDED, "{count} copies added."),
+    (exposure_test::FULL, "Only {count} copies fit on the plate."),
+    (
+        exposure_test::TIMES,
+        "This printer can use {count} times in a layer. Supports and other models count too.",
+    ),
+    (
+        exposure_test::ONE_TIME,
+        "This printer gives every part the same time.",
+    ),
+    (
+        exposure_test::DONE,
+        "{count} copies from {first} s to {last} s. The print takes about {time}.",
+    ),
     (
         attach::ATTACHED,
         "This model is attached. Change its turn and distance, or detach it.",

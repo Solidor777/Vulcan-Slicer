@@ -212,6 +212,7 @@ fn times_way_of(machine: &MachineValues) -> TimesWay {
         },
         "again" => TimesWay::Again,
         "second" => TimesWay::Second,
+        "grey" => TimesWay::Grey,
         _ => TimesWay::One,
     };
     if ways_of(&file).contains(&way) {
@@ -299,6 +300,7 @@ fn settings_of<'a>(
         exposures: Exposures {
             way: times_way_of(&machine),
             added_s: Vec::new(),
+            shades: Vec::new(),
         },
         // A resin that leaves it empty holds no value, or 0.
         support_exposure_s: number("support_exposure").filter(|&support_s| support_s > 0.0),
@@ -484,6 +486,7 @@ impl Mod for PlateMod {
             registrar.command(command.with_params(schema(settings)).internal())?;
         }
         registrar.command(crate::objects::fill_command())?;
+        registrar.command(crate::objects::exposure_test_command())?;
         registrar.command(arrange_command())
     }
 }

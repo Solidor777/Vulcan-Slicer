@@ -17,7 +17,9 @@ use vulcan_graph::{
 };
 use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_profile::MachineValues;
-use vulcan_resin::print::{Exposures, FileKind, PrintSettings, narrowed, plan_times};
+use vulcan_resin::print::{
+    Exposures, FileKind, PrintSettings, TimesWay, narrowed, plan_times, shades_of,
+};
 use vulcan_resin::raster::{Edges, Screen};
 use vulcan_resin::repair::RepairSettings;
 use vulcan_task::{Cancelled, TaskContext};
@@ -43,6 +45,9 @@ const SAME: f64 = 1e-9;
 
 /// The cuts of one layer when smoothing between layers.
 const SMOOTH_CUTS: u32 = 4;
+
+/// The grey that cures half as much as white where a Slice step names none.
+const HALF_GREY: u8 = 128;
 
 /// A body with its placement and colour.
 #[derive(Debug, Clone)]
@@ -120,6 +125,9 @@ pub(super) struct SliceKey {
     /// For each solid, the time of each of its places, by its place among the times the parts
     /// get; empty where all parts get one time.
     pub(super) ranks: Vec<Vec<u8>>,
+    /// The greys the parts of each time are drawn in; empty unless less time is drawn darker and
+    /// the parts get more than one time.
+    shades: Vec<u8>,
     /// The lowest layer of the file that has more than one time; 0 where `ranks` is empty.
     pub(super) split_from: u32,
 }
@@ -335,13 +343,19 @@ pub(super) fn read(
     let volume = machine.as_ref().map(|machine| machine.size_mm);
     let ending = machine.as_ref().map(|machine| machine.file_ending.clone());
     let found = find(document, evaluator, plate, volume, facts, tools);
+    let half_grey =
+        plate::slice_step(document, plate).and_then(|step| step.value(&name("half_grey")));
+    let half_grey = match half_grey {
+        Some(&Value::Int(grey)) => u8::try_from(grey).unwrap_or(u8::MAX),
+        _ => HALF_GREY,
+    };
     let times = print.as_mut().map_or_else(Times::default, |print| {
-        give_times(document, &found.bodies, print)
+        give_times(document, &found.bodies, print, half_grey)
     });
     let tried = tried
         && print
             .as_ref()
-            .is_none_or(|print| print.exposures.added_s.is_empty());
+            .is_none_or(|print| print.exposures.later_pictures() == 0);
     let solids = solids(&found.bodies, &times.ranks);
     let several = times.ranks.iter().any(|&rank| rank > 0);
     let key = SliceKey {
@@ -360,6 +374,10 @@ pub(super) fn read(
         } else {
             Vec::new()
         },
+        shades: print
+            .as_ref()
+            .filter(|_| several)
+            .map_or_else(Vec::new, |print| print.exposures.shades.clone()),
         split_from: print
             .as_ref()
             .filter(|_| several)
@@ -654,7 +672,7 @@ fn prepare(
 pub(super) struct Times {
     /// For each body, its time by its place among the times, shortest first.
     ranks: Vec<u8>,
-    /// The first picture of a normal layer, then each later one.
+    /// As [`SliceInfo::exposures`](super::SliceInfo::exposures) gives them.
     pub(super) exposures: Vec<ExposureOf>,
     /// The models that cannot have their own time and get the resin's.
     pub(super) lost: Vec<ObjectId>,
@@ -685,8 +703,14 @@ pub(crate) fn part_times(
 }
 
 /// Gives each of `bodies` its time, as [`part_times`] says. `print`, which holds the resin's time,
-/// is given the shortest time and what each later picture adds.
-fn give_times(document: &Document, bodies: &[Body], print: &mut PrintSettings) -> Times {
+/// is given the shortest time and what each later picture adds, or, where less time is drawn darker,
+/// the longest time and the grey of each time, `half_grey` being the grey that cures half as much.
+fn give_times(
+    document: &Document,
+    bodies: &[Body],
+    print: &mut PrintSettings,
+    half_grey: u8,
+) -> Times {
     if bodies.is_empty() {
         return Times::default();
     }
@@ -712,6 +736,12 @@ fn give_times(document: &Document, bodies: &[Body], print: &mut PrintSettings) -
     let lost: BTreeSet<usize> = plan.lost.iter().map(|&place| times[place].0).collect();
     print.exposure_s = plan.base_s();
     print.exposures.added_s = plan.added_s();
+    let greys = print.exposures.way == TimesWay::Grey;
+    print.exposures.shades = if greys {
+        shades_of(&plan.times_s, half_grey)
+    } else {
+        Vec::new()
+    };
 
     // Each model once, in the order of the bodies.
     let models = |wanted: &dyn Fn(usize) -> bool| {
@@ -723,18 +753,27 @@ fn give_times(document: &Document, bodies: &[Body], print: &mut PrintSettings) -
         }
         models
     };
-    let seconds = std::iter::once(print.exposure_s).chain(print.exposures.added_s.iter().copied());
-    let exposures = (0..)
-        .zip(seconds)
-        .map(|(picture, seconds): (u8, f64)| ExposureOf {
-            seconds,
-            supports: bodies
-                .iter()
-                .zip(&ranks)
-                .any(|(body, &rank)| body.role == BodyRole::Support && rank >= picture),
-            models: models(&|at| ranks[at] >= picture),
-        })
-        .collect();
+    let exposure = |seconds: f64, lights: &dyn Fn(u8) -> bool| ExposureOf {
+        seconds,
+        supports: bodies
+            .iter()
+            .zip(&ranks)
+            .any(|(body, &rank)| body.role == BodyRole::Support && lights(rank)),
+        models: models(&|at| lights(ranks[at])),
+    };
+    let exposures = if greys {
+        let shorter = (0u8..).zip(&plan.times_s);
+        let shorter = shorter.take(plan.times_s.len().saturating_sub(1));
+        std::iter::once(exposure(print.exposure_s, &|_| true))
+            .chain(shorter.map(|(of, &seconds)| exposure(seconds, &|rank| rank == of)))
+            .collect()
+    } else {
+        let added_s = print.exposures.added_s.iter().copied();
+        (0u8..)
+            .zip(std::iter::once(print.exposure_s).chain(added_s))
+            .map(|(picture, seconds)| exposure(seconds, &|rank| rank >= picture))
+            .collect()
+    };
     let lost = models(&|at| lost.contains(&at));
     Times {
         ranks,
@@ -902,7 +941,10 @@ pub(super) fn difference(
     if let Some(new) = new {
         return Some(named(ADDED, called(new.model)));
     }
-    (key.ranks != now.key.ranks || key.split_from != now.key.split_from).then(|| message(TIMES))
+    (key.ranks != now.key.ranks
+        || key.shades != now.key.shades
+        || key.split_from != now.key.split_from)
+        .then(|| message(TIMES))
 }
 
 /// The name of a model that is not in `key` and whose shape is still being worked out: it may turn

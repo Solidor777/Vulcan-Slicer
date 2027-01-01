@@ -77,6 +77,7 @@ fn bottom_and_transition_layers_have_one_time_also_at_the_normal_exposure() {
     settings.exposures = Exposures {
         way: TimesWay::Second,
         added_s: vec![1.0],
+        shades: Vec::new(),
     };
 
     assert_eq!(settings.first_full_layer(), 4);
@@ -95,6 +96,7 @@ fn print_time_counts_every_exposure() {
         settings.exposures = Exposures {
             way,
             added_s: added_s.to_vec(),
+            shades: Vec::new(),
         };
         print_time_s(&settings, &rows_for(&settings, 5))
     };

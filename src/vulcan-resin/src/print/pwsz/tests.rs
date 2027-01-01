@@ -139,6 +139,7 @@ fn the_second_picture_reads_back() {
         exposures: Exposures {
             way: TimesWay::Second,
             added_s: vec![1.0],
+            shades: Vec::new(),
         },
         ..settings()
     };

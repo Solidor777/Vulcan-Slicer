@@ -2,12 +2,12 @@
 //! What the window asks for before it runs a command from a menu, the search or a key, so that a
 //! person can complete every command those offer.
 
-use vulcan_cmd::plate::picked_resin;
+use vulcan_cmd::plate::{machine, picked_resin, print_settings, times_way};
 use vulcan_cmd::{CommandDef, CommandId, Session};
 use vulcan_graph::scene::{self, BOOLEAN, GROUP, HOLLOW, MODEL, OTHER_PIECE, SKIN, SLICE};
 use vulcan_graph::{
     Catalog, ChoiceOption, Document, KindSchema, Message, ObjectId, ParamDef, ParamType,
-    ParamValues, QualifiedName, Value, built_in_name,
+    ParamValues, QualifiedName, Unit, Value, built_in_name,
 };
 
 use crate::graph::name_of;
@@ -27,6 +27,8 @@ define_texts! {
         NoParent => "asks.no_parent" = "None (take out of group)",
         /// The name a new fold starts with.
         FoldName => "asks.fold_name" = "Fold",
+        /// The line above the settings of Exposure test for a printer with two times.
+        TwoTimes => "asks.two_times" = "This printer can test two times at once.",
     }
 }
 
@@ -60,6 +62,7 @@ pub(crate) fn opens_question(command: &CommandId) -> bool {
         "object.set_colour",
         "object.copy",
         "graph.fold",
+        "plate.exposure_test",
     ];
     asking.contains(&command.to_string().as_str())
 }
@@ -338,6 +341,38 @@ pub(crate) fn ask(
             Asked::Instead(command_id("view.copy"), ParamValues::new())
         }
         "plate.arrange" => Asked::Run(view.arrange_settings()),
+        "plate.exposure_test" => {
+            let (plate, _) = slice_step(document)?;
+            let start = |name: &str| def.params.get(&built_in_name(name))?.default.clone();
+            let resin_s = print_settings(document, plate).map(|print| Value::Number {
+                value: print.exposure_s,
+                unit: Unit::Second,
+            });
+            let way = machine(document, plate).map(|machine| times_way(&machine));
+            let two = way.and_then(|way| way.most_times()) == Some(2);
+            let count = if two {
+                Some(Value::Int(2))
+            } else {
+                start("count")
+            };
+            let fields = [
+                ("first", resin_s),
+                ("step", start("step")),
+                ("count", count),
+            ];
+            let fields = fields.map(|(name, start)| (field(name, start), Vec::new()));
+            let model = session
+                .selection()
+                .primary()
+                .filter(|&model| is_kind(document, model, MODEL));
+            let fixed = model.map_or_else(ParamValues::new, |model| {
+                one("object", Value::Ref(Some(model)))
+            });
+            let mut prompt =
+                ParamPrompt::asking(def.id.clone(), title.clone(), fields.into(), fixed);
+            prompt.note = two.then(|| strings.text(AskText::TwoTimes).to_owned());
+            Asked::Prompt(Box::new(prompt))
+        }
         "profile.save_from_project" => {
             let (plate, _) = slice_step(document)?;
             let resin = picked_resin(document, plate).map(|resin| Value::Text(resin.name));

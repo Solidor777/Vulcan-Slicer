@@ -131,6 +131,8 @@ define_texts! {
         CannotHold => "profiles.cannot_hold" = "Files of this type cannot hold this.",
         GooAgain => "profiles.goo_again"
             = "Some of these printers froze or started too high this way.",
+        GreyUntried => "profiles.grey_untried"
+            = "Not tried on a printer. Grey does not cure evenly.",
         /// Placeholder: `value`.
         Was => "profiles.was" = "was {value}",
         /// Placeholder: `name`.

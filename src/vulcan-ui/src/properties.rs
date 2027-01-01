@@ -582,8 +582,13 @@ impl PartTimes {
                     .filter(|exposure| exposure.supports)
                     .map(|exposure| exposure.seconds)
                     .collect();
-                // Each exposure adds to those before it, so that a support gets their sum.
-                let given: f64 = lit.iter().sum();
+                // Each exposure adds to those before it, so that a support gets their sum. With
+                // greys each states a whole time, and the last is the shortest the supports are in.
+                let given: f64 = if self.slice.way == TimesWay::Grey {
+                    lit.last().copied().unwrap_or(0.0)
+                } else {
+                    lit.iter().sum()
+                };
                 (!lit.is_empty() && (given - typed).abs() > 0.001)
                     .then(|| strings.text(ProfileText::SupportsKeepResin).to_owned())
             }

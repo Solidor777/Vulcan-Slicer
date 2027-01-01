@@ -91,7 +91,11 @@ impl Heights {
         } else {
             TimesWay::Again
         };
-        Exposures { way, added_s }
+        Exposures {
+            way,
+            added_s,
+            shades: Vec::new(),
+        }
     }
 }
 
@@ -316,6 +320,7 @@ fn exposures_of(stated: &Value) -> Exposures {
     Exposures {
         way: TimesWay::Second,
         added_s: vec![number(&stated["separate_support_exposure_delayed"])],
+        shades: Vec::new(),
     }
 }
 

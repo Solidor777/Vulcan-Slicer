@@ -207,7 +207,11 @@ fn slice_parameters(settings: &PrintSettings, zdown_speed: &Value) -> Value {
     let (normal, bottom) = (&settings.normal, &settings.bottom);
     let lift = normal.lift[0];
     json!({
-        "anti_count": if settings.edges.smooth { GREY_STEPS } else { PLAIN_ANTI_COUNT },
+        "anti_count": if settings.edges.smooth || !settings.exposures.shades.is_empty() {
+            GREY_STEPS
+        } else {
+            PLAIN_ANTI_COUNT
+        },
         "blur_level": blur_px,
         "bott_layers": settings.bottom_layers,
         "bott_off_time": bottom.rest_before_exposure_s,

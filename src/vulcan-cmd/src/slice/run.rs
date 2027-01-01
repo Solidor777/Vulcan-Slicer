@@ -205,6 +205,7 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
     let bodies = plate_slice.now.bodies.clone();
     let plate_mm = plate_slice.now.plate_mm;
     let settings = plate_slice.now.print.clone().ok_or_else(nothing)?;
+    let written = Written::of(&settings, &plate_slice.now);
     let pictures = held.pictures.clone();
     let meshes = Arc::clone(&held.meshes);
     let plate_slice = held.plates.get_mut(&plate).ok_or_else(nothing)?;
@@ -219,7 +220,6 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
         queue: Queue::Slicing,
         parts: Vec::new(),
         work: Box::new(move |_, task| {
-            let written = Written::of(&settings);
             let mut made = slice(prepared, written, path, &done, task)?;
             if let Some(pictures) = &pictures {
                 made.pictures = Arc::new(preview_pictures(

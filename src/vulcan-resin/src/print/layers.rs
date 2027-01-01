@@ -31,11 +31,12 @@ pub struct PackedLayer {
 }
 
 /// Packs one layer for a print file of the kind `file`: its `whole` picture, which its facts
-/// count, and the `later` ones, [`Exposures::later_pictures`] of them or none. This is the costly part of
-/// writing a layer and needs no file, so it runs on the worker that drew the layer.
+/// count, and the `later` ones, [`Exposures::later_pictures`] of them or none. This is the costly
+/// part of writing a layer and needs no file, so it runs on the worker that drew the layer.
 ///
-/// With greys the one picture is shaded by the later ones. A layer lit again has a row for each later picture that is not empty. A layer with a second
-/// picture has its row whenever the print has a second time, blank where the picture is empty.
+/// With greys the one picture is shaded by the later ones. A layer lit again has a row for each
+/// later picture that is not empty. A layer with a second picture has its row whenever the print
+/// has a second time, blank where the picture is empty.
 pub fn pack(
     whole: &LayerRuns,
     later: &[LayerRuns],
@@ -47,14 +48,8 @@ pub fn pack(
         * (screen.size_mm[1] / f64::from(screen.pixels[1]));
     let form = form_of(file);
     // Below the first layer that tells parts apart, a layer is coded as it is drawn.
-    let darker = (!exposures.shades.is_empty() && !later.is_empty()).then(|| {
-        let shades = exposures
-            .shades
-            .iter()
-            .map(|&shade| form.nearest_grey(shade));
-        let shades: Vec<u8> = shades.collect();
-        dimmed(whole, later, &shades, form.holds().least_grey)
-    });
+    let darker = (!exposures.shades.is_empty() && !later.is_empty())
+        .then(|| dimmed(whole, later, &exposures.shades, form.holds().least_grey));
     let mut codes = vec![(0, form.code(darker.as_ref().unwrap_or(whole)))];
     match exposures.way {
         TimesWay::One | TimesWay::Grey => {}
@@ -200,7 +195,10 @@ pub(super) fn write_as(
     pictures: &[Picture],
     step: &mut dyn FnMut(f32) -> bool,
 ) -> Result<(), PrintError> {
-    let narrowed = narrowed_to(settings, form.holds());
+    let mut narrowed = narrowed_to(settings, form.holds());
+    // Where less time is drawn darker, the layers hold greys like those of smooth edges, and every
+    // form states them so.
+    narrowed.settings.edges.smooth |= !settings.exposures.shades.is_empty();
     let bytes = layers.rows.last().map_or(0, |row| row.end);
     if form.most_bytes().is_some_and(|most| bytes > most) {
         return Err(PrintError::TooLarge);

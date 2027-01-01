@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use vulcan_cmd::slice::{PreviewPicture, PrintPart, Refusal, RepairSum, SliceInfo, SliceState};
+use vulcan_cmd::slice::{
+    PreviewPicture, PrintPart, Refusal, RepairSum, SliceInfo, SliceState, hours_and_minutes,
+};
 use vulcan_cmd::{IssueSize, JobId, JobState, SummaryPage};
 pub(crate) use vulcan_graph::eval::grouped;
 use vulcan_graph::{Message, Value, built_in_name as name};
@@ -356,17 +358,17 @@ fn show_page(cx: &mut PanelContext<'_>, page: SummaryPage) {
 
 /// About how long `seconds` of printing are; a lower bound where `at_least`.
 fn about(strings: &Strings, seconds: f64, at_least: bool) -> String {
-    let total = (seconds / 60.0).round().max(1.0) as u64;
-    let minutes = (total % 60).to_string();
+    let (hours, minutes) = hours_and_minutes(seconds);
+    let minutes = minutes.to_string();
     let (within, beyond) = if at_least {
         (SummaryText::AtLeastMinutes, SummaryText::AtLeastHours)
     } else {
         (SummaryText::AboutMinutes, SummaryText::AboutHours)
     };
-    if total < 60 {
+    if hours == 0 {
         strings.format(within, &[("minutes", &minutes)])
     } else {
-        let hours = grouped(total / 60);
+        let hours = grouped(hours);
         let args = [("hours", hours.as_str()), ("minutes", &minutes)];
         strings.format(beyond, &args)
     }

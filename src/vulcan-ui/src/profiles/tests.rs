@@ -176,7 +176,7 @@ fn a_support_time_shows_what_it_means_for_the_printer() {
         ],
     );
     let shows = |bench: &PanelBench, text: &str| bench.harness.query_by_label(text).is_some();
-    assert!(shows(&bench, "1 s more than the model"));
+    assert!(shows(&bench, "1 s more than Exposure"));
     assert!(!shows(&bench, "Not used"));
     let left_out = "1 resin setting is not in";
     assert!(bench.harness.query_by_label_contains(left_out).is_none());

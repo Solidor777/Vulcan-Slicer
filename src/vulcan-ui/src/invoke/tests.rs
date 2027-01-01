@@ -255,7 +255,11 @@ fn the_exposure_test_asks_from_the_resin_and_says_what_the_printer_can_do() {
     });
     harness.run();
     harness.get_by_label("This printer can test two times at once.");
-    for (name, shown) in [("First time", "2.5"), ("Step", "0.5"), ("Copies", "2")] {
+    for (name, shown) in [
+        ("Shortest time", "2.5"),
+        ("Time step", "0.5"),
+        ("Copies", "2"),
+    ] {
         let field = harness.get_by_label(name);
         let value = field.value().unwrap_or_default();
         println!("{name}: {value}");

@@ -28,9 +28,7 @@ use vulcan_io::MeshStore;
 use vulcan_profile::file_endings;
 use vulcan_resin::checks::{LayerFigure, PullVolume};
 use vulcan_resin::estimate::{layer_timings, resin_ml};
-use vulcan_resin::print::{
-    Exposures, Format, Layers, PrintSettings, layer_png, narrowed, states_movement,
-};
+use vulcan_resin::print::{Format, Layers, PrintSettings, layer_png, narrowed, states_movement};
 use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
@@ -53,8 +51,8 @@ pub use vulcan_resin::raster::{LayerRuns, Run};
 pub use vulcan_resin::repair::{LayerRepair, PixelRun};
 
 pub(crate) use self::input::{
-    Facts, beside_plate, failed_step, mesh_of, part_times, repairs, skin_to_cut, smooth_below_mm,
-    strays,
+    Facts, beside_plate, cuts_of, failed_step, layers_of, mesh_of, own_time_s, part_times,
+    plate_models, repairs, skin_to_cut, smooth_below_mm, strays,
 };
 use self::input::{Input, Prepared, Unplanned};
 use self::run::Looked;
@@ -245,6 +243,11 @@ pub struct SliceInfo {
     pub exposures: Vec<ExposureOf>,
     /// How the files of the plate's machine give parts of a layer different times.
     pub way: TimesWay,
+    /// The exposures of the layers that Preview shows, as `exposures` gives them. For a slice
+    /// that is out of date they are those its file was written with.
+    pub slice_exposures: Vec<ExposureOf>,
+    /// The way that goes with `slice_exposures`.
+    pub slice_way: TimesWay,
     /// The models that cannot have their own time and get the resin's.
     pub lost_times: Vec<ObjectId>,
     /// The resin settings in use that the machine's files cannot hold as they are, in the order of
@@ -387,6 +390,16 @@ pub struct Peel {
     pub limit_n: Option<f64>,
 }
 
+/// The picture of one exposure of a layer, else the layer, counted from 0, and how many exposures
+/// it has, which is not enough for the one asked for.
+pub(crate) type ExposurePicture = Result<Picture, (u32, usize)>;
+
+/// The whole hours and minutes of a print of `seconds`, to the nearest minute and at least one.
+pub fn hours_and_minutes(seconds: f64) -> (u64, u64) {
+    let total = (seconds / 60.0).round().max(1.0) as u64;
+    (total / 60, total % 60)
+}
+
 /// `runs`, whose pixels are `pixel_mm` wide and deep, as pixels that are as wide as deep, with
 /// `longest_side` of them along the longer side of the layer. A pixel takes the brightest one
 /// under it.
@@ -507,27 +520,31 @@ struct Made {
     repaired: RepairSum,
     all_layers: Arc<AllLayers>,
     pictures: Arc<Vec<PreviewPicture>>,
-    /// The times of the print file saved last, and before the first save those at the start of
-    /// the slicing.
+    /// What the print file saved last was written with, and before the first save what the plate
+    /// held at the start of the slicing.
     written: Mutex<Written>,
     /// Keeps the file of `layers`.
     _file: LayerPath,
 }
 
-/// The times a print file states for a normal layer.
+/// What a print file is written with, which Preview shows of a slice that is out of date.
 #[derive(Clone)]
 struct Written {
-    /// How long its first picture is lit, seconds.
-    exposure_s: f64,
-    /// The exposures of the later pictures.
-    exposures: Exposures,
+    /// The settings, before they are fitted to the form of the file.
+    settings: PrintSettings,
+    /// Whether every value the times are worked out from is there.
+    complete: bool,
+    /// As [`SliceInfo::exposures`] gives them.
+    exposures: Vec<ExposureOf>,
 }
 
 impl Written {
-    fn of(settings: &PrintSettings) -> Written {
+    /// `settings` with what else `now` holds for them.
+    fn of(settings: &PrintSettings, now: &Input) -> Written {
         Written {
-            exposure_s: settings.exposure_s,
-            exposures: settings.exposures.clone(),
+            settings: settings.clone(),
+            complete: now.incomplete.is_none(),
+            exposures: now.times.exposures.clone(),
         }
     }
 }
@@ -776,27 +793,26 @@ impl PlateSlice {
         self.now.incomplete.clone()
     }
 
+    /// What the last slice was written with, when it is out of date.
+    fn written_out_of_date(&self) -> Option<Written> {
+        let made = self.made.as_ref()?;
+        self.stale(&made.prepared)?;
+        let written = made.written.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(written.clone())
+    }
+
     /// What printing the last slice takes, and how long each of its layers takes.
     fn numbers(&self) -> (Option<SliceNumbers>, Vec<Option<LayerTime>>) {
         let (Some(made), Some(settings)) = (&self.made, &self.now.print) else {
             return (None, Vec::new());
         };
         let ml = resin_ml(&made.layers.facts, made.prepared.layer_mm);
-        let complete = self
-            .now
-            .incomplete
-            .is_none()
-            .then(|| narrowed(settings).settings);
-        // A slice out of date keeps the times its file was written with.
-        let stale = self.stale(&made.prepared).is_some();
-        let complete = complete.map(|mut held| {
-            if stale {
-                let written = made.written.lock().unwrap_or_else(PoisonError::into_inner);
-                held.exposure_s = written.exposure_s;
-                held.exposures = written.exposures.clone();
-            }
-            held
-        });
+        // A slice out of date shows what its file holds.
+        let (print, complete) = match self.written_out_of_date() {
+            Some(written) => (written.settings, written.complete),
+            None => (settings.clone(), self.now.incomplete.is_none()),
+        };
+        let complete = complete.then(|| narrowed(&print).settings);
         let file_times = complete
             .as_ref()
             .map(|of| layer_timings(of, &made.layers.rows));
@@ -824,7 +840,7 @@ impl PlateSlice {
         };
         let numbers = SliceNumbers {
             time_s: file_times.map(|layers| layers.iter().map(|layer| layer.time_s).sum()),
-            at_least: settings.file.format == Format::Sl1,
+            at_least: print.file.format == Format::Sl1,
             resin_ml: ml,
             weight_g: (settings.density_g_ml > 0.0).then_some(ml * settings.density_g_ml),
             price: self.now.price_per_litre.map(|price| ml / 1000.0 * price),
@@ -1141,8 +1157,7 @@ impl Slices {
     /// Draws layer `layer` of `plate`, counted from 0, as a PNG picture whose longer side is
     /// `longest_side` dots; a layer above the top gives the top one. What is drawn is what
     /// [`Engine::look_at`] would show, apart from the view. `exposure` picks one picture of the
-    /// layer: none the whole of it, 0 the first, `k` the later picture `k`. A picture the layer
-    /// does not have gives none.
+    /// layer: none the whole of it, 0 the first, `k` the later picture `k`.
     pub(crate) fn draw_picture(
         &self,
         pool: &Pool,
@@ -1150,17 +1165,20 @@ impl Slices {
         layer: u32,
         exposure: Option<u8>,
         longest_side: u32,
-    ) -> Result<Task<Option<Picture>>, Message> {
+    ) -> Result<Task<Option<ExposurePicture>>, Message> {
         let (prepared, layer, number, repair) = self.to_draw(plate, layer)?;
         Ok(
             pool.submit(Queue::LivePreview, "slice.picture", move |task| {
                 let (prepared, seen) = run::look(prepared, layer, number, repair, task).ok()?;
                 // Where less time is drawn darker, the layer is lit once.
                 let once = !prepared.exposures.shades.is_empty();
+                let count = if once { 1 } else { 1 + seen.later.len() };
                 let runs = match exposure {
                     None | Some(0) => &seen.runs,
-                    Some(_) if once => return None,
-                    Some(k) => seen.later.get(usize::from(k) - 1)?,
+                    Some(k) => match seen.later.get(usize::from(k) - 1) {
+                        Some(later) if usize::from(k) < count => later,
+                        _ => return Some(Err((layer, count))),
+                    },
                 };
                 let square = squared(runs, run::pixel_mm(&prepared), longest_side);
                 let png = layer_png(&square, longest_side);
@@ -1168,11 +1186,11 @@ impl Slices {
                 let side = |at: usize| {
                     u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]])
                 };
-                Some(Picture {
+                Some(Ok(Picture {
                     width: side(16),
                     height: side(20),
                     png,
-                })
+                }))
             }),
         )
     }
@@ -1273,6 +1291,8 @@ impl Slices {
                 tried: false,
                 exposures: Vec::new(),
                 way: TimesWay::One,
+                slice_exposures: Vec::new(),
+                slice_way: TimesWay::One,
                 lost_times: Vec::new(),
                 left_out: Vec::new(),
                 gaps: Vec::new(),
@@ -1287,6 +1307,22 @@ impl Slices {
         };
         let state = held.state();
         let looked = held.looked_at();
+        // Whether the layer on show is one of the last slice.
+        let shows_made = held
+            .made
+            .as_ref()
+            .zip(looked.as_ref())
+            .is_some_and(|(made, of)| Arc::ptr_eq(&made.prepared, of));
+        let way = held
+            .now
+            .print
+            .as_ref()
+            .map_or(TimesWay::One, |print| print.exposures.way);
+        let written = held.written_out_of_date().filter(|_| shows_made);
+        let (slice_exposures, slice_way) = match written {
+            Some(written) => (written.exposures, written.settings.exposures.way),
+            None => (held.now.times.exposures.clone(), way),
+        };
         let (layers, layer_mm) = looked.map_or((0, 0.0), |of| (of.layers, of.layer_mm));
         let done = match (&held.run, &state) {
             (Some(run), _) => run.done.load(Ordering::Relaxed),
@@ -1314,11 +1350,9 @@ impl Slices {
             ending: held.now.ending.clone(),
             tried: held.now.tried,
             exposures: held.now.times.exposures.clone(),
-            way: held
-                .now
-                .print
-                .as_ref()
-                .map_or(TimesWay::One, |print| print.exposures.way),
+            way,
+            slice_exposures,
+            slice_way,
             lost_times: held.now.times.lost.clone(),
             left_out: held
                 .now

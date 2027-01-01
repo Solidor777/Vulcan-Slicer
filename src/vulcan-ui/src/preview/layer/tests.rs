@@ -907,7 +907,7 @@ fn a_layer_lit_twice_is_tinted_and_named() {
                 kept += usize::from(grey > 0);
             }
         }
-        let line = "2.0 s everything, then 1.0 s supports";
+        let line = "2.0 s everything, then supports to 3.0 s";
         let named = bench.harness.query_by_label(line).is_some();
         let any = bench
             .harness
@@ -920,4 +920,40 @@ fn a_layer_lit_twice_is_tinted_and_named() {
     assert!(tinted > 0 && kept > 0 && named, "{tinted} {kept} {named}");
     let (tinted, kept, _, any) = look(3);
     assert!(tinted == 0 && kept > 0 && !any, "{tinted} {kept} {any}");
+}
+
+/// The tint of a pixel lit longer is one and the same, and stands out from a dark pixel.
+#[test]
+fn the_tint_is_the_same_for_every_number_of_later_pictures() {
+    let white = || {
+        LayerRuns::from_runs(
+            1,
+            1,
+            [Run {
+                length: 1,
+                grey: 255,
+            }],
+        )
+    };
+    let part = Part {
+        from: [0.0; 2],
+        zoom: 1.0,
+        tall: 1.0,
+        size: [1, 1],
+        mirrored: false,
+        turn: Turn::default(),
+    };
+    for base in [Base::Dark, Base::Light] {
+        let inks = Inks::new(|role| stock(base, role));
+        let tinted = [1, 2, 20].map(|count| {
+            let mut seen = (*layer(&[], Vec::new())).clone();
+            seen.later = vec![white(); count];
+            let mut dots = [Color32::WHITE];
+            marks::later(&mut dots, &seen, part, &inks);
+            dots[0]
+        });
+        assert_ne!(tinted[0], Color32::WHITE);
+        assert_eq!(tinted, [tinted[0]; 3]);
+        assert!(contrast_ratio(tinted[0], Color32::BLACK) >= 3.0);
+    }
 }

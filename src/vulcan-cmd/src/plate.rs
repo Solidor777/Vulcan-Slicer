@@ -72,6 +72,14 @@ pub(crate) fn slice_step(document: &Document, plate: ObjectId) -> Option<&Object
         .find(|step| step.kind().to_string() == SLICE)
 }
 
+/// The grey that cures as much as white does in half the time, as the Slice step `step` holds it.
+pub(crate) fn half_grey(step: &Object) -> Option<u8> {
+    match step.value(&name("half_grey"))? {
+        &Value::Int(grey) => u8::try_from(grey).ok(),
+        _ => None,
+    }
+}
+
 /// The settings whose value in use for `plate` differs from that of the picked resin.
 pub fn changes(document: &Document, plate: ObjectId) -> Vec<ParamName> {
     let (Some(resin), Some(step)) = (picked_resin(document, plate), slice_step(document, plate))

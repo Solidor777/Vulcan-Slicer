@@ -81,9 +81,9 @@ pub(super) trait Form {
     fn ways(&self) -> &'static [TimesWay];
     /// One picture of a layer as it goes into the file.
     fn code(&self, runs: &LayerRuns) -> Vec<u8>;
-    /// The grey nearest to `grey` that a picture of the file holds.
+    /// The grey nearest to `grey` that a picture of the file holds as lit.
     fn nearest_grey(&self, grey: u8) -> u8 {
-        grey
+        grey.max(1)
     }
     /// Writes the file. False when `step`, which is given the share done, asks to stop.
     fn write(

@@ -37,7 +37,7 @@ const NOT_SETTABLE: &str = "object.not_settable";
 const PLATE_SIZE: &str = "object.plate_size";
 const NO_GROUP: &str = "object.no_group";
 
-const TEXTS: [(&str, &str); 23] = [
+const TEXTS: [(&str, &str); 26] = [
     (NOTHING, "Select a model or group first."),
     (NO_NAME, "A name needs at least one character."),
     (BAD_COLOUR, "A colour is written as #rrggbb."),
@@ -63,6 +63,10 @@ const TEXTS: [(&str, &str); 23] = [
     (fill::FULL, "The plate is full."),
     (fill::ADDED_ONE, "{count} copy added."),
     (fill::ADDED, "{count} copies added."),
+    (
+        exposure_test::FULL_ONE,
+        "Only {count} copy fits on the plate.",
+    ),
     (exposure_test::FULL, "Only {count} copies fit on the plate."),
     (
         exposure_test::TIMES,
@@ -70,11 +74,19 @@ const TEXTS: [(&str, &str); 23] = [
     ),
     (
         exposure_test::ONE_TIME,
-        "This printer gives every part the same time.",
+        "This printer gives every part the same time. See Times per layer in the printer settings.",
+    ),
+    (
+        exposure_test::SAME,
+        "This printer cannot tell {first} s from {second} s. Use a longer time step.",
     ),
     (
         exposure_test::DONE,
-        "{count} copies from {first} s to {last} s. The print takes about {time}.",
+        "{count} copies from {first} s to {last} s. The print takes about {hours} h {minutes} min.",
+    ),
+    (
+        exposure_test::DONE_MINUTES,
+        "{count} copies from {first} s to {last} s. The print takes about {minutes} min.",
     ),
     (
         attach::ATTACHED,

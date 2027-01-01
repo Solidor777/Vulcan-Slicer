@@ -67,7 +67,7 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
     }
     let made = Arc::clone(plate_slice.current().ok_or_else(none)?);
     let settings = plate_slice.now.print.clone().ok_or_else(none)?;
-    let written = Written::of(&settings);
+    let written = Written::of(&settings, &plate_slice.now);
     let path = match params.get(&name("path")) {
         // A full path stays the same file whatever the current folder is when the job runs.
         Some(Value::Path(path)) => std::path::absolute(path).unwrap_or_else(|_| path.clone()),

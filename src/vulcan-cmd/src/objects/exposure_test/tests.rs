@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use std::collections::BTreeMap;
 
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 use vulcan_geom::Box3;
 use vulcan_graph::scene::{PLATE, SLICE};
 use vulcan_graph::{KindId, ObjectId, ParamName, Unit, Value, built_in_name as name};
@@ -32,7 +32,12 @@ fn value(scene: &Scene, id: ObjectId, setting: &str) -> Value {
 
 /// A scene with one 10 mm box and a complete resin on the plate.
 fn scene(test: &str) -> Scene {
-    let mut scene = Scene::new(test, &[Vec3::splat(10.0)]);
+    scene_of(test, &[Vec3::splat(10.0)])
+}
+
+/// A scene with a box of each of `sizes` and a complete resin on the plate.
+fn scene_of(test: &str, sizes: &[Vec3]) -> Scene {
+    let mut scene = Scene::new(test, sizes);
     let mut resin = Profile::new(Kind::Resin, "My grey");
     let mut needed = vec![
         ("layer_height".to_owned(), 0.05),
@@ -82,17 +87,25 @@ fn scene(test: &str) -> Scene {
 
 /// Makes the printer of the plate one that reads .ctb files.
 fn reads_ctb(scene: &mut Scene) {
+    set_machine(
+        scene,
+        &[
+            ("file_type", Value::Choice("ctb".to_owned())),
+            ("file_ending", Value::Text("ctb".to_owned())),
+        ],
+    );
+}
+
+/// Changes settings of the printer of the plate.
+fn set_machine(scene: &mut Scene, settings: &[(&str, Value)]) {
     let plate = only(scene, PLATE);
     let Value::Text(text) = value(scene, plate, "machine") else {
         panic!("the plate has no machine");
     };
     let mut machine = Profile::from_text(&text).unwrap();
-    for (setting, value) in [
-        ("file_type", Value::Choice("ctb".to_owned())),
-        ("file_ending", Value::Text("ctb".to_owned())),
-    ] {
+    for (setting, value) in settings {
         machine
-            .set(&ParamName::new(setting).unwrap(), value)
+            .set(&ParamName::new(setting).unwrap(), value.clone())
             .unwrap();
     }
     scene.run(
@@ -118,6 +131,146 @@ fn box_of(scene: &Scene, model: ObjectId) -> Box3 {
     scene.engine.world_box(model).unwrap()
 }
 
+fn is_tag(scene: &Scene, model: ObjectId) -> bool {
+    matches!(value(scene, model, "name"), Value::Text(title) if title.starts_with("Tag "))
+}
+
+/// The one tag that lies 2 mm in front of `copy`, middle to middle.
+fn tag_before(scene: &Scene, copy: ObjectId) -> ObjectId {
+    let copy = box_of(scene, copy);
+    let mut before = scene.all().into_iter().filter(|&id| {
+        let tag = box_of(scene, id);
+        is_tag(scene, id)
+            && (copy.min.y - tag.max.y - 2.0).abs() < 1e-4
+            && ((copy.min.x + copy.max.x) - (tag.min.x + tag.max.x)).abs() < 1e-4
+    });
+    let tag = before.next().expect("a tag lies in front of the copy");
+    assert_eq!(before.next(), None, "one tag to a copy");
+    tag
+}
+
+/// What the run that ended last said.
+fn said(scene: &Scene) -> String {
+    let said = scene.engine.jobs().iter().flat_map(|job| &job.said).last();
+    scene.engine.session().registry().text(said.unwrap())
+}
+
+#[test]
+fn a_second_test_and_later_supports_leave_every_tag_on_the_plate() {
+    let mut scene = scene("exposure-again");
+    reads_ctb(&mut scene);
+    let model = scene.models[0];
+    scene.run("plate.exposure_test", &test_of(model, 1.5, 3));
+
+    // A place on the model's own mesh, the middle of its underside.
+    let spot = Value::Spot {
+        at: DVec3::new(5.0, 5.0, 0.0),
+        facing: -DVec3::Z,
+        origin: 0,
+    };
+    scene.run(
+        "support.place",
+        &[("model", Value::Ref(Some(model))), ("spot", spot)],
+    );
+    assert!(box_of(&scene, model).size().z > 10.5 || box_of(&scene, model).min.z > 0.5);
+
+    let first: Vec<ObjectId> = scene.all();
+    scene.run("plate.exposure_test", &test_of(model, 2.0, 2));
+
+    for id in scene.all() {
+        assert_eq!(value(&scene, id, "parent"), Value::Ref(None), "{id}");
+        if is_tag(&scene, id) {
+            let tag = box_of(&scene, id);
+            assert!(tag.min.z.abs() < 1e-6, "{tag:?}");
+        }
+    }
+    let mut copies: Vec<ObjectId> = scene.all();
+    copies.retain(|id| !first.contains(id) && !is_tag(&scene, *id));
+    assert_eq!(copies.len(), 1);
+    copies.push(model);
+    for copy in copies {
+        let tag = tag_before(&scene, copy);
+        assert_eq!(
+            value(&scene, tag, "exposure"),
+            value(&scene, copy, "exposure")
+        );
+    }
+    assert_eq!(
+        scene.all().iter().filter(|&&id| is_tag(&scene, id)).count(),
+        5
+    );
+}
+
+#[test]
+fn the_time_of_a_test_is_the_one_the_sliced_plate_takes() {
+    let sizes = [10.0, 30.0, 80.0].map(|height| Vec3::new(10.0, 10.0, height));
+    let mut scene = scene_of("exposure-time", &sizes);
+    reads_ctb(&mut scene);
+    let [model, _, beside] = scene.models[..] else {
+        panic!("three boxes");
+    };
+    scene.run(
+        "object.move",
+        &[
+            ("objects", Value::RefList(vec![beside])),
+            ("by", Value::Point3(DVec3::new(-100.0, 0.0, 0.0))),
+        ],
+    );
+
+    scene.run("plate.exposure_test", &test_of(model, 1.5, 4));
+    let said = said(&scene);
+    scene.run("slice.run", &[]);
+
+    let plate = only(&scene, PLATE);
+    let numbers = scene.engine.slice(plate).numbers.unwrap();
+    let total = (numbers.time_s.unwrap() / 60.0).round() as u64;
+    let (hours, minutes) = (total / 60, total % 60);
+    assert!(hours > 0);
+    assert!(
+        said.ends_with(&format!("about {hours} h {minutes} min.")),
+        "{said} against {hours} h {minutes} min"
+    );
+}
+
+#[test]
+fn a_printer_with_one_time_names_the_setting() {
+    let mut scene = scene("exposure-one-time");
+    set_machine(
+        &mut scene,
+        &[("times_in_layer", Value::Choice("one".to_owned()))],
+    );
+    let model = scene.models[0];
+
+    let refused = scene.start("plate.exposure_test", &test_of(model, 2.0, 2));
+
+    let Err(CommandError::Failed(why)) = refused else {
+        panic!("two times were not refused: {refused:?}");
+    };
+    assert_eq!(
+        scene.engine.session().registry().text(&why),
+        "This printer gives every part the same time. See Times per layer in the printer settings."
+    );
+}
+
+#[test]
+fn a_plate_with_room_for_one_copy_says_so() {
+    let mut scene = scene_of("exposure-one-copy", &[Vec3::new(180.0, 120.0, 10.0)]);
+    reads_ctb(&mut scene);
+    let model = scene.models[0];
+
+    scene.run("plate.exposure_test", &test_of(model, 2.0, 2));
+
+    let failed = scene.engine.jobs().iter().last().unwrap();
+    let crate::JobState::Failed(why) = &failed.state else {
+        panic!("two copies fit: {:?}", failed.state);
+    };
+    assert_eq!(
+        scene.engine.session().registry().text(why),
+        "Only 1 copy fits on the plate."
+    );
+    assert_eq!(scene.all(), [model]);
+}
+
 #[test]
 fn an_exposure_test_gives_each_copy_its_time_and_tag() {
     let mut scene = scene("exposure-test");
@@ -131,16 +284,8 @@ fn an_exposure_test_gives_each_copy_its_time_and_tag() {
     let said = scene.engine.session().registry().text(said.unwrap());
     println!("{said}");
     assert!(said.starts_with("4 copies from 1.5 s to 3 s. The print takes about "));
-    let mut tags = BTreeMap::new();
-    let mut copies = Vec::new();
-    for id in scene.all() {
-        match value(&scene, id, "parent") {
-            Value::Ref(Some(copy)) => {
-                tags.insert(copy, id);
-            }
-            _ => copies.push(id),
-        }
-    }
+    let (tags, mut copies): (Vec<ObjectId>, Vec<ObjectId>) =
+        scene.all().into_iter().partition(|&id| is_tag(&scene, id));
     assert_eq!((copies.len(), tags.len()), (4, 4));
     // Reading order: rows from the back, each from left to right.
     copies.sort_by(|&a, &b| {
@@ -155,7 +300,7 @@ fn an_exposure_test_gives_each_copy_its_time_and_tag() {
         (2.5, "Tag 2.5 s"),
         (3.0, "Tag 3 s"),
     ]) {
-        let tag = tags[&copy];
+        let tag = tag_before(&scene, copy);
         assert_eq!(value(&scene, copy, "exposure"), seconds(time));
         assert_eq!(value(&scene, tag, "exposure"), seconds(time));
         assert_eq!(value(&scene, tag, "name"), Value::Text(title.to_owned()));
@@ -215,6 +360,33 @@ fn a_printer_with_two_times_refuses_three_copies() {
     assert_eq!(
         why,
         "This printer can use 2 times in a layer. Supports and other models count too."
+    );
+    assert_eq!(scene.all(), [model]);
+}
+
+#[test]
+fn a_test_with_times_of_one_grey_is_refused() {
+    let mut scene = scene("exposure-one-grey");
+    set_machine(
+        &mut scene,
+        &[
+            ("file_type", Value::Choice("anycubic".to_owned())),
+            ("file_version", Value::Choice("1".to_owned())),
+            ("file_ending", Value::Text("pws".to_owned())),
+            ("times_in_layer", Value::Choice("grey".to_owned())),
+        ],
+    );
+    let model = scene.models[0];
+
+    // The file has no grey between full white and the one for 2.9 s of 3.4 s.
+    let refused = scene.start("plate.exposure_test", &test_of(model, 2.9, 2));
+
+    let Err(CommandError::Failed(why)) = refused else {
+        panic!("two times of one grey were not refused: {refused:?}");
+    };
+    assert_eq!(
+        scene.engine.session().registry().text(&why),
+        "This printer cannot tell 2.9 s from 3.4 s. Use a longer time step."
     );
     assert_eq!(scene.all(), [model]);
 }

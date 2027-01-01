@@ -21,7 +21,7 @@ use crate::engine::{Engine, Ran};
 use crate::engine::{project_name, unknown_step};
 use crate::objects::is_attached;
 use crate::problems::message;
-use crate::slice::{self, Measured, NO_SLICE, SliceState};
+use crate::slice::{self, ExposurePicture, Measured, NO_SLICE, SliceState};
 use crate::steps::step_kinds;
 use crate::{CommandBody, CommandId, JobId, JobState, ListRow, Selection};
 
@@ -37,14 +37,24 @@ impl WorkerCall {
     /// A call answered with what `task` gives, as `answer` words it, and refused with `failed`
     /// when it gives nothing.
     fn new<T: Send + 'static>(
-        mut task: Task<Option<T>>,
+        task: Task<Option<T>>,
         answer: fn(T) -> ControlAnswer,
+        failed: &'static str,
+        on_reply: Box<dyn FnOnce(ControlReply) + Send>,
+    ) -> WorkerCall {
+        WorkerCall::checked(task, move |made| Ok(answer(made)), failed, on_reply)
+    }
+
+    /// As [`new`](WorkerCall::new), where `answer` can refuse what `task` gives.
+    fn checked<T: Send + 'static>(
+        mut task: Task<Option<T>>,
+        answer: impl Fn(T) -> ControlReply + Send + 'static,
         failed: &'static str,
         on_reply: Box<dyn FnOnce(ControlReply) + Send>,
     ) -> WorkerCall {
         let poll = move || {
             Some(match task.try_take()? {
-                TaskEnd::Done(Some(made)) => Ok(answer(made)),
+                TaskEnd::Done(Some(made)) => answer(made),
                 TaskEnd::Done(None) | TaskEnd::Cancelled | TaskEnd::Panicked(_) => {
                     Err(refused(failed.to_owned()))
                 }
@@ -106,13 +116,14 @@ impl Engine {
                 exposure,
             } => match self.draw_layer(plate, layer, exposure, longest_side) {
                 Ok(task) => {
-                    let failed = match exposure {
-                        None | Some(0) => "The layer could not be drawn.",
-                        Some(_) => {
-                            "The layer could not be drawn, or has no exposure with this number."
-                        }
+                    let answer = |drawn: ExposurePicture| {
+                        drawn.map(ControlAnswer::Picture).map_err(|(layer, count)| {
+                            let s = if count == 1 { "" } else { "s" };
+                            refused(format!("Layer {layer} has {count} exposure{s}."))
+                        })
                     };
-                    let call = WorkerCall::new(task, ControlAnswer::Picture, failed, on_reply);
+                    let failed = "The layer could not be drawn.";
+                    let call = WorkerCall::checked(task, answer, failed, on_reply);
                     self.worker_calls.push(call);
                     return None;
                 }
@@ -464,7 +475,7 @@ impl Engine {
         layer: u32,
         exposure: Option<u32>,
         longest_side: u32,
-    ) -> Result<Task<Option<Picture>>, ControlError> {
+    ) -> Result<Task<Option<ExposurePicture>>, ControlError> {
         let plate = self.plate_named(plate)?;
         // No layer has more exposures than a `u8` counts, so a higher number is one it lacks.
         let exposure = exposure.map(|exposure| u8::try_from(exposure).unwrap_or(u8::MAX));

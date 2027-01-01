@@ -39,11 +39,11 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
         top = parent;
     }
     let (plate, plate_mm) = bed(document, link(document, top, "plate"))?;
-    let outline = piece(start, &start.shapes.tools(), object)?;
+    let outline = piece(start, &start.shapes.tools(), object, &[])?;
     if outline.is_empty() {
         return Err(refusal(NOTHING));
     }
-    let outlines: Vec<_> = pieces(start, plate)?
+    let outlines: Vec<_> = pieces(start, plate, &[])?
         .into_iter()
         .map(|(_, parts)| parts)
         .collect();

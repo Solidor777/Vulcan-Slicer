@@ -20,10 +20,10 @@ const MAX_RUN: u32 = 125;
 /// The bit that says the pixels of a byte are lit.
 const LIT: u8 = 0x80;
 
-/// The grey nearest to `grey` that reading the pictures of a layer can give.
+/// The grey nearest to `grey` that reading the pictures of a layer can give for a lit pixel.
 pub(super) fn nearest_grey(grey: u8) -> u8 {
-    let count = (u16::from(grey) + 16) / 32;
-    (count * 32).saturating_sub(1) as u8
+    let count = ((u16::from(grey) + 16) / 32).max(1);
+    (count * 32 - 1) as u8
 }
 
 /// Compresses a layer into [`PLANES`] pictures, one after another. Picture `level`, counted from 1,

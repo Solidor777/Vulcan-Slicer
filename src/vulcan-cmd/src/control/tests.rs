@@ -200,7 +200,16 @@ fn a_script_reads_the_times_and_one_exposure() {
         other => panic!("no picture but {other:?}"),
     };
     assert!(picture_of(picture(0)) != picture_of(picture(1)));
-    assert!(matches!(picture(2), Err(ControlError::Refused(_))));
+    let refused = |answer| match answer {
+        Err(ControlError::Refused(why)) => why,
+        other => panic!("not refused but {other:?}"),
+    };
+    let top = slice["layers"].as_u64().unwrap() - 1;
+    let two = format!("Layer {top} has 2 exposures.");
+    assert_eq!(refused(picture(2)), two);
+    let bottom = json!({ "layer": 0, "exposure": 1 });
+    let one = refused(call(&mut scene, "read_layer", bottom));
+    assert_eq!(one, "Layer 0 has 1 exposure.");
 }
 
 /// A function that does not exist and a field that does not fit are named in the error.

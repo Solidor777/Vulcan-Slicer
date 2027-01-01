@@ -207,7 +207,7 @@ fn slice_parameters(settings: &PrintSettings, zdown_speed: &Value) -> Value {
     let (normal, bottom) = (&settings.normal, &settings.bottom);
     let lift = normal.lift[0];
     json!({
-        "anti_count": if settings.edges.smooth || !settings.exposures.shades.is_empty() {
+        "anti_count": if settings.edges.smooth {
             GREY_STEPS
         } else {
             PLAIN_ANTI_COUNT

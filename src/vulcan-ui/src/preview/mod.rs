@@ -97,6 +97,12 @@ type Panel = (
     fn() -> Box<dyn PanelView>,
 );
 
+/// `seconds` of light as a print file holds them: up to two decimals, at least one.
+fn lit_seconds(seconds: f64) -> String {
+    let text = format!("{seconds:.2}");
+    text.strip_suffix('0').unwrap_or(&text).to_owned()
+}
+
 /// The least of 1, 2 or 5 times a power of ten that is at least `least`.
 fn round_step(least: f64) -> f64 {
     let ten = 10.0_f64.powf(least.log10().floor());

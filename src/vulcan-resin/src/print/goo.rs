@@ -144,7 +144,7 @@ fn header(job: &Job<'_>) -> Vec<u8> {
     // The kind of machine, as the source states it where it knows no other.
     text_field(&mut out, "DLP", 32);
     text_field(&mut out, &settings.resin, 32);
-    let level = if settings.edges.smooth || !settings.exposures.shades.is_empty() {
+    let level = if settings.edges.smooth {
         SMOOTH_LEVEL
     } else {
         PLAIN_LEVEL

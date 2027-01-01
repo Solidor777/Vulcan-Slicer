@@ -567,40 +567,25 @@ impl PartTimes {
         ids: &[ObjectId],
         values: &[&Value],
     ) -> Option<String> {
-        let typed = values.iter().find_map(|value| match value {
-            &&Value::Number { value, .. } if value > 0.0 => Some(value),
-            _ => None,
-        })?;
+        let typed = values
+            .iter()
+            .any(|value| matches!(value, &&Value::Number { value, .. } if value > 0.0));
+        if !typed {
+            return None;
+        }
         let strings = cx.strings();
         if self.one_time {
             return Some(strings.text(ProfileText::NotUsedHelp).to_owned());
         }
-        match of {
-            OwnTime::Supports => {
-                let exposures = self.slice.exposures.iter();
-                let lit: Vec<f64> = exposures
-                    .filter(|exposure| exposure.supports)
-                    .map(|exposure| exposure.seconds)
-                    .collect();
-                // Each exposure adds to those before it, so that a support gets their sum. With
-                // greys each states a whole time, and the last is the shortest the supports are in.
-                let given: f64 = if self.slice.way == TimesWay::Grey {
-                    lit.last().copied().unwrap_or(0.0)
-                } else {
-                    lit.iter().sum()
-                };
-                (!lit.is_empty() && (given - typed).abs() > 0.001)
-                    .then(|| strings.text(ProfileText::SupportsKeepResin).to_owned())
-            }
-            OwnTime::Model => {
-                let lost = ids.iter().find(|id| self.slice.lost_times.contains(id))?;
-                let key = QualifiedName::parse("slice.keeps_resin_time")
-                    .expect("a built-in message key is valid");
-                let model = Value::Text(name_of(cx.session(), *lost));
-                let message = Message::new(key).with_arg(built_in_name("model"), model);
-                Some(strings.message(&message))
-            }
+        if !matches!(of, OwnTime::Model) {
+            return None;
         }
+        let lost = ids.iter().find(|id| self.slice.lost_times.contains(id))?;
+        let key = QualifiedName::parse("slice.keeps_resin_time")
+            .expect("a built-in message key is valid");
+        let model = Value::Text(name_of(cx.session(), *lost));
+        let message = Message::new(key).with_arg(built_in_name("model"), model);
+        Some(strings.message(&message))
     }
 }
 
@@ -768,7 +753,7 @@ pub(crate) fn setting_rows(
                         }
                         if let (Some(of), Some(times)) = (own_time, &times) {
                             let than = match of {
-                                OwnTime::Supports => Than::Model,
+                                OwnTime::Supports => Than::Exposure,
                                 OwnTime::Model => Than::Resin,
                             };
                             if let FieldValue::Single(Value::Number { value, .. }) = &value

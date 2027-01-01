@@ -85,6 +85,10 @@ impl Form for Ctb {
         &[TimesWay::One, TimesWay::Again, TimesWay::Grey]
     }
 
+    fn nearest_grey(&self, grey: u8) -> u8 {
+        code::nearest_grey(grey)
+    }
+
     fn code(&self, runs: &LayerRuns) -> Vec<u8> {
         code::encode(runs)
     }
@@ -247,10 +251,8 @@ fn parameters(job: &Job<'_>) -> Vec<u8> {
 
 /// The slicer's table. The machine's name follows it, at `name_at`.
 fn slicer(settings: &PrintSettings, name_at: u32) -> Vec<u8> {
-    // Without smooth or blurred edges and without greys for less time, a layer holds no greys.
-    let greys = settings.edges.smooth
-        || settings.edges.blur_mm > 0.0
-        || !settings.exposures.shades.is_empty();
+    // Without smooth or blurred edges, a layer holds no greys.
+    let greys = settings.edges.smooth || settings.edges.blur_mm > 0.0;
     let mut table = Table::default();
     // No second stages and no rest at the top of the lift.
     table.zeros(7 * 4);

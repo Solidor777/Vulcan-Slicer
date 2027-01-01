@@ -196,10 +196,7 @@ fn slicer(settings: &PrintSettings) -> String {
             "faded_layers",
             (settings.transition_layers + FADE_ENDS).to_string(),
         ),
-        (
-            "gamma_correction",
-            flag(settings.edges.smooth || !settings.exposures.shades.is_empty()),
-        ),
+        ("gamma_correction", flag(settings.edges.smooth)),
         (
             "initial_exposure_time",
             settings.bottom_exposure_s.to_string(),

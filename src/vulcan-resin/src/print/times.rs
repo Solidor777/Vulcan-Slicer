@@ -2,6 +2,9 @@
 //! Giving parts of a layer different times: what a form of print file can do and what a print
 //! asks for.
 
+use super::FileKind;
+use super::form::form_of;
+
 /// A way a print file gives parts of one layer different times.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum TimesWay {
@@ -68,6 +71,46 @@ impl TimePlan {
     }
 }
 
+impl TimePlan {
+    /// With [`TimesWay::Grey`], turns each time into the one that a file of the kind `file` gives:
+    /// that of the nearest grey it holds, `half_grey` being the grey that cures as much as white
+    /// does in half the time. Times of one grey become one. Returns the grey of each time, shortest
+    /// first, the last 255; none the other ways and with at most one time.
+    pub fn hold_greys(&mut self, half_grey: u8, file: &FileKind) -> Vec<u8> {
+        if self.way != TimesWay::Grey {
+            return Vec::new();
+        }
+        let Some(&longest_s) = self.times_s.last() else {
+            return Vec::new();
+        };
+        let form = form_of(file);
+        let power = power_of(half_grey);
+        let mut greys: Vec<u8> = Vec::new();
+        // For each time, the place of its grey in `greys`.
+        let places: Vec<u8> = shades_of(&self.times_s, half_grey)
+            .into_iter()
+            .map(|shade| {
+                let grey = form.nearest_grey(shade);
+                if greys.last() != Some(&grey) {
+                    greys.push(grey);
+                }
+                (greys.len() - 1) as u8
+            })
+            .collect();
+        for rank in &mut self.ranks {
+            *rank = places[usize::from(*rank)];
+        }
+        self.times_s = greys
+            .iter()
+            .map(|&grey| longest_s * (f64::from(grey) / 255.0).powf(power.recip()))
+            .collect();
+        if greys.len() <= 1 {
+            greys.clear();
+        }
+        greys
+    }
+}
+
 /// The times of parts that ask for `parts_s` seconds, in a file that gives times `way` with a
 /// resin whose time is `resin_s` seconds. Times within 1 ms are equal. Where the file holds fewer
 /// times than are asked for, `One` gives every part the resin's, and `Second` keeps the resin's
@@ -121,14 +164,21 @@ pub fn plan_times(way: TimesWay, resin_s: f64, parts_s: &[f64]) -> TimePlan {
     }
 }
 
+/// The power of the share of the time at which the grey stands, where `half_grey` is the grey
+/// that cures as much as white does in half the time.
+fn power_of(half_grey: u8) -> f64 {
+    (f64::from(half_grey) / 255.0).ln() / 0.5_f64.ln()
+}
+
 /// The greys, of 255, that give parts lit once together their own times: one for each of
 /// `times_s`, which are seconds, shortest first, and 255 for the longest. The light a grey gives
-/// rises as a power of the grey, the dose model of UVtools (AGPL-3.0),
-/// `OperationCalibrateExposureFinder.cs`, with the power taken from `half_grey`, the grey that
-/// cures as much as white does in half the time.
-pub fn shades_of(times_s: &[f64], half_grey: u8) -> Vec<u8> {
+/// rises as a power of the grey, the dose model of UVtools (AGPL-3.0,
+/// "Copyright (c) 2020-2026 PTRTECH"), `OperationCalibrateExposureFinder.cs`, with the power taken
+/// from `half_grey`. The grey 202 that a resin starts with is the one that gives half the light at
+/// UVtools' start value of that power's inverse, a gamma of 3.
+fn shades_of(times_s: &[f64], half_grey: u8) -> Vec<u8> {
     let longest_s = times_s.last().copied().unwrap_or(0.0);
-    let power = (f64::from(half_grey) / 255.0).ln() / 0.5_f64.ln();
+    let power = power_of(half_grey);
     times_s
         .iter()
         .map(|&time_s| (255.0 * (time_s / longest_s).powf(power)).round() as u8)

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::sync::Arc;
+
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use glam::DVec3;
@@ -10,8 +12,10 @@ use vulcan_graph::{Unit, Value, scene};
 
 use super::super::PreviewUiMod;
 use super::super::summary::SummaryPanel;
+use super::text;
 use crate::fixtures::{CUP, PanelBench};
 use crate::panel_context::plate_of;
+use crate::strings::Strings;
 
 /// The Summary panel over `boxes`, sliced.
 fn sliced(boxes: &[[[f32; 3]; 2]]) -> PanelBench {
@@ -180,11 +184,17 @@ fn a_layer_lit_twice_shows_both_times() {
             ("bottom_layers", Value::Int(1)),
             ("transition_layers", Value::Int(0)),
             ("exposure", seconds(2.0)),
-            ("support_exposure", seconds(3.0)),
+            ("support_exposure", seconds(2.25)),
         ],
     );
 
     let row = bench.harness.get_by_label_contains("Layer 4:");
     let told = row.accesskit_node().label().unwrap();
-    assert!(told.contains("2.0 + 1.0 s"), "{told}");
+    assert!(told.contains("2.0 + 0.25 s"), "{told}");
+
+    let strings = Strings::new(Arc::clone(bench.engine().session().registry()));
+    let plate = plate_of(bench.engine().session());
+    let copied = text(&strings, &bench.engine().slice(plate));
+    let row = copied.lines().nth(4).unwrap();
+    assert_eq!(row.split('\t').nth(5), Some("2.0 + 0.25"), "{row}");
 }

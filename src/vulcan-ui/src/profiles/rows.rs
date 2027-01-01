@@ -302,7 +302,7 @@ fn row(
             Some(&Value::Number { value, .. }) => value,
             _ => 0.0,
         };
-        if let Some(difference) = time_difference(strings, typed, resin_s, Than::Model) {
+        if let Some(difference) = time_difference(strings, typed, resin_s, Than::Exposure) {
             ui.weak(difference);
         }
         if state.one_time && typed > 0.0 {

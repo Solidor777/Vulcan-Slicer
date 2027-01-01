@@ -3,6 +3,7 @@
 //! whether a slice still fits them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::{DAffine3, DMat3, DVec3};
@@ -17,9 +18,7 @@ use vulcan_graph::{
 };
 use vulcan_io::{MeshIoError, MeshStore};
 use vulcan_profile::MachineValues;
-use vulcan_resin::print::{
-    Exposures, FileKind, PrintSettings, TimesWay, narrowed, plan_times, shades_of,
-};
+use vulcan_resin::print::{Exposures, FileKind, PrintSettings, TimesWay, narrowed, plan_times};
 use vulcan_resin::raster::{Edges, Screen};
 use vulcan_resin::repair::RepairSettings;
 use vulcan_task::{Cancelled, TaskContext};
@@ -45,9 +44,6 @@ const SAME: f64 = 1e-9;
 
 /// The cuts of one layer when smoothing between layers.
 const SMOOTH_CUTS: u32 = 4;
-
-/// The grey that cures half as much as white where a Slice step names none.
-const HALF_GREY: u8 = 128;
 
 /// A body with its placement and colour.
 #[derive(Debug, Clone)]
@@ -343,15 +339,14 @@ pub(super) fn read(
     let volume = machine.as_ref().map(|machine| machine.size_mm);
     let ending = machine.as_ref().map(|machine| machine.file_ending.clone());
     let found = find(document, evaluator, plate, volume, facts, tools);
-    let half_grey =
-        plate::slice_step(document, plate).and_then(|step| step.value(&name("half_grey")));
-    let half_grey = match half_grey {
-        Some(&Value::Int(grey)) => u8::try_from(grey).unwrap_or(u8::MAX),
-        _ => HALF_GREY,
-    };
-    let times = print.as_mut().map_or_else(Times::default, |print| {
-        give_times(document, &found.bodies, print, half_grey)
-    });
+    let half_grey = plate::slice_step(document, plate).and_then(plate::half_grey);
+    // A plate with print settings has a Slice step, which names the grey.
+    let times = print
+        .as_mut()
+        .zip(half_grey)
+        .map_or_else(Times::default, |(print, half_grey)| {
+            give_times(document, &found.bodies, print, half_grey)
+        });
     let tried = tried
         && print
             .as_ref()
@@ -417,6 +412,44 @@ pub(super) fn read(
     }
 }
 
+/// The models that stand on `plate`, hidden ones and tools among them.
+pub(crate) fn plate_models(document: &Document, plate: ObjectId) -> impl Iterator<Item = &Object> {
+    let kind = KindId::parse(MODEL).expect("a built-in kind id is valid");
+    // Looked up by id, as what the search gives lasts only as long as `kind`.
+    let ids: Vec<ObjectId> = document
+        .objects_of_kind(&kind)
+        .filter(|model| model.value(&name("plate")) == Some(&Value::Ref(Some(plate))))
+        .map(|model| model.id())
+        .collect();
+    ids.into_iter().filter_map(|id| document.object(id))
+}
+
+/// The time `model` has of its own, seconds.
+pub(crate) fn own_time_s(model: &Object) -> Option<f64> {
+    match model.value(&name("exposure")) {
+        Some(&Value::Number { value, .. }) if value > 0.0 => Some(value),
+        _ => None,
+    }
+}
+
+/// How often a layer is cut.
+pub(crate) fn cuts_of(print: &PrintSettings) -> u32 {
+    if print.smooth_between_layers {
+        SMOOTH_CUTS
+    } else {
+        1
+    }
+}
+
+/// The layers of `layer_mm` millimetres, each cut `cuts` times, that have a cut in what reaches
+/// from `bottom_mm` to `top_mm` above the plate.
+pub(crate) fn layers_of(bottom_mm: f64, top_mm: f64, layer_mm: f64, cuts: u32) -> Range<u32> {
+    let half_cut = 0.5 / f64::from(cuts);
+    let first = (bottom_mm / layer_mm - 1.0 + half_cut).floor() + 1.0;
+    let end = (top_mm / layer_mm - half_cut).ceil();
+    first.max(0.0) as u32..end.max(0.0) as u32
+}
+
 /// The models of `plate`, checked against the build volume of `volume` millimetres.
 fn find(
     document: &Document,
@@ -427,12 +460,8 @@ fn find(
     tools: &BTreeSet<ObjectId>,
 ) -> Found {
     vulcan_prof::scope!(crate::CMD, "slice.check");
-    let kind = KindId::parse(MODEL).expect("a built-in kind id is valid");
     let mut found = Found::default();
-    for model in document.objects_of_kind(&kind) {
-        if model.value(&name("plate")) != Some(&Value::Ref(Some(plate))) {
-            continue;
-        }
+    for model in plate_models(document, plate) {
         let id = model.id();
         if !visible(document, id) {
             found.hidden.insert(id);
@@ -628,15 +657,9 @@ fn prepare(
             fix: Some(fill_in("layer_height")),
         }));
     }
-    let cuts = if print.smooth_between_layers {
-        SMOOTH_CUTS
-    } else {
-        1
-    };
+    let cuts = cuts_of(print);
     // The layers up to the last one whose lowest cut is below the top.
-    let layers = (found.top_mm / print.layer_mm - 0.5 / f64::from(cuts))
-        .ceil()
-        .max(0.0) as u32;
+    let layers = layers_of(0.0, found.top_mm, print.layer_mm, cuts).end;
     if layers == 0 {
         return Err(Box::new(Refusal {
             why: message(NOTHING),
@@ -705,6 +728,7 @@ pub(crate) fn part_times(
 /// Gives each of `bodies` its time, as [`part_times`] says. `print`, which holds the resin's time,
 /// is given the shortest time and what each later picture adds, or, where less time is drawn darker,
 /// the longest time and the grey of each time, `half_grey` being the grey that cures half as much.
+/// Those times are the ones the greys the file holds give.
 fn give_times(
     document: &Document,
     bodies: &[Body],
@@ -717,17 +741,14 @@ fn give_times(
     let parts: Vec<(BodyRole, Option<f64>)> = bodies
         .iter()
         .map(|body| {
-            let model = document.object(body.model);
-            let own_s = match model.and_then(|model| model.value(&name("exposure"))) {
-                Some(&Value::Number { value, .. }) if value > 0.0 => Some(value),
-                _ => None,
-            };
+            let own_s = document.object(body.model).and_then(own_time_s);
             (body.role, own_s)
         })
         .collect();
     let times = part_times(&parts, print.exposure_s, print.support_exposure_s);
     let parts_s: Vec<f64> = times.iter().map(|&(_, part_s)| part_s).collect();
-    let plan = plan_times(print.exposures.way, print.exposure_s, &parts_s);
+    let mut plan = plan_times(print.exposures.way, print.exposure_s, &parts_s);
+    let shades = plan.hold_greys(half_grey, &print.file);
     // Ranks and lost places go by the order of `times`, and are turned back to that of `bodies`.
     let mut ranks = vec![0; bodies.len()];
     for (&(at, _), &rank) in times.iter().zip(&plan.ranks) {
@@ -737,11 +758,7 @@ fn give_times(
     print.exposure_s = plan.base_s();
     print.exposures.added_s = plan.added_s();
     let greys = print.exposures.way == TimesWay::Grey;
-    print.exposures.shades = if greys {
-        shades_of(&plan.times_s, half_grey)
-    } else {
-        Vec::new()
-    };
+    print.exposures.shades = shades;
 
     // Each model once, in the order of the bodies.
     let models = |wanted: &dyn Fn(usize) -> bool| {

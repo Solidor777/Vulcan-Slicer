@@ -1936,8 +1936,7 @@ impl Window {
 const STAGE: &str = "it tells the stages of one movement apart";
 
 /// The names that need more than three words, each with why.
-const LONG_NAMES: [(&str, &str); 13] = [
-    ("Grey for half time", "it says what the grey is for"),
+const LONG_NAMES: [(&str, &str); 12] = [
     ("Lift distance stage 1", STAGE),
     ("Bottom lift distance stage 1", STAGE),
     ("Lift distance stage 2", STAGE),

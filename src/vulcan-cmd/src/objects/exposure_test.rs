@@ -6,28 +6,31 @@ mod tag;
 #[cfg(test)]
 mod tests;
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use glam::{DAffine3, DVec2, DVec3};
 use vulcan_geom::arrange::{ArrangeSettings, Footprint, fill};
 use vulcan_geom::{Box3, Mesh, MeshHash};
 use vulcan_graph::eval::visible;
-use vulcan_graph::scene::{self, IMPORT, MODEL, PLACE};
+use vulcan_graph::scene::{IMPORT, MODEL, PLACE};
 use vulcan_graph::{
     BodyRole, KindId, Message, ObjectId, ParamType, ParamValues, Transaction, Unit, Value,
 };
 use vulcan_resin::estimate::{print_time_s, rows_for};
-use vulcan_resin::print::{PrintSettings, plan_times};
+use vulcan_resin::print::{PrintSettings, narrowed, plan_times};
 use vulcan_task::Queue;
 
 use self::tag::{seconds_text, tag_mesh};
-use super::arrange::{Parts, bed, piece, standing};
+use super::arrange::{Parts, bed, piece, pieces, standing};
 use super::copy::{duplicate, plan_at};
 use super::fill::CHANGED;
-use super::object::{NOTHING, kept_offset, reference, refusal};
+use super::object::{NOTHING, reference, refusal};
 use super::place::{Motion, Transform, models_under, transform};
-use super::{command_id, given_ref, is_kind, link, name, parts_of, schema, setting};
-use crate::slice::{beside_plate, part_times};
+use super::{command_id, given_ref, is_kind, link, name, schema, setting};
+use crate::slice::{
+    beside_plate, cuts_of, hours_and_minutes, layers_of, own_time_s, part_times, plate_models,
+};
 use crate::{
     CommandContext, CommandDef, CommandError, JobFinish, JobKind, JobStart, JobWork, plate,
 };
@@ -36,6 +39,9 @@ pub(super) const FULL: &str = "object.exposure_full";
 pub(super) const TIMES: &str = "object.exposure_times";
 pub(super) const ONE_TIME: &str = "object.exposure_one_time";
 pub(super) const DONE: &str = "object.exposure_done";
+pub(super) const SAME: &str = "object.exposure_same";
+pub(super) const DONE_MINUTES: &str = "object.exposure_done_minutes";
+pub(super) const FULL_ONE: &str = "object.exposure_full_one";
 
 /// How far in front of its copy a tag lies, millimetres.
 const TAG_GAP_MM: f64 = 2.0;
@@ -113,51 +119,65 @@ impl Tag {
     }
 }
 
-/// The times the parts on `plate_id` get once the chosen `object` has its copies, as a print file
-/// states them. Refuses where the printer cannot keep them all.
+/// About how long the plate `plate_id` takes to print once the chosen `object` has its copies,
+/// seconds, as Preview works it out from the slice. Refuses where the printer cannot keep all the
+/// times.
 fn planned(
     start: &JobStart<'_>,
     plate_id: ObjectId,
     object: ObjectId,
     steps: Steps,
     mut print: PrintSettings,
-) -> Result<PrintSettings, CommandError> {
+) -> Result<f64, CommandError> {
     let document = start.session.editor().document();
     let volume = plate::machine(document, plate_id)
         .map(|machine| vulcan_profile::MachineValues::of(&machine).size_mm);
     let tools = start.shapes.tools();
+    let cuts = cuts_of(&print);
+    // For each printed body, its role with its model's own time, and the layers it is in.
     let mut parts: Vec<(BodyRole, Option<f64>)> = Vec::new();
-    for id in printing(start, plate_id) {
+    let mut layers: Vec<Range<u32>> = Vec::new();
+    for model in plate_models(document, plate_id) {
+        let id = model.id();
+        // The chosen model is placed on the plate.
         let beside = id != object
             && start
                 .shapes
                 .world_box(id)
                 .zip(volume)
                 .is_some_and(|(bounds, volume)| beside_plate(bounds, volume));
-        if beside || tools.contains(&id) {
+        if beside || !visible(document, id) || tools.contains(&id) {
             continue;
         }
-        let bodies = start.shapes.parts(id, None).map_err(CommandError::Failed)?;
-        let own_s = match document
-            .object(id)
-            .and_then(|model| model.value(&name("exposure")))
-        {
-            Some(&Value::Number { value, .. }) if value > 0.0 => Some(value),
-            _ => None,
-        };
-        for body in bodies {
-            if id == object {
-                parts.extend((0..steps.count).map(|at| (body.role, Some(steps.of_copy(at)))));
-            } else {
+        let bodies = start
+            .shapes
+            .bodies(id, None)
+            .map_err(CommandError::Failed)?;
+        for body in &bodies.bodies {
+            let within = start
+                .shapes
+                .bounds(&body.mesh, &body.placement)
+                .map_or(0..0, |bounds| {
+                    layers_of(bounds.min.z, bounds.max.z, print.layer_mm, cuts)
+                });
+            let mut add = |own_s| {
                 parts.push((body.role, own_s));
+                layers.push(within.clone());
+            };
+            if id == object {
+                (0..steps.count).for_each(|at| add(Some(steps.of_copy(at))));
+            } else {
+                add(own_time_s(model));
             }
         }
     }
-    let parts_s: Vec<f64> = part_times(&parts, print.exposure_s, print.support_exposure_s)
-        .into_iter()
-        .map(|(_, part_s)| part_s)
-        .collect();
-    let plan = plan_times(print.exposures.way, print.exposure_s, &parts_s);
+    let times = part_times(&parts, print.exposure_s, print.support_exposure_s);
+    let parts_s: Vec<f64> = times.iter().map(|&(_, part_s)| part_s).collect();
+    let mut plan = plan_times(print.exposures.way, print.exposure_s, &parts_s);
+    let half_grey = plate::slice_step(document, plate_id)
+        .and_then(plate::half_grey)
+        .ok_or_else(|| refusal(crate::slice::NO_RESIN))?;
+    plan.hold_greys(half_grey, &print.file);
     if !plan.lost.is_empty() {
         return Err(match print.exposures.way.most_times() {
             Some(most) if most > 1 => {
@@ -168,20 +188,33 @@ fn planned(
             _ => refusal(ONE_TIME),
         });
     }
+    // Copies whose times the file draws in one grey share a rank.
+    let rank = |at: usize| {
+        let part = parts_s
+            .iter()
+            .position(|&part_s| part_s == steps.of_copy(at))?;
+        Some(plan.ranks[part])
+    };
+    if let Some(at) = (1..steps.count).find(|&at| rank(at - 1) == rank(at)) {
+        let key = Message::parse(SAME).expect("a built-in message key is valid");
+        let text = |at: usize| Value::Text(seconds_text(steps.of_copy(at)));
+        let key = key.with_arg(name("first"), text(at - 1));
+        return Err(CommandError::Failed(key.with_arg(name("second"), text(at))));
+    }
     print.exposure_s = plan.base_s();
     print.exposures.added_s = plan.added_s();
-    Ok(print)
-}
-
-/// The visible models of `plate_id`.
-fn printing(start: &JobStart<'_>, plate_id: ObjectId) -> Vec<ObjectId> {
-    let document = start.session.editor().document();
-    let kind = KindId::parse(MODEL).expect("a built-in kind id is valid");
-    document
-        .objects_of_kind(&kind)
-        .map(|model| model.id())
-        .filter(|&id| link(document, id, "plate") == Some(plate_id) && visible(document, id))
-        .collect()
+    let print = narrowed(&print).settings;
+    let top = layers.iter().map(|within| within.end).max().unwrap_or(0);
+    let mut rows = rows_for(&print, top);
+    // A later picture has a row only in the layers of the parts it lights.
+    rows.retain(|row| {
+        row.time == 0
+            || times
+                .iter()
+                .zip(&plan.ranks)
+                .any(|(&(at, _), &rank)| rank >= row.time && layers[at].contains(&row.layer))
+    });
+    Ok(print_time_s(&print, &rows))
 }
 
 /// The bodies that stand on `plate_id` and do not move with `object`, one entry per piece.
@@ -190,33 +223,9 @@ fn others(
     plate_id: ObjectId,
     object: ObjectId,
 ) -> Result<Vec<Parts>, CommandError> {
-    let document = start.session.editor().document();
-    let tools = start.shapes.tools();
-    let own = models_under(document, &[object]);
-    let mut pieces = Vec::new();
-    for node in scene::members(document, None) {
-        if link(document, node, "plate") != Some(plate_id) {
-            continue;
-        }
-        let mut models = models_under(document, &[node]);
-        models.retain(|&model| {
-            !own.contains(&model) && visible(document, model) && !tools.contains(&model)
-        });
-        let parts = parts_of(start.shapes, &models, |_| None)?;
-        if !parts.is_empty() {
-            pieces.push(parts);
-        }
-    }
-    Ok(pieces)
-}
-
-/// The time of a print in words, to the minute.
-fn duration_text(seconds: f64) -> String {
-    let total = (seconds / 60.0).round().max(1.0) as u64;
-    match total / 60 {
-        0 => format!("{total} min"),
-        hours => format!("{hours} h {} min", total % 60),
-    }
+    let own = models_under(start.session.editor().document(), &[object]);
+    let pieces = pieces(start, plate_id, &own)?;
+    Ok(pieces.into_iter().map(|(_, parts)| parts).collect())
 }
 
 fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandError> {
@@ -245,7 +254,7 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
         .collect();
 
     // The copy and its tag fill the plate as one piece, as wide as the widest tag.
-    let mut item = piece(start, &start.shapes.tools(), object)?;
+    let mut item = piece(start, &start.shapes.tools(), object, &[])?;
     let bounds = item
         .iter()
         .filter_map(|(mesh, placement)| start.shapes.bounds(mesh, placement))
@@ -258,15 +267,7 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
     let front = DAffine3::from_translation(widest.in_front_of(bounds));
     item.push((Arc::clone(&widest.mesh), front));
 
-    let print = planned(start, plate_id, object, steps, print)?;
-    // Every copy is as high as the chosen model.
-    let top_mm = printing(start, plate_id)
-        .into_iter()
-        .filter_map(|id| start.shapes.world_box(id))
-        .map(|bounds| bounds.max.z)
-        .fold(0.0, f64::max);
-    let layers = (top_mm / print.layer_mm - 0.5).ceil().max(0.0) as u32;
-    let seconds = print_time_s(&print, &rows_for(&print, layers));
+    let seconds = planned(start, plate_id, object, steps, print)?;
 
     let outlines = others(start, plate_id, object)?;
     let started = standing(document, start.shapes);
@@ -291,7 +292,8 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
             let places =
                 fill(&taken, &item, plate_mm, &settings, steps.count, task).map_err(stopped)?;
             if places.len() < steps.count {
-                let key = Message::parse(FULL).expect("a built-in message key is valid");
+                let key = if places.len() == 1 { FULL_ONE } else { FULL };
+                let key = Message::parse(key).expect("a built-in message key is valid");
                 let fit = Value::Int(places.len() as i64);
                 return Err(CommandError::Failed(key.with_arg(name("count"), fit)));
             }
@@ -308,7 +310,10 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
                 }
                 let shifts: Vec<DVec3> = shifts.iter().map(|shift| shift.extend(0.0)).collect();
                 add(context, object, plate_id, steps, &tags, bounds, &shifts)?;
-                let key = Message::parse(DONE).expect("a built-in message key is valid");
+                let (hours, minutes) = hours_and_minutes(seconds);
+                let key = if hours == 0 { DONE_MINUTES } else { DONE };
+                let key = Message::parse(key).expect("a built-in message key is valid");
+                let number = |number: u64| Value::Int(number as i64);
                 let text = |text: String| Value::Text(text);
                 context.say(
                     key.with_arg(name("count"), Value::Int(steps.count as i64))
@@ -317,7 +322,8 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
                             name("last"),
                             text(seconds_text(steps.of_copy(steps.count - 1))),
                         )
-                        .with_arg(name("time"), text(duration_text(seconds))),
+                        .with_arg(name("hours"), number(hours))
+                        .with_arg(name("minutes"), number(minutes)),
                 );
                 Ok(())
             });
@@ -337,8 +343,6 @@ fn add(
     bounds: Box3,
     shifts: &[DVec3],
 ) -> Result<(), CommandError> {
-    // Read before the model moves.
-    let passed = context.shapes().passed_frame(object);
     let first = shifts[0];
     let motion = Motion {
         turn: glam::DMat3::IDENTITY,
@@ -359,18 +363,9 @@ fn add(
                 unit: Unit::Second,
             };
             edit.set(copy, &name("exposure"), exposure.clone())?;
-            // The first tag moves with the model, which is already at its place; the others are
-            // put where their copies are.
-            let (parent, moved) = if at == 0 {
-                (passed, DVec3::ZERO)
-            } else {
-                (DAffine3::from_translation(shift) * passed, shift)
-            };
-            let by = tag.in_front_of(bounds) + moved;
+            // The tag mesh stands where the model stood, so the copy's shift moves it along.
+            let by = tag.in_front_of(bounds) + shift;
             let made = add_tag(edit, tag, plate_id, by)?;
-            edit.set(made, &name("parent"), Value::Ref(Some(copy)))?;
-            let offset = kept_offset(Some(parent), DAffine3::IDENTITY);
-            edit.set(made, &name("offset"), offset)?;
             edit.set(made, &name("exposure"), exposure)?;
         }
         Ok(())
@@ -421,14 +416,14 @@ pub(crate) fn exposure_test_command() -> CommandDef {
         reference("object", "Object", "Empty for what was selected last."),
         setting(
             "first",
-            "First time",
+            "Shortest time",
             seconds(0.1, LONGEST_FIRST_S),
             None,
             "How long each normal layer of the first copy is lit.",
         ),
         setting(
             "step",
-            "Step",
+            "Time step",
             seconds(0.01, LONGEST_STEP_S),
             Some(value(0.5)),
             "How much longer each further copy is lit.",

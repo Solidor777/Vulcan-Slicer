@@ -12,6 +12,7 @@ use vulcan_cmd::slice::{Moves, SliceInfo};
 use vulcan_graph::{Unit, built_in_name as name};
 use vulcan_profile::{Field, Kind, fields};
 
+use super::lit_seconds;
 use super::peel::go_to;
 use super::summary::grouped;
 use crate::PanelContext;
@@ -127,11 +128,21 @@ fn height_mm(info: &SliceInfo, layer: usize) -> f64 {
     (layer + 1) as f64 * info.figures_layer_mm
 }
 
-/// The time and the exposure of layer `layer`, seconds; none for a layer that is left out of the
-/// print file, and while a needed value is missing.
-fn times(info: &SliceInfo, layer: usize) -> Option<[f64; 2]> {
-    let time = info.times.get(layer)?.as_ref()?;
-    Some([time.time_s, time.exposure_s])
+/// The time of layer `layer`, seconds; none for a layer that is left out of the print file, and
+/// while a needed value is missing.
+fn time_s(info: &SliceInfo, layer: usize) -> Option<f64> {
+    Some(info.times.get(layer)?.as_ref()?.time_s)
+}
+
+/// How long each exposure of layer `layer` adds, in seconds, such as "2.0 + 0.25"; none where the
+/// layer has no time.
+fn exposures(info: &SliceInfo, layer: usize) -> Option<String> {
+    let of = info.times.get(layer)?.as_ref()?;
+    let each: Vec<String> = std::iter::once(&of.exposure_s)
+        .chain(&of.added_s)
+        .map(|&seconds| lit_seconds(seconds))
+        .collect();
+    Some(each.join(" + "))
 }
 
 /// The movement of layer `layer`; none where the layer has no time.
@@ -142,19 +153,9 @@ fn moves(info: &SliceInfo, layer: usize) -> Option<Moves> {
 /// The cells of the row of layer `layer`, counted from 0, as a person reads them.
 fn cells(info: &SliceInfo, movements: &Movements, layer: usize) -> Vec<String> {
     let figure = &info.figures[layer];
-    let time =
-        times(info, layer).map_or_else(|| "-".to_owned(), |[time, _]| format!("{time:.1} s"));
-    // Each exposure after the first adds its time.
-    let exposure = info.times.get(layer).and_then(Option::as_ref).map_or_else(
-        || "-".to_owned(),
-        |of| {
-            let each: Vec<String> = std::iter::once(&of.exposure_s)
-                .chain(&of.added_s)
-                .map(|seconds| format!("{seconds:.1}"))
-                .collect();
-            format!("{} s", each.join(" + "))
-        },
-    );
+    let time = time_s(info, layer).map_or_else(|| "-".to_owned(), |time| format!("{time:.1} s"));
+    let exposure =
+        exposures(info, layer).map_or_else(|| "-".to_owned(), |each| format!("{each} s"));
     let mut cells = vec![
         grouped(layer as u64 + 1),
         format!("{} mm", units::number(height_mm(info, layer))),
@@ -188,10 +189,8 @@ fn text(strings: &Strings, info: &SliceInfo) -> String {
     }
     text.push('\n');
     for (layer, figure) in info.figures.iter().enumerate() {
-        let [time, exposure] = times(info, layer).map_or_else(
-            || [String::new(), String::new()],
-            |times| times.map(|seconds| format!("{seconds:.2}")),
-        );
+        let time = time_s(info, layer).map_or_else(String::new, |time| format!("{time:.2}"));
+        let exposure = exposures(info, layer).unwrap_or_default();
         // Writing to a string does not fail.
         let _ = write!(
             text,

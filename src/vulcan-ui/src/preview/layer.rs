@@ -20,6 +20,7 @@ use self::compare::{Compare, With};
 use self::marks::Marks;
 use self::measure::Measure;
 use self::outlines::Traced;
+use super::lit_seconds;
 use super::summary::{TimeLeft, grouped, state_line};
 use crate::graph::name_of;
 use crate::lists::issues::kind_colour;
@@ -67,7 +68,7 @@ define_texts! {
         /// Placeholders: `seconds`.
         ExposureFirst => "preview.exposure_first" = "{seconds} s everything",
         /// Placeholders: `line`, `seconds`, `parts`.
-        ExposureThen => "preview.exposure_then" = "{line}, then {seconds} s {parts}",
+        ExposureThen => "preview.exposure_then" = "{line}, then {parts} to {seconds} s",
         /// Placeholders: `line`, `seconds`, `parts`.
         ExposureDarker => "preview.exposure_darker" = "{line}, {parts} darker for {seconds} s",
         Supports => "preview.exposure_supports" = "supports",
@@ -610,7 +611,7 @@ impl LayerPanel {
         if let Some(line) = exposure_line(cx, &info, &seen) {
             let line = egui::RichText::new(line);
             let line = if dimmed { line.weak() } else { line };
-            let help = if info.way == TimesWay::Grey {
+            let help = if info.slice_way == TimesWay::Grey {
                 LayerText::ExposureGreyHelp
             } else {
                 LayerText::ExposureHelp
@@ -1106,19 +1107,24 @@ impl LayerPanel {
     }
 }
 
-/// What lights the layer `seen` and for how long, such as "2.0 s everything, then 1.0 s
-/// supports", or, where less time is drawn darker, "3.0 s everything, supports darker for 1.5 s";
+/// What lights the layer `seen` and for how long in all, such as "2.0 s everything, then supports
+/// to 3.0 s", or, where less time is drawn darker, "3.0 s everything, supports darker for 1.5 s";
 /// none for a layer on which every part gets the same time.
 fn exposure_line(cx: &PanelContext<'_>, info: &SliceInfo, seen: &SeenLayer) -> Option<String> {
     let strings = cx.strings();
-    let (first, later) = info.exposures.split_first()?;
-    let greys = info.way == TimesWay::Grey;
+    let (first, later) = info.slice_exposures.split_first()?;
+    let greys = info.slice_way == TimesWay::Grey;
     // Each later picture with the one that holds it.
     let pictures = std::iter::once(&seen.runs)
         .chain(&seen.later)
         .zip(&seen.later);
-    let mut lit = later
-        .iter()
+    // How long each later exposure lights its parts: with greys it states that, else it adds to
+    // those before it.
+    let lit_for = later.iter().scan(first.seconds, |total, of| {
+        *total += of.seconds;
+        Some((of, if greys { of.seconds } else { *total }))
+    });
+    let mut lit = lit_for
         .zip(pictures)
         .filter(|(_, (outer, picture))| {
             if greys {
@@ -1130,9 +1136,9 @@ fn exposure_line(cx: &PanelContext<'_>, info: &SliceInfo, seen: &SeenLayer) -> O
         })
         .peekable();
     lit.peek()?;
-    let seconds = format!("{:.1}", first.seconds);
+    let seconds = lit_seconds(first.seconds);
     let start = strings.format(LayerText::ExposureFirst, &[("seconds", &seconds)]);
-    Some(lit.fold(start, |line, (of, _)| {
+    Some(lit.fold(start, |line, ((of, seconds), _)| {
         let models = match of.models[..] {
             [] => None,
             [model] => Some(name_of(cx.session(), model)),
@@ -1148,7 +1154,7 @@ fn exposure_line(cx: &PanelContext<'_>, info: &SliceInfo, seen: &SeenLayer) -> O
             Some(models) => models,
             None => strings.text(LayerText::Supports).to_owned(),
         };
-        let seconds = format!("{:.1}", of.seconds);
+        let seconds = lit_seconds(seconds);
         let args = [
             ("line", line.as_str()),
             ("seconds", &seconds),

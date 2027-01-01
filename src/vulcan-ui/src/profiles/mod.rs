@@ -117,20 +117,18 @@ define_texts! {
         SameAsModel => "profiles.same_as_model" = "Same as the model",
         SameAsResin => "profiles.same_as_resin" = "Same as the resin",
         /// Placeholder: `seconds`.
-        MoreThanModel => "profiles.more_than_model" = "{seconds} s more than the model",
+        MoreThanExposure => "profiles.more_than_exposure" = "{seconds} s more than Exposure",
         /// Placeholder: `seconds`.
-        LessThanModel => "profiles.less_than_model" = "{seconds} s less than the model",
+        LessThanExposure => "profiles.less_than_exposure" = "{seconds} s less than Exposure",
         /// Placeholder: `seconds`.
         MoreThanResin => "profiles.more_than_resin" = "{seconds} s more than the resin",
         /// Placeholder: `seconds`.
         LessThanResin => "profiles.less_than_resin" = "{seconds} s less than the resin",
         NotUsed => "profiles.not_used" = "Not used",
         NotUsedHelp => "profiles.not_used_help" = "This printer gives every part the same time.",
-        SupportsKeepResin => "profiles.supports_keep_resin"
-            = "This printer can use two times in a layer. The supports keep the resin's time.",
         CannotHold => "profiles.cannot_hold" = "Files of this type cannot hold this.",
         GooAgain => "profiles.goo_again"
-            = "Some of these printers froze or started too high this way.",
+            = "Some of these printers froze this way, or began the print too far above the plate.",
         GreyUntried => "profiles.grey_untried"
             = "Not tried on a printer. Grey does not cure evenly.",
         /// Placeholder: `value`.
@@ -180,8 +178,8 @@ const SAME_TIME_S: f64 = 0.001;
 /// What a time of its own is compared with.
 #[derive(Clone, Copy)]
 pub(crate) enum Than {
-    /// The time of the model a support holds.
-    Model,
+    /// The resin's Exposure, which Support exposure stands beside.
+    Exposure,
     /// The time of the resin.
     Resin,
 }
@@ -199,8 +197,8 @@ pub(crate) fn time_difference(
         return None;
     }
     let text = match (than, difference > 0.0) {
-        (Than::Model, true) => ProfileText::MoreThanModel,
-        (Than::Model, false) => ProfileText::LessThanModel,
+        (Than::Exposure, true) => ProfileText::MoreThanExposure,
+        (Than::Exposure, false) => ProfileText::LessThanExposure,
         (Than::Resin, true) => ProfileText::MoreThanResin,
         (Than::Resin, false) => ProfileText::LessThanResin,
     };

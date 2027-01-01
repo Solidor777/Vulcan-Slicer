@@ -113,17 +113,21 @@ pub(super) fn repairs(dots: &mut [Color32], seen: &SeenLayer, part: Part, inks: 
     }
 }
 
-/// How far a dot goes towards the tint for each later picture that lights it.
+/// How far a dot that a later picture lights goes towards the tint.
 const LATER_SHARE: f32 = 0.6;
 
-/// Tints the dots of `part` that the later pictures of `seen` light, more for each one. A dot
-/// keeps the share of its grey.
+/// Tints the dots of `part` that a later picture of `seen` lights, alike for any number of them. A
+/// dot keeps the share of its grey.
 pub(super) fn later(dots: &mut [Color32], seen: &SeenLayer, part: Part, inks: &Inks) {
+    let mut longer = vec![false; dots.len()];
     for picture in &seen.later {
-        for (dot, lit) in dots.iter_mut().zip(greys(picture, part)) {
-            if lit > 0 {
-                *dot = dot.lerp_to_gamma(*dot * inks.longer, LATER_SHARE);
-            }
+        for (longer, lit) in longer.iter_mut().zip(greys(picture, part)) {
+            *longer |= lit > 0;
+        }
+    }
+    for (dot, longer) in dots.iter_mut().zip(longer) {
+        if longer {
+            *dot = dot.lerp_to_gamma(*dot * inks.longer, LATER_SHARE);
         }
     }
 }

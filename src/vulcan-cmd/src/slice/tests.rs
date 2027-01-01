@@ -1602,6 +1602,34 @@ fn new_times_keep_the_slice_until_their_order_changes() {
 }
 
 #[test]
+fn a_slice_out_of_date_shows_the_times_it_was_made_with() {
+    for (name, sliced_s, then_s) in [("set", 0.0, 3.0), ("removed", 3.0, 0.0)] {
+        let folder = Folder::new(name);
+        let mut plate = Plate::supported(&folder);
+        plate.reads_ctb();
+        let step = first(&plate.engine, SLICE);
+        for (setting, rest_s) in [("rest_before_lift", 1.0), ("rest_after_lift", 2.0)] {
+            for prefix in ["bottom", "normal"] {
+                plate.set_step(step, &format!("{prefix}_{setting}"), seconds(rest_s));
+            }
+        }
+        plate.set_support_exposure(sliced_s);
+        plate.slice();
+        let shown = |plate: &Plate| {
+            let info = plate.info();
+            let time_s = info.numbers.unwrap().time_s.unwrap();
+            (info.times, time_s, info.slice_exposures, info.slice_way)
+        };
+        let before = shown(&plate);
+
+        plate.set_support_exposure(then_s);
+        assert_eq!(plate.out_of_date(), "the exposure times were changed");
+
+        assert_eq!(shown(&plate), before, "{name}");
+    }
+}
+
+#[test]
 fn skipped_layers_do_not_split_a_transition_layer() {
     let folder = Folder::new("split-skipped");
     let slabs = [
@@ -1673,9 +1701,12 @@ fn less_time_is_drawn_darker() {
         models,
     };
     assert_eq!(once.lost_times, []);
+    // The grey 187 gives 3 s * (187 / 255) ^ (1 / p), with p the power of 190.
+    let shorter_s = darker.exposures[1].seconds;
+    assert!((shorter_s - 1.44).abs() < 0.01, "{shorter_s}");
     assert_eq!(
         darker.exposures,
-        [lit(3.0, vec![model]), lit(1.5, Vec::new())]
+        [lit(3.0, vec![model]), lit(shorter_s, Vec::new())]
     );
     assert_eq!(darker.lost_times, []);
     assert!(once_body.cured == darker_body.cured, "the 3D bodies differ");
@@ -1714,6 +1745,81 @@ fn less_time_is_drawn_darker() {
             assert!(drawn.contains(&187), "layer {index}: no full support pixel");
         }
     }
+
+    // Supports with more time than the model: they stay as they are and the model is darker.
+    plate.set_step(step, "exposure", seconds(1.5));
+    plate.set_support_exposure(3.0);
+    let (longer, _, mut longer_file) = sliced(&mut plate, "longer.pwmx");
+    assert_eq!(
+        longer.exposures,
+        [lit(3.0, vec![model]), {
+            let mut shorter = lit(shorter_s, vec![model]);
+            shorter.supports = false;
+            shorter
+        }]
+    );
+    // The top layer holds the box alone, and the box is a prism.
+    let alone = greys_of(&once_file.layer(once_file.layers() - 1).unwrap());
+    let under = greys_of(&once_file.layer(box_from - 1).unwrap());
+    let meet = greys_of(&once_file.layer(box_from).unwrap());
+    // Where a support reaches up to the box and into its lowest layer.
+    let met = |at: usize| alone[at] == 255 && under[at] == 255 && meet[at] == 255;
+    assert!((0..meet.len()).any(met), "no support meets the model");
+    for index in [box_from - 1, box_from] {
+        let drawn = greys_of(&longer_file.exposures(index).unwrap()[0].1);
+        let plain = greys_of(&once_file.layer(index).unwrap());
+        for (at, (&drawn, &plain)) in drawn.iter().zip(&plain).enumerate() {
+            let model = index == box_from && alone[at] == 255;
+            if model {
+                assert_eq!(drawn, 187, "layer {index}");
+            } else if plain == 255 && alone[at] == 0 || index < box_from {
+                assert_eq!(drawn, plain, "layer {index}");
+            }
+        }
+    }
+}
+
+#[test]
+fn times_are_those_of_the_greys_the_file_holds() {
+    let folder = Folder::new("held-greys");
+    let mut plate = Plate::supported(&folder);
+    plate.set_machine(&[
+        ("file_type", Value::Choice("anycubic".to_owned())),
+        ("file_version", Value::Choice("1".to_owned())),
+        ("file_ending", Value::Text("pws".to_owned())),
+    ]);
+    let step = first(&plate.engine, SLICE);
+    plate.set_step(step, "exposure", seconds(3.0));
+    plate.set_step(step, "bottom_layers", Value::Int(3));
+    plate.set_step(step, "transition_layers", Value::Int(2));
+    plate.slice();
+    plate.saved(&folder, "once.pws");
+
+    plate.set_machine(&[("times_in_layer", Value::Choice("grey".to_owned()))]);
+    plate.set_support_exposure(1.5);
+    plate.settle();
+    plate.slice();
+    // The grey that gives half the time is 202, and the nearest the file holds is 191, which
+    // gives 3 s * (191 / 255) ^ 2.975.
+    let exposures = plate.info().exposures;
+    assert_eq!(exposures.len(), 2);
+    assert!(
+        (exposures[1].seconds - 1.27).abs() < 0.01,
+        "{}",
+        exposures[1].seconds
+    );
+
+    // The file has no grey between full white and the one for 2.9 s, so all is lit for 3 s, and
+    // the file is the one of a print with one time.
+    plate.set_support_exposure(2.9);
+    plate.settle();
+    plate.slice();
+    let exposures = plate.info().exposures;
+    assert_eq!(exposures.len(), 1);
+    assert_eq!(exposures[0].seconds, 3.0);
+    plate.saved(&folder, "merged.pws");
+    let read = |name: &str| fs::read(folder.0.join(name)).unwrap();
+    assert!(read("once.pws") == read("merged.pws"), "the files differ");
 }
 
 #[test]

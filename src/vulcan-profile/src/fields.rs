@@ -493,13 +493,16 @@ fn resin_fields() -> Vec<Field> {
                 "How long supports are lit in each normal layer. Longer makes them stronger. Empty: as long as the model.",
             )
         },
+        // The start value is the grey that gives half the light at a gamma of 3, the start value
+        // of the dose model of UVtools (AGPL-3.0, "Copyright (c) 2020-2026 PTRTECH"),
+        // `OperationCalibrateExposureFinder.cs`.
         whole(
             "half_grey",
-            "Grey for half time",
+            "Half-time grey",
             1,
             254,
-            128,
-            "The grey, from 1 to 254, that cures as much as white does in half the time. Find it with Exposure test.",
+            202,
+            "Used by Darker grey: the grey, from 1 to 254, that hardens resin as much as white does in half the time. A higher number draws parts with less time brighter.",
         ),
         layers(
             "bottom_layers",

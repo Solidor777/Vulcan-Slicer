@@ -58,24 +58,28 @@ pub(super) fn bed(
     Ok((plate.id(), size.truncate()))
 }
 
-/// The bodies that take room where `node` stands. A group, and a model with what is attached to
-/// it, is one piece.
+/// The bodies that take room where `node` stands, without those of the models `without`. A group,
+/// and a model with what is attached to it, is one piece.
 pub(super) fn piece(
     start: &JobStart<'_>,
     tools: &BTreeSet<ObjectId>,
     node: ObjectId,
+    without: &[ObjectId],
 ) -> Result<Parts, CommandError> {
     let document = start.session.editor().document();
     let mut models = models_under(document, &[node]);
     // A slice leaves hidden models and tools out, so they take no room.
-    models.retain(|&model| visible(document, model) && !tools.contains(&model));
+    models.retain(|&model| {
+        visible(document, model) && !tools.contains(&model) && !without.contains(&model)
+    });
     parts_of(start.shapes, &models, |_| None)
 }
 
-/// The pieces that stand on `plate`, each node with its bodies.
+/// The pieces that stand on `plate`, each node with its bodies, without the models `without`.
 pub(super) fn pieces(
     start: &JobStart<'_>,
     plate: ObjectId,
+    without: &[ObjectId],
 ) -> Result<Vec<(ObjectId, Parts)>, CommandError> {
     let document = start.session.editor().document();
     let tools = start.shapes.tools();
@@ -84,7 +88,7 @@ pub(super) fn pieces(
         if link(document, node, "plate") != Some(plate) {
             continue;
         }
-        let parts = piece(start, &tools, node)?;
+        let parts = piece(start, &tools, node, without)?;
         if !parts.is_empty() {
             pieces.push((node, parts));
         }
@@ -95,7 +99,8 @@ pub(super) fn pieces(
 fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandError> {
     let document = start.session.editor().document();
     let (plate, plate_mm) = bed(document, given_ref(params, "plate"))?;
-    let (nodes, outlines): (Vec<ObjectId>, Vec<Parts>) = pieces(start, plate)?.into_iter().unzip();
+    let (nodes, outlines): (Vec<ObjectId>, Vec<Parts>) =
+        pieces(start, plate, &[])?.into_iter().unzip();
     let started = standing(document, start.shapes);
     let mut settings = ArrangeSettings::default();
     if let Some(&Value::Number { value, .. }) = params.get(&name("gap")) {

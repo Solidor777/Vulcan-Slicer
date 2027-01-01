@@ -71,11 +71,10 @@ pub fn print_time_s(settings: &PrintSettings, rows: &[Row]) -> f64 {
     layers.iter().map(|layer| layer.time_s).sum()
 }
 
-/// What each layer of `rows` takes, from the bottom. Its time is its exposure, the three rests and the
-/// travel of every stage, then what its later pictures add. A layer lit again adds, for each such
-/// row, its exposure, rests and travel, as that row has them. A second picture adds its time to
-/// every layer from
-/// [`first_full_layer`](PrintSettings::first_full_layer) on.
+/// What each layer of `rows` takes, from the bottom. Its time is its exposure, the three rests
+/// and the travel of every stage, then what its later pictures add. A layer lit again adds, for
+/// each such row, its exposure, rests and travel, as that row has them. A second picture adds its
+/// time to every layer from [`first_full_layer`](PrintSettings::first_full_layer) on.
 ///
 /// The formula is Encrust's. Acceleration and the printer's own overheads are not in it, so the
 /// result is approximate.

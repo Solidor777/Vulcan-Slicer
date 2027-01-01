@@ -2,8 +2,10 @@
 // Copyright (c) Encrust contributors
 //! Reading a print file back: its settings at once, each layer when asked.
 
+use std::cmp::Reverse;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -14,11 +16,12 @@ use super::anycubic::{self, AnycubicFile};
 use super::bytes::shortest;
 use super::ctb::{self, CtbFile};
 use super::goo::{self, GooFile};
-use super::pwsz::layer_name;
+use super::pwsz::{layer_name, support_name};
 use super::settings::{LAYERS, MACHINE, PLAIN_ANTI_COUNT};
 use super::sl1::{self, Sl1File};
 use super::{
-    Exposures, FileKind, Format, Moves, PrintError, PrintSettings, Travel, code, file_name,
+    Exposures, FileKind, Format, Moves, PrintError, PrintSettings, TimesWay, Travel, code,
+    file_name,
 };
 use crate::raster::{Edges, LayerRuns, Screen};
 
@@ -35,6 +38,61 @@ pub struct PrintFile {
     open: Open,
     settings: PrintSettings,
     layers: u32,
+}
+
+/// The rows of a file that may light one height several times, gathered into layers: rows that
+/// follow each other at one height are one layer.
+pub(super) struct Heights {
+    /// How long each row is lit, seconds.
+    lit_s: Vec<f64>,
+    /// The number of the first row of each layer.
+    firsts: Vec<u32>,
+}
+
+impl Heights {
+    /// Gathers rows, each as its height, coded as the file codes it, and its seconds.
+    pub(super) fn of(rows: impl IntoIterator<Item = (u32, f64)>) -> Heights {
+        let (mut lit_s, mut firsts) = (Vec::new(), Vec::new());
+        let mut last = None;
+        for (number, (height, seconds)) in (0..).zip(rows) {
+            if last != Some(height) {
+                firsts.push(number);
+                last = Some(height);
+            }
+            lit_s.push(seconds);
+        }
+        Heights { lit_s, firsts }
+    }
+
+    /// How many layers the rows make.
+    pub(super) fn count(&self) -> u32 {
+        self.firsts.len() as u32
+    }
+
+    /// The numbers of the rows of layer `index`; `None` when there is no such layer.
+    fn rows(&self, index: u32) -> Option<Range<u32>> {
+        let first = *self.firsts.get(index as usize)?;
+        let end = self.firsts.get(index as usize + 1).copied();
+        Some(first..end.unwrap_or(self.lit_s.len() as u32))
+    }
+
+    /// The added times of the layer with the most rows.
+    pub(super) fn exposures(&self) -> Exposures {
+        let most = (0..self.count())
+            .filter_map(|index| self.rows(index))
+            .min_by_key(|rows| Reverse(rows.len()));
+        let added_s: Vec<f64> = most
+            .into_iter()
+            .flat_map(|rows| rows.skip(1))
+            .map(|row| self.lit_s[row as usize])
+            .collect();
+        let way = if added_s.is_empty() {
+            TimesWay::One
+        } else {
+            TimesWay::Again
+        };
+        Exposures { way, added_s }
+    }
 }
 
 /// A file as its layers are read from it, by its form.
@@ -93,18 +151,62 @@ impl PrintFile {
     /// The exposures of layer `index`, counted from 0, in the order they are lit: each as its
     /// seconds and its picture.
     pub fn exposures(&mut self, index: u32) -> Result<Vec<(f64, LayerRuns)>, PrintError> {
-        let runs = self.layer(index)?;
-        Ok(vec![(self.settings.exposure_of_layer_s(index), runs)])
+        let mut exposures = self
+            .pictures_of(index)?
+            .into_iter()
+            .map(|(seconds, number)| Ok((seconds, self.picture(number)?)))
+            .collect::<Result<Vec<_>, PrintError>>()?;
+        // The printer lights a second picture only in the layers of the normal exposure.
+        if self.settings.exposures.way == TimesWay::Second
+            && index >= self.settings.first_full_layer()
+            && let Open::Pwsz(zip) = &mut self.open
+        {
+            for &added_s in &self.settings.exposures.added_s {
+                let coded = read(zip, &self.path, &support_name(index))?;
+                let runs = code::decode(&coded).ok_or_else(|| not_a_print_file(&self.path))?;
+                let [width, height] = self.settings.screen.pixels;
+                exposures.push((added_s, LayerRuns::from_runs(width, height, runs)));
+            }
+        }
+        Ok(exposures)
     }
 
-    /// The pixels of layer `index`, counted from 0.
+    /// The pixels of layer `index`, counted from 0. Where a height is lit several times, each pixel
+    /// is the brightest that its pictures have.
     pub fn layer(&mut self, index: u32) -> Result<LayerRuns, PrintError> {
+        let mut pictures = self.pictures_of(index)?.into_iter();
+        let Some((_, first)) = pictures.next() else {
+            return Err(not_a_print_file(&self.path));
+        };
+        pictures.try_fold(self.picture(first)?, |whole, (_, number)| {
+            Ok(whole.brightest(&self.picture(number)?))
+        })
+    }
+
+    /// The pictures that the layer list of the file has for layer `index`, in the order they are
+    /// lit: each as its seconds and its number in the file.
+    fn pictures_of(&self, index: u32) -> Result<Vec<(f64, u32)>, PrintError> {
+        let heights = match &self.open {
+            Open::Ctb(file) => &file.heights,
+            Open::Goo(file) => &file.heights,
+            Open::Pwsz(_) | Open::Anycubic(_) | Open::Sl1(_) => {
+                return Ok(vec![(self.settings.exposure_of_layer_s(index), index)]);
+            }
+        };
+        let rows = heights
+            .rows(index)
+            .ok_or_else(|| not_a_print_file(&self.path))?;
+        Ok(rows.map(|row| (heights.lit_s[row as usize], row)).collect())
+    }
+
+    /// The picture `number` of the file: a row of the forms that have rows, else the layer.
+    fn picture(&mut self, number: u32) -> Result<LayerRuns, PrintError> {
         let runs = match &mut self.open {
-            Open::Pwsz(zip) => code::decode(&read(zip, &self.path, &layer_name(index))?),
-            Open::Anycubic(file) => file.layer(index),
-            Open::Ctb(file) => file.layer(index),
-            Open::Goo(file) => file.layer(index),
-            Open::Sl1(file) => file.layer(index),
+            Open::Pwsz(zip) => code::decode(&read(zip, &self.path, &layer_name(number))?),
+            Open::Anycubic(file) => file.layer(number),
+            Open::Ctb(file) => file.row(number),
+            Open::Goo(file) => file.row(number),
+            Open::Sl1(file) => file.layer(number),
         };
         let runs = runs.ok_or_else(|| not_a_print_file(&self.path))?;
         let [width, height] = self.settings.screen.pixels;
@@ -179,7 +281,7 @@ fn settings_of(machine: &Value) -> Option<PrintSettings> {
         build_height_mm: number(&kind["print_zsize"]),
         layer_mm: number(&slice["zthick"]),
         exposure_s: number(&slice["exposure_time"]),
-        exposures: Exposures::default(),
+        exposures: exposures_of(&resin["slice_extpara"]),
         support_exposure_s: None,
         bottom_exposure_s: number(&slice["bott_time"]),
         bottom_layers: whole(&slice["bott_layers"]).unwrap_or_default(),
@@ -204,6 +306,17 @@ fn settings_of(machine: &Value) -> Option<PrintSettings> {
             ending: string(&kind["key_suffix"]),
         },
     })
+}
+
+/// The second time the resin states, where its mark has the printer light second pictures.
+fn exposures_of(stated: &Value) -> Exposures {
+    if stated["separate_support_img_enabled"] != true {
+        return Exposures::default();
+    }
+    Exposures {
+        way: TimesWay::Second,
+        added_s: vec![number(&stated["separate_support_exposure_delayed"])],
+    }
 }
 
 /// The movement two stages and three rests describe.

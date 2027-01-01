@@ -267,6 +267,21 @@ pub fn add_scene_kinds(catalog: &mut Catalog) -> Result<(), CatalogError> {
         "The first model of its set of copies; empty for that one.",
     ));
     model.push(attach_def());
+    let seconds = ParamType::Number {
+        unit: Unit::Second,
+        min: 0.0,
+        max: 600.0,
+    };
+    model.push(def(
+        "exposure",
+        "Exposure",
+        seconds,
+        Some(Value::Number {
+            value: 0.0,
+            unit: Unit::Second,
+        }),
+        "How long this model is lit in each normal layer. Empty: the time of the resin.",
+    ));
 
     let mut group = node_params();
     group.extend([

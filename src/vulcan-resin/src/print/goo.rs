@@ -14,9 +14,10 @@ use std::path::Path;
 
 use super::bytes::{density, ending_of, field_text, shortest, text_field};
 use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
+use super::reader::Heights;
 use super::scene::micron;
 use super::{
-    Exposures, FileKind, Format, Moves, Picture, PrintError, PrintSettings, TimesWay, Travel,
+    Exposures, FileKind, Format, Moves, Picture, PrintError, PrintSettings, Row, TimesWay, Travel,
 };
 use crate::raster::{Edges, LayerRuns, Run, Screen};
 
@@ -95,12 +96,11 @@ impl Form for Goo {
         out.write_all(&header(job))?;
         let count = job.layers.facts.len() as u32;
         for (row, code) in job.layers.rows.iter().zip(job.layers.codes()?) {
-            let index = row.layer;
-            if !step(index as f32 / count as f32) {
+            if !step(row.layer as f32 / count as f32) {
                 return Ok(false);
             }
             let code = code?;
-            out.write_all(&entry(job.settings, index, code.len() as u32))?;
+            out.write_all(&entry(job.settings, *row, code.len() as u32))?;
             out.write_all(&code)?;
             out.write_all(&DELIMITER)?;
         }
@@ -155,7 +155,7 @@ fn header(job: &Job<'_>) -> Vec<u8> {
         rgb565(&mut out, picture);
         out.extend_from_slice(&DELIMITER);
     }
-    u32s(&mut out, &[job.layers.facts.len() as u32]);
+    u32s(&mut out, &[job.layers.rows.len() as u32]);
     u16s(&mut out, &screen.pixels.map(|pixels| pixels as u16));
     // Mirrored in x and in y.
     out.extend_from_slice(&[u8::from(screen.mirrored), 0]);
@@ -194,10 +194,10 @@ fn header(job: &Job<'_>) -> Vec<u8> {
         f32s(&mut out, &normal[stage]);
     }
     u16s(&mut out, &[LIGHT_POWER, LIGHT_POWER]);
-    // The settings of this header count, not each layer's own entry. The printer works out the
-    // transition layers from their number. UVtools warns that some printers start at a wrong height
-    // when the entries count.
-    out.push(0);
+    // Whether each layer's own entry counts instead of the settings of this header, which only a
+    // height that repeats needs: UVtools warns that some printers start at a wrong height when the
+    // entries count. Otherwise the printer works out the transition layers from their number.
+    out.push(u8::from(job.layers.rows.len() > job.layers.facts.len()));
     u32s(&mut out, &[job.time_s.round() as u32]);
     // The volume in cubic millimetres, the weight in grams and the cost.
     f32s(
@@ -216,9 +216,9 @@ fn header(job: &Job<'_>) -> Vec<u8> {
     out
 }
 
-/// The entry of layer `index`, ahead of its code of `code_bytes` bytes.
-fn entry(settings: &PrintSettings, index: u32, code_bytes: u32) -> Vec<u8> {
-    let moves = settings.moves_of_layer(index);
+/// The entry of `row`, ahead of its code of `code_bytes` bytes.
+fn entry(settings: &PrintSettings, row: Row, code_bytes: u32) -> Vec<u8> {
+    let (lit_s, moves) = settings.of_row(row);
     let mut out = Vec::with_capacity(ENTRY_BYTES);
     // No pause.
     u16s(&mut out, &[0]);
@@ -226,15 +226,15 @@ fn entry(settings: &PrintSettings, index: u32, code_bytes: u32) -> Vec<u8> {
         &mut out,
         &[
             settings.build_height_mm as f32,
-            micron(f64::from(index + 1) * settings.layer_mm) as f32,
-            settings.exposure_of_layer_s(index) as f32,
+            micron(f64::from(row.layer + 1) * settings.layer_mm) as f32,
+            lit_s as f32,
             0.0,
             moves.rest_before_lift_s as f32,
             moves.rest_after_lift_s as f32,
             moves.rest_before_exposure_s as f32,
         ],
     );
-    for stage in stages(moves) {
+    for stage in stages(&moves) {
         f32s(&mut out, &stage);
     }
     u16s(&mut out, &[LIGHT_POWER]);
@@ -308,15 +308,17 @@ impl Fields<'_> {
 pub(super) struct GooFile {
     file: BufReader<File>,
     pixels: u32,
-    /// Where each layer's code starts, bytes from the file's start, and how long it is.
+    /// Where each row's code starts, bytes from the file's start, and how long it is.
     codes: Vec<(u64, u32)>,
+    /// The layers the rows make.
+    pub(super) heights: Heights,
 }
 
 impl GooFile {
-    /// The runs of layer `index`, counted from 0. `None` when there is no such layer, or its code
+    /// The runs of row `number`, counted from 0. `None` when there is no such row, or its code
     /// cannot be read or is damaged.
-    pub fn layer(&mut self, index: u32) -> Option<Vec<Run>> {
-        let &(start, length) = self.codes.get(index as usize)?;
+    pub fn row(&mut self, number: u32) -> Option<Vec<Run>> {
+        let &(start, length) = self.codes.get(number as usize)?;
         let mut data = vec![0; length as usize];
         self.file.seek(SeekFrom::Start(start)).ok()?;
         self.file.read_exact(&mut data).ok()?;
@@ -325,7 +327,7 @@ impl GooFile {
 }
 
 /// Reads the settings, the number of layers and where the layers are from `file`, whose name
-/// `name` gives the ending.
+/// `name` gives the ending. Rows at one height are one layer.
 pub(super) fn open(
     mut file: BufReader<File>,
     name: &str,
@@ -341,16 +343,20 @@ pub(super) fn open(
     file.rewind().map_err(failed)?;
     let mut header = vec![0; HEADER_BYTES as usize];
     file.read_exact(&mut header).map_err(failed)?;
-    let (settings, layers, first) = read_header(&header, name).ok_or_else(not_a_print_file)?;
+    let (mut settings, rows, first) = read_header(&header, name).ok_or_else(not_a_print_file)?;
 
     // Each entry is read before the next is counted on, so a count that the file does not hold
     // ends at its end.
     let mut codes = Vec::new();
+    let mut lit = Vec::new();
     let mut at = u64::from(first);
-    for _ in 0..layers {
+    for _ in 0..rows {
         let mut entry = [0; ENTRY_BYTES];
         file.seek(SeekFrom::Start(at)).map_err(failed)?;
         file.read_exact(&mut entry).map_err(failed)?;
+        // The pause and where it stops stand ahead of the height, and the exposure after it.
+        let mut fields = Fields(&entry[6..]);
+        lit.push((fields.u32(), fields.number()));
         let length = Fields(&entry[ENTRY_BYTES - 4..]).u32();
         let start = at + ENTRY_BYTES as u64;
         at = start + u64::from(length) + DELIMITER.len() as u64;
@@ -366,10 +372,14 @@ pub(super) fn open(
         return Err(not_a_print_file());
     }
     let [width, height] = settings.screen.pixels;
+    let heights = Heights::of(lit);
+    settings.exposures = heights.exposures();
+    let layers = heights.count();
     let goo = GooFile {
         file,
         pixels: width * height,
         codes,
+        heights,
     };
     Ok((settings, layers, goo))
 }

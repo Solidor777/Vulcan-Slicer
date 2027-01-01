@@ -5,6 +5,9 @@
 //! `.pwsz`): a ZIP of two preview pictures, one image per layer and the settings. The endings of
 //! the family are translated from UVtools (AGPL-3.0), `AnycubicZipFile.cs`, which writes all of
 //! them with the same keys, pictures and layer images; a file states its own ending.
+//!
+//! A print with a second time has a second folder of pictures, one per layer, which the printer
+//! lights after the layer's own picture.
 
 use std::io::{self, Cursor, Seek, Write};
 
@@ -88,7 +91,11 @@ impl Form for Pwsz {
                 return Ok(false);
             }
             let mut packed = ZipArchive::new(Cursor::new(packed?))?;
-            zip.raw_copy_file_rename(packed.by_index_raw(0)?, layer_name(index))?;
+            let name = match row.time {
+                0 => layer_name(index),
+                _ => support_name(index),
+            };
+            zip.raw_copy_file_rename(packed.by_index_raw(0)?, name)?;
         }
         // These entries state what the layers add up to; a reader looks an entry up by name,
         // not by place.
@@ -114,6 +121,11 @@ impl Form for Pwsz {
 /// The entry a layer is in, counted from 0.
 pub(super) fn layer_name(index: u32) -> String {
     format!("layer_images/layer_{index}.pw0Img")
+}
+
+/// The entry the second picture of a layer is in, counted from 0.
+pub(super) fn support_name(index: u32) -> String {
+    format!("support_images/layer_{index}.pw0Img")
 }
 
 fn entry(

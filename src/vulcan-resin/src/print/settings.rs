@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::pwsz::PICTURE_SIZES;
 use super::scene::micron;
-use super::{Moves, PrintSettings};
+use super::{Moves, PrintSettings, TimesWay};
 
 /// The entry that names the program.
 pub(super) const SOFTWARE: &str = "software_info.conf";
@@ -153,7 +153,7 @@ fn resin(settings: &PrintSettings) -> Value {
         }
     }
     let zdown_speed = normal_0["down_speed"].clone();
-    json!({
+    let mut resin = json!({
         "depth_penetration_curve": penetration_constants(),
         "property": property,
         "slice_extpara": {
@@ -174,7 +174,16 @@ fn resin(settings: &PrintSettings) -> Value {
         },
         "slicepara": slice_parameters(settings, &zdown_speed),
         "version": "2",
-    })
+    });
+    // The mark has the printer light the second pictures, each for this many seconds.
+    if settings.exposures.way == TimesWay::Second
+        && let Some(&added_s) = settings.exposures.added_s.first()
+    {
+        let stated = &mut resin["slice_extpara"];
+        stated["separate_support_img_enabled"] = json!(true);
+        stated["separate_support_exposure_delayed"] = json!(added_s);
+    }
+    resin
 }
 
 /// The two stages the format always states, mm and mm/s.

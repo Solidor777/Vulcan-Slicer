@@ -19,7 +19,8 @@ use std::path::Path;
 
 use super::bytes::{Table, density, ending_of, number, word};
 use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
-use super::{Exposures, FileKind, Format, Moves, PrintError, PrintSettings, TimesWay, Travel};
+use super::reader::Heights;
+use super::{FileKind, Format, Moves, PrintError, PrintSettings, TimesWay, Travel};
 use crate::raster::{Edges, LayerRuns, Run, Screen};
 
 /// What a file opens with.
@@ -95,7 +96,7 @@ impl Form for Ctb {
         step: &mut dyn FnMut(f32) -> bool,
     ) -> io::Result<bool> {
         let (settings, layers) = (job.settings, job.layers);
-        let count = layers.facts.len() as u32;
+        let (count, rows) = (layers.facts.len() as u32, layers.rows.len() as u32);
         out.seek(SeekFrom::Start(HEADER_BYTES.into()))?;
 
         let mut picture_at = [0; 2];
@@ -120,7 +121,7 @@ impl Form for Ctb {
         // The layer table is written last, when the places of the layers are known.
         let table_at = position(out)?;
         out.seek(SeekFrom::Current(
-            (u64::from(ROW_BYTES) * u64::from(count)) as i64,
+            (u64::from(ROW_BYTES) * u64::from(rows)) as i64,
         ))?;
         let mut table = Table::default();
         for ((number, picture), data) in (0..).zip(&layers.rows).zip(layers.codes()?) {
@@ -131,14 +132,14 @@ impl Form for Ctb {
             let mut data = data?;
             // A layer's code is scrambled by the number of its row.
             code::scramble(&mut data, KEY, number);
-            let moves = settings.moves_of_layer(index);
+            let (lit_s, moves) = settings.of_row(*picture);
             let lift = moves.lift[0];
             let place = out.stream_position()? + u64::from(LONG_ROW_BYTES);
             let [page, address] = page_of(place);
             let mut row = Table::default();
             row.f32(f64::from(index + 1) * settings.layer_mm);
-            row.f32(settings.exposure_of_layer_s(index));
-            row.f32(pause_s(moves));
+            row.f32(lit_s);
+            row.f32(pause_s(&moves));
             row.u32(address);
             row.u32(data.len() as u32);
             row.u32(page);
@@ -178,13 +179,13 @@ impl Form for Ctb {
         header.u32(screen.pixels[1]);
         header.u32(picture_at[0]);
         header.u32(table_at);
-        header.u32(count);
+        header.u32(rows);
         header.u32(picture_at[1]);
         header.u32(job.time_s.round() as u32);
         header.u32(screen.mirrored.into());
         header.u32(parameters_at);
         header.u32(PARAMETER_BYTES);
-        // Each layer is in the file once; the greys are in its code.
+        // Each row is in the file once; the greys are in its code.
         header.u32(1);
         header.u16(FULL_LIGHT);
         header.u16(FULL_LIGHT);
@@ -266,28 +267,31 @@ fn slicer(settings: &PrintSettings, name_at: u32) -> Vec<u8> {
     table.0
 }
 
-/// An opened file: where each layer lies and how it is scrambled.
+/// An opened file: where each row lies and how it is scrambled.
 pub(super) struct CtbFile {
     file: BufReader<File>,
-    /// The place and length of each layer's data.
+    /// The place and length of each row's data.
     places: Vec<(u64, u32)>,
+    /// The layers the rows make.
+    pub(super) heights: Heights,
     key: u32,
     pixels: u32,
 }
 
 impl CtbFile {
-    /// The runs of layer `index`, counted from 0; `None` when the file does not hold it.
-    pub(super) fn layer(&mut self, index: u32) -> Option<Vec<Run>> {
-        let &(place, length) = self.places.get(index as usize)?;
+    /// The runs of row `number`, counted from 0; `None` when the file does not hold it.
+    pub(super) fn row(&mut self, number: u32) -> Option<Vec<Run>> {
+        let &(place, length) = self.places.get(number as usize)?;
         let mut data = vec![0; length as usize];
         self.file.seek(SeekFrom::Start(place)).ok()?;
         self.file.read_exact(&mut data).ok()?;
-        code::scramble(&mut data, self.key, index);
+        code::scramble(&mut data, self.key, number);
         code::decode(&data, self.pixels)
     }
 }
 
 /// Opens `file`, whose name is `name`: its settings, its number of layers and what reads them.
+/// Rows at one height are one layer.
 pub(super) fn open(
     mut file: BufReader<File>,
     name: &str,
@@ -327,9 +331,9 @@ pub(super) fn open(
         word(&header, 16).into(),
         u64::from(count) * u64::from(ROW_BYTES),
     )?;
+    let rows = rows.as_chunks::<{ ROW_BYTES as usize }>().0;
+    let heights = Heights::of(rows.iter().map(|row| (word(row, 0), number(row, 1))));
     let places: Vec<(u64, u32)> = rows
-        .as_chunks::<{ ROW_BYTES as usize }>()
-        .0
         .iter()
         .map(|row| {
             let place = u64::from(word(row, 5)) * PAGE_BYTES + u64::from(word(row, 3));
@@ -375,7 +379,7 @@ pub(super) fn open(
         build_height_mm: number(&header, 4),
         layer_mm: number(&header, 8),
         exposure_s: number(&header, 9),
-        exposures: Exposures::default(),
+        exposures: heights.exposures(),
         support_exposure_s: None,
         bottom_exposure_s: number(&header, 10),
         bottom_layers: word(&header, 12),
@@ -399,9 +403,11 @@ pub(super) fn open(
             ending,
         },
     };
+    let count = heights.count();
     let opened = CtbFile {
         file,
         places,
+        heights,
         key: word(&header, 25),
         pixels: area,
     };

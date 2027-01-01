@@ -61,7 +61,7 @@ UVtools allows a repeated height when the file form has a height, a lift and a t
 
 **Exposure of a model**, a new setting of each model: "Same as the resin", or a number. Its supports use Support exposure; if that is empty, they use the model's own time.
 
-**Times in one layer**, a new setting of each machine, under Print file:
+**Times per layer**, a new setting of each machine, under Print file:
 
 | Choice | Offered for | Starts on for |
 |---|---|---|

@@ -18,7 +18,7 @@ use vulcan_support::{
 use super::*;
 use crate::{
     Editor, ItemKind, KindId, KindSchema, Message, ParamDef, ParamName, ParamSchema, ParamType,
-    ParamValues, Unit, Value,
+    ParamValues, Unit, Value, scene,
 };
 
 fn name(text: &str) -> ParamName {
@@ -296,7 +296,7 @@ fn a_newer_file_that_we_can_read_keeps_its_unknown_step() {
     newer.document.restore_next_id(unknown.next().unwrap());
     let [first, second, third] = ["a.vulcan", "b.vulcan", "c.vulcan"].map(|f| folder.join(f));
     save_to(&first, &newer, &store);
-    rewrite(&first, &second, manifest::ENTRY, manifest(6, 5));
+    rewrite(&first, &second, manifest::ENTRY, manifest(7, 5));
 
     let loaded = open_from(&second, &store).unwrap();
     assert_eq!(loaded.warnings, [LoadWarning::UnknownStep(unknown)]);
@@ -313,7 +313,7 @@ fn a_newer_file_that_we_cannot_read_is_refused() {
     let store = MeshStore::new(folder.join("meshes"));
     let [first, second] = ["a.vulcan", "b.vulcan"].map(|f| folder.join(f));
     save_to(&first, &project(&store), &store);
-    rewrite(&first, &second, manifest::ENTRY, manifest(6, 6));
+    rewrite(&first, &second, manifest::ENTRY, manifest(7, 7));
 
     let error = open_from(&second, &store).unwrap_err();
 
@@ -600,11 +600,77 @@ fn a_project_of_the_version_before_opens_with_the_new_settings_at_their_defaults
     let mut saved = ZipArchive::new(File::open(&fourth).unwrap()).unwrap();
     let manifest_entry = saved.by_name(manifest::ENTRY).unwrap();
     let written: serde_json::Value = serde_json::from_reader(manifest_entry).unwrap();
-    assert_eq!(written["version"], 5);
-    assert_eq!(written["oldest_reader"], 5);
+    assert_eq!(written["version"], 6);
+    assert_eq!(written["oldest_reader"], 6);
     drop(saved);
     rewrite(&first, &second, manifest::ENTRY, manifest(3, 3));
     let refused = open_from(&second, &store).unwrap_err();
     assert!(matches!(refused, ProjectError::Older), "{refused}");
+    vulcan_io::recycle(&folder).unwrap();
+}
+
+/// Takes the setting `setting` out of every set of values in `json`, and counts them.
+fn take_out(json: &mut serde_json::Value, setting: &str) -> usize {
+    match json {
+        serde_json::Value::Object(map) => {
+            let here = usize::from(map.remove(setting).is_some());
+            here + map
+                .values_mut()
+                .map(|v| take_out(v, setting))
+                .sum::<usize>()
+        }
+        serde_json::Value::Array(list) => list.iter_mut().map(|v| take_out(v, setting)).sum(),
+        _ => 0,
+    }
+}
+
+#[test]
+fn a_project_of_version_5_opens_with_models_at_the_time_of_the_resin() {
+    let folder = folder("models-of-version-5");
+    let store = MeshStore::new(folder.join("meshes"));
+    let mut catalog = Catalog::new();
+    scene::add_scene_kinds(&mut catalog).unwrap();
+    let catalog = Arc::new(catalog);
+    let mut editor = Editor::new(Arc::clone(&catalog));
+    let label = Message::parse("graph.edit").unwrap();
+    let model = editor
+        .edit(&label, None, |t| {
+            let plate = t.insert(&KindId::parse(scene::PLATE).unwrap(), ParamValues::new())?;
+            let values = ParamValues::from([
+                (name("plate"), Value::Ref(Some(plate))),
+                (name("last"), Value::Ref(Some(plate))),
+            ]);
+            t.insert(&KindId::parse(scene::MODEL).unwrap(), values)
+        })
+        .unwrap();
+    let saved = Snapshot {
+        document: editor.document().clone(),
+        history: editor.history().clone(),
+        view: ViewState::default(),
+        results: Vec::new(),
+    };
+    let [first, second, third, fourth] =
+        ["a.vulcan", "b.vulcan", "c.vulcan", "d.vulcan"].map(|f| folder.join(f));
+    save_to(&first, &saved, &store);
+    let without = |from: &Path, to: &Path, entry: &str| {
+        let mut archive = ZipArchive::new(File::open(from).unwrap()).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_reader(archive.by_name(entry).unwrap()).unwrap();
+        assert_eq!(take_out(&mut json, "exposure"), 1, "{entry}");
+        rewrite(from, to, entry, Some(json));
+    };
+    without(&first, &second, records_json::ENTRY);
+    without(&second, &third, history_json::ENTRY);
+    rewrite(&third, &fourth, manifest::ENTRY, manifest(5, 5));
+
+    let loaded = open(&fourth, &catalog, &store, &mut |_| true).unwrap();
+
+    assert_eq!(loaded.warnings, []);
+    let read = loaded.snapshot.document.object(model).unwrap();
+    let none = Value::Number {
+        value: 0.0,
+        unit: Unit::Second,
+    };
+    assert_eq!(read.value(&name("exposure")), Some(&none));
     vulcan_io::recycle(&folder).unwrap();
 }

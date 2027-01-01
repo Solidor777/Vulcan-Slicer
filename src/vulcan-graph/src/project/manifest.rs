@@ -14,14 +14,14 @@ pub(super) const ENTRY: &str = "manifest.json";
 const FORMAT: &str = "vulcan";
 
 /// The version of the layout this program writes.
-const VERSION: u64 = 5;
+const VERSION: u64 = 6;
 
 /// The oldest version of the layout this program reads. A file of it lacks settings, which take
 /// their defaults as it is read.
 const OLDEST_VERSION: u64 = 4;
 
 /// The oldest version of a program that can read what this one writes.
-const OLDEST_READER: u64 = 5;
+const OLDEST_READER: u64 = 6;
 
 /// The bytes of the manifest of a file this program writes.
 pub(super) fn to_json() -> Vec<u8> {

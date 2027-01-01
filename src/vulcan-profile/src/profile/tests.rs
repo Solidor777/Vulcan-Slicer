@@ -6,7 +6,7 @@ use std::path::Path;
 use vulcan_graph::{ParamName, Value};
 
 use crate::support::STARTING_RULES;
-use crate::{Kind, Library, Profile, ProfileError};
+use crate::{Kind, Library, MachineValues, Profile, ProfileError};
 
 fn name(text: &str) -> ParamName {
     ParamName::new(text).expect("a setting name")
@@ -93,4 +93,19 @@ fn a_rule_list_keeps_its_rules_and_types_in_its_file() {
     rules[2].values.insert(name("spacing"), Value::mm(2.5));
 
     assert_eq!(Profile::from_text(&list.to_text()), Ok(list));
+}
+
+#[test]
+fn a_profile_without_the_new_settings_starts_automatic() {
+    let text = |kind: &str| {
+        format!(r#"{{"vulcan": "{kind}", "version": 1, "name": "Old", "values": {{}}}}"#)
+    };
+    let machine = Profile::from_text(&text("machine")).unwrap();
+    assert_eq!(MachineValues::of(&machine).times_in_layer, "automatic");
+    let resin = Profile::from_text(&text("resin")).unwrap();
+    assert_eq!(
+        resin.values.get(&name("support_exposure")),
+        Some(&seconds(0.0))
+    );
+    assert!(!resin.to_text().contains("support_exposure"));
 }

@@ -292,6 +292,17 @@ fn machine_fields() -> Vec<Field> {
             "The letters after the dot in the printer's print files.",
         )),
         print_file(version),
+        print_file(choice(
+            "times_in_layer",
+            "Times per layer",
+            &[
+                ("automatic", "Automatic"),
+                ("one", "One time only"),
+                ("again", "Light again"),
+                ("second", "Second picture"),
+            ],
+            "How the printer gives parts of a layer different times. Automatic picks what its files allow.",
+        )),
     ]
 }
 
@@ -472,6 +483,15 @@ fn resin_fields() -> Vec<Field> {
             600.0,
             "How long the first layers are lit. Longer makes the print stick to the plate.",
         )),
+        Field {
+            zero_is_empty: true,
+            ..seconds(
+                "support_exposure",
+                "Support exposure",
+                600.0,
+                "How long supports are lit in each normal layer. Longer makes them stronger. Empty: as long as the model.",
+            )
+        },
         layers(
             "bottom_layers",
             "Bottom layers",

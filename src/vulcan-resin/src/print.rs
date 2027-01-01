@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2020-2026 PTRTECH
 //! Print files: one description of a print, written in the form a machine reads, and read back.
 
 mod anycubic;
@@ -134,6 +135,34 @@ impl Moves {
                 stage(0.0, lift.speed_mm_s, first_down),
             ]
         }
+    }
+}
+
+/// How far the plate lifts before a layer is lit again, millimetres, as
+/// `OperationDoubleExposure.cs` of UVtools (AGPL-3.0) sets it.
+pub(crate) const AGAIN_LIFT_MM: f64 = 0.1;
+
+impl PrintSettings {
+    /// How long the picture of `row` is lit, seconds, and how the plate moves and rests round it.
+    /// A layer lit again lifts 0.1 mm in one stage at the speeds next to the layer and does not
+    /// rest before the light.
+    pub(crate) fn of_row(&self, row: Row) -> (f64, Moves) {
+        let moves = *self.moves_of_layer(row.layer);
+        if row.time == 0 {
+            return (self.exposure_of_layer_s(row.layer), moves);
+        }
+        let [near, _] = moves.stages();
+        let lift = |height_mm| Travel {
+            height_mm,
+            speed_mm_s: near.up_mm_s,
+        };
+        let again = Moves {
+            lift: [lift(AGAIN_LIFT_MM), lift(0.0)],
+            down_speed_mm_s: [near.down_mm_s; 2],
+            rest_before_exposure_s: 0.0,
+            ..moves
+        };
+        (self.exposures.added_s[usize::from(row.time) - 1], again)
     }
 }
 

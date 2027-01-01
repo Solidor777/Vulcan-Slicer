@@ -34,6 +34,8 @@ pub struct MachineValues {
     pub file_ending: String,
     /// The version of the file, which only the file type `anycubic` has.
     pub file_version: u32,
+    /// How parts of a layer get different times: `automatic`, `one`, `again` or `second`.
+    pub times_in_layer: String,
 }
 
 impl MachineValues {
@@ -75,6 +77,7 @@ impl MachineValues {
             file_version: text("file_version")
                 .parse()
                 .expect("every choice of a version is a number"),
+            times_in_layer: text("times_in_layer"),
         }
     }
 

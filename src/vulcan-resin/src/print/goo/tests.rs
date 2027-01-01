@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use super::*;
 use crate::print::LayerFacts;
 use crate::print::layers::write_as;
-use crate::print::{Layers, Row};
+use crate::print::{LayerFile, Layers, PrintFile, Row, pack, picture_sizes, write_print};
 
 const PIXELS: [u32; 2] = [640, 480];
 
@@ -166,7 +166,7 @@ fn greys(index: u32) -> LayerRuns {
 }
 
 fn pixels_of(file: &mut GooFile, index: u32) -> LayerRuns {
-    let runs = file.layer(index).unwrap();
+    let runs = file.row(index).unwrap();
     LayerRuns::from_runs(PIXELS[0], PIXELS[1], runs)
 }
 
@@ -230,10 +230,7 @@ fn a_prz_layer_holds_no_differences() {
     let (read, _, mut file) = read(&written(&folder, &prz, &settings, &drawn));
 
     assert_eq!(read.file.ending, "prz");
-    assert_eq!(
-        LayerRuns::from_runs(127, 1, file.layer(0).unwrap()),
-        drawn[0]
-    );
+    assert_eq!(LayerRuns::from_runs(127, 1, file.row(0).unwrap()), drawn[0]);
 }
 
 #[test]
@@ -247,5 +244,71 @@ fn a_damaged_layer_is_noticed() {
 
     let (_, _, mut file) = read(&target);
 
-    assert_eq!(file.layer(0), None);
+    assert_eq!(file.row(0), None);
+}
+
+#[test]
+fn a_height_lit_twice_reads_back() {
+    let folder = Folder::new("lit-twice");
+    let target = folder.0.join("print.goo");
+    let mut settings = settings();
+    settings.exposure_s = 2.0;
+    settings.bottom_layers = 1;
+    settings.transition_layers = 0;
+    settings.exposures = Exposures {
+        way: TimesWay::Again,
+        added_s: vec![1.0],
+    };
+    let whole = layer(&[(100, 0), (400, 255)]);
+    let part = layer(&[(100, 0), (150, 255)]);
+    let mut packed = LayerFile::create(&folder.0.join("layers")).unwrap();
+    for later in [false, false, true, true] {
+        let later = if later {
+            vec![part.clone()]
+        } else {
+            Vec::new()
+        };
+        let picture = pack(
+            &whole,
+            &later,
+            &settings.exposures,
+            &settings.screen,
+            &settings.file,
+        );
+        packed.add(picture).unwrap();
+    }
+    let pictures: Vec<Picture> = picture_sizes(&settings.file)
+        .iter()
+        .map(|&size| Picture {
+            size,
+            rgba: vec![255; (size[0] * size[1] * 4) as usize],
+        })
+        .collect();
+    let layers = packed.finish().unwrap();
+    write_print(&target, &settings, &layers, &pictures, &mut |_| true).unwrap();
+
+    let mut file = PrintFile::open(&target).unwrap();
+
+    assert_eq!(file.layers(), 4);
+    assert_eq!(file.settings().exposures, settings.exposures);
+    assert_eq!(
+        file.exposures(2).unwrap(),
+        [(2.0, whole.clone()), (1.0, part)]
+    );
+    assert_eq!(file.exposures(0).unwrap(), [(33.0, whole.clone())]);
+    assert_eq!(file.layer(3).unwrap(), whole);
+    let bytes = fs::read(&target).unwrap();
+    let (_, rows, first) = read_header(&bytes[..HEADER_BYTES as usize], "print.goo").unwrap();
+    assert_eq!(rows, 6);
+    // The entries of the layers count, as one height has two.
+    assert_eq!(bytes[HEADER_BYTES as usize - 32], 1);
+    let mut at = first as usize;
+    for _ in 0..3 {
+        let length = &bytes[at + ENTRY_BYTES - 4..at + ENTRY_BYTES];
+        let length = u32::from_be_bytes(length.try_into().unwrap());
+        at += ENTRY_BYTES + length as usize + DELIMITER.len();
+    }
+    // The first lift distance follows the pause, the two heights, the exposure and four rests.
+    let lift = &bytes[at + 30..at + 34];
+    assert_eq!(f32::from_be_bytes(lift.try_into().unwrap()), 0.1);
 }

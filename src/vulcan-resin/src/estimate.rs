@@ -2,7 +2,7 @@
 // Copyright (c) Encrust contributors
 //! What a print takes: its time and its resin.
 
-use crate::print::{LayerFacts, Moves, PrintSettings, Row, TimesWay};
+use crate::print::{AGAIN_LIFT_MM, LayerFacts, Moves, PrintSettings, Row, TimesWay};
 
 #[cfg(test)]
 mod tests;
@@ -40,9 +40,6 @@ impl PrintSettings {
         }
     }
 }
-
-/// How far the plate lifts before a layer is lit again, millimetres.
-const AGAIN_LIFT_MM: f64 = 0.1;
 
 /// The rows of a print of `layers` layers that has every later picture in every layer from
 /// [`first_full_layer`](PrintSettings::first_full_layer) on. They state no places in a file.

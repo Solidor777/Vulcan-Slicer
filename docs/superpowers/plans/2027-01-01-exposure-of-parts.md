@@ -18,7 +18,7 @@ The tasks include these.
 
 | # | Change | Reason | If refused |
 |---|---|---|---|
-| 1 | "Times in one layer" gets a first choice **Automatic**, the start value: `.ctb` lights again, newer Anycubic uses the second picture, all others one time | Saved printers lack the setting, and a file type can change. | Task 1 drops the choice; `times_way` (Task 6) reads an absent value as Automatic |
+| 1 | "Times per layer" gets a first choice **Automatic**, the start value: `.ctb` lights again, newer Anycubic uses the second picture, all others one time | Saved printers lack the setting, and a file type can change. | Task 1 drops the choice; `times_way` (Task 6) reads an absent value as Automatic |
 | 2 | On newer Anycubic, supports may also get **less** time. The sentence "This printer can only give supports more time" goes | Section 5 of the design shows this very case, and two models with two times need it too. Risk: a printer that ignores the second picture leaves the model short of light; the untried note covers it | `plan_times` (Task 6) for `Second` loses a support time below the resin's; Task 9 shows the sentence |
 | 3 | Transition layers step down to the time of the **first picture**, not to the model's | The printer fades by itself to the one time in the file's header. Today's files stay the same; it matters only when a part gets less than the resin's Exposure | - |
 | 4 | Which grey cures like which share of the time is **one number** per resin, "Grey for half time", not a table | UVtools' dose model is a power curve, which one number fixes. | Task 11 gains a table editor |
@@ -58,7 +58,7 @@ Every brief carries these.
 |---|---|---|
 | resin `support_exposure` | Support exposure | How long supports are lit in each normal layer. Longer makes them stronger. Empty: as long as the model. |
 | model `exposure` | Exposure | How long this model is lit in each normal layer. Empty: the time of the resin. |
-| machine `times_in_layer` | Times in one layer | How the printer gives parts of a layer different times. Automatic picks what its files allow. |
+| machine `times_in_layer` | Times per layer | How the printer gives parts of a layer different times. Automatic picks what its files allow. |
 | its choices `automatic`, `one`, `again`, `second`, `grey` | Automatic; One time only; Light again; Second picture; Darker grey | - |
 | resin `half_grey` | Grey for half time | The grey, from 1 to 254, that cures as much as white does in half the time. Find it with Exposure test. |
 | command `plate.exposure_test` | Exposure test | Makes copies of a model with rising times, each with a tag of its time. |
@@ -239,7 +239,7 @@ pub struct ExposureOf { pub seconds: f64, pub supports: bool, pub models: Vec<Ob
 - [ ] Support exposure and a model's Exposure are blank at 0 (`show_number_blank_at_zero`), with "Same as the model" and "Same as the resin" in the empty box. Beside a typed value: "1 s more than the model" or "0.5 s less than the model" (for a model: "than the resin").
 - [ ] `Writer::of` allows `exposure` for several selected models, as it does for `colour`.
 - [ ] Where `times_way` is `One`, a typed time has the mark "Not used", hover text "This printer gives every part the same time." A model in `lost_times` has it with `slice.keeps_resin_time`.
-- [ ] A choice of Times in one layer that `ways` does not list is greyed: "Files of this type cannot hold this." Under the row, for the Goo form with Light again: "Some of these printers froze or started too high this way."
+- [ ] A choice of Times per layer that `ways` does not list is greyed: "Files of this type cannot hold this." Under the row, for the Goo form with Light again: "Some of these printers froze or started too high this way."
 - [ ] The untried notes also show on the P1 Max when there is a second time (`SliceInfo.tried`).
 - [ ] Test `a_support_time_shows_what_it_means_for_the_printer`: 3 s with Exposure 2 s shows "1 s more than the model"; with an older Anycubic printer "Not used", and the bar counts one setting.
 

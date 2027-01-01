@@ -13,7 +13,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
 };
 use glam::{DMat3, DVec2, DVec3};
-use vulcan_cmd::slice::{SliceInfo, SliceState};
+use vulcan_cmd::slice::{BodyState, SliceInfo, SliceState};
 use vulcan_cmd::supports::ghost::GhostAsk;
 use vulcan_cmd::{ParamValues, Value, plate};
 use vulcan_geom::Box3;
@@ -22,9 +22,7 @@ use vulcan_graph::{ObjectId, Unit, scene};
 use vulcan_render::gpu::Look;
 use vulcan_render::navigate::{orbit, pan, side_camera, zoom};
 use vulcan_render::screen::ScreenRect;
-use vulcan_render::{
-    Camera, Colours, CutPlane, Gizmo, GizmoDrawing, GizmoMode, GizmoSnap, ItemKind,
-};
+use vulcan_render::{Camera, CutPlane, Gizmo, GizmoDrawing, GizmoMode, GizmoSnap, ItemKind};
 
 use super::attach::AttachTool;
 use super::bars::{
@@ -1355,7 +1353,8 @@ impl View3dView {
         self.follow_requests(cx, models, plate, viewport.x / viewport.y);
         self.play(ui, cx, content.preview);
         let choices = *lock(&self.shared).choices();
-        let layered = body::shown(cx, choices.layers, tool, support.is_some());
+        let layers_chosen = body::takes_over(choices.layers, tool, support.is_some());
+        let layered = cx.sliced_body().filter(|_| layers_chosen);
         if layered.is_some() {
             // No model is under the pointer on the sliced layers.
             self.hover = None;
@@ -1539,14 +1538,15 @@ impl View3dView {
                     look::colours(&shared, ui.ctx(), cx),
                 )
             };
-            // The layers have no edges or slopes of their own.
+            // The layers have no edges of their own.
             let look = match look {
                 Look::Wire if layered.is_some() => Look::Solid,
                 look => look,
             };
-            let colours = match colours {
-                Colours::Overhang if layered.is_some() => Colours::Own,
-                colours => colours,
+            let colours = if layered.is_some() {
+                body::colours(colours)
+            } else {
+                colours
             };
             let surroundings = Surroundings {
                 project: cx.session().project(),
@@ -1677,6 +1677,22 @@ impl View3dView {
             }
         }
 
+        if layers_chosen {
+            let state = cx.body_state();
+            if let Some((words, help)) = body::note(cx.strings(), state, layered.as_deref()) {
+                let at = rect.center_top() + egui::vec2(0.0, 8.0);
+                let area = tag(at, Align2::CENTER_TOP, &words);
+                let id = ui.scope_id().with("view3d.layers_note");
+                let said = ui.interact(area, id, egui::Sense::hover());
+                said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &words));
+                if let Some(help) = help {
+                    said.on_hover_text(help);
+                }
+            }
+            if matches!(state, BodyState::Building(_)) {
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+            }
+        }
         if behind {
             let words = cx.strings().text(Text::Updating);
             text(
@@ -1768,11 +1784,16 @@ impl View3dView {
                 let letter = Rect::from_center_size(at, egui::Vec2::splat(2.0 * LETTER_ROOM));
                 Some(grips.map_or(letter, |grips| grips.union(letter)))
             });
-            self.marks.bar(ui, cx, sight, issue, bounds, (taken, grips));
+            let over = [grips, self.legend];
+            self.marks.bar(ui, cx, sight, issue, bounds, (taken, over));
         }
         // The legend stands under the cube.
         let under = rect.with_min_y(cube::area(rect).bottom().min(rect.bottom()));
-        self.legend = colours::legend(ui, cx, &self.shared, under, layered.as_deref());
+        let legend = colours::legend(ui, cx, &self.shared, under, layered.as_deref());
+        // The bar of an issue is placed before the legend is drawn.
+        if std::mem::replace(&mut self.legend, legend) != legend {
+            ui.ctx().request_repaint();
+        }
         cube::show(ui, cx, &self.camera, rect);
         self.save(ui, cx, rect);
         self.store_camera(cx);
@@ -1789,7 +1810,7 @@ impl PanelView for View3dView {
         let slice = cx.slice();
         let painting = paints_supports(&self.shared, cx.session());
         self.motion.follow_frame(ui.ctx().cumulative_pass_nr());
-        let (tool, preview, section, opened, tooling, measuring) = {
+        let (tool, preview, section, tooling, measuring) = {
             let mut shared = lock(&self.shared);
             if std::mem::take(&mut shared.copy_asked) {
                 self.copies = Some("1".to_owned());
@@ -1812,8 +1833,7 @@ impl PanelView for View3dView {
             } else {
                 shared.tool
             };
-            let (preview, opened) = (shared.preview, shared.opened);
-            (tool, preview, section, opened, tooling, measuring)
+            (tool, shared.preview, section, tooling, measuring)
         };
         self.tool = tool;
         {
@@ -1855,24 +1875,8 @@ impl PanelView for View3dView {
         cx.want_body(wants_body);
         let view = cx.session().view_state();
         let top = slice.layers.checked_sub(1);
-        // Preview opens at the middle layer, unless an issue was gone to: then at that issue's
-        // layer. A range that is held was chosen, and stays.
-        let mut opening =
-            preview && opened != Some(cx.session().project()) && view.layer_from.is_none();
-        let gone_to = cx.session().issue().is_some_and(|key| {
-            let list = cx.issues();
-            let heights = cx.layer_heights();
-            let at_layer = |issue: &vulcan_cmd::Issue| {
-                issue.layer.map(|layer| heights.shown(layer)) == Some(view.layer)
-            };
-            list.issues
-                .iter()
-                .any(|issue| issue.key == key && at_layer(issue))
-        });
-        if opening && gone_to {
-            section::show_layer(cx, view.layer);
-            opening = false;
-        }
+        // Preview opens at the middle layer while none was chosen.
+        let opening = preview && !view.layer_chosen;
         // A new slice with fewer layers shows the nearest one it has, and a layer set below the
         // lower end takes that end along.
         let below = view.layer_from.is_some_and(|from| from > view.layer);

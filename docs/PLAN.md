@@ -2,7 +2,7 @@
 
 **Status: approved on 2026-12-22. Order changed on your word on 2026-12-29. Design: `docs/superpowers/specs/2026-12-22-vulcan-slicer-design.md`.**
 
-Resin comes first, because that is the only printer available. How the program is used and how it looks comes next. Filament (FDM) follows, since there is no filament printer yet. Within that, the order follows your priority list, except where noted at the end.
+Resin comes first, because that is the only printer available. Filament (FDM) follows, since there is no filament printer yet. Within that, the order follows your priority list, except where noted at the end.
 
 Rules for every milestone:
 
@@ -11,55 +11,6 @@ Rules for every milestone:
 - Every new operation arrives complete: command, step, on-screen tool, MCP access, profiler scope, undo and tests.
 - We walk through its design together, then a task-by-task plan is written for that milestone only.
 - Copied code gets its `docs/PROVENANCE.md` line in the same commit.
-
-## Milestone 6: Use and looks
-
-You asked for this before the work on filament. It needs no printer. Where each point comes from stands in brackets.
-
-**Themes**
-
-- Theme editing in the settings window. The stock dark and light themes are the starting points: copy one, change its colours and see the change at once, then save it under a name. (Your words, 2026-12-25.)
-- One theme colours the whole program, the graph, the layer picture and the 3D view too, where some colours are still fixed in the code. (This roadmap; it was milestone 10 in the old order.)
-- Marks that can be told apart: paint and a drill hole on a selected model are both orange today. (`docs/TODO.md`, "Changing the shape".)
-
-**Use**
-
-- Go through the whole program as a newcomer would, in the real window: from choosing a printer to a saved print file, then every tool, panel and dialog. Hold it against section 9 of the design and the rules and complaints in `docs/research/history-and-ux.md`. List every place where a person has to guess, search, wait or click too often, or where things that belong together look different. Go through the list with you if you are there, then mend it. (Your words of 2026-12-29; "good UX" in your first message.)
-- Names in the window are brief, and longer descriptions stand in the hover text. Go through every text once. (Your words of 2026-12-30.)
-- Commands that cannot run are greyed and say why: "Ungroup", "Replace file", "Fold". (`docs/TODO.md`, "Bugs".)
-- Two controls are no longer both named "Cut". (`docs/TODO.md`, "Changing the shape".)
-- A message about a cutter that also cuts another part waits for the end of a drag. (`docs/TODO.md`, "Changing the shape".)
-- Choosing "both" again after one half of a cut was deleted brings the half back. (`docs/TODO.md`, "Changing the shape".)
-- After a check that failed, the islands of the earlier shape no longer stand in the list as if they were true. (`docs/TODO.md`, "Resin supports".)
-- A frozen step shows its triangle count and time after opening a project. (`docs/TODO.md`, "Bugs".)
-- An import that ends during a drag leaves the drag one entry in the history. (`docs/TODO.md`, "Bugs".)
-- The import dialog names its file kinds in words, not by a row of over thirty endings. (Review of milestone 5.)
-- Dropping files from the file manager onto the window, tried for real. (`docs/TODO.md`, "Not proven".)
-- An import asks for the unit where the file does not say it: millimetres, centimetres or inches. It starts at millimetres. (Your words of 2026-12-29.)
-- Save the project under any name and in any place, as often as you like, and any step's result as any file kind we write. "Save as" and "Export" do this today; the walk checks that nobody has to search for them. (Your words of 2026-12-29.)
-- A layer slider with two ends, to look at a range of layers. (Your words of 2026-12-29.)
-- Slicing starts by itself when Preview opens, and again after each change while it is open. It runs in the background, and a new change stops the old run. A setting switches this off; it starts switched on. (Your yes of 2026-12-29.)
-- Fill the plate with copies of a model. (Your words of 2026-12-29.)
-- The price of the resin a print uses, shown where the resin has a price in its profile. Without one, nothing is shown. (Your words of 2026-12-29.)
-
-**The graph, after Houdini's**
-
-- Template a step: a switch on its node shows that step's result faintly in the 3D view, beside the step you are working on. (Your words of 2026-12-29; `docs/research/history-and-ux.md`.)
-- Copy, cut and paste steps in the graph, within a model and from one model to another, with their settings and the wires between them. (Your words of 2026-12-29.)
-- Neighbouring steps already fold into one named node. That node can be copied and pasted as one, and opened again after. (Your words of 2026-12-29.)
-
-**Speed**
-
-- The view stays smooth while slicing. Find where the time goes in the frames that are still missed. (The design, sections 11 and 15.)
-
-**Done when:**
-
-- You copy the stock dark theme, change a colour, and see every panel, the graph and the 3D view follow at once. After a restart the theme is still there.
-- In both stock themes all text and marks can be read: contrast of at least 4.5 for text and 3 for marks to their background, and a clear colour distance to the grey of a model for marks painted on it, measured.
-- A person or agent new to the program gets from a model file to a saved resin print file with nothing but the window, and never needs the graph.
-- You fold three steps of one model into a node, paste it onto another model, and it works there with the same settings. A step switched to template is seen faintly while you change a later one.
-- Each fault above is gone when you try it in the window, and the list of the walk has no open entry.
-- While the largest job slices, no frame of the view takes longer than 33 ms, the limit set for the first trials.
 
 ## Milestone 6b: Exposure of parts
 
@@ -189,9 +140,7 @@ Your yes of 2026-12-30. UVtools lists 25 resin printers that read such files (No
 | Thick inner layers | 8 (made ready in 7, several filaments in 9) |
 | Non-planar slicing | 10 |
 | Print fixtures | 10 |
-| Theme editing, stock dark and light themes | 6 (the two stock themes exist since 1) |
 | Good UX | every milestone |
-| Usability, looks and updates of the window before filament | 6 |
 | Worker threads, profiling | 1 |
 | Tool interface, MCP, scripts | 1, then 11 |
 | Test prints | 12 |
@@ -201,6 +150,6 @@ Where this departs from your order, and why:
 
 - **Earlier:** anti-aliasing, machine and resin profiles, and basic repair. The first resin slice needs them.
 - **Later:** resin support fins. They reuse the contact tips built for standard supports.
-- **Later:** everything FDM. There is no FDM printer to test it. On your word of 2026-12-29, usability, themes and updates of the window come before it.
+- **Later:** everything FDM. There is no FDM printer to test it.
 - **Late:** scripts and add-ons. Their interface is to stay the same from version to version, and filament still adds new kinds of data (paths, filaments, G-code). Fixed earlier, it would have to be broken. Until then, any program can already drive Vulcan from outside.
 - **Your additions** had no place in the order. Skins sit with the other surface work. Multi-material follows FDM supports, because it includes support filaments. Thick inner layers come with FDM supports: they need finished walls and the variable-width walls of that milestone, and supports must know about them.

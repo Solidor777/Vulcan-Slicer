@@ -250,7 +250,7 @@ fn search(
 /// steps that hold them, and another run may have recorded them since this one started.
 fn record(context: &mut CommandContext<'_>, found: Found) -> Result<(), CommandError> {
     let document = context.session().editor().document();
-    let held = held_by_hand(document, found.model);
+    let held = held_by_hand(document, context.shapes(), found.model);
     let adds: Vec<_> = found
         .adds
         .into_iter()

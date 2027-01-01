@@ -4,6 +4,7 @@
 //! A hand edit is an item of an Edit supports step. A command that records one first tries it on a
 //! worker on the supports as they are, so that one that cannot be done is refused with its reason.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use glam::{DAffine3, DVec3, Vec3};
@@ -22,7 +23,7 @@ use vulcan_ops::supports::{model_parts, support_type};
 use vulcan_profile::Kind;
 use vulcan_support::edit::{find_fin, find_tip, follow_fin, is_ring};
 use vulcan_support::placed::{Clearances, ModelParts, Placed};
-use vulcan_support::{EditResult, Maker, Shape, SupportSet, SupportType};
+use vulcan_support::{EditResult, EditState, Maker, Shape, SupportSet, SupportType};
 use vulcan_task::{Queue, TaskContext};
 
 use super::rules::{is_kind, items, known_types, layer_mm, named, push_type};
@@ -328,14 +329,31 @@ pub(super) fn same_tip(one: DVec3, other: DVec3) -> bool {
     one.distance(other) < SAME_TIP_MM
 }
 
-/// The places of the tips that the hand edits of `model` have put in and left there.
-pub(super) fn held_by_hand(document: &Document, model: ObjectId) -> Vec<DVec3> {
+/// The places of the tips that the hand edits of `model` have put in and left there. A support
+/// that found no place, and a move that was not done, hold nothing.
+pub(super) fn held_by_hand(
+    document: &Document,
+    shapes: &dyn Shapes,
+    model: ObjectId,
+) -> Vec<DVec3> {
     let mut held: Vec<DVec3> = Vec::new();
-    let edits = scene::steps_of(document, model)
+    let steps = scene::steps_of(document, model)
         .into_iter()
-        .filter(|&step| is_kind(document, step, EDIT_SUPPORTS) && is_live(document, step))
-        .flat_map(|step| items(document, step, "edits"))
-        .filter(|item| item.on);
+        .filter(|&step| is_kind(document, step, EDIT_SUPPORTS) && is_live(document, step));
+    let edits = steps.flat_map(|step| {
+        // A step that is still being worked out has lost nothing yet.
+        let supports = shapes.supports(model, Some(step)).ok().flatten();
+        let lost: BTreeSet<u32> = supports
+            .iter()
+            .flat_map(|supports| &supports.set.edits)
+            .filter(|result| matches!(result.state, EditState::Lost { .. }))
+            .map(|result| result.edit)
+            .collect();
+        let items = items(document, step, "edits").iter();
+        items.filter(move |item| {
+            item.on && (item.kind.as_str() == "remove" || !lost.contains(&item.number))
+        })
+    });
     for item in edits {
         let at = |setting| spot_of(&item.values, setting).map(|spot| spot.at);
         match item.kind.as_str() {

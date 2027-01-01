@@ -18,7 +18,10 @@ use crate::shell_mod::{self, Bus};
 use crate::shell_ui_mod::ShellUiMod;
 use crate::support::SupportUiMod;
 use crate::theme::{self, ThemeMod, Themes};
-use crate::{GraphUiMod, ListsUiMod, Menu, Strings, ThemeChoice, UiMod, UiRegistry, View3dUiMod};
+use crate::view3d::View3dText;
+use crate::{
+    GraphUiMod, ListsUiMod, Menu, Strings, TextKey, ThemeChoice, UiMod, UiRegistry, View3dUiMod,
+};
 
 /// The entries of `menu`, with the commands and the menus of the whole program.
 fn with_bar<R>(read: impl FnOnce(&MenuBar<'_>) -> R) -> R {
@@ -76,7 +79,7 @@ fn with_bar<R>(read: impl FnOnce(&MenuBar<'_>) -> R) -> R {
         placements: &placements,
         recent: &[],
         visible: &[],
-        tool: "select",
+        view: &view,
         workspace: Workspace::Prepare,
     })
 }
@@ -103,6 +106,31 @@ fn the_two_ways_to_save_have_two_names() {
         let saving = ["Save", "Save as…", "Export…", "-", "Save print…"];
         let texts = texts(&file);
         assert!(texts.windows(5).any(|lines| lines == saving), "{texts:?}");
+    });
+}
+
+/// Before a slice the View menu greys what the view's own menus grey, and says why.
+#[test]
+fn the_view_menu_greys_what_the_view_cannot_show_yet() {
+    with_bar(|bar| {
+        let view = bar.entries(Menu::View);
+        for (menu, choice) in [("Models or layers", "Sliced layers"), ("Colours", "Peel")] {
+            let choices = view.iter().find_map(|entry| match entry {
+                MenuEntry::Group { label, entries } if label == menu => Some(entries),
+                _ => None,
+            });
+            let found = choices.into_iter().flatten().find_map(|entry| match entry {
+                MenuEntry::Item {
+                    text,
+                    enabled,
+                    reason,
+                    ..
+                } if text == choice => Some((*enabled, reason.as_deref())),
+                _ => None,
+            });
+            let first = View3dText::SliceFirst.english();
+            assert_eq!(found, Some((false, Some(first))), "{choice}");
+        }
     });
 }
 

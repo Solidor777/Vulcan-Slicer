@@ -455,7 +455,8 @@ impl IssueMarks {
 
     /// The bar of the chosen `issue`, whose box is `bounds`: its name and size, the buttons that
     /// mend it, the arrows to the issues before and after it and the button that closes it. It
-    /// keeps off the top `taken` points of the view, the view cube and the `handles` of a tool.
+    /// keeps off the top `taken` points of the view, the view cube and what lies `over` the
+    /// picture: the handles of a tool and the legend of the colours.
     pub(super) fn bar(
         &mut self,
         ui: &mut Ui,
@@ -463,11 +464,11 @@ impl IssueMarks {
         sight: Sight,
         issue: &Issue,
         bounds: Box3,
-        (taken, handles): (f32, Option<Rect>),
+        (taken, over): (f32, [Option<Rect>; 2]),
     ) {
         let view = free_of(sight.rect, taken);
         let keep_off: Vec<Rect> = std::iter::once(cube::area(sight.rect))
-            .chain(handles)
+            .chain(over.into_iter().flatten())
             .collect();
         let at = bar_place(view, on_screen(&sight, bounds), &keep_off, self.bar);
         // The bar takes the clicks on it, which would else reach the model behind it.

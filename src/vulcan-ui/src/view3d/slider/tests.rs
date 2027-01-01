@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use eframe::egui::{self, Pos2};
 use egui_kittest::kittest::Queryable;
-use vulcan_cmd::Value;
+use vulcan_cmd::engine::Engine;
 use vulcan_cmd::plate::print_settings;
 use vulcan_cmd::slice::SliceState;
+use vulcan_cmd::{JobState, Value};
 use vulcan_graph::{ParamName, scene};
 use vulcan_profile::{Kind, Profile};
 use vulcan_render::CutPlane;
@@ -116,6 +117,61 @@ fn a_range_shows_only_its_layers() {
     let slab_mm = cut.slab_mm.expect("a range is a slab");
     assert!((slab_mm - 0.5).abs() < 1e-9, "{slab_mm}");
     assert!((cut.at.z - 20.0 * 0.05).abs() < 1e-9, "{}", cut.at.z);
+}
+
+#[test]
+fn a_layer_command_run_without_settings_keeps_the_layer_and_range() {
+    let (mut bench, _ui_mod) = preview();
+    range(&mut bench, 10, 19);
+
+    // Find runs an entry with none of its settings given.
+    bench.run("view.layer", &[]);
+    assert_eq!(shown(&bench), (19, Some(10)));
+
+    let from = Value::List(vec![Value::Int(5)]);
+    bench.run("view.layer_range", &[("from", from)]);
+    assert_eq!(shown(&bench), (19, Some(5)));
+
+    // A range takes two numbers, so no menu and no search offers it.
+    let id = vulcan_cmd::CommandId::parse("view.layer_range").unwrap();
+    let registry = bench.engine().session().registry();
+    assert!(registry.command(&id).unwrap().internal);
+}
+
+#[test]
+fn a_press_on_the_track_beside_the_lower_knob_goes_to_that_layer() {
+    let (mut bench, _ui_mod) = preview();
+
+    let at = on_track(&bench, 12);
+    drag(&mut bench, at, at);
+
+    assert_eq!(shown(&bench), (12, None));
+}
+
+#[test]
+fn a_project_opened_again_shows_its_saved_layer() {
+    let (mut bench, _ui_mod) = preview();
+    let folder = crate::fixtures::scratch_dir();
+    let path = Value::Path(folder.join("saved.vulcan"));
+    let done = |engine: &Engine| {
+        let mut jobs = engine.jobs().iter();
+        jobs.all(|job| job.state != JobState::Running)
+    };
+    // The lowest layer, which a project with none chosen also holds.
+    bench.run("view.layer", &[("layer", Value::Int(0))]);
+    bench.run("file.save_as", &[("path", path.clone())]);
+    bench.wait_until("the project is saved", done);
+    bench.run("view.layer", &[("layer", Value::Int(90))]);
+
+    bench.run("file.open", &[("path", path)]);
+    bench.wait_until("the project is opened", done);
+    let plate = bench.first_of(scene::PLATE);
+    bench.wait_until("the layers are counted", |engine| {
+        engine.slice(plate).layers == 200
+    });
+    bench.draw();
+
+    assert_eq!(shown(&bench), (0, None));
 }
 
 #[test]

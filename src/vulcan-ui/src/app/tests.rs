@@ -359,6 +359,60 @@ fn a_model_without_a_unit_asks_once() {
 }
 
 #[test]
+fn enter_imports_after_the_layer_slider_was_used() {
+    let mut window = Window::new(None);
+    window.ready_to_slice();
+    window.show("preview");
+    window.finish_jobs();
+    window.wait_for_label("Layer knob");
+    let knob = window.harness.get_by_label("Layer knob").rect().center();
+    window.harness.drag_at(knob);
+    window.harness.step();
+    window.harness.drop_at(knob);
+    window.frames();
+    assert!(
+        window
+            .harness
+            .ctx
+            .memory(|memory| memory.focused().is_some())
+    );
+    let path = window.solid();
+    window.app().take_files(vec![path]);
+    window.frames();
+    let layer = window.app().session().view_state().layer;
+
+    window.harness.key_press(egui::Key::ArrowUp);
+    window.frames();
+    assert_eq!(window.app().session().view_state().layer, layer);
+
+    window.harness.key_press(egui::Key::Enter);
+    window.finish_jobs();
+    assert_eq!(window.models(), 2);
+}
+
+#[test]
+fn files_that_join_the_question_keep_the_chosen_unit() {
+    let mut window = Window::new(None);
+    let first = window.solid();
+    let second = window.folder.join("second.stl");
+    std::fs::copy(&first, &second).unwrap();
+    window.app().take_files(vec![first]);
+    window.frames();
+    window.harness.get_by_label("Inches").click();
+    window.frames();
+
+    window.app().take_files(vec![second]);
+    window.frames();
+
+    let ask = window
+        .app()
+        .unit_ask
+        .as_ref()
+        .expect("the question is open");
+    assert_eq!((ask.paths.len(), ask.unit), (2, "inch"));
+}
+
+#[test]
 fn an_import_is_framed() {
     let mut window = Window::new(None);
     window.change_project();

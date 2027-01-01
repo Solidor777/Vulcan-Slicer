@@ -394,7 +394,12 @@ impl Slider {
                 && let Some(pos) = response.interact_pointer_pos()
             {
                 let held = *self.held.get_or_insert_with(|| {
-                    nearer(pos.y, layer, upper.center().y, lower.center().y)
+                    match nearer(pos.y, layer, upper.center().y, lower.center().y) {
+                        // With no lower end the track is that of one knob, and only the lower
+                        // knob itself draws one up.
+                        Knob::Lower if from.is_none() && !lower.contains(pos) => Knob::Upper,
+                        knob => knob,
+                    }
                 });
                 let id = ids[usize::from(held == Knob::Upper)];
                 ui.memory_mut(|memory| memory.request_focus(id));

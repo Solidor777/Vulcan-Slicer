@@ -51,6 +51,8 @@ pub struct ViewState {
     pub open_folds: BTreeSet<ObjectId>,
     /// The layer on screen, counted from 0, the lowest.
     pub layer: u32,
+    /// Whether `layer` was shown or asked for. Without, Preview opens at the middle layer.
+    pub layer_chosen: bool,
     /// The lowest layer on screen, counted from 0, at most `layer`; `None` shows from the plate.
     pub layer_from: Option<u32>,
     /// The cut through the view, when there is one.
@@ -88,6 +90,7 @@ impl Default for ViewState {
             templates: BTreeSet::new(),
             open_folds: BTreeSet::new(),
             layer: 0,
+            layer_chosen: false,
             layer_from: None,
             section: None,
         }

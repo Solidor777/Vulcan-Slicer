@@ -13,7 +13,7 @@ use glam::DAffine3;
 use vulcan_cmd::engine::Engine;
 use vulcan_cmd::ghosts::{HoleAsk, HoleGhost};
 use vulcan_cmd::slice::LostEdit;
-use vulcan_cmd::slice::{AllLayers, SeenLayer, SliceInfo, SliceState, SlicedBody};
+use vulcan_cmd::slice::{AllLayers, BodyState, SeenLayer, SliceInfo, SliceState, SlicedBody};
 use vulcan_cmd::supports::ghost::{Ghost, GhostAsk};
 use vulcan_cmd::{
     Balance, CommandId, IssueList, JobId, Jobs, LayerHeights, ListRow, MeshFacts, PanelId,
@@ -293,14 +293,21 @@ impl<'a> PanelContext<'a> {
         self.env.engine.sliced_body(self.plate())
     }
 
-    /// Queues asking for that body, or freeing it, when that changes what is held.
+    /// How far that body is.
+    pub(crate) fn body_state(&self) -> BodyState {
+        self.env.engine.body_state(self.plate())
+    }
+
+    /// Queues asking for that body when `wanted`, and freeing those of plates that are not
+    /// shown, when that changes what is held.
     pub(crate) fn want_body(&mut self, wanted: bool) {
         let plate = self.plate();
-        let held = self.env.engine.holds_body(plate);
+        let engine = self.env.engine;
         // A body of a slice that no longer fits is held on, and nothing new is built for it.
-        let ready = self.env.engine.slice(plate).state == SliceState::Ready;
-        if wanted && ready && !held || !wanted && held {
-            self.effects.push(PanelEffect::WantBody(plate, wanted));
+        let ready = engine.slice(plate).state == SliceState::Ready;
+        let build = wanted && ready && !engine.holds_body(plate);
+        if build || engine.holds_other_body(plate) {
+            self.effects.push(PanelEffect::WantBody(plate, build));
         }
     }
 

@@ -372,3 +372,5 @@ Seamwright is the owner's own public project, at commit `503432f442aaf81814ac060
 | `src/vulcan-support/src/edit/give_way.rs` | Encrust, `crates/core-supports/src/edit/give_way.rs` and `crates/core-supports/src/edit.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/edit/riders.rs` | Encrust, `crates/core-supports/src/edit/riders.rs`, 47b062e8, changed | AGPL-3.0-only |
 | `src/vulcan-support/src/pick.rs` | Encrust, `crates/core-supports/src/pick.rs`, 47b062e8, changed | AGPL-3.0-only |
+| `src/vulcan-render/src/palette.rs` | UVtools, `UVtools.UI/Controls/LayerModel3DView.cs` (the overhang colours of `Palette::PRINT`), `7793720ba646e36269a8b441dc0f35333fac9e69`, values | AGPL-3.0-only |
+| `src/vulcan-ui/src/preview/layer/measure.rs` | UVtools, `LayerPreview.cs` of `UVtools.UI` (the angle of a measured line, `Measure2DDetailText`), `7793720ba646e36269a8b441dc0f35333fac9e69`, translated | AGPL-3.0-only |

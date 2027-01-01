@@ -16,9 +16,9 @@ None of these crates uses egui. Load `vulcan-codebase-cmd` for the commands that
 | `vulcan-shape` | Closed solids and their booleans (`solid`, on the Manifold library), `hollow`, `infill` patterns, `holes` and plugs, `plane` cut, `larger` (a cutter with clearance), `rebuild`, `distance` grids. It reads no records |
 | `vulcan-io` | STL, OBJ, PLY, 3MF, AMF and FBX (`Format`, `read_models`, `write_models`), `read_stl`, `write_stl`, the mesh files (`MeshStore`), `write_beside`, `recycle` |
 | `vulcan-geom` | `Mesh`, `MeshHash`, `Box3`, `weld`, `repair` (`repair`, `open_edges`, `flaws`), `hull` (`convex_hull`, `flat_areas`), `outlines` (`CutPlan`), `arrange` (`Footprint`, `arrange`), `surface` (`SurfaceTree`, `SurfaceCache`: rays and nearest points), `anchor` (finding a place on a surface again), `paint` (painted areas), `skin` (the texture and the refined mesh), `FaceSet`, camera types in `view` |
-| `vulcan-resin` | `raster` (rings to `LayerRuns` pixels), `print` (`PrintSettings`, layer packing, `write_print`, one writer for each form, the reader `PrintFile`), `estimate` (time, resin), `compare` (two print files, pixel by pixel), `checks` (loose islands, suction cups, peel force, read from drawn layers) |
+| `vulcan-resin` | `raster` (rings to `LayerRuns` pixels), `print` (`PrintSettings`, layer packing, `write_print`, one writer for each form, the reader `PrintFile`), `estimate` (time, resin), `compare` (two print files, pixel by pixel), `checks` (loose islands, overhangs, suction cups, peel force and the pull of each cell of the plate, read from drawn layers), `body` (the cured layers as one mesh) |
 | `vulcan-support` | `SupportSet` (the description of all supports of a body: tips, trees, braces, results of rules and edits), `find` (spots that want support, and `Sheet`, an overhanging surface as a height map), `fins` (lines on sheets, walls, tines, feet), `rules` (`run`), `branch` (trees), `column` (heads, landings), `edit` (changes by hand), `mesher`, `pick`, `placed` (the model the supports meet) |
-| `vulcan-profile` | `Profile`, `Library` (saved and built-in), `fields` (the settings of a machine or resin), `support` (those of support types and rules), `photon_p1_max`, `machines` (the other built-in machines), `MachineValues` |
+| `vulcan-profile` | `Profile`, `Library` (saved and built-in), `fields` (the settings of a machine or resin), `support` (those of support types and rules), `photon_p1_max`, `machines` (the other built-in machines), `start_values` (a resin to start from), `MachineValues` |
 | `vulcan-task` | `Pool`, `Queue`, `Task`, `TaskContext`, parallel loops over fixed chunks |
 
 Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-deps.mjs` is the table and `pnpm lint:crate-deps` enforces it.
@@ -29,6 +29,8 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
 - A model names its last step. Each step names the one before it in its `input` setting. Read a chain with `scene::steps_of`; change it with `scene::insert_step` and `scene::remove_step`; ask `check_move_step`, `check_connect` or `check_parent` before a move or a link.
 - Linked copies are models that name the first of their set in `copy_of` and share their steps, all but a last Place of their own (`copies`: `add_copies`, `separate`, and `hand_over` before the first model is removed).
 - The plate of a new project (`new_project`) has a Slice step. It is `Work::OnCommand`: the evaluator leaves it alone and `slice.run` does its work. Its settings are the resin fields of `vulcan_profile::fields`.
+- A fold is a `FOLD` record; a step names its fold in the `fold` setting. Which folds are open is view state, and so is which steps are templates (`view.templates`). Both are saved with the project.
+- A template is a step the view draws faintly and unpickable beside the model. `Evaluator::update` takes the templates and holds their results as it holds those of shown steps.
 - `Editor::edit` runs a closure over a `Transaction` and records it as one history entry. Edits that share a `GestureId` join one entry. History branches: undo followed by an edit keeps the old branch.
 - `Evaluator` takes the document and the shown steps (`update`), runs shape steps on the pool, and takes results in on `pump`. Read them with `drawn`, `state`, `bodies`, `frames`.
 - `Evaluator::parts` names a mesh that is not in memory (`MeshSource::Stored`) without reading it. `shape_key` tells one shape of a model from another, whatever its placement.
@@ -64,10 +66,11 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
 
 - `PrintSettings` is the one description every writer takes. `narrowed` turns it into what a form holds (`Holds`), to the safer side, and names what gave way (`LeftOut`).
 - A writer implements `Form` (`print/form.rs`): `holds`, `picture_sizes`, `most_bytes`, `code` for one layer on a worker, `write`. Shared byte and field helpers are in `print/bytes.rs`.
+- The movement between layers has two stages (`Moves::stages`), the one next to the layer first. The settings are named by stage ("lift speed stage 2", `fields`), and a second lift distance of 0 makes the whole movement one stage.
 - `PrintFile::open` tells the form by the first bytes, never the ending. A broken file is an error, never a panic.
 - Dates in a print file are fixed values.
 - **Add a form:** a `Format` variant, its `Form` and its arm in `form_of`, its reader and arm in `PrintFile`, then the `file_type` choice in `fields`, its mapping in `vulcan-cmd` (`plate.rs`), and a test that writes and reads it back.
-- **Add a machine:** one row of `MACHINES` in `vulcan-profile/src/machines.rs`. `Screen::pixels` is in the order the form takes (see its doc comment). Exposures are not built in. A test lists the machines with long pixels by name.
+- **Add a machine:** one row of `MACHINES` in `vulcan-profile/src/machines.rs`. `Screen::pixels` is in the order the form takes (see its doc comment). A machine holds no exposures. The resin to start from is a row of `vulcan-profile/src/start_values.rs`, looked up by `machines::start` with the machine's print name; a printer without a row gets `OTHER_PRINTER`. `start_values` marks every value it sets to be checked and names its origin "Start values, not tested". A test lists the machines with long pixels by name.
 
 ## Rules that bite
 
@@ -79,6 +82,7 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
 - The key has its own byte encoding, and a test holds a literal hash. Do not hash `Debug` text.
 - Records refer to each other by `ObjectId`, never by position. A setting that lies on a surface is stored as an anchor, never as a triangle number. `Value::Spot` (a place and the way its surface looks) is that anchor; an edit whose spot no longer fits is reported in `EditResult` as lost, never dropped.
 - A list a person edits (rules, support types, hand edits) is a `ParamType::Items`: each `Item` has a number that stays its own, a kind with a schema, and an on switch.
+- The sliced body (`vulcan_resin::body`) is meshed from the cells of the same pixels as the print file. Its cells are larger than a pixel on a large screen (`Body::gaps_mm`), so a narrower gap does not show.
 - A foot on the model needs the surface under its whole end (`stands_whole`), and a landing past an edge is refused. Every new way to land a support goes through `landing_within` or asks this too.
 - Every physical value states its unit: lengths millimetres (`f64`, mesh corners `f32`), angles radians. `ParamType::Number` carries a `Unit`. The world is Z up and the plate lies on z = 0.
 - A kind the program does not know is kept on load. A known kind is checked against its schema, so once a release has written projects, a setting added to a known kind also needs `VERSION` and `OLDEST_READER` raised in the project manifest, or an older program reports the file as damaged instead of newer.

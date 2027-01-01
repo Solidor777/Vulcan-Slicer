@@ -6,16 +6,13 @@ Remove an entry when it is done.
 
 - **A downloaded hollow model that cuts with its drain holes already in the file leaves its inside standing in the hole it cuts,** held by pins where the drain holes are. Only the Hollow and Drain holes steps made in Vulcan are left out of the cutter.
 - **A hand-made project file can hang the program.** Steps or groups that refer to each other in a loop are not refused when the file is opened. Vulcan never writes such a file.
-- **An opened step that is frozen shows no triangle count and no time** until it is worked out again.
-- **Three commands are offered when they cannot run:** "Ungroup", "Replace file" and "Fold" are not greyed when the selection does not allow them. The last two say why after the click; "Ungroup" does nothing.
 - **Opening the graphics card can hang on Windows with an NVIDIA card.** The graphics tests stopped for good in 4 of about 440 runs that ran one at a time, and in none of 756 that ran six at a time. The stuck call is Direct3D 12 device creation inside the NVIDIA driver, in a debug build. The cause is not known. The tests of the 3D view, while each opened a device of its own, stopped for good 3 times in about 45 runs at six at a time; with one shared device, in none of 91. Whether Vulcan itself can hang this way when it starts has not been measured.
 - **Tests have crashed twice on Linux and hung once on Windows while several graphics devices opened at once.** On Windows the stacks showed the graphics driver blocking itself: one thread ended its OpenGL while another opened Vulkan. Vulcan now opens OpenGL only where nothing newer is there, and the tests open their devices in turn. Whether the Linux crashes had the same cause is not known; the next one needs a reading of its stacks.
-- **Closing can be slow on Windows after a slice.** Vulcan frees the graphics device that drew the preview pictures of the print file. That took 0.1 to 0.5 seconds on a calm machine and up to 27 seconds when Windows was stalling other programs too. Nothing is lost by it: the project and the recovery copy are written before.
 - **Ctrl+C while `vulcan serve` is still opening a project** ends it the way a crash would.
-- **An import that ends while a handle is dragged splits the drag** into two history entries, so Esc takes back only the second part.
 - **A Place step with a pivot set by hand can shift the model** when an earlier step is turned. The axis and the angle are right.
 - **Saving can fail on Windows when another program holds the fresh file.** Vulcan writes a new file beside the old one and renames it; a virus scanner or the search index can have it open at that moment, and the rename is refused with "used by another process". Seen in the tests of model files on 2026-12-25: six failed in one run and none in the next three. Vulcan does not try a second time.
 - **The tests leave folders behind** in the system's temporary directory, eight or more per full run.
+- **A check of a model waits while a slice runs,** since both are background work.
 
 ## Resin slicing
 
@@ -27,6 +24,7 @@ Remove an entry when it is done.
 - **A profile brought back by a failed move to the recycle bin** shows again at the next start.
 - **A model colour changed after slicing leaves the old colour in the pictures of the Summary.** The saved file has the new one.
 - **The issue checks take about 1.2 times as long as before the kinds overhang, bounds and height joined them.**
+- **The start values of resins are untested on any printer.** They come from open profiles of other printers, and the exposures of most printers are general values that name no printer.
 
 ## Printers and print files
 
@@ -50,10 +48,6 @@ Remove an entry when it is done.
 - **Hollowing, joining or cutting a file of many thousand separate shells takes very long.** The large job has 24,495 of them, because its supports are in the file. Hollowing it was stopped after 17 minutes on six processors, nearly all of it on one; [Stop] ends it at once. Joining many shells at a time instead of one after the other would help.
 - **Hollowing a model of 2.3 million triangles took 15.9 s on a busy computer** (one run, 2026-12-26; the goal is 10 s). Models of 23,000 and 78,000 triangles took 1.0 and 0.8 s (goal 3 s). Measure again on a quiet computer.
 - **A cutter that has another shape step after its Hollow step cuts as a hollow body,** and leaves its core standing in the hole.
-- **A message about a cutter that also cuts another part shows from the first moment of a drag,** not at its end.
-- **Paint is hard to see on a selected model,** because both are orange, and so is a drill hole seen from straight above.
-- **Two controls are named "Cut":** the tool in the 3D view and its button.
-- **Choosing "both" again after one half of a cut was deleted makes no new half.**
 
 ## Resin supports
 
@@ -66,7 +60,6 @@ Remove an entry when it is done.
 - **A few trunks stand nearer to the model than their own radius** (3 of 816 on one test model, 23 of 4,479 on the large job). None crosses the model.
 - **Our supports have not been compared with another slicer's.** No file at hand holds supports made by the same rules. What is shown is that a supported model and its exported copy give the same number of layers and the same resin.
 - **Supports made by hand are not checked for islands and cups** when the Supports step is off or deleted.
-- **After a check that failed, the islands of the earlier shape stay in the list,** below the line that says the check failed.
 - **Supports after a frozen step can be marked as made by an older version** though nothing they depend on changed. They stay as they are until "Update" is pressed.
 - **Two identical supported models can end up with the same supports** when only one of them was worked out again after an update.
 - **"Support" lifts a model whose Supports step is switched off.** The support itself is added, but the Edit supports step then holds the model 5 mm above the plate. Keeping it down needs a lift setting on Edit supports, or the button must switch the step on again.
@@ -74,6 +67,10 @@ Remove an entry when it is done.
 - **Two issues of one kind nearer than 0.1 mm to each other share a key but for a number,** so the choice or a hidden one can pass to its neighbour after a new check.
 - **"Support" on an island can leave an overhang on the same block,** which shows in the next check.
 - **"Attach" joins an island only to a piece straight below it with at most two empty layers between,** as UVtools does.
+- **An overhang counts as held within 3.9 mm of a support contact** with the starting tip, and this distance is untested in resin. A flat gap of up to about 7.7 mm between tips is not listed.
+- **A contact holds an overhang by distance alone,** so a support can count for a separate ledge at the same height across a gap.
+- **Two presses on "Support" on two copies turned differently,** before the first run ends, can give two supports side by side.
+- **A project with a raft and a lift below its thickness loses the raft** when its supports are made again.
 
 ## Support fins
 
@@ -91,7 +88,6 @@ Remove an entry when it is done.
 ## Use and looks
 
 - **In a Rules panel narrower than about 170 points some fields reach past the edge:** "Lift", "Raft thickness", "Braces from" and "Layer read".
-- **The import dialog names its file kinds by a row of over thirty endings.**
 - **With shape Fin, the hint of "Fin to fin" speaks of tips.**
 - **The handles of a fin do not light up under the pointer,** and one hidden by the model gives no sign that it can be taken.
 - **The mark "not in file" also stands on resin settings that a format holds in changed form,** such as rests added into one pause.
@@ -101,6 +97,20 @@ Remove an entry when it is done.
 - **"Drain" on a shut hollow can turn it into a suction cup,** since one hole lets the resin out but no air in below it. The next check lists the cup with its own remedy.
 - **The peel graph and its colours are estimates.** They are not calibrated for any printer or resin.
 - **X-ray has been timed on one strong graphics card only** (0.7 ms a picture with 2.2 million triangles).
+- **A box drawn with the mouse over the sliced layers clears the selection.**
+- **With several models on one plate, "Plate contact" counts parts of a model that overlap twice.**
+- **"Copy picture" of the layer picture is a button only,** not in Find or the keys.
+- **With the cross-section off, or along X or Y, the lower knob of the layer slider changes nothing in the view.** With a range held, "Flip" and "Slab" switch with no effect.
+- **"Replace file" of an STL, OBJ or PLY asks for the unit again, starting at millimetres.**
+- **A layer with a sudden growth is pink all over in the colours of "Peel",** so a thin post beside the growing block turns pink too.
+- **The colours of "Peel" are read in cells of 1 mm,** so a post beside a wide block can take its colour. After a model moves and before the next slice they show the colours of the old place.
+- **A paint choice made for one model still shows after that model is deselected,** and the first stroke on another model then paints nothing.
+- **With several models selected the Move, Rotate and Scale fields show 0, 0 and 100 %,** and their hover texts still speak of one model.
+- **"Reset all" colours of a theme cannot be undone.**
+- **Two theme files with one name cannot be told apart,** and only the first can be edited or deleted.
+- **Theme colours that make the window unreadable cannot be undone without seeing it,** since no menu or key chooses a theme.
+- **With a drain hole picked, Delete takes the hole but Ctrl+X and Ctrl+C take the whole step.**
+- **A fold that holds a template shows a lit mark that cannot be switched** while it is closed.
 
 ## Outside control
 
@@ -113,3 +123,5 @@ Remove an entry when it is done.
 - The window on macOS and Linux. The tests run there; nobody has used it there.
 - Saving a print file through the system's file dialog with a printer other than the Photon P1 Max. The window was driven without the dialog.
 - A test model of 2.25 million triangles has 125 pieces that start in the air under its supports, with fins or without. The island check lists none of them. It leaves out pieces under 0.01 mm², which may be why; their sizes were not measured.
+- That no frame of the view takes longer than 33 ms while a large job slices.
+- The window at its smallest size, 900 by 600, and on a small screen with a high display scale.

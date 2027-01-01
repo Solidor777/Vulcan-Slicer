@@ -257,8 +257,12 @@ pub(super) fn legend(
             let strings = cx.strings();
             if let Some(peel) = &held {
                 let help = value_help(strings, peel.value);
-                ui.strong(strings.text(value_name(peel.value)))
-                    .on_hover_text(help);
+                // The pull is what the colours are named after.
+                let title = match peel.value {
+                    PeelValue::Pull => strings.text(View3dText::Peel),
+                    _ => strings.text(value_name(peel.value)),
+                };
+                ui.strong(title).on_hover_text(help);
                 if peel.old {
                     ui.weak(strings.text(View3dText::Old))
                         .on_hover_text(strings.text(View3dText::OldHelp));
@@ -327,7 +331,7 @@ pub(super) fn legend(
                 let colour = theme::colour(ui.ctx(), Role::Transition);
                 row(ui, colour.to_array(), words, help);
             } else if choice == ColourChoice::Contact {
-                contact_legend(ui, cx);
+                contact_legend(ui, cx, body.is_some());
             }
             for (_, role, words, help) in fixes.into_iter().filter(|fix| fix.0) {
                 let strings = cx.strings();
@@ -345,8 +349,9 @@ pub(super) fn legend(
     Some(drawn.inner)
 }
 
-/// The legend of the plate contact: its colours, and how well the last slice is held.
-fn contact_legend(ui: &mut Ui, cx: &PanelContext<'_>) {
+/// The legend of the plate contact: its colours, and how well the last slice is held. The
+/// sliced layers, `layered`, mark no low underside.
+fn contact_legend(ui: &mut Ui, cx: &PanelContext<'_>, layered: bool) {
     let strings = cx.strings();
     let rows = [
         (Role::Contact, View3dText::OnPlate, View3dText::OnPlateHelp),
@@ -367,6 +372,9 @@ fn contact_legend(ui: &mut Ui, cx: &PanelContext<'_>) {
         ),
     ];
     for (role, words, help) in rows {
+        if layered && role == Role::LowUnderside {
+            continue;
+        }
         let colour = theme::colour(ui.ctx(), role);
         row(
             ui,

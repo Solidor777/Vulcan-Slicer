@@ -49,7 +49,7 @@ pub(crate) struct UnitAsk {
     /// The files the command reads.
     pub(crate) paths: Vec<PathBuf>,
     /// The id of the chosen unit.
-    unit: &'static str,
+    pub(crate) unit: &'static str,
 }
 
 /// Whether the file at `path` is a model file that states no unit.

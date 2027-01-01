@@ -385,3 +385,51 @@ fn supports_under_several_models_are_one_undo() {
     assert_eq!(tips(&mut bench), [0, 0]);
     bench.close();
 }
+
+#[test]
+fn a_press_supports_a_place_whose_hand_made_support_has_lost_its_own() {
+    // A table with a thin pin that ends just under the middle of its top.
+    let mut boxes = vec![(Vec3::new(0.0, 0.0, 8.0), Vec3::new(30.0, 30.0, 10.0))];
+    for (x, y) in [(0.0, 0.0), (28.0, 0.0), (0.0, 28.0), (28.0, 28.0)] {
+        boxes.push((Vec3::new(x, y, 0.0), Vec3::new(x + 2.0, y + 2.0, 8.0)));
+    }
+    boxes.push((Vec3::new(14.7, 14.7, 0.0), Vec3::new(15.3, 15.3, 7.9)));
+    let mut bench = Bench::holding("lost-place", &boxes);
+    let model = bench.model();
+    let spot = |x: f64| Value::Spot {
+        at: DVec3::new(x, 15.0, 8.0),
+        facing: -DVec3::Z,
+        origin: 0,
+    };
+    bench.run("support.place", &[("spot", spot(5.0))]);
+    let document = bench.engine.session().editor().document();
+    let step = scene::steps_of(document, model)
+        .into_iter()
+        .rfind(|&step| {
+            let kind = document.object(step).unwrap().kind().to_string();
+            kind == scene::EDIT_SUPPORTS
+        })
+        .unwrap();
+    // A straight support has no room above the pin.
+    let values = ParamValues::from([
+        (name("spot"), spot(15.0)),
+        (name("type"), Value::Text("Medium".to_owned())),
+        (name("shape"), Value::Choice("vertical".to_owned())),
+    ]);
+    bench.add_item(step, "edits", "add", &values);
+    let tips = |bench: &Bench| {
+        let bodies = bench.engine.evaluator().bodies(model, None).unwrap();
+        bodies.supports.as_ref().unwrap().set.tips.len()
+    };
+    assert_eq!(tips(&bench), 1);
+
+    let low = bench.engine.world_box(model).unwrap();
+    let at = Value::Point3(low.centre().with_z(low.max.z - 2.0));
+    bench.run(
+        "support.place_under",
+        &[("model", link(model)), ("at", Value::List(vec![at]))],
+    );
+
+    assert_eq!(tips(&bench), 2);
+    bench.close();
+}

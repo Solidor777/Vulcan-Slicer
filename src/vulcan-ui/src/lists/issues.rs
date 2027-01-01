@@ -94,6 +94,7 @@ define_texts! {
         HideHelp => "issues.hide_help" = "Hides this issue; \"Show all\" brings it back.",
         /// Placeholder: `percent`.
         Checking => "issues.checking" = "Checking, {percent} %.",
+        NoneOfKind => "issues.none_of_kind" = "No issues of this kind.",
         /// Placeholder: `name`.
         Unchecked => "issues.unchecked" = "{name}: a step failed, not checked.",
         NoPrinter => "issues.no_printer" = "Choose a printer.",
@@ -309,7 +310,13 @@ impl IssuesPanel {
         }
         if rows.is_empty() {
             if list.state == CheckState::Ready && list.unchecked.is_empty() {
-                ui.label(message(strings, "issue.none"));
+                let others = cx.session().issue_view().kind.is_some()
+                    && list.issues.iter().any(|issue| !issue.hidden);
+                ui.label(if others {
+                    strings.text(IssueText::NoneOfKind).to_owned()
+                } else {
+                    message(strings, "issue.none")
+                });
             }
             return;
         }

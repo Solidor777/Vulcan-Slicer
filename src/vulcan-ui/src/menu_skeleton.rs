@@ -233,13 +233,17 @@ pub(crate) const MENUS: [MenuSpec; 6] = [
                 &[
                     Slot::Placed,
                     Slot::Command("view.layer"),
-                    Slot::Command("view.layer_range"),
                     Slot::Command("view.show"),
                     Slot::Command("view.pick_other"),
-                    Slot::Command("issue.next"),
-                    Slot::Command("issue.previous"),
-                    Slot::Command("issue.show_all"),
-                    Slot::Command("issue.close"),
+                    submenu(
+                        Text::MenuIssues,
+                        &[shell_only(&[
+                            Slot::Command("issue.next"),
+                            Slot::Command("issue.previous"),
+                            Slot::Command("issue.show_all"),
+                            Slot::Command("issue.close"),
+                        ])],
+                    ),
                 ],
             ),
         ],

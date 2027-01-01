@@ -32,6 +32,8 @@ use vulcan_resin::print::{Format, Layers, layer_png, narrowed, states_movement};
 use vulcan_support::EditState;
 use vulcan_task::{Pool, Queue, Task, TaskEnd};
 
+/// How far the body of a slice is, which [`Engine::body_state`](crate::engine::Engine) gives.
+pub use self::body::BodyState;
 /// Reading a layer as the plate is seen from above and measuring on it.
 pub use self::measure::{Measured, distance_mm, seen_greys, wall_mm};
 /// What a print cures, as meshes, which [`Engine::sliced_body`](crate::engine::Engine) gives.

@@ -19,8 +19,10 @@ Load `3d-engine-development:realtime-rendering-3d` for rendering techniques. Loa
 | `vulcan-ui/src/view3d/mod.rs` | `View3dUiMod`: panel `view.view3d`, the `view.` commands, the active tool, `screen_point` of the view drawn last |
 | `view3d/view.rs` | Mouse, camera, overlays, the panel's `PanelView` |
 | `view3d/picture.rs` | The renderer, building of blocks and wireframe corners on workers, the egui texture |
-| `view3d/look.rs` | The commands for look, light, colours and the marks of issues, what each workspace keeps of them, their menus, the colour table by layer |
-| `view3d/colours.rs` | The colours of the Peel value by layer of the last slice, and the legend of the colours by layer |
+| `view3d/look.rs` | The commands for look, body, light, colours and what is shown (`view.look`, `view.body`, `view.xray`, `view.colours`, `view.light`, `view.show`), what each workspace keeps of them (`Choices`), their menus, the colour table by layer |
+| `view3d/colours.rs` | The views by colour of the last slice (`ColourChoice`: Peel, Overhang, Zones, plate contact) and their legend |
+| `view3d/body.rs` | When the sliced layers stand in place of the models, and what the view says of them |
+| `view3d/facts.rs` | The box round the models with its sizes, the balance mark and its words (`vulcan_cmd::Balance`) |
 | `view3d/issues.rs` | Issues on the models: the marks of the findings, the box and bar of the chosen one, the click on a mark, the slider ticks and their hover text |
 | `view3d/scene.rs`, `drag.rs`, `bars.rs`, `menu.rs` | What is read from the project, handle drags, tool rail and number bar, right-click menu |
 | `view3d/section.rs`, `slider.rs`, `lay.rs` | `view.section`, `view.layer` and the cut's handle; the layer slider; Lay on face (flat areas of the hull) |
@@ -28,7 +30,7 @@ Load `3d-engine-development:realtime-rendering-3d` for rendering techniques. Loa
 | `view3d/cube.rs`, `save.rs` | The direction cube with the zoom in %; saving a picture of the view (a screenshot of the window cut to the view, written by a job) |
 | `view3d/cut.rs`, `holes.rs`, `attach.rs`, `paint.rs` | The Cut, Drain hole, Attach and Paint tools, each with its bar. `holes.rs` also has `Caster`, the pointer ray on a worker, which Attach and Paint use |
 | `view3d/supports.rs`, `supports/` | Picking, adding, dragging and bracing supports, their highlights, the ghost, the bar of the Support workspace |
-| `vulcan-ui/src/pictures.rs` | `ViewPictures`: the preview pictures of print files, drawn on a device of its own |
+| `vulcan-ui/src/pictures.rs` | `ViewPictures`: the preview pictures of print files, drawn on a device apart from the window's; the program opens one and keeps it (`DEVICE`) |
 
 `vulcan-render` has no egui and reads no records: it takes meshes, matrices and cameras.
 
@@ -39,8 +41,13 @@ Load `3d-engine-development:realtime-rendering-3d` for rendering techniques. Loa
 - A new pick request replaces one not yet answered: ask once, keep repainting until `take_pick` answers.
 - Meshes are drawn in blocks of 65,536 triangles. `missing_blocks` lists a block until `add_block` gets it; the caller keeps track of the ones being built. Build them with `build_block` on `Queue::Render`.
 - Wireframe corners are a second, larger buffer per block. `missing_wires` lists a block until `add_wire` gets them (`build_wire`, on `Queue::Render`); until then the block shows solid, and `draw` gives the memory back when the look is another one. `picture()` builds both itself. Blocks and corners share one rule for the ranges of faces (`blocks::faces`).
-- `Look` is solid, x-ray or wireframe. `Colours` paints models by their own colour, their overhangs or their layers; supports and the face on the plate are no overhang, and a level face on a border belongs to the layer it bounds. Selected and dimmed models are marked in the shader, so they differ under every choice. In x-ray the order is glass, markings, then the depth of the solids.
+- `Look` is solid, x-ray or wireframe. `Colours` paints models by their own colour, their overhangs or their layers (with a `Detail` per part of the plate or per underside); supports and the face on the plate are no overhang, and a level face on a border belongs to the layer it bounds. Selected and dimmed models are marked in the shader, so they differ under every choice. In x-ray the order is glass, markings, then the depth of the solids.
 - The findings of the listed issues are marked in the view. Show > Issues, kept per workspace with the look, governs those marks and the slider ticks; the chosen issue always has its box and bar. While marks show, a click on one chooses its issue, also through a model; a support under the pointer goes first.
+- A colour in the view is a role of the theme: `theme::mesh_colour`, `line_colour`, `veil` and `palette`. Print file pictures keep `Palette::PRINT` whatever the theme.
+- `Colours::Layers` is compared by the pointer of its table: build a new table when the colours change.
+- The sliced layers show only with no tool on that works on the models (`body::takes_over`: Select and Measure, and not supporting). They are one mesh in which supports cannot be told apart, so no face of them is marked as a low underside, and the overhang colours show as own colours.
+- A template step is drawn faintly and cannot be picked (`scene.rs`).
+- Escape takes back one step at a time: what was last set in the tool, then the tool (`step_back` in `view.rs`).
 - The Peel colours take their limit and levels from `peel_limit` and `levels` in `preview/peel.rs`, as the Peel panel does. A slice out of date keeps its colours.
 - A ray that a tool casts takes only what the view shows: `CutAway` holds the rule for the cross-section and the slab.
 - `SceneItem::object` is below `u32::MAX` and is the number a `PickHit` answers with.

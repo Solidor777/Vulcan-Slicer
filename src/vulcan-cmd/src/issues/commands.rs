@@ -275,6 +275,7 @@ fn look_at(context: &mut CommandContext<'_>, issue: &Issue) {
     camera::aim(&mut view, issue.at);
     if let Some(layer) = issue.layer {
         view.layer = session.layer_heights().shown(layer);
+        view.layer_chosen = true;
     }
     context.set_view_state(view);
 }

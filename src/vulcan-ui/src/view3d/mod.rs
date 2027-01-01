@@ -38,6 +38,7 @@ pub(crate) use self::supports::spot_value;
 use crate::shortcuts::escape_claimed;
 use crate::{PanelContext, TextKey};
 use glam::{DVec2, DVec3};
+use vulcan_cmd::slice::SliceInfo;
 use vulcan_cmd::{
     CommandDef, DockSide, Key, KeyChord, MessageDef, Mod, Modifiers, PanelDef, PanelId, Registrar,
     RegistryError, Session, Value,
@@ -312,9 +313,6 @@ struct Shared {
     preview_section: Option<Section>,
     /// The looks of Prepare, Support and Preview, for as long as the program runs.
     choices: [look::Choices; 3],
-    /// The number of the project whose layer shown is chosen: the middle one once, then what
-    /// `view.layer` and `view.layer_range` say.
-    opened: Option<u64>,
     /// The box around what the view drew last, where a section without a position stands.
     around: Box3,
     /// The bar is to ask how many copies to make.
@@ -360,7 +358,6 @@ impl Default for Shared {
             }),
             // Issues start off in Prepare, where the model itself is worked on.
             choices: [false, true, true].map(look::Choices::new),
-            opened: None,
             around: Box3 {
                 min: DVec3::ZERO,
                 max: DVec3::ZERO,
@@ -406,6 +403,17 @@ impl View3dUiMod {
     /// supports.
     pub fn set_in_support(&self, support: bool) {
         lock(&self.shared).support = support;
+    }
+
+    /// Why the view cannot take the choice `option` of its command `command` now, for the slice
+    /// `slice` of the plate; `None` while it can.
+    pub(crate) fn refused(
+        &self,
+        slice: &SliceInfo,
+        command: &str,
+        option: &str,
+    ) -> Option<View3dText> {
+        look::refusal(&lock(&self.shared), slice, command, option)
     }
 
     /// Ends the tool when `shown` is not the workspace it was started in. A tool just turned on

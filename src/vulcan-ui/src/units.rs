@@ -15,11 +15,18 @@ mod tests;
 /// degree or of a percent.
 const DECIMALS: usize = 2;
 
+/// How far a number may be from a whole number of thousandths and still count as one: room for a
+/// length that was held in single precision.
+const NEAR_THOUSANDTH: f64 = 0.02;
+
 /// The number of decimal places of `shown`, a number in its display unit: one more than
-/// [`DECIMALS`] below 1 where that one is not 0, as in a layer height of 0.025 mm.
+/// [`DECIMALS`] where that one is not 0, as in a layer height of 0.025 mm or a position of
+/// 1.025 mm. From 1 up, only a whole number of thousandths has it.
 fn decimals(shown: f64) -> usize {
-    let thousandths = (shown.abs() * 1000.0).round();
-    if thousandths < 1000.0 && thousandths % 10.0 != 0.0 {
+    let exact = shown.abs() * 1000.0;
+    let thousandths = exact.round();
+    let whole = thousandths < 1000.0 || (exact - thousandths).abs() < NEAR_THOUSANDTH;
+    if whole && thousandths % 10.0 != 0.0 {
         DECIMALS + 1
     } else {
         DECIMALS

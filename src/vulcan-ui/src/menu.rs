@@ -13,9 +13,9 @@ use vulcan_graph::{ParamName, ParamType, ParamValues, Value, built_in_name};
 use crate::asks::addable_kinds;
 use crate::dock::Workspace;
 use crate::menu_skeleton::{DynamicList, MENUS, SectionSpec, Slot};
-use crate::panel_context::{PanelEffect, PanelEnv};
+use crate::panel_context::{PanelEffect, PanelEnv, plate_of};
 use crate::shell_mod::{CMD_FIND, command_id};
-use crate::view3d::picked_hole;
+use crate::view3d::{View3dUiMod, picked_hole};
 use crate::{Menu, PanelContext, Text, UiRegistry, labels};
 
 /// The command that opens a project.
@@ -239,8 +239,8 @@ pub(crate) struct MenuBar<'a> {
     pub(crate) recent: &'a [PathBuf],
     /// The panels not hidden.
     pub(crate) visible: &'a [PanelId],
-    /// The id of the tool that is on.
-    pub(crate) tool: &'a str,
+    /// The 3D view, which says which tool is on and which of its choices cannot be made now.
+    pub(crate) view: &'a View3dUiMod,
     /// The workspace that shows.
     pub(crate) workspace: Workspace,
 }
@@ -514,7 +514,7 @@ impl MenuBar<'_> {
     /// The tool and the workspace mark the one that is on. `None` for any other command.
     fn choices(&self, def: &CommandDef) -> Option<MenuEntry> {
         let current = match def.id.to_string().as_str() {
-            CMD_TOOL => Some(self.tool),
+            CMD_TOOL => Some(self.view.tool()),
             CMD_WORKSPACE => Some(self.workspace.key()),
             id if CMD_VIEW_CHOICES.contains(&id) => None,
             _ => return None,
@@ -524,6 +524,8 @@ impl MenuBar<'_> {
             _ => None,
         })?;
         let session = self.env.session();
+        let command = def.id.to_string();
+        let slice = self.env.engine.slice(plate_of(session));
         // The layer command's "none" is the one for a number in place of a step.
         let offered = options.iter().filter(|option| option.id != "none");
         let entries = offered.map(|option| {
@@ -531,12 +533,14 @@ impl MenuBar<'_> {
                 command: def.id.clone(),
                 option: option.id.clone(),
             };
+            let refused = self.view.refused(&slice, &command, &option.id);
+            let reason = refused.map(|why| self.env.strings.text(why).to_owned());
             MenuEntry::Item {
                 shortcut: self.shortcut(&action),
                 text: option.label.clone(),
-                enabled: session.is_enabled(&def.id),
+                enabled: session.is_enabled(&def.id) && reason.is_none(),
                 check: current.map(|current| (CheckKind::Choice, option.id == current)),
-                reason: None,
+                reason,
                 action,
             }
         });
@@ -610,14 +614,18 @@ fn workspace_help(id: &str) -> Option<Text> {
     })
 }
 
-/// Whether the skeleton of the menus names `command`.
+/// Whether the skeleton of the menus names `command`, in a menu or in one of its submenus.
 fn is_named(command: &CommandId) -> bool {
+    fn names(sections: &[SectionSpec], command: &str) -> bool {
+        let mut slots = sections.iter().flat_map(|section| section.slots);
+        slots.any(|slot| match slot {
+            Slot::Command(named) => *named == command,
+            Slot::Submenu(sub) => names(sub.sections, command),
+            _ => false,
+        })
+    }
     let command = command.to_string();
-    let mut slots = MENUS
-        .iter()
-        .flat_map(|spec| spec.sections)
-        .flat_map(|section| section.slots);
-    slots.any(|slot| matches!(slot, Slot::Command(named) if *named == command))
+    MENUS.iter().any(|spec| names(spec.sections, &command))
 }
 
 /// The entries of `sections` as one list: empty sections are dropped and one separator stands

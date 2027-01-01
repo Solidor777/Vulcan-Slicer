@@ -21,8 +21,9 @@ use crate::repair::PixelRun;
 /// The most cells along the longer side of the screen. Source: UVtools (`VoxelPreviewMesh`, the
 /// plane of its detailed quality).
 const MOST_CELLS: u32 = 2048;
-/// The most triangles of a body, cells being made coarser until they hold.
-const MOST_TRIANGLES: usize = 4_000_000;
+/// The most faces of a body, cells being made coarser until they hold. A face takes two
+/// triangles, and one more for most corners of other faces on its sides.
+const MOST_FACES: usize = 2_000_000;
 /// The least grey of a pixel that counts as cured. Source: UVtools (`VoxelPreviewMeshBuilder`).
 const LEAST_GREY: u8 = 128;
 /// How far the marks of the layer fixes stand off the body, as a share of a cell, so that they are
@@ -79,9 +80,11 @@ impl CellGrid {
             merged(lit.map(|run| self.span(run.row, run.x0, run.x1)).collect())
         };
         let cured = merged(cured);
+        let mut removed = without(&marked(removed), &cured);
+        removed.shrink_to_fit();
         LayerCells {
             added: marked(added),
-            removed: without(&marked(removed), &cured),
+            removed,
             cured,
         }
     }
@@ -120,10 +123,11 @@ pub struct LayerCells {
     removed: Vec<Span>,
 }
 
-/// `spans` in order, with those that meet or overlap made one.
+/// `spans` in order, with those that meet or overlap made one, in no more room than they take:
+/// the cells of every layer are held until the body is built.
 fn merged(mut spans: Vec<Span>) -> Vec<Span> {
     spans.sort_unstable();
-    let mut out: Vec<Span> = Vec::with_capacity(spans.len());
+    let mut out: Vec<Span> = Vec::new();
     for span in spans {
         match out.last_mut() {
             Some(last) if last.row == span.row && span.x0 <= last.x1 => {
@@ -132,6 +136,7 @@ fn merged(mut spans: Vec<Span>) -> Vec<Span> {
             _ => out.push(span),
         }
     }
+    out.shrink_to_fit();
     out
 }
 
@@ -180,16 +185,30 @@ pub struct Body {
     pub removed: Option<Arc<Mesh>>,
     /// The width and depth of a cell, millimetres: detail finer than this is not in the body.
     pub cell_mm: [f64; 2],
+    /// The width and depth of a pixel of the print, millimetres.
+    pub pixel_mm: [f64; 2],
 }
 
-/// The body of `layers`, from the plate up, each `layer_mm` high, of cells `cell_mm` wide and
-/// deep. Cells are made twice as wide until the body holds the most triangles a view takes.
-pub fn body(layers: Vec<LayerCells>, cell_mm: [f64; 2], layer_mm: f64) -> Body {
-    body_within(layers, cell_mm, layer_mm, MOST_TRIANGLES)
+impl Body {
+    /// The width under which a gap or a hole of the print may be closed in the body,
+    /// millimetres; none where each cell is one pixel.
+    pub fn gaps_mm(&self) -> Option<f64> {
+        let [across, along] = self.cell_mm;
+        (across > self.pixel_mm[0]).then(|| across.max(along))
+    }
+}
+
+/// The body of `layers`, from the plate up, each `layer_mm` high, of the cells of `grid` on a
+/// screen whose pixels are `pixel_mm` wide and deep. Cells are made twice as wide until the
+/// body holds the most faces a view takes.
+pub fn body(layers: Vec<LayerCells>, grid: &CellGrid, pixel_mm: [f64; 2], layer_mm: f64) -> Body {
+    let cell_mm = grid.cell_mm(pixel_mm);
+    body_within(layers, pixel_mm, cell_mm, layer_mm, MOST_FACES)
 }
 
 fn body_within(
     mut layers: Vec<LayerCells>,
+    pixel_mm: [f64; 2],
     mut cell_mm: [f64; 2],
     layer_mm: f64,
     most: usize,
@@ -198,11 +217,11 @@ fn body_within(
         let size = Vec3::new(cell_mm[0] as f32, cell_mm[1] as f32, layer_mm as f32);
         let off = MARK_OFF * size.x;
         let meshes = (|| {
-            let cured = meshed(&layers, |of| &of.cured, size, 0.0, most)?;
-            let left = most - cured.faces.len();
-            let added = meshed(&layers, |of| &of.added, size, off, left)?;
-            let left = left - added.faces.len();
-            let removed = meshed(&layers, |of| &of.removed, size, off, left)?;
+            let (cured, faces) = meshed(&layers, |of| &of.cured, size, 0.0, most)?;
+            let left = most - faces;
+            let (added, faces) = meshed(&layers, |of| &of.added, size, off, left)?;
+            let left = left - faces;
+            let (removed, _) = meshed(&layers, |of| &of.removed, size, off, left)?;
             Some([cured, added, removed])
         })();
         if let Some([cured, added, removed]) = meshes {
@@ -212,6 +231,7 @@ fn body_within(
                 added: some(added),
                 removed: some(removed),
                 cell_mm,
+                pixel_mm,
             };
         }
         for layer in &mut layers {
@@ -236,27 +256,23 @@ enum Side {
 /// and ends along that line, in cells.
 type Wall = (Side, u32, u32, u32);
 
-/// A mesh as it grows.
+/// A face of the body: its corners in cells, counter-clockwise as seen from where `normal`
+/// points.
+struct Quad {
+    corners: [[u32; 3]; 4],
+    normal: Vec3,
+}
+
+/// The faces of a body as they are gathered.
+#[derive(Default)]
 struct Builder {
-    mesh: Mesh,
-    /// The size of a cell: width, depth and layer height, millimetres.
-    cell: Vec3,
-    /// How far each face stands off its place, millimetres.
-    off: f32,
+    quads: Vec<Quad>,
 }
 
 impl Builder {
-    /// Adds the rectangle with the corners `corners`, in cells, counter-clockwise as seen from
-    /// where `normal` points.
+    /// Adds the rectangle with the corners `corners`, looking along `normal`.
     fn quad(&mut self, corners: [[u32; 3]; 4], normal: Vec3) {
-        let start = self.mesh.vertices.len() as u32;
-        let place = |[x, y, z]: [u32; 3]| {
-            Vec3::new(x as f32, y as f32, z as f32) * self.cell + normal * self.off
-        };
-        self.mesh.vertices.extend(corners.map(place));
-        self.mesh
-            .faces
-            .extend([[0, 1, 2], [0, 2, 3]].map(|face| face.map(|corner| start + corner)));
+        self.quads.push(Quad { corners, normal });
     }
 
     /// The level faces over the cells `spans` at height `z`, looking up or down.
@@ -337,20 +353,18 @@ fn walls(spans: &[Span]) -> Vec<Wall> {
     walls
 }
 
-/// The mesh of the cells `of` picks from each of `layers`; none when it would have more than
-/// `most` triangles.
+/// The mesh of the cells `of` picks from each of `layers`, of cells `cell` large, millimetres;
+/// and the number of its faces; none when there would be more than `most`. With `off` at 0 the
+/// mesh is closed and its faces share their corners; else each face stands `off` millimetres off
+/// its place.
 fn meshed(
     layers: &[LayerCells],
     of: fn(&LayerCells) -> &Vec<Span>,
     cell: Vec3,
     off: f32,
     most: usize,
-) -> Option<Mesh> {
-    let mut builder = Builder {
-        mesh: Mesh::new(Vec::new(), Vec::new()),
-        cell,
-        off,
-    };
+) -> Option<(Mesh, usize)> {
+    let mut builder = Builder::default();
     // The side faces that go on, each with the height it starts at.
     let mut open: BTreeMap<Wall, u32> = BTreeMap::new();
     let empty = Vec::new();
@@ -367,12 +381,120 @@ fn meshed(
         for (wall, from) in std::mem::replace(&mut open, going) {
             builder.wall(wall, from, z);
         }
-        if builder.mesh.faces.len() > most {
+        if builder.quads.len() > most {
             return None;
         }
     }
     for (wall, from) in open {
         builder.wall(wall, from, layers.len() as u32);
     }
-    (builder.mesh.faces.len() <= most).then_some(builder.mesh)
+    let faces = builder.quads.len();
+    if faces > most {
+        return None;
+    }
+    let mut mesh = if off == 0.0 {
+        stitched(&builder.quads, cell)
+    } else {
+        apart(&builder.quads, cell, off)
+    };
+    mesh.vertices.shrink_to_fit();
+    mesh.faces.shrink_to_fit();
+    Some((mesh, faces))
+}
+
+/// The mesh of `quads`, each with corners of its own, standing `off` along its normal.
+fn apart(quads: &[Quad], cell: Vec3, off: f32) -> Mesh {
+    let mut mesh = Mesh::new(Vec::new(), Vec::new());
+    for quad in quads {
+        let start = mesh.vertices.len() as u32;
+        let place = |point| at(point, cell) + quad.normal * off;
+        mesh.vertices.extend(quad.corners.map(place));
+        let faces = [[0, 1, 2], [0, 2, 3]].map(|face| face.map(|corner| start + corner));
+        mesh.faces.extend(faces);
+    }
+    mesh
+}
+
+/// Where the corner `point`, in cells of size `cell`, lies in millimetres.
+fn at([x, y, z]: [u32; 3], cell: Vec3) -> Vec3 {
+    Vec3::new(x as f32, y as f32, z as f32) * cell
+}
+
+/// The bits of one part of the number of a corner.
+const PART: u32 = 21;
+const PART_MASK: u64 = (1 << PART) - 1;
+
+/// A corner as a number that puts the corners of one line along `axis` next to each other, in
+/// their order on it.
+fn number(point: [u32; 3], axis: usize) -> u64 {
+    let [across, up] = [(axis + 1) % 3, (axis + 2) % 3].map(|other| u64::from(point[other]));
+    (across << (2 * PART)) | (up << PART) | u64::from(point[axis])
+}
+
+/// The mesh of `quads` in which a corner that lies on the side of a face is a corner of that face
+/// too. A graphics card leaves single pixels
+/// uncovered where a corner only touches a side (a T-junction), and the fill of a cross-section
+/// shows each as a speck. Source: Akenine-Moller et al., Real-Time Rendering, 4th ed., 2018,
+/// "Consolidation", on T-vertices.
+fn stitched(quads: &[Quad], cell: Vec3) -> Mesh {
+    let lines = [0, 1, 2].map(|axis| {
+        let corners = quads.iter().flat_map(|quad| quad.corners);
+        let mut line: Vec<u64> = corners.map(|point| number(point, axis)).collect();
+        line.sort_unstable();
+        line.dedup();
+        line.shrink_to_fit();
+        line
+    });
+    // The corners of the mesh are those of the first line, in its order.
+    let vertex = |point| lines[0].partition_point(|&held| held < number(point, 0)) as u32;
+    let vertices = lines[0].iter().map(|&held| {
+        let part = |shift: u32| ((held >> shift) & PART_MASK) as u32;
+        at([part(0), part(2 * PART), part(PART)], cell)
+    });
+    let mut mesh = Mesh::new(vertices.collect(), Vec::new());
+    let mut ring: Vec<u32> = Vec::new();
+    for quad in quads {
+        ring.clear();
+        // Where each corner of the face stands in the ring, and how many lie on the side after
+        // it.
+        let (mut starts, mut between) = ([0; 4], [0; 4]);
+        for side in 0..4 {
+            let (from, to) = (quad.corners[side], quad.corners[(side + 1) % 4]);
+            starts[side] = ring.len();
+            ring.push(vertex(from));
+            let axis = usize::from(from[1] != to[1]) + 2 * usize::from(from[2] != to[2]);
+            let (low, high) = (number(from, axis), number(to, axis));
+            let (low, high) = (low.min(high), low.max(high));
+            let line = &lines[axis];
+            let first = line.partition_point(|&held| held <= low);
+            let after = line.partition_point(|&held| held < high);
+            between[side] = after - first;
+            let on_side = |&held: &u64| {
+                let mut point = from;
+                point[axis] = (held & PART_MASK) as u32;
+                vertex(point)
+            };
+            let inner = line[first..after].iter().map(on_side);
+            if from[axis] < to[axis] {
+                ring.extend(inner);
+            } else {
+                ring.extend(inner.rev());
+            }
+        }
+        let corners = ring.len();
+        // From a corner whose two sides hold no other, every triangle has an area.
+        let bare = (0..4).find(|&side| between[side] == 0 && between[(side + 3) % 4] == 0);
+        if let Some(side) = bare {
+            let from = |step| ring[(starts[side] + step) % corners];
+            let fan = (1..corners - 1).map(|step| [from(0), from(step), from(step + 1)]);
+            mesh.faces.extend(fan);
+        } else {
+            let middle = mesh.vertices.len() as u32;
+            let sum: Vec3 = quad.corners.iter().map(|&point| at(point, cell)).sum();
+            mesh.vertices.push(sum / 4.0);
+            let fan = (0..corners).map(|k| [middle, ring[k], ring[(k + 1) % corners]]);
+            mesh.faces.extend(fan);
+        }
+    }
+    mesh
 }

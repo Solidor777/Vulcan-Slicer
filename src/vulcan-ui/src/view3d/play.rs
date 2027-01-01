@@ -53,6 +53,8 @@ struct Playing {
 pub(super) struct Motion {
     speed: u32,
     playing: Option<Playing>,
+    /// The layer a play was paused at, which the next play goes on from while it is still shown.
+    paused: Option<u32>,
     /// While the turntable turns: when the frame before was drawn, seconds.
     turning: Option<Option<f64>>,
     /// The frame the view was last drawn in.
@@ -64,6 +66,7 @@ impl Default for Motion {
         Motion {
             speed: 1,
             playing: None,
+            paused: None,
             turning: None,
             drawn: None,
         }
@@ -74,15 +77,15 @@ impl Motion {
     /// Stops both when frames were drawn without the view, which `frame` shows.
     pub(super) fn follow_frame(&mut self, frame: u64) {
         if self.drawn.is_some_and(|drawn| frame > drawn + 1) {
-            self.playing = None;
+            self.stop_play();
             self.turning = None;
         }
         self.drawn = Some(frame);
     }
 
-    /// Takes `view.play`: `on` or off, or the other of the two, and a new speed if given. The play
-    /// goes on from `layer`, and from the top layer `top` starts again at the lower end `from`,
-    /// or at the lowest layer without one.
+    /// Takes `view.play`: `on` or off, or the other of the two, and a new speed if given. A paused
+    /// play goes on from `layer`, the layer shown. A fresh one starts at the lower end `from`,
+    /// or without one at `layer`, and at the lowest layer from the top layer `top`.
     pub(super) fn play(
         &mut self,
         on: Option<bool>,
@@ -98,12 +101,14 @@ impl Motion {
             None => self.playing.is_none(),
         });
         if !on {
-            self.playing = None;
+            self.stop_play();
         } else if self.playing.is_none() {
-            let at = if layer >= top {
-                from.unwrap_or(0)
-            } else {
-                layer
+            let resumes = self.paused.take() == Some(layer) && layer < top;
+            let at = match from {
+                _ if resumes => layer,
+                Some(from) => from,
+                None if layer >= top => 0,
+                None => layer,
             };
             self.playing = Some(Playing {
                 at: at.into(),
@@ -135,8 +140,11 @@ impl Motion {
         self.turning.is_some()
     }
 
+    /// Pauses the layers, if they are playing.
     pub(super) fn stop_play(&mut self) {
-        self.playing = None;
+        if let Some(playing) = self.playing.take() {
+            self.paused = Some(playing.at as u32);
+        }
     }
 
     pub(super) fn stop_turning(&mut self) {

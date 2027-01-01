@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::containers::menu::MenuButton;
 use eframe::egui::{self, Ui};
 use vulcan_cmd::plate::print_settings;
-use vulcan_cmd::slice::SliceState;
+use vulcan_cmd::slice::{SliceInfo, SliceState};
 use vulcan_cmd::{Action, CommandDef, KeyChord, ParamValues, Registrar, RegistryError, Value};
 use vulcan_graph::{KindId, ObjectId, scene};
 use vulcan_render::{Colours, CutPlane, Detail, LayerColours, Light, Look};
@@ -430,35 +430,46 @@ pub(super) fn colours(shared: &Shared, ctx: &egui::Context, cx: &PanelContext<'_
         .map_or(Colours::Own, Colours::Layers)
 }
 
+/// Why the view cannot take the choice `option` of the command `command` now; `None` while it can.
+pub(super) fn refusal(
+    shared: &Shared,
+    slice: &SliceInfo,
+    command: &str,
+    option: &str,
+) -> Option<View3dText> {
+    // Why the sliced layers cannot show now.
+    let layers = if shared.support && !shared.preview {
+        Some(View3dText::LayersNotInSupport)
+    } else if slice.figures.is_empty() {
+        Some(View3dText::SliceFirst)
+    } else {
+        (slice.state != SliceState::Ready).then_some(View3dText::SliceAgain)
+    };
+    let layered = shared.choices().layers && layers.is_none();
+    match (command, option) {
+        ("view.body", "layers") => layers,
+        ("view.look", "wire") => layered.then_some(View3dText::LayersNoWire),
+        ("view.colours", "peel") => slice.figures.is_empty().then_some(View3dText::SliceFirst),
+        ("view.colours", "overhang") => layered.then_some(View3dText::LayersNoOverhang),
+        _ => None,
+    }
+}
+
 /// The menus "Look", "Colours" and "Show". A button is lit while its choice is not the first.
 /// `cuts` says that a cross-section cuts the picture.
 pub(super) fn bar(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shared>, cuts: bool) {
     // The menus draw from a copy, so no lock is held while they run commands.
     let held = *lock(shared).choices();
     let shown = lock(shared).show();
-    let supporting = {
-        let shared = lock(shared);
-        shared.support && !shared.preview
-    };
-    // Why the sliced layers cannot show now.
-    let refused = {
-        let slice = cx.slice();
-        if supporting {
-            Some(View3dText::LayersNotInSupport)
-        } else if slice.figures.is_empty() {
-            Some(View3dText::SliceFirst)
-        } else {
-            (slice.state != SliceState::Ready).then_some(View3dText::SliceAgain)
-        }
-    };
-    let layered = held.layers && refused.is_none();
+    let slice = cx.slice();
+    let refused = |command: &str, option: &str| refusal(&lock(shared), &slice, command, option);
     let lit = held.look != Look::default() || held.layers;
     let texts = (View3dText::Look, View3dText::LookHelp);
     menu(ui, cx, texts, lit, |ui, cx| {
         for (look, id, text, help) in LOOKS {
             let on = held.look == look;
-            if look == Look::Wire && layered {
-                greyed(ui, cx, on, text, View3dText::LayersNoWire);
+            if let Some(why) = refused("view.look", id) {
+                greyed(ui, cx, on, text, why);
             } else {
                 entry(ui, cx, on, (text, help), "view.look", ("look", id));
             }
@@ -466,22 +477,19 @@ pub(super) fn bar(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shared>
         ui.separator();
         for (layers, id, text, help) in BODIES {
             let on = held.layers == layers;
-            match refused {
-                Some(why) if layers => greyed(ui, cx, on, text, why),
-                _ => entry(ui, cx, on, (text, help), "view.body", ("body", id)),
+            match refused("view.body", id) {
+                Some(why) => greyed(ui, cx, on, text, why),
+                None => entry(ui, cx, on, (text, help), "view.body", ("body", id)),
             }
         }
     });
     let lit = held.colours != ColourChoice::default();
     let texts = (View3dText::Colours, View3dText::ColoursHelp);
     menu(ui, cx, texts, lit, |ui, cx| {
-        let sliced = !cx.slice().figures.is_empty();
         for (colours, id, text, help) in COLOURS {
             let on = held.colours == colours;
-            if colours == ColourChoice::Peel && !sliced {
-                greyed(ui, cx, on, text, View3dText::SliceFirst);
-            } else if colours == ColourChoice::Overhang && layered {
-                greyed(ui, cx, on, text, View3dText::LayersNoOverhang);
+            if let Some(why) = refused("view.colours", id) {
+                greyed(ui, cx, on, text, why);
             } else {
                 entry(ui, cx, on, (text, help), "view.colours", ("colours", id));
             }

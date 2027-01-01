@@ -132,6 +132,7 @@ define_texts! {
         MenuOpenRecent => "menu.open_recent" = "Open Recent",
         MenuNoRecent => "menu.no_recent" = "No recent projects",
         MenuPanels => "menu.panels" = "Panels",
+        MenuIssues => "menu.issues" = "Issues",
         MenuUndoNamed => "menu.undo_named" = "Undo {label}",
         MenuRedoNamed => "menu.redo_named" = "Redo {label}",
         MenuRecentEntry => "menu.recent_entry" = "{name} — {folder}",

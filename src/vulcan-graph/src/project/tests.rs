@@ -187,6 +187,7 @@ fn project(store: &MeshStore) -> Snapshot {
         templates: BTreeSet::from([first]),
         open_folds: BTreeSet::from([first]),
         layer: 7,
+        layer_chosen: true,
         layer_from: Some(3),
         section: Some(Section {
             axis: SectionAxis::X,

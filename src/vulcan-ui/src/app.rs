@@ -1129,11 +1129,15 @@ impl ShellApp {
         let command = CommandId::parse(CMD_IMPORT).expect("a built-in command id is valid");
         // Files that arrive while the question is open join those it is about.
         let asked = self.unit_ask.take_if(|ask| ask.command == command);
+        let unit = asked.as_ref().map(|ask| ask.unit);
         let mut all = asked.map_or_else(Vec::new, |ask| ask.paths);
         all.extend(paths);
         let name = ParamName::new("paths").expect("a built-in name is valid");
         let listed = Value::List(all.iter().cloned().map(Value::Path).collect());
         self.run_with_unit(command, ParamValues::from([(name, listed)]), all);
+        if let (Some(unit), Some(ask)) = (unit, &mut self.unit_ask) {
+            ask.unit = unit;
+        }
     }
 
     /// Runs `command`, which reads the model files `paths`, after asking for their unit when one
@@ -1318,7 +1322,7 @@ impl ShellApp {
             placements: &self.ui_registry,
             recent: env.recent,
             visible: &visible,
-            tool: self.view.tool(),
+            view: &self.view,
             workspace: self.dock.workspace(),
         };
         let top = egui::Panel::top("menu_bar");

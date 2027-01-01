@@ -33,7 +33,7 @@ define_texts! {
         Show => "peel.show" = "Show",
         ShowHelp => "peel.show_help"
             = "What the graph draws. Points near your printer's limit for Pull, or else near this print's highest, stand out.",
-        Pull => "peel.pull" = "Pull",
+        Pull => "peel.pull" = "Peel",
         Area => "peel.area" = "Area",
         AreaHelp => "peel.area_help" = "How large the hardened part of each layer is.",
         Change => "peel.change" = "Area change",

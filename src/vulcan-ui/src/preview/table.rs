@@ -27,7 +27,7 @@ define_texts! {
         HeightHelp => "preview.table_height_help" = "The top of the layer above the plate.",
         Area => "preview.table_area" = "Area",
         AreaHelp => "preview.table_area_help" = "How much of the layer hardens.",
-        Pull => "preview.table_pull" = "Pull",
+        Pull => "preview.table_pull" = "Peel",
         PullHelp => "preview.table_pull_help"
             = "How hard the layer pulls on the film as it comes off. A guess, not tested on your printer.",
         Time => "preview.table_time" = "Time",
@@ -40,7 +40,7 @@ define_texts! {
         CopyHelp => "preview.table_copy_help" = "Copies the table, ready to paste into a spreadsheet.",
         /// The columns of the copied text, parted by tabs.
         CopyHead => "preview.table_copy_head"
-            = "Layer\tHeight mm\tArea mm\u{b2}\tPull N\tTime s\tExposure s",
+            = "Layer\tHeight mm\tArea mm\u{b2}\tPeel N\tTime s\tExposure s",
         Same => "preview.table_same" = "Same on every layer:",
     }
 }

@@ -17,16 +17,19 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 | `dock.rs` | The Prepare, Support, Preview and Graph workspaces and their saved layouts |
 | `shell_mod.rs`, `shell_ui_mod.rs` | Window commands (`workspace`, `layout`, `app` namespaces), panel show and hide, the Settings panel |
 | `builtin_tree.rs`, `menu_skeleton.rs`, `menu.rs`, `sections.rs` | Menus |
-| `lists/` | Objects, Steps, History, Issues, Problems, Tasks (`ListsUiMod`); `fix_button` draws a `Fix`, `issues::issue_buttons` those of an issue |
-| `preview/` | `PreviewUiMod`: the layer, Slice settings and summary panels; `Follow` asks for the layer picture |
+| `lists/` | Objects, Steps, History, Issues, Tasks (`ListsUiMod`). Issues is the one list of problems and issues: `problems.rs` draws the row of a problem, `issues::issue_buttons` the buttons of an issue, `fix_button` a `Fix` |
+| `preview/` | `PreviewUiMod`: the layer, Slice settings and summary panels; `Follow` asks `Engine::look_at` for the layer picture again when the layer, the revision, the state of the slice or the layer count changes |
 | `shape/` | What the Settings panel and the lists add for the shape steps (drain holes, fills, painted areas), attached models and tools |
 | `support/` | `SupportUiMod`: the Rules panel and its cards, the Hand edits panel |
-| `profiles/` | The machine and resin bar (`plate_bar`, not in Graph) and `ProfilesWindow` (`app.profiles`) |
-| `pictures.rs` | `ViewPictures`, the preview pictures of print files |
+| `profiles/` | The machine and resin bar (`plate_bar`, in every workspace) and `ProfilesWindow` (`app.profiles`) |
+| `pictures.rs` | `ViewPictures`, the preview pictures of print files, on the one graphics device they share |
 | `graph.rs`, `graph/` | The graph workspace (`GraphUiMod`) |
 | `properties.rs`, `editors.rs`, `units.rs` | The settings form drawn from schemas, and display units |
 | `strings.rs` | `define_texts!`, `Strings` |
-| `theme.rs`, `icons.rs`, `prefs.rs`, `prefs_window.rs`, `settings_file.rs`, `dirs.rs` | Look, preferences and the files they are kept in |
+| `theme.rs`, `theme/` | Colour roles (`roles.rs`), the stock themes (`stock.rs`), own themes and their files (`files.rs`), the `theme.` commands, contrast |
+| `prefs_window/themes.rs` | The Appearance page: choose, copy and edit themes |
+| `import_unit.rs` | The question about the unit of an STL, OBJ or PLY file |
+| `icons.rs`, `prefs.rs`, `prefs_window.rs`, `settings_file.rs`, `dirs.rs` | Look, preferences and the files they are kept in |
 | `asks.rs`, `invoke.rs`, `recovery_ui.rs`, `palette.rs`, `shortcuts.rs` | What a command asks for before it runs, prompts and pickers, dialogs, command palette, keys |
 | `status.rs`, `labels.rs` | The status bar, and the names of commands, keys and steps |
 | `control/` | Simulated mouse and keys, the control list, window pictures |
@@ -52,6 +55,13 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 - Settings files are written through `SettingsFile`. Paths are built with `std::path` from `AppDirs`.
 - Times shown to a person are local time.
 
+## Themes
+
+- Every colour is a role (`theme/roles.rs`); read it with `theme::colour`. A new colour is a new role with a name, a help text and a colour in both stock themes.
+- A stock theme cannot be changed. An own theme is a file in the folder `themes` beside the preferences and holds only what differs from its stock theme.
+- The `theme.` commands are `internal` and make no history entry.
+- The marks on the layer picture keep their contrast against black and white (`preview/layer/marks.rs`).
+
 ## The steps that change the shape
 
 - Their settings form comes from the schema. `shape::unused` leaves out what the chosen option does not use; `shape::under_field` puts a button under a field; `HIDDEN` in `properties.rs` names what the form never shows.
@@ -64,6 +74,7 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 
 - A rule card (`support/cards.rs`) offers Fin, greyed with its reason for rules that find no area, labels Spacing "Fin to fin", and writes what the rule made (`made_line`). A type's Fin sizes are greyed while Tines is off (`profiles::off_without_tines`, shared with the Profiles window).
 - The Hand edits list (`support/edits.rs`) names drawn and moved fins; a click on one chooses that fin.
+- A resin made from start values is marked as not tested in the bar and in the lists (`untested` in `profiles/mod.rs`).
 - The machine list (`profiles/machines.rs`) serves the bar and the Profiles window: grouped by `maker`, with search, each with its ending. "Files for this printer have not been tried on a real one." shows where `vulcan_cmd`'s `tried` is false.
 - Preview draws long pixels at their true shape, from `MachineValues::pixel_mm`.
 

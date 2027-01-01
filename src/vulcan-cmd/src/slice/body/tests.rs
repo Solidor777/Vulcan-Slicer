@@ -71,8 +71,11 @@ fn the_body_has_the_hollow_and_lacks_the_speck_that_is_not_printed() {
     assert!(rightmost(&body.cured) - left < 6.0);
     assert!(rightmost(body.removed.as_ref().unwrap()) - left > 8.0);
 
+    // The body stays while its plate is shown, and goes when another one is.
     let id = plate.plate;
     plate.engine.want_body(id, false);
+    assert!(plate.engine.holds_body(id));
+    plate.engine.want_body(step, false);
     assert!(!plate.engine.holds_body(id));
 }
 

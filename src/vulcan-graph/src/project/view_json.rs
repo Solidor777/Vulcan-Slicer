@@ -2,7 +2,7 @@
 //! The view entry to and from JSON.
 //!
 //! The entry is `{"active": "top", "cameras": {"free": POSE, ...}, "shown": [[model, step], ...],
-//! "templates": [step, ...], "open_folds": [fold, ...], "layer": 0, "layer_from": null, "section": null}`. A section is `{"axis": "layers",
+//! "templates": [step, ...], "open_folds": [fold, ...], "layer": null, "layer_from": null, "section": null}`. A section is `{"axis": "layers",
 //! "at_mm": 12.5}`, with the axis `"layers"`, `"x"` or `"y"`. A pose is `{"eye": [x, y, z], "target": [x, y, z], "up": [x, y, z],
 //! "projection": "perspective", "fov": 0.78}` or the same with
 //! `"projection": "orthographic"` and `"height": 2000`. Points and `height` are millimetres and
@@ -100,7 +100,7 @@ pub(super) fn to_json(view: &ViewState) -> Json {
         "shown": shown,
         "templates": templates,
         "open_folds": open_folds,
-        "layer": view.layer,
+        "layer": view.layer_chosen.then_some(view.layer),
         "layer_from": view.layer_from,
         "section": view.section.map(section_to_json),
     })
@@ -139,8 +139,13 @@ pub(super) fn from_json(json: &Json) -> Option<ViewState> {
         Json::Null => None,
         layer => Some(u32::try_from(layer.as_u64()?).ok()?),
     };
+    let layer = match &json["layer"] {
+        Json::Null => None,
+        layer => Some(u32::try_from(layer.as_u64()?).ok()?),
+    };
     Some(ViewState {
-        layer: u32::try_from(json["layer"].as_u64()?).ok()?,
+        layer: layer.unwrap_or(0),
+        layer_chosen: layer.is_some(),
         layer_from,
         section,
         active: ViewCamera::from_id(json["active"].as_str()?)?,

@@ -70,6 +70,18 @@ fn a_row_shows_kind_model_layers_and_size() {
 }
 
 #[test]
+fn a_kind_with_none_left_is_not_said_to_be_no_issues_at_all() {
+    let mut bench = lifted();
+
+    let kind = Value::Choice("overhang".to_owned());
+    bench.run("issue.show_kind", &[("kind", kind)]);
+    bench.draw();
+
+    bench.harness.get_by_label("No issues of this kind.");
+    assert!(bench.harness.query_by_label("No issues.").is_none());
+}
+
+#[test]
 fn a_click_chooses_and_n_goes_on() {
     let mut bench = lifted();
     bench.harness.get_by_label(ISLAND).click();

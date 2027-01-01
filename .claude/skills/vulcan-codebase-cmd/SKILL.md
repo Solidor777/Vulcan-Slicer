@@ -16,14 +16,16 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 | `vulcan-cmd/src/session.rs` | `Session`: project, selection, shown steps, view state, keymap |
 | `vulcan-cmd/src/engine.rs` | `Engine`: session, evaluator, jobs, autosave; the built-in mods |
 | `vulcan-cmd/src/jobs.rs` | `Jobs`, `JobStart`, `JobWork`, `JobKind`, `JobFinish` |
-| `vulcan-cmd/src/{objects,steps,files.rs,files,camera.rs}` | History, selection, object (move, lay, drop, copy, arrange, attach, and in `objects/fit.rs` `object.move_in` and `object.scale_to_fit`), step, graph, file (import, export) and camera commands |
-| `vulcan-cmd/src/slice.rs`, `slice/` | The slice of each plate: `SliceInfo`, `Refusal`, `look_at`, `slice.run`, `slice.save`, `PlatePictures` |
-| `vulcan-cmd/src/supports.rs`, `supports/` | `support.` commands: `rules` (add, rule lists and types to and from profiles), `hand` (place, move, remove, brace, and `support.place_fin`, `support.move_fin`), `ghost` (the support or fin a click would make), `read` (`read_supports`, `find_spot`), `under` (`support.place_under`) |
+| `vulcan-cmd/src/{objects,steps,files.rs,files,camera.rs}` | History, selection, object (move, lay, drop, copy, arrange, attach, `clipboard.copy`, `cut` and `paste` in `objects/clipboard.rs`, `plate.fill` in `objects/fill.rs`, and `object.move_in` and `object.scale_to_fit` in `objects/fit.rs`), step, graph (folds, connect, tidy), file (import, export) and camera commands |
+| `vulcan-cmd/src/clip.rs` | `Clip`: what Copy and Cut hold for Paste, models or steps |
+| `vulcan-cmd/src/slice.rs`, `slice/` | The slice of each plate: `SliceInfo`, `Refusal`, `look_at`, `slice.run`, `slice.save`, `PlatePictures`; `slice/body.rs` the mesh of the sliced layers (`want_body`, `BodyState`) |
+| `vulcan-cmd/src/balance.rs` | Where the weight of each model falls and what it touches the plate with, weighed on workers (`Engine::balance`) |
+| `vulcan-cmd/src/supports.rs`, `supports/` | `support.` commands: `rules` (add, rule lists and types to and from profiles), `hand` (place, move, remove, brace, and `support.place_fin`, `support.move_fin`), `ghost` (the support or fin a click would make), `read` (`read_supports`, `find_spot`), `under` (`support.place_under`, and `support.place_all`, the button "Support all") |
 | `vulcan-cmd/src/shape.rs`, `shape/` | `ShapeMod`: `shape.join`, `subtract`, `intersect`, `set_tool`, `print_too`, `cut`, `set_cut`, `lay_on_cut`, `add_hole`, `set_plug`, `paint`, `fill`, `clear_paint`, `vent` (a drain or vent hole), `fill_hollow`, and `confirm_place` (a moved place is written where it is found) |
 | `vulcan-cmd/src/ghosts.rs`, `skinned.rs`, `attached.rs` | The drain hole and attach ghosts and `Engine::tools`; the meshes with their skin that the view draws; how the places of attachments fared |
 | `vulcan-cmd/src/checks.rs` | Each model drawn alone and checked in the background for islands, overhangs, cups and trapped resin; `CheckState` |
-| `vulcan-cmd/src/issues.rs`, `issues/` | `Engine::issues`: the `IssueList` of a plate with each issue's buttons; `issue.next`, `previous`, `go_to`, `hide`, `show_all`; `issues/fixes.rs` the buttons; `read_issues` over control |
-| `vulcan-cmd/src/plate.rs`, `profiles.rs` | The machine and resin of a plate (`print_settings`, `plate.` commands), `profile.` commands |
+| `vulcan-cmd/src/issues.rs`, `issues/` | `Engine::issues`: the `IssueList` of a plate with each issue's buttons; `issue.next`, `previous`, `go_to`, `hide`, `show_all`, `close`, `show_small`, `show_kind`, `sort`; `issues/rows.rs` the one list of a plate (`Engine::list_rows`); `issues/fixes.rs` the buttons; `read_issues` over control |
+| `vulcan-cmd/src/plate.rs`, `profiles.rs` | The machine and resin of a plate (`print_settings`, `plate.` commands), `profile.` commands, among them `profile.new_from_start` |
 | `vulcan-cmd/src/shapes.rs`, `mesh_facts.rs`, `problems.rs` | `Shapes`, `Problem`, `Fix`, `FixAct`; `MeshFacts` (hull, open edges, inward shells); problem texts and buttons |
 | `vulcan-cmd/src/control`, `answers.rs` | `ControlRequest`, `ControlAnswer`, their JSON form, the server trait; `Engine::answer` |
 | `vulcan-mcp` | `McpServer`: the control functions as MCP tools over local HTTP |
@@ -44,11 +46,13 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 - Holes are items of the Drain holes step, changed by the `step.*_item` commands too. The plugs of a step are one model beside the part, made with the first plug and deleted with the last (`Plugs`): a new way to change that list goes through it.
 - A **tool** is a model that a Boolean which is on cuts with (`scene::tools`). It is not printed: slicing, the checks and arranging leave it out, and export writes it only when it is named or selected. A cut changes only when the person moves the cutter, changes it, or changes the Boolean step. A Boolean places its cutter as seen from the first model that holds the step, so a command that moves models, or changes which model is first, takes `Cutters::of` ahead of its edit and ends the edit with `Cutters::keep` (`objects/cutters.rs`): move, turn, scale, lay, drop, arrange, `object.set`, attaching, delete, Make separate and the step commands do; `edit_keeping` does both for a plain edit. A scale of the part takes the cutter's point of it along and leaves the cutter's size. Where a cutter that moved along cuts another part differently, the person is told. Make separate gives the model a linked copy of a cutter it shared, and a copy of a part with its cutter shares both.
 - Work that follows the pointer or the picture runs one at a time, and only the newest ask waits (`Latest`): the hole ghost, the skinned meshes. The last answer stays meanwhile.
-- Problems lists places that moved or were lost, from the steps' `StepOutput::places` and from attachments, one line per model with issues (its button is `issue.go_to`), and "Checking for issues." while a check runs. A test that reads the exact list on a plate with a resin waits for the checks first.
+- Places that moved or were lost, from the steps' `StepOutput::places` and from attachments, are problems. A test that reads the exact list on a plate with a resin waits for the checks first.
 - `Engine::skinned` gives none for a body until its mesh is made; export makes its own, with its own face limit.
 
-## Issues
+## Problems and issues
 
+- A person sees one list, Issues. `Engine::list_rows` orders it: the problems first, those that stop the slice before the others, then the issues, then the overhangs under `SMALL_MM2` as one row. An issue that a problem of its model already tells is left out (`told` in `issues/rows.rs`).
+- A remedy is a button that runs a command: `support.place_under`, `support.place_all`, `object.move_in`, `object.scale_to_fit`, `object.drop`, `plate.arrange`, `step.set`.
 - What prints is one rule, `beside_plate` in `slice/input.rs`, for the slice and the list: a model beside the plate has no issues and hides no gap.
 - A model with a failed step is not checked; `IssueList::unchecked` names it and the plate is ready without it.
 - With "Skip empty" on, empty layers are not listed. `Issue::layer` and `Issue::layers` count the layers of the models, those the slice leaves out too, at the layer height of the check.
@@ -56,7 +60,8 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 - A key names kind, model and place (a model against the edge: its place on the plate, so a hidden one returns once moved); a repeated key is numbered from `:2`.
 - While a model is checked anew, its findings in the layers have no buttons. The model changed last is checked first.
 - `support.place_under` on a model without supports that stands on the plate adds a Supports step with no lift.
-- A model over the edge of the build volume has its "sticks out" line in Problems; its Bounds and Height are not counted again.
+- An overhang counts as held where a support contact stands within a tip radius plus the widest reach at the overhang spacing of it (`checks.rs`).
+- A new support under each of several places, of one model or several, is one change (`supports/under.rs`).
 - The cached list is rebuilt when the checks or the project change; a progress step only writes the new state into it (`restate`).
 
 ## Fins and print files
@@ -67,6 +72,16 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 - A new project has no printer: `machine(document, plate)` is None until one is chosen, `plate::lacking` names what a chosen one still lacks, and slicing and the checks say so. The machine picked last is kept for the next new project.
 - `plate::left_out` names the resin settings the form cannot hold; `plate::tried` is false for machines whose files have not been compared, and `read_slice` answers it as `tried`.
 - The format is part of the slice: layers are coded for it on the workers, so another format means slicing again.
+
+## Clip, folds and templates
+
+- The clip keeps records as values, apart from the project, so it pastes into another project. A paste of an unchanged model makes a linked copy; of a changed or removed one it inserts the records anew. Frozen and kept results are dropped.
+- A step pasted after a step of a closed fold goes after the whole fold.
+- `graph.open_fold` and `step.template` change view state, not the project.
+
+## Slicing by itself
+
+- The window slices by itself in Preview when the preference is on (`slice_by_itself` in `vulcan-ui/src/app.rs`, command `app.auto_slice`): once for each revision of a project, so a stopped or failed run waits for a change.- While a drag runs, `Engine::hold_results` keeps results of jobs waiting, so that they do not split the drag's history entry.
 
 ## Rules that bite
 

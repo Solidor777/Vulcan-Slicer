@@ -150,6 +150,16 @@ define_texts! {
         LayersAdded => "view3d.layers_added" = "Added",
         LayersAddedHelp => "view3d.layers_added_help"
             = "Material added to hold loose pieces.",
+        LayersBuilding => "view3d.layers_building" = "Building sliced layers",
+        /// Placeholder: `share`.
+        LayersBuildingShare => "view3d.layers_building_share"
+            = "Building sliced layers: {share} %",
+        LayersFailed => "view3d.layers_failed"
+            = "Sliced layers cannot be built. The models are shown.",
+        /// Placeholder: `size`.
+        LayersGaps => "view3d.layers_gaps" = "Gaps under {size} mm look closed",
+        LayersGapsHelp => "view3d.layers_gaps_help"
+            = "This view draws the print in blocks larger than the printer's dots. The layer picture shows every dot.",
         Old => "view3d.old" = "Old",
         OldHelp => "view3d.old_help" = "The plate has changed since it was sliced.",
         /// Placeholder: `value`.

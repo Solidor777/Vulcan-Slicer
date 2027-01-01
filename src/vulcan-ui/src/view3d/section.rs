@@ -22,6 +22,9 @@ use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit};
 /// The choice that leaves a setting as it is.
 const KEEP: &str = "keep";
 
+/// The number of a layer setting that names no layer, so that the layer shown stays.
+const NO_LAYER: i64 = -1;
+
 /// Every axis with its choice id.
 pub(super) const AXES: [(SectionAxis, &str); 3] = [
     (SectionAxis::Layers, "layers"),
@@ -89,6 +92,14 @@ fn stepped(layer: u32, step: &str, number: u32) -> u32 {
 /// layer, where the layers are shown from the plate.
 fn lower_end(from: Option<u32>, to: u32) -> Option<u32> {
     from.map(|from| from.min(to)).filter(|&from| from > 0)
+}
+
+/// The layer that a setting names, when it names one.
+fn named_layer(value: Option<&Value>) -> Option<u32> {
+    match value {
+        Some(&Value::Int(number)) => u32::try_from(number).ok(),
+        _ => None,
+    }
 }
 
 /// The number of the setting `id`, a list of at most one length in millimetres.
@@ -166,22 +177,23 @@ pub(super) fn register(
         min: 0,
         max: u32::MAX.into(),
     };
-    let chosen_in = Arc::clone(shared);
-    let mut layer = CommandDef::new(command_id("view.layer"), "Layer", move |context, params| {
-        lock(&chosen_in).opened = Some(context.session().project());
+    let shown = ParamType::Int {
+        min: NO_LAYER,
+        max: u32::MAX.into(),
+    };
+    let mut layer = CommandDef::new(command_id("view.layer"), "Layer", |context, params| {
         let mut view = context.session().view_state().clone();
-        let number = match params.get(&name("layer")) {
-            Some(&Value::Int(number)) => u32::try_from(number).unwrap_or(u32::MAX),
-            _ => 0,
-        };
-        view.layer = stepped(view.layer, chosen(params, "step"), number);
+        let step = chosen(params, "step");
+        let number = named_layer(params.get(&name("layer")));
+        view.layer_chosen |= step != "none" || number.is_some();
+        view.layer = stepped(view.layer, step, number.unwrap_or(view.layer));
         view.layer_from = lower_end(view.layer_from, view.layer);
         context.set_view_state(view);
         Ok(())
     })
     .with_params(schema(vec![
         param("step", "Step", steps, choice("none")),
-        param("layer", "Layer", number.clone(), Value::Int(0)),
+        param("layer", "Layer", shown.clone(), Value::Int(NO_LAYER)),
     ]));
     for (option, key) in [
         ("up", "PageUp"),
@@ -195,33 +207,32 @@ pub(super) fn register(
     }
     registrar.command(layer)?;
 
-    let chosen_in = Arc::clone(shared);
     let id = command_id("view.layer_range");
-    let range = CommandDef::new(id, "Layer range", move |context, params| {
-        lock(&chosen_in).opened = Some(context.session().project());
-        let layer = |value: Option<&Value>| match value {
-            Some(&Value::Int(number)) => Some(u32::try_from(number).unwrap_or(u32::MAX)),
-            _ => None,
-        };
+    let range = CommandDef::new(id, "Layer range", |context, params| {
         let from = match params.get(&name("from")) {
-            Some(Value::List(numbers)) => layer(numbers.first()),
+            Some(Value::List(numbers)) => named_layer(numbers.first()),
             _ => None,
         };
+        let to = named_layer(params.get(&name("to")));
         let mut view = context.session().view_state().clone();
-        view.layer = layer(params.get(&name("to"))).unwrap_or(0);
+        view.layer_chosen |= from.is_some() || to.is_some();
+        // A lower end above the layer shown takes it up with it.
+        view.layer = to.unwrap_or_else(|| view.layer.max(from.unwrap_or(0)));
         view.layer_from = lower_end(from, view.layer);
         context.set_view_state(view);
         Ok(())
     });
     let ends = ParamType::List {
-        item: Box::new(number.clone()),
+        item: Box::new(number),
         min_len: 0,
         max_len: 1,
     };
-    registrar.command(range.with_params(schema(vec![
+    let range = range.with_params(schema(vec![
         param("from", "From", ends, Value::List(Vec::new())),
-        param("to", "To", number, Value::Int(0)),
-    ])))?;
+        param("to", "To", shown, Value::Int(NO_LAYER)),
+    ]));
+    // A range is a list of settings that a person sets on the slider.
+    registrar.command(range.internal())?;
 
     let shared = Arc::clone(shared);
     let on = options(&[(KEEP, "Keep"), ("on", "On"), ("off", "Off")]);

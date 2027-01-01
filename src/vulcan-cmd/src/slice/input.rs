@@ -699,6 +699,10 @@ pub(super) struct Times {
     pub(super) exposures: Vec<ExposureOf>,
     /// The models that cannot have their own time and get the resin's.
     pub(super) lost: Vec<ObjectId>,
+    /// As [`SliceInfo::same_times`](super::SliceInfo::same_times) gives them.
+    pub(super) same: Vec<ObjectId>,
+    /// As [`SliceInfo::supports_same`](super::SliceInfo::supports_same) tells.
+    pub(super) supports_same: bool,
 }
 
 /// The time each of `parts` is to be lit, seconds, with its place in `parts`: the supports first,
@@ -755,6 +759,20 @@ fn give_times(
         ranks[at] = rank;
     }
     let lost: BTreeSet<usize> = plan.lost.iter().map(|&place| times[place].0).collect();
+    // The bodies whose own time the file draws as it draws another.
+    let mut same = BTreeSet::new();
+    let mut supports_same = false;
+    for (place, &(at, _)) in times.iter().enumerate() {
+        if !plan.joined(&parts_s, place) {
+            continue;
+        }
+        let (role, own_s) = parts[at];
+        if role == BodyRole::Support {
+            supports_same |= print.support_exposure_s.is_some();
+        } else if own_s.is_some() {
+            same.insert(at);
+        }
+    }
     print.exposure_s = plan.base_s();
     print.exposures.added_s = plan.added_s();
     let greys = print.exposures.way == TimesWay::Grey;
@@ -792,10 +810,13 @@ fn give_times(
             .collect()
     };
     let lost = models(&|at| lost.contains(&at));
+    let same = models(&|at| same.contains(&at));
     Times {
         ranks,
         exposures,
         lost,
+        same,
+        supports_same,
     }
 }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The Exposure test: linked copies of a model with rising times, each with a tag of its time, as
-//! a job.
+//! The Exposure test: linked copies of a model with rising times, each in a group with a tag of its
+//! time, as a job.
 
 mod tag;
 #[cfg(test)]
@@ -13,9 +13,9 @@ use glam::{DAffine3, DVec2, DVec3};
 use vulcan_geom::arrange::{ArrangeSettings, Footprint, fill};
 use vulcan_geom::{Box3, Mesh, MeshHash};
 use vulcan_graph::eval::visible;
-use vulcan_graph::scene::{IMPORT, MODEL, PLACE};
+use vulcan_graph::scene::{GROUP, IMPORT, MODEL, PLACE};
 use vulcan_graph::{
-    BodyRole, KindId, Message, ObjectId, ParamType, ParamValues, Transaction, Unit, Value,
+    BodyRole, Document, KindId, Message, ObjectId, ParamType, ParamValues, Transaction, Unit, Value,
 };
 use vulcan_resin::estimate::{print_time_s, rows_for};
 use vulcan_resin::print::{PrintSettings, narrowed, plan_times};
@@ -25,9 +25,9 @@ use self::tag::{seconds_text, tag_mesh};
 use super::arrange::{Parts, bed, piece, pieces, standing};
 use super::copy::{duplicate, plan_at};
 use super::fill::CHANGED;
-use super::object::{NOTHING, reference, refusal};
+use super::object::{NOTHING, apply_links, kept_offset, reference, refusal, relink};
 use super::place::{Motion, Transform, models_under, transform};
-use super::{command_id, given_ref, is_kind, link, name, schema, setting};
+use super::{command_id, given_ref, is_attached, is_kind, link, name, schema, setting};
 use crate::slice::{
     beside_plate, cuts_of, hours_and_minutes, layers_of, own_time_s, part_times, plate_models,
 };
@@ -88,6 +88,8 @@ impl Steps {
 /// The tag of one copy.
 struct Tag {
     title: String,
+    /// The name of the group of the copy and the tag.
+    group: String,
     mesh: Arc<Mesh>,
     hash: MeshHash,
     bounds: Box3,
@@ -99,6 +101,7 @@ impl Tag {
         let mesh = tag_mesh(&text, height_mm);
         Tag {
             title: format!("Tag {text} s"),
+            group: format!("Test {text} s"),
             hash: mesh.hash(),
             bounds: mesh.bounds().unwrap_or(Box3 {
                 min: DVec3::ZERO,
@@ -120,15 +123,15 @@ impl Tag {
 }
 
 /// About how long the plate `plate_id` takes to print once the chosen `object` has its copies,
-/// seconds, as Preview works it out from the slice. Refuses where the printer cannot keep all the
-/// times.
+/// seconds, as Preview works it out from the slice, and the time the file lights each copy for.
+/// Refuses where the printer cannot keep all the times.
 fn planned(
     start: &JobStart<'_>,
     plate_id: ObjectId,
     object: ObjectId,
     steps: Steps,
     mut print: PrintSettings,
-) -> Result<f64, CommandError> {
+) -> Result<(f64, Vec<f64>), CommandError> {
     let document = start.session.editor().document();
     let volume = plate::machine(document, plate_id)
         .map(|machine| vulcan_profile::MachineValues::of(&machine).size_mm);
@@ -201,6 +204,9 @@ fn planned(
         let key = key.with_arg(name("first"), text(at - 1));
         return Err(CommandError::Failed(key.with_arg(name("second"), text(at))));
     }
+    let lit_s = (0..steps.count)
+        .map(|at| rank(at).map_or(steps.of_copy(at), |rank| plan.times_s[usize::from(rank)]))
+        .collect();
     print.exposure_s = plan.base_s();
     print.exposures.added_s = plan.added_s();
     let print = narrowed(&print).settings;
@@ -214,7 +220,7 @@ fn planned(
                 .zip(&plan.ranks)
                 .any(|(&(at, _), &rank)| rank >= row.time && layers[at].contains(&row.layer))
     });
-    Ok(print_time_s(&print, &rows))
+    Ok((print_time_s(&print, &rows), lit_s))
 }
 
 /// The bodies that stand on `plate_id` and do not move with `object`, one entry per piece.
@@ -249,9 +255,8 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
         return Err(CommandError::Failed(key.with_arg(name("resin"), resin)));
     }
     let tag_mm = f64::from(print.bottom_layers.max(1)) * print.layer_mm;
-    let tags: Vec<Tag> = (0..steps.count)
-        .map(|at| Tag::new(steps.of_copy(at), tag_mm))
-        .collect();
+    let (seconds, lit_s) = planned(start, plate_id, object, steps, print)?;
+    let tags: Vec<Tag> = lit_s.iter().map(|&lit_s| Tag::new(lit_s, tag_mm)).collect();
 
     // The copy and its tag fill the plate as one piece, as wide as the widest tag.
     let mut item = piece(start, &start.shapes.tools(), object, &[])?;
@@ -266,8 +271,6 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
         .ok_or_else(|| refusal(NOTHING))?;
     let front = DAffine3::from_translation(widest.in_front_of(bounds));
     item.push((Arc::clone(&widest.mesh), front));
-
-    let seconds = planned(start, plate_id, object, steps, print)?;
 
     let outlines = others(start, plate_id, object)?;
     let started = standing(document, start.shapes);
@@ -317,11 +320,8 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
                 let text = |text: String| Value::Text(text);
                 context.say(
                     key.with_arg(name("count"), Value::Int(steps.count as i64))
-                        .with_arg(name("first"), text(seconds_text(steps.first_s)))
-                        .with_arg(
-                            name("last"),
-                            text(seconds_text(steps.of_copy(steps.count - 1))),
-                        )
+                        .with_arg(name("first"), text(seconds_text(lit_s[0])))
+                        .with_arg(name("last"), text(seconds_text(lit_s[steps.count - 1])))
                         .with_arg(name("hours"), number(hours))
                         .with_arg(name("minutes"), number(minutes)),
                 );
@@ -332,8 +332,35 @@ fn start(start: &JobStart<'_>, params: &ParamValues) -> Result<JobWork, CommandE
     })
 }
 
+/// Whether `node` is a group that a test makes of a copy and its tag.
+fn is_test_group(document: &Document, node: ObjectId) -> bool {
+    document.object(node).is_some_and(|object| {
+        is_kind(object, GROUP)
+            && matches!(
+                object.value(&name("name")),
+                Some(Value::Text(title)) if title.starts_with("Test ") && title.ends_with(" s")
+            )
+    })
+}
+
+/// Takes `object` out of the group of an earlier test and ends its attachment, without moving it.
+fn set_free(context: &mut CommandContext<'_>, object: ObjectId) -> Result<(), CommandError> {
+    let document = context.session().editor().document();
+    let parent = link(document, object, "parent");
+    let group = parent.filter(|&parent| is_test_group(document, parent));
+    if group.is_none() && !is_attached(document, object) {
+        return Ok(());
+    }
+    let parent = match group {
+        Some(group) => link(document, group, "parent"),
+        None => parent,
+    };
+    let links = [relink(context, object, parent)];
+    context.edit(|edit| apply_links(edit, &links))
+}
+
 /// Moves `object`, which fills `bounds`, by the first of `shifts`, puts a linked copy at each of
-/// the others, and gives each its time and tag.
+/// the others, gives each its time and tag, and groups each with its tag.
 fn add(
     context: &mut CommandContext<'_>,
     object: ObjectId,
@@ -343,6 +370,7 @@ fn add(
     bounds: Box3,
     shifts: &[DVec3],
 ) -> Result<(), CommandError> {
+    set_free(context, object)?;
     let first = shifts[0];
     let motion = Motion {
         turn: glam::DMat3::IDENTITY,
@@ -354,6 +382,9 @@ fn add(
     // The copies are made from where the model now stands.
     let from_first = shifts[1..].iter().map(|&shift| shift - first).collect();
     let plan = plan_at(context, object, from_first);
+    // The copies and groups go under the parent of the model.
+    let parent = link(context.session().editor().document(), object, "parent");
+    let passed = parent.map(|parent| context.shapes().passed_frame(parent));
     context.edit(|edit| {
         let mut copies = vec![object];
         copies.extend(duplicate(edit, &plan)?);
@@ -367,6 +398,21 @@ fn add(
             let by = tag.in_front_of(bounds) + shift;
             let made = add_tag(edit, tag, plate_id, by)?;
             edit.set(made, &name("exposure"), exposure)?;
+            if parent.is_some() {
+                let offset = kept_offset(passed, DAffine3::IDENTITY);
+                edit.set(made, &name("offset"), offset)?;
+            }
+            let moved = Box3 {
+                min: bounds.min + shift,
+                max: bounds.max + shift,
+            };
+            let tag_box = Box3 {
+                min: tag.bounds.min + by,
+                max: tag.bounds.max + by,
+            };
+            let centre = moved.union(tag_box).centre();
+            let pivot = passed.map_or(centre, |passed| passed.inverse().transform_point3(centre));
+            add_group(edit, &tag.group, [copy, made], parent, plate_id, pivot)?;
         }
         Ok(())
     })
@@ -399,6 +445,30 @@ fn add_tag(
         (name("last"), Value::Ref(Some(place))),
     ]);
     Ok(edit.insert(&kind(MODEL), model)?)
+}
+
+/// Puts `members`, which are under `parent`, into a new group under it. The group has no offset and
+/// no move of its own, so its members stay where they are.
+fn add_group(
+    edit: &mut Transaction<'_>,
+    title: &str,
+    members: [ObjectId; 2],
+    parent: Option<ObjectId>,
+    plate_id: ObjectId,
+    pivot: DVec3,
+) -> Result<(), CommandError> {
+    let kind = KindId::parse(GROUP).expect("a built-in kind id is valid");
+    let values = ParamValues::from([
+        (name("name"), Value::Text(title.to_owned())),
+        (name("parent"), Value::Ref(parent)),
+        (name("plate"), Value::Ref(Some(plate_id))),
+        (name("pivot"), Value::Point3(pivot)),
+    ]);
+    let group = edit.insert(&kind, values)?;
+    for member in members {
+        edit.set(member, &name("parent"), Value::Ref(Some(group)))?;
+    }
+    Ok(())
 }
 
 /// The command `plate.exposure_test`.

@@ -559,6 +559,20 @@ impl PartTimes {
         })
     }
 
+    /// That the file lights what the setting of `of` is for as long as another part, if it does.
+    fn comes_out_same(&self, of: OwnTime, ids: &[ObjectId]) -> Option<ProfileText> {
+        match of {
+            OwnTime::Supports => self
+                .slice
+                .supports_same
+                .then_some(ProfileText::ComesOutAsModel),
+            OwnTime::Model => ids
+                .iter()
+                .any(|id| self.slice.same_times.contains(id))
+                .then_some(ProfileText::ComesOutAsPart),
+        }
+    }
+
     /// Why the typed `values` of the setting of `of` are not what the parts get, if they are not.
     fn not_used(
         &self,
@@ -756,7 +770,9 @@ pub(crate) fn setting_rows(
                                 OwnTime::Supports => Than::Exposure,
                                 OwnTime::Model => Than::Resin,
                             };
-                            if let FieldValue::Single(Value::Number { value, .. }) = &value
+                            if let Some(same) = times.comes_out_same(of, &existing) {
+                                ui.weak(strings.text(same));
+                            } else if let FieldValue::Single(Value::Number { value, .. }) = &value
                                 && let Some(difference) =
                                     time_difference(strings, *value, times.resin_s, than)
                             {
@@ -769,7 +785,7 @@ pub(crate) fn setting_rows(
                         }
                         if let Some(default) = default {
                             let of_resin = held.is_some();
-                            ui.weak(match default {
+                            let text = match default {
                                 Value::Number { value: 0.0, .. } if let Some(of) = own_time => {
                                     strings.text(of.empty()).to_owned()
                                 }
@@ -777,7 +793,19 @@ pub(crate) fn setting_rows(
                                     strings.text(Text::FieldNone).to_owned()
                                 }
                                 _ => default_text(def, default, strings),
-                            });
+                            };
+                            // Under the difference from Exposure, the value names whose it is.
+                            let text = match (own_time, &times) {
+                                (Some(OwnTime::Supports), _) => {
+                                    strings.format(ProfileText::OfResin, &[("value", &text)])
+                                }
+                                (Some(OwnTime::Model), Some(times)) if times.resin_s > 0.0 => {
+                                    let value = units::display_number(Unit::Second, times.resin_s);
+                                    strings.format(ProfileText::OfResin, &[("value", &value)])
+                                }
+                                _ => text,
+                            };
+                            ui.weak(text);
                         }
                         if is_step && let [step] = existing[..] {
                             shape::under_field(ui, cx, step, def.name.as_str());

@@ -71,6 +71,8 @@ pub(super) struct Marks {
     pub(super) raised: Option<u8>,
     /// Whether those files give every part of a layer the same time.
     pub(super) one_time: bool,
+    /// Whether they light the supports as long as the model though the two times differ.
+    pub(super) supports_same: bool,
 }
 
 /// What the plate's printer means for the rows.
@@ -138,6 +140,7 @@ pub(super) fn rows(
             off: off_without_tines(&draft.values, name),
             left_out: plate.marks.filter(|marks| marks.settings.contains(name)),
             one_time: plate.marks.is_some_and(|marks| marks.one_time),
+            supports_same: plate.marks.is_some_and(|marks| marks.supports_same),
         };
         row(ui, strings, field, column, (saved, &draft), &state, edits);
         if name.as_str() == "times_in_layer" && goo_lit_again(&draft.values) {
@@ -198,6 +201,8 @@ struct State<'a> {
     left_out: Option<&'a Marks>,
     /// The files of the plate's machine give every part the same time.
     one_time: bool,
+    /// The files of the plate's machine light the supports as long as the model.
+    supports_same: bool,
 }
 
 fn group_text(group: Group) -> ProfileText {
@@ -302,7 +307,9 @@ fn row(
             Some(&Value::Number { value, .. }) => value,
             _ => 0.0,
         };
-        if let Some(difference) = time_difference(strings, typed, resin_s, Than::Exposure) {
+        if support && state.supports_same {
+            ui.weak(strings.text(ProfileText::ComesOutAsModel));
+        } else if let Some(difference) = time_difference(strings, typed, resin_s, Than::Exposure) {
             ui.weak(difference);
         }
         if state.one_time && typed > 0.0 {

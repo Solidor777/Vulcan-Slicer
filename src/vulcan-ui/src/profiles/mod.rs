@@ -126,6 +126,12 @@ define_texts! {
         LessThanResin => "profiles.less_than_resin" = "{seconds} s less than the resin",
         NotUsed => "profiles.not_used" = "Not used",
         NotUsedHelp => "profiles.not_used_help" = "This printer gives every part the same time.",
+        ComesOutAsModel => "profiles.comes_out_as_model"
+            = "Comes out the same as the model on this printer.",
+        ComesOutAsPart => "profiles.comes_out_as_part"
+            = "Comes out the same as another part on this printer.",
+        /// The resin's value of a setting beside that in use. Placeholder: `value`.
+        OfResin => "profiles.of_resin" = "Resin: {value}",
         CannotHold => "profiles.cannot_hold" = "Files of this type cannot hold this.",
         GooAgain => "profiles.goo_again"
             = "Some of these printers froze this way, or began the print too far above the plate.",

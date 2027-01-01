@@ -7,7 +7,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use glam::DVec3;
 use vulcan_cmd::checks::CheckState;
 use vulcan_cmd::slice::SliceState;
-use vulcan_cmd::{IssueKind, Mod};
+use vulcan_cmd::{IssueKind, JobState, Mod};
 use vulcan_graph::{Unit, Value, scene};
 
 use super::super::PreviewUiMod;
@@ -165,6 +165,11 @@ fn a_layer_lit_twice_shows_both_times() {
     };
     let model = Value::Ref(Some(bench.first_of(scene::MODEL)));
     bench.run("support.place", &[("model", model), ("spot", spot)]);
+    // A slice begun before the support stands would be stopped by it.
+    bench.wait_until("the support is placed", |engine| {
+        let mut jobs = engine.jobs().iter();
+        !jobs.any(|job| job.state == JobState::Running)
+    });
     bench.wait_for_steps();
 
     let speed = Value::Number {

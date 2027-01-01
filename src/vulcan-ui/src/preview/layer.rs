@@ -1141,7 +1141,14 @@ fn exposure_line(cx: &PanelContext<'_>, info: &SliceInfo, seen: &SeenLayer) -> O
     Some(lit.fold(start, |line, ((of, seconds), _)| {
         let models = match of.models[..] {
             [] => None,
-            [model] => Some(name_of(cx.session(), model)),
+            [model] => {
+                // A slice out of date can hold a model that has been deleted.
+                let there = cx.session().editor().document().object(model);
+                Some(match info.slice_names.get(&model) {
+                    Some(sliced) if there.is_none() => sliced.clone(),
+                    _ => name_of(cx.session(), model),
+                })
+            }
             _ => {
                 let count = of.models.len().to_string();
                 Some(strings.format(LayerText::Models, &[("count", &count)]))

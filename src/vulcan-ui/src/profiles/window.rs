@@ -3,7 +3,9 @@
 
 use egui::{Button, ComboBox, Modifiers, PopupCloseBehavior, TextEdit, Ui};
 use serde_json::{Map, Value as Json};
-use vulcan_cmd::plate::{left_out_of, machine, picked_resin, raised_grey, times_way, tried};
+use vulcan_cmd::plate::{
+    left_out_of, machine, picked_resin, raised_grey, supports_come_out_same, times_way, tried,
+};
 use vulcan_cmd::slice::TimesWay;
 use vulcan_graph::{ObjectId, ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Kind, MachineValues, Profile, ProfileError, fields};
@@ -443,6 +445,7 @@ impl ProfilesWindow {
             ending: MachineValues::of(machine).file_ending,
             settings: left_out_of(machine, &draft),
             raised: raised_grey(machine, &draft),
+            supports_same: supports_come_out_same(machine, &draft),
         });
         let height = ui.available_height() - ui.spacing().interact_size.y * 2.0;
         egui::ScrollArea::vertical()

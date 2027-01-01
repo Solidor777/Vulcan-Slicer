@@ -930,6 +930,60 @@ fn a_layer_lit_twice_is_tinted_and_named() {
     assert!(tinted == 0 && kept > 0 && !any, "{tinted} {kept} {any}");
 }
 
+#[test]
+fn the_line_of_an_old_slice_names_a_deleted_model() {
+    let commands: Vec<Box<dyn Mod>> =
+        vec![Box::new(PreviewUiMod), Box::new(View3dUiMod::default())];
+    let mut bench = PanelBench::with_mods(Box::<LayerPanel>::default(), commands);
+    let kept = bench.import_boxes(&[[[0.0, 0.0, 0.0], [10.0, 10.0, 6.0]]]);
+    let timed = bench.import_boxes(&[[[20.0, 0.0, 0.0], [30.0, 10.0, 6.0]]]);
+    bench.pick_resin();
+    let seconds = |value| Value::Number {
+        value,
+        unit: vulcan_graph::Unit::Second,
+    };
+    let step = Value::Ref(Some(bench.first_of(SLICE)));
+    for (name, value) in [("bottom_layers", Value::Int(3)), ("exposure", seconds(2.0))] {
+        let set = [
+            ("step", step.clone()),
+            ("name", Value::Text(name.to_owned())),
+            ("value", value),
+        ];
+        bench.run("step.set", &set);
+    }
+    let of = |model| Value::RefList(vec![model]);
+    let set = [
+        ("objects", of(timed)),
+        ("name", Value::Text("exposure".to_owned())),
+        ("value", seconds(3.0)),
+    ];
+    bench.run("object.set", &set);
+    assert_ne!(kept, timed);
+    let called = crate::graph::name_of(bench.engine().session(), timed);
+    assert!(!called.is_empty());
+    let plate = first(&bench, PLATE);
+    bench.wait_until("the layers are counted", |engine| {
+        engine.is_settled() && engine.slice(plate).layers > 100
+    });
+    bench.run("view.layer", &[("layer", Value::Int(50))]);
+    bench.harness.state_mut().engine_mut().look_at(plate, 50);
+    bench.wait_until("the layer is drawn", |engine| {
+        engine
+            .seen_layer(plate)
+            .is_some_and(|seen| seen.index == 50)
+    });
+    job(&mut bench, "slice.run", &[]);
+    bench.draw();
+    let line = format!("2.0 s everything, then {called} to 3.0 s");
+    assert!(bench.harness.query_by_label(&line).is_some(), "{line}");
+
+    bench.run("object.delete", &[("objects", of(timed))]);
+    bench.wait_for_steps();
+    bench.draw();
+
+    assert!(bench.harness.query_by_label(&line).is_some(), "{line}");
+}
+
 /// The tint of a pixel lit longer is one and the same, and stands out from a dark pixel.
 #[test]
 fn the_tint_is_the_same_for_every_number_of_later_pictures() {

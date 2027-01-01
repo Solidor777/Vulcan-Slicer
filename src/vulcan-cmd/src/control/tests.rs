@@ -12,12 +12,13 @@ use serde_json::{Value as Json, json};
 use vulcan_geom::anchor::AnchorState;
 use vulcan_graph::history_list::{HistoryRow, RowPlace};
 use vulcan_graph::project::value_from_json;
-use vulcan_graph::scene::SLICE;
+use vulcan_graph::scene::{PLATE, SLICE};
 use vulcan_graph::step::PlaceFound;
 use vulcan_graph::{
     Catalog, ChoiceOption, Editor, EntryId, KindId, KindSchema, Message, Object, ObjectId,
-    ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Unit, Value,
+    ParamDef, ParamName, ParamSchema, ParamType, ParamValues, Unit, Value, built_in_name as name,
 };
+use vulcan_profile::Profile;
 
 use super::json::{functions, request_from_json};
 use super::{
@@ -210,6 +211,95 @@ fn a_script_reads_the_times_and_one_exposure() {
     let bottom = json!({ "layer": 0, "exposure": 1 });
     let one = refused(call(&mut scene, "read_layer", bottom));
     assert_eq!(one, "Layer 0 has 1 exposure.");
+}
+
+/// A scene with a 10 mm box on a support, whose supports are lit `support_s` seconds, on a
+/// printer with the `machine` settings; sliced, and the top layer of it.
+fn sliced_on_support(test: &str, machine: &[(&str, &str)], support_s: f64) -> (Scene, Json, u64) {
+    let mut scene = Scene::new(test, &[Vec3::splat(10.0)]);
+    let model = scene.models[0];
+    let document = scene.engine.session().editor().document();
+    let id_of = |kind: &str| {
+        let kind = KindId::parse(kind).unwrap();
+        document.objects_of_kind(&kind).next().unwrap().id()
+    };
+    let (plate, step) = (id_of(PLATE), id_of(SLICE));
+    let held = document.object(plate).unwrap();
+    let Some(Value::Text(text)) = held.value(&name("machine")) else {
+        panic!("the plate has no machine");
+    };
+    let mut profile = Profile::from_text(text).unwrap();
+    for &(setting, value) in machine {
+        let setting = ParamName::new(setting).unwrap();
+        let value = match profile.values.get(&setting) {
+            Some(Value::Text(_)) => Value::Text(value.to_owned()),
+            _ => Value::Choice(value.to_owned()),
+        };
+        profile.set(&setting, value).unwrap();
+    }
+    scene.run(
+        "object.set",
+        &[
+            ("objects", Value::RefList(vec![plate])),
+            ("name", Value::Text("machine".into())),
+            ("value", Value::Text(profile.to_text())),
+        ],
+    );
+    scene.run(
+        "profile.new_from_start",
+        &[("name", Value::Text("My grey".into()))],
+    );
+    let under = spot([5.0, 5.0, 0.0], -DVec3::Z);
+    scene.run("support.place", &[("model", link(model)), ("spot", under)]);
+    let support_s = Value::Number {
+        value: support_s,
+        unit: Unit::Second,
+    };
+    scene.run(
+        "step.set",
+        &[
+            ("step", link(step)),
+            ("name", Value::Text("support_exposure".into())),
+            ("value", support_s),
+        ],
+    );
+    scene.run("slice.run", &[]);
+    let slice = call(&mut scene, "read_slice", json!({}));
+    let slice = slice.unwrap().to_json();
+    let top = slice["layers"].as_u64().unwrap() - 1;
+    (scene, slice, top)
+}
+
+#[test]
+fn a_layer_lit_again_has_no_exposure_for_a_blank_picture() {
+    let ctb = [("file_type", "ctb"), ("file_ending", "ctb")];
+    let (mut scene, slice, top) = sliced_on_support("control-again", &ctb, 10.0);
+    assert_eq!(slice["times"]["way"], "again");
+
+    // The top layer holds the box alone, so the file lights it once.
+    let arguments = json!({ "layer": top, "exposure": 1 });
+    let refused = call(&mut scene, "read_layer", arguments);
+
+    let Err(ControlError::Refused(why)) = refused else {
+        panic!("not refused but {refused:?}");
+    };
+    assert_eq!(why, format!("Layer {top} has 1 exposure."));
+}
+
+#[test]
+fn a_script_reads_a_support_time_that_comes_out_the_same() {
+    let pws = [
+        ("file_type", "anycubic"),
+        ("file_version", "1"),
+        ("file_ending", "pws"),
+        ("times_in_layer", "grey"),
+    ];
+    // The start resin lights the model 3 s, and the file has no grey for 2.9 s of 3 s.
+    let (_scene, slice, _) = sliced_on_support("control-same", &pws, 2.9);
+
+    assert_eq!(slice["times"]["lost"], json!([]));
+    let left_out = slice["left_out"].as_array().unwrap();
+    assert!(left_out.contains(&json!("support_exposure")), "{slice}");
 }
 
 /// A function that does not exist and a field that does not fit are named in the error.

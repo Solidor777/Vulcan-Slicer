@@ -1820,6 +1820,23 @@ fn times_are_those_of_the_greys_the_file_holds() {
     plate.saved(&folder, "merged.pws");
     let read = |name: &str| fs::read(folder.0.join(name)).unwrap();
     assert!(read("once.pws") == read("merged.pws"), "the files differ");
+    let support = ParamName::new("support_exposure").unwrap();
+    let info = plate.info();
+    assert!(info.supports_same);
+    assert_eq!(info.same_times, []);
+    assert!(info.left_out.contains(&support), "{:?}", info.left_out);
+
+    plate.set_support_exposure(0.0);
+    let other = plate.second_model(&folder);
+    plate.set_exposure_of(other, 2.9);
+    let info = plate.info();
+    assert!(!info.supports_same);
+    assert_eq!(info.same_times, [other]);
+    assert_eq!(info.lost_times, []);
+    assert!(!info.left_out.contains(&support));
+
+    plate.set_exposure_of(other, 1.5);
+    assert_eq!(plate.info().same_times, []);
 }
 
 #[test]

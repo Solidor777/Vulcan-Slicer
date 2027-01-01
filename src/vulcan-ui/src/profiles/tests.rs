@@ -188,6 +188,133 @@ fn a_support_time_shows_what_it_means_for_the_printer() {
 }
 
 #[test]
+fn a_time_that_comes_out_the_same_is_said_where_it_is_set() {
+    let mut bench = PanelBench::new(Box::new(BarAndSettings(PropertiesView)));
+    bench.harness.set_size(egui::vec2(900.0, 1600.0));
+    let model = bench.import_boxes(&[[[0.0, 0.0, 0.0], [10.0, 10.0, 6.0]]]);
+    let other = bench.import_boxes(&[[[20.0, 0.0, 0.0], [30.0, 10.0, 6.0]]]);
+    let document = bench.engine().session().editor().document();
+    let (plate, step) = slice_step(document).unwrap();
+    let held = document.object(plate).unwrap();
+    let Some(Value::Text(machine)) = held.value(&built_in_name("machine")) else {
+        panic!("the plate has no machine");
+    };
+    let mut machine = Profile::from_text(machine).unwrap();
+    for (setting, value) in [
+        ("file_type", Value::Choice("anycubic".to_owned())),
+        ("file_version", Value::Choice("1".to_owned())),
+        ("file_ending", Value::Text("pws".to_owned())),
+        ("times_in_layer", Value::Choice("grey".to_owned())),
+    ] {
+        machine.set(&built_in_name(setting), value).unwrap();
+    }
+    let set = |bench: &mut PanelBench, object, setting: &str, value| {
+        let settings = [
+            ("objects", Value::RefList(vec![object])),
+            ("name", Value::Text(setting.to_owned())),
+            ("value", value),
+        ];
+        bench.run("object.set", &settings);
+    };
+    set(&mut bench, plate, "machine", Value::Text(machine.to_text()));
+    let name = Value::Text("Grey".to_owned());
+    bench.run("profile.new_from_start", &[("name", name)]);
+    let seconds = |value| Value::Number {
+        value,
+        unit: vulcan_graph::Unit::Second,
+    };
+    // The start resin lights 3 s and leaves the support time empty. The file has no grey for
+    // 2.9 s of 3 s.
+    let settings = [
+        ("step", Value::Ref(Some(step))),
+        ("name", Value::Text("support_exposure".to_owned())),
+        ("value", seconds(2.9)),
+    ];
+    bench.run("step.set", &settings);
+    let spot = Value::Spot {
+        at: glam::DVec3::new(5.0, 5.0, 0.0),
+        facing: -glam::DVec3::Z,
+        origin: 0,
+    };
+    let place = [("model", Value::Ref(Some(model))), ("spot", spot)];
+    let Ran::Job(job) = bench.run("support.place", &place) else {
+        panic!("support.place is a job");
+    };
+    bench.wait_until("the support is placed", |engine| {
+        let running = engine.jobs().iter();
+        let mut running = running.filter(|of| of.state == JobState::Running);
+        !running.any(|of| of.id == job) && engine.is_settled()
+    });
+    let select = |bench: &mut PanelBench, objects, step| {
+        let settings = [
+            ("objects", Value::RefList(objects)),
+            ("step", Value::Ref(step)),
+        ];
+        bench.run("select.set", &settings);
+        bench.harness.run();
+    };
+    let shows = |bench: &PanelBench, text: &str| bench.harness.query_by_label(text).is_some();
+
+    select(&mut bench, vec![plate], Some(step));
+    let same = "Comes out the same as the model on this printer.";
+    assert!(shows(&bench, same));
+    assert!(!shows(&bench, "0.1 s less than Exposure"));
+    assert!(shows(&bench, "Resin: Same as the model"));
+
+    set(&mut bench, other, "exposure", seconds(2.9));
+    select(&mut bench, vec![other], None);
+    let same = "Comes out the same as another part on this printer.";
+    assert!(shows(&bench, same));
+    assert!(!shows(&bench, "0.1 s less than the resin"));
+    assert!(shows(&bench, "Resin: 3.00 s"));
+    assert!(!shows(&bench, "Same as the resin"));
+}
+
+#[test]
+fn the_profiles_window_says_when_a_support_time_comes_out_the_same() {
+    let mut window = ProfilesWindow::default();
+    window.open(OpenProfiles::Show(Kind::Resin, "Grey".to_owned()));
+    let mut bench = PanelBench::new(Box::new(window));
+    bench.harness.set_size(egui::vec2(900.0, 1600.0));
+    let document = bench.engine().session().editor().document();
+    let (plate, _) = slice_step(document).unwrap();
+    let held = document.object(plate).unwrap();
+    let Some(Value::Text(machine)) = held.value(&built_in_name("machine")) else {
+        panic!("the plate has no machine");
+    };
+    let mut machine = Profile::from_text(machine).unwrap();
+    for (setting, value) in [
+        ("file_type", Value::Choice("anycubic".to_owned())),
+        ("file_version", Value::Choice("1".to_owned())),
+        ("file_ending", Value::Text("pws".to_owned())),
+        ("times_in_layer", Value::Choice("grey".to_owned())),
+    ] {
+        machine.set(&built_in_name(setting), value).unwrap();
+    }
+    let settings = [
+        ("objects", Value::RefList(vec![plate])),
+        ("name", Value::Text("machine".to_owned())),
+        ("value", Value::Text(machine.to_text())),
+    ];
+    bench.run("object.set", &settings);
+    let name = || Value::Text("Grey".to_owned());
+    bench.run("profile.new_from_start", &[("name", name())]);
+    // The start resin lights 3 s, and the file has no grey for 2.9 s of 3 s.
+    let values = Value::Text(r#"{"support_exposure": 2.9}"#.to_owned());
+    let resin = Value::Choice("resin".to_owned());
+    bench.run(
+        "profile.set",
+        &[("kind", resin), ("name", name()), ("values", values)],
+    );
+    bench.harness.get_by_label("Grey").click();
+    bench.harness.run();
+
+    let shows = |text: &str| bench.harness.query_by_label(text).is_some();
+    assert!(shows("Comes out the same as the model on this printer."));
+    assert!(!shows("0.1 s less than Exposure"));
+}
+
+#[test]
 fn closing_with_changes_offers_three_named_ways() {
     let mut bench = bench();
     type_exposure(&mut bench, "2.6");

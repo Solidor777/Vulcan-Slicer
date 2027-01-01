@@ -13,7 +13,7 @@ use vulcan_graph::{
 use vulcan_profile::{Field, Group, Kind, MachineValues, Profile, photon_p1_max};
 use vulcan_resin::print::{
     Exposures, FileKind, Format, LeftOut, MoveSetting, Moves, PrintSettings, TimesWay, Travel,
-    narrowed, states_movement, ways_of,
+    narrowed, plan_times, states_movement, ways_of,
 };
 use vulcan_resin::raster::{Edges, Screen};
 
@@ -126,6 +126,27 @@ pub fn left_out_of(machine: &Profile, resin: &Profile) -> Vec<ParamName> {
     let value = |setting: &str| resin.values.get(&name(setting));
     settings_of(machine, resin.name.clone(), value)
         .map_or_else(Vec::new, |settings| names_left_out(&settings))
+}
+
+/// Whether the files of `machine` light the supports of `resin`, as it is saved, as long as its
+/// model, the two times being different and the file holding too few greys.
+pub fn supports_come_out_same(machine: &Profile, resin: &Profile) -> bool {
+    let value = |setting: &str| resin.values.get(&name(setting));
+    let half_grey = match value("half_grey") {
+        Some(&Value::Int(grey)) => u8::try_from(grey).ok(),
+        _ => None,
+    };
+    let settings = settings_of(machine, resin.name.clone(), value);
+    let Some((settings, half_grey)) = settings.zip(half_grey) else {
+        return false;
+    };
+    let Some(support_s) = settings.support_exposure_s else {
+        return false;
+    };
+    let parts_s = [support_s, settings.exposure_s];
+    let mut plan = plan_times(settings.exposures.way, settings.exposure_s, &parts_s);
+    plan.hold_greys(half_grey, &settings.file);
+    plan.joined(&parts_s, 0)
 }
 
 /// The grey, of 255, that the files of `machine` raise the faintest grey of `resin` to, as it is

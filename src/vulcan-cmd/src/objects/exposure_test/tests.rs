@@ -149,6 +149,17 @@ fn tag_before(scene: &Scene, copy: ObjectId) -> ObjectId {
     tag
 }
 
+/// The name of the group that `model` is in.
+fn group_name(scene: &Scene, model: ObjectId) -> String {
+    let Value::Ref(Some(group)) = value(scene, model, "parent") else {
+        panic!("{model} is in no group");
+    };
+    match value(scene, group, "name") {
+        Value::Text(title) => title,
+        other => panic!("{other:?}"),
+    }
+}
+
 /// What the run that ended last said.
 fn said(scene: &Scene) -> String {
     let said = scene.engine.jobs().iter().flat_map(|job| &job.said).last();
@@ -177,23 +188,33 @@ fn a_second_test_and_later_supports_leave_every_tag_on_the_plate() {
     let first: Vec<ObjectId> = scene.all();
     scene.run("plate.exposure_test", &test_of(model, 2.0, 2));
 
+    scene.run("plate.arrange", &[("turns", Value::Bool(false))]);
+
     for id in scene.all() {
-        assert_eq!(value(&scene, id, "parent"), Value::Ref(None), "{id}");
         if is_tag(&scene, id) {
             let tag = box_of(&scene, id);
             assert!(tag.min.z.abs() < 1e-6, "{tag:?}");
         }
     }
     let mut copies: Vec<ObjectId> = scene.all();
-    copies.retain(|id| !first.contains(id) && !is_tag(&scene, *id));
-    assert_eq!(copies.len(), 1);
-    copies.push(model);
+    copies.retain(|&id| !is_tag(&scene, id));
+    assert_eq!(copies.len(), 4);
+    assert_eq!(copies.iter().filter(|id| !first.contains(id)).count(), 1);
     for copy in copies {
-        let tag = tag_before(&scene, copy);
+        assert!(group_name(&scene, copy).starts_with("Test "));
+        let mut with_it = scene.all().into_iter().filter(|&id| {
+            is_tag(&scene, id) && value(&scene, id, "parent") == value(&scene, copy, "parent")
+        });
+        let tag = with_it.next().expect("a tag is in the group of the copy");
+        assert_eq!(with_it.next(), None, "one tag to a copy");
         assert_eq!(
             value(&scene, tag, "exposure"),
             value(&scene, copy, "exposure")
         );
+        // Supports widen what a copy fills towards its tag.
+        let (copy, tag) = (box_of(&scene, copy), box_of(&scene, tag));
+        assert!(tag.max.y <= copy.min.y + 1e-4, "{copy:?} {tag:?}");
+        assert!(((copy.min.x + copy.max.x) - (tag.min.x + tag.max.x)).abs() < 1e-4);
     }
     assert_eq!(
         scene.all().iter().filter(|&&id| is_tag(&scene, id)).count(),
@@ -304,6 +325,8 @@ fn an_exposure_test_gives_each_copy_its_time_and_tag() {
         assert_eq!(value(&scene, copy, "exposure"), seconds(time));
         assert_eq!(value(&scene, tag, "exposure"), seconds(time));
         assert_eq!(value(&scene, tag, "name"), Value::Text(title.to_owned()));
+        assert_eq!(value(&scene, tag, "parent"), value(&scene, copy, "parent"));
+        assert_eq!(group_name(&scene, copy), title.replace("Tag", "Test"));
         let (copy, tag) = (box_of(&scene, copy), box_of(&scene, tag));
         assert!(
             (copy.min.y - tag.max.y - 2.0).abs() < 1e-4,
@@ -323,6 +346,7 @@ fn an_exposure_test_gives_each_copy_its_time_and_tag() {
     assert_eq!(scene.all(), [model]);
     assert_eq!(value(&scene, model, "exposure"), seconds(0.0));
     assert_eq!(box_of(&scene, model), before);
+    assert_eq!(value(&scene, model, "parent"), Value::Ref(None));
 }
 
 #[test]
@@ -362,6 +386,42 @@ fn a_printer_with_two_times_refuses_three_copies() {
         "This printer can use 2 times in a layer. Supports and other models count too."
     );
     assert_eq!(scene.all(), [model]);
+}
+
+#[test]
+fn tags_and_the_closing_words_say_the_times_the_file_gives() {
+    let mut scene = scene("exposure-held");
+    set_machine(
+        &mut scene,
+        &[
+            ("file_type", Value::Choice("anycubic".to_owned())),
+            ("file_version", Value::Choice("1".to_owned())),
+            ("file_ending", Value::Text("pws".to_owned())),
+            ("times_in_layer", Value::Choice("grey".to_owned())),
+        ],
+    );
+    let model = scene.models[0];
+    let mut wanted = test_of(model, 2.0, 3);
+    wanted[2] = ("step", seconds(1.0));
+
+    scene.run("plate.exposure_test", &wanted);
+
+    assert!(
+        said(&scene).starts_with("3 copies from 1.69 s to 4 s. "),
+        "{}",
+        said(&scene)
+    );
+    let mut titles: Vec<String> = scene
+        .all()
+        .into_iter()
+        .filter(|&id| is_tag(&scene, id))
+        .map(|id| match value(&scene, id, "name") {
+            Value::Text(title) => title,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["Tag 1.69 s", "Tag 2.68 s", "Tag 4 s"]);
 }
 
 #[test]

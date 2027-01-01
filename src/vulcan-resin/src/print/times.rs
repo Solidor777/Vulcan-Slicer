@@ -72,6 +72,15 @@ impl TimePlan {
 }
 
 impl TimePlan {
+    /// Whether the part `part` is drawn in one grey with a part that asks for another time,
+    /// `asked_s` being the times the parts ask for, seconds. Only a file of greys joins them.
+    pub fn joined(&self, asked_s: &[f64], part: usize) -> bool {
+        self.way == TimesWay::Grey
+            && asked_s.iter().zip(&self.ranks).any(|(&other_s, &rank)| {
+                rank == self.ranks[part] && (other_s - asked_s[part]).abs() > SAME_TIME_S
+            })
+    }
+
     /// With [`TimesWay::Grey`], turns each time into the one that a file of the kind `file` gives:
     /// that of the nearest grey it holds, `half_grey` being the grey that cures as much as white
     /// does in half the time. Times of one grey become one. Returns the grey of each time, shortest

@@ -246,10 +246,17 @@ pub struct SliceInfo {
     /// The exposures of the layers that Preview shows, as `exposures` gives them. For a slice
     /// that is out of date they are those its file was written with.
     pub slice_exposures: Vec<ExposureOf>,
+    /// The names of the models in `slice_exposures`, also of one that has been deleted since.
+    pub slice_names: BTreeMap<ObjectId, String>,
     /// The way that goes with `slice_exposures`.
     pub slice_way: TimesWay,
     /// The models that cannot have their own time and get the resin's.
     pub lost_times: Vec<ObjectId>,
+    /// The models whose own time comes out the same as another part's, the file holding too few
+    /// greys.
+    pub same_times: Vec<ObjectId>,
+    /// Whether the supports' own time comes out the same as another part's for that reason.
+    pub supports_same: bool,
     /// The resin settings in use that the machine's files cannot hold as they are, in the order of
     /// the settings.
     pub left_out: Vec<ParamName>,
@@ -1172,12 +1179,18 @@ impl Slices {
                 let (prepared, seen) = run::look(prepared, layer, number, repair, task).ok()?;
                 // Where less time is drawn darker, the layer is lit once.
                 let once = !prepared.exposures.shades.is_empty();
-                let count = if once { 1 } else { 1 + seen.later.len() };
+                // A file that lights a layer again leaves an empty picture out.
+                let again = prepared.exposures.way == TimesWay::Again;
+                let later: Vec<&LayerRuns> = seen
+                    .later
+                    .iter()
+                    .filter(|picture| !once && (!again || picture.lit_px() > 0))
+                    .collect();
                 let runs = match exposure {
                     None | Some(0) => &seen.runs,
-                    Some(k) => match seen.later.get(usize::from(k) - 1) {
-                        Some(later) if usize::from(k) < count => later,
-                        _ => return Some(Err((layer, count))),
+                    Some(k) => match later.get(usize::from(k) - 1) {
+                        Some(&picture) => picture,
+                        None => return Some(Err((layer, 1 + later.len()))),
                     },
                 };
                 let square = squared(runs, run::pixel_mm(&prepared), longest_side);
@@ -1292,8 +1305,11 @@ impl Slices {
                 exposures: Vec::new(),
                 way: TimesWay::One,
                 slice_exposures: Vec::new(),
+                slice_names: BTreeMap::new(),
                 slice_way: TimesWay::One,
                 lost_times: Vec::new(),
+                same_times: Vec::new(),
+                supports_same: false,
                 left_out: Vec::new(),
                 gaps: Vec::new(),
                 stands: Arc::default(),
@@ -1329,6 +1345,19 @@ impl Slices {
             (None, SliceState::Ready | SliceState::OutOfDate { .. }) => layers,
             _ => 0,
         };
+        let slice_names = slice_exposures
+            .iter()
+            .flat_map(|exposure| &exposure.models)
+            .filter_map(|id| Some((*id, held.names.get(id)?.clone())))
+            .collect();
+        let mut left_out = held
+            .now
+            .print
+            .as_ref()
+            .map_or_else(Vec::new, names_left_out);
+        if held.now.times.supports_same {
+            left_out.insert(0, name("support_exposure"));
+        }
         let (numbers, times) = held.numbers();
         SliceInfo {
             layers,
@@ -1354,11 +1383,10 @@ impl Slices {
             slice_exposures,
             slice_way,
             lost_times: held.now.times.lost.clone(),
-            left_out: held
-                .now
-                .print
-                .as_ref()
-                .map_or_else(Vec::new, names_left_out),
+            same_times: held.now.times.same.clone(),
+            supports_same: held.now.times.supports_same,
+            slice_names,
+            left_out,
             gaps: held
                 .current()
                 .map_or_else(Vec::new, |made| made.gaps.clone()),

@@ -161,7 +161,7 @@ pub(crate) fn free_offset(
 }
 
 /// A node that gets a new parent and stays in place.
-struct Relink {
+pub(super) struct Relink {
     node: ObjectId,
     parent: Option<ObjectId>,
     offset: Value,
@@ -169,7 +169,11 @@ struct Relink {
     attached: bool,
 }
 
-fn relink(context: &CommandContext<'_>, node: ObjectId, parent: Option<ObjectId>) -> Relink {
+pub(super) fn relink(
+    context: &CommandContext<'_>,
+    node: ObjectId,
+    parent: Option<ObjectId>,
+) -> Relink {
     let shapes = context.shapes();
     let passed = parent.map(|parent| shapes.passed_frame(parent));
     Relink {
@@ -180,7 +184,10 @@ fn relink(context: &CommandContext<'_>, node: ObjectId, parent: Option<ObjectId>
     }
 }
 
-fn apply_links(edit: &mut Transaction<'_>, links: &[Relink]) -> Result<(), CommandError> {
+pub(super) fn apply_links(
+    edit: &mut Transaction<'_>,
+    links: &[Relink],
+) -> Result<(), CommandError> {
     for relink in links {
         edit.set(relink.node, &name("parent"), Value::Ref(relink.parent))?;
         edit.set(relink.node, &name("offset"), relink.offset.clone())?;

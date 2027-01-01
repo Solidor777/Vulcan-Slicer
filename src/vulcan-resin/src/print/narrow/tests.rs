@@ -3,6 +3,7 @@
 use super::super::form::{Holds, Moving, Resting};
 use super::super::{Exposures, FileKind, Format, Travel};
 use super::*;
+use crate::estimate::{print_time_s, rows_for};
 use crate::raster::{Edges, Screen};
 
 /// Moves with the two lifts, the two return speeds and the three rests.
@@ -80,6 +81,8 @@ fn what_a_form_cannot_hold_gives_way_to_the_safer_side() {
         resting: Resting::Each,
         fades_from_first: false,
         least_grey: 1,
+        transitions: true,
+        whole_numbers: false,
     };
     let bottom = |setting| LeftOut::Move {
         bottom: true,
@@ -212,6 +215,53 @@ fn what_a_form_cannot_hold_gives_way_to_the_safer_side() {
 }
 
 #[test]
+fn whole_numbers_are_rounded_named_and_counted_in_the_print_time() {
+    use MoveSetting::*;
+    let mut set = settings();
+    set.file = FileKind {
+        format: Format::Cxdlp,
+        ending: "cxdlp".to_owned(),
+    };
+    set.exposure_s = 2.45;
+    set.bottom_exposure_s = 32.5;
+    set.bottom_layers = 1;
+    set.transition_layers = 2;
+    set.bottom = moves([[5.5, 1.4], [0.0, 0.0]], [2.5, 0.0], [0.0; 3]);
+    set.normal = moves([[0.4, 0.2], [0.0, 0.0]], [2.5, 0.0], [1.0, 0.0, 0.0]);
+
+    let Narrowed { settings, left_out } = narrowed(&set);
+
+    let mut written = set.clone();
+    written.exposure_s = 2.5;
+    written.bottom_exposure_s = 33.0;
+    written.transition_layers = 0;
+    written.bottom = moves([[6.0, 1.0], [0.0, 0.0]], [3.0, 0.0], [1.0, 0.0, 0.0]);
+    written.normal = moves([[1.0, 1.0], [0.0, 0.0]], [3.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(settings, written);
+    let moved = |bottom, setting| LeftOut::Move { bottom, setting };
+    assert_eq!(
+        left_out,
+        [
+            LeftOut::Exposure,
+            LeftOut::BottomExposure,
+            LeftOut::TransitionLayers,
+            moved(true, Lift1),
+            moved(true, Lift1Speed),
+            moved(true, Return1Speed),
+            moved(true, RestBeforeExposure),
+            moved(false, Lift1),
+            moved(false, Lift1Speed),
+            moved(false, Return1Speed),
+        ]
+    );
+    // One bottom layer of 33 s, 1 s of rest, 6 mm up at 1 mm/s and down at 3 mm/s, then two of
+    // 2.5 s, 1 s of rest and 1 mm up at 1 mm/s and down at 3 mm/s.
+    let time_s = print_time_s(&settings, &rows_for(&settings, 3));
+    let expected = (33.0 + 1.0 + 6.0 + 2.0) + 2.0 * (2.5 + 1.0 + 1.0 + 1.0 / 3.0);
+    assert!((time_s - expected).abs() < 1e-9, "{time_s}");
+}
+
+#[test]
 fn a_job_with_one_time_has_one_rest_also_where_layers_are_lit_again() {
     let mut once = settings();
     once.exposures.way = TimesWay::Again;
@@ -221,6 +271,8 @@ fn a_job_with_one_time_has_one_rest_also_where_layers_are_lit_again() {
         resting: Resting::OnePause,
         fades_from_first: false,
         least_grey: 1,
+        transitions: true,
+        whole_numbers: false,
     };
 
     let narrowed = rounded(narrowed_to(&once, holds).settings);

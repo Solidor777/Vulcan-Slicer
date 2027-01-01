@@ -65,6 +65,8 @@ impl Form for Sl1 {
             resting: Resting::Nothing,
             fades_from_first: true,
             least_grey: 1,
+            transitions: true,
+            whole_numbers: false,
         }
     }
 

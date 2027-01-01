@@ -15,6 +15,7 @@ use zip::result::ZipError;
 use super::anycubic::{self, AnycubicFile};
 use super::bytes::shortest;
 use super::ctb::{self, CtbFile};
+use super::cxdlp::{self, CxdlpFile};
 use super::goo::{self, GooFile};
 use super::pwsz::{layer_name, support_name};
 use super::settings::{LAYERS, MACHINE, PLAIN_ANTI_COUNT};
@@ -32,7 +33,8 @@ use crate::raster::{Edges, LayerRuns, Screen};
 /// as on. A PWSZ file has no place for these of the [`PrintSettings`]: the faintest grey, the
 /// blur, the smoothing between layers, and the speeds of a second stage that is not there. Its
 /// screen reads as mirrored. The other forms lack more: the maker and the type of the resin, the
-/// film and the temperature, and an older Anycubic file the name of the resin too.
+/// film and the temperature, and an older Anycubic file the name of the resin too. A `.cxdlp` file
+/// states no height of the machine and no density, and its screen reads as not mirrored.
 pub struct PrintFile {
     path: PathBuf,
     open: Open,
@@ -104,6 +106,7 @@ enum Open {
     Pwsz(ZipArchive<BufReader<File>>),
     Anycubic(AnycubicFile),
     Ctb(CtbFile),
+    Cxdlp(CxdlpFile),
     Goo(GooFile),
     Sl1(Sl1File),
 }
@@ -134,6 +137,9 @@ impl PrintFile {
         } else if first.starts_with(&ctb::MAGIC.to_le_bytes()) {
             let (settings, layers, file) = ctb::open(BufReader::new(file), &name)?;
             Ok(opened((settings, layers, Open::Ctb(file))))
+        } else if first == *cxdlp::FAMILY {
+            let (settings, layers, file) = cxdlp::open(BufReader::new(file), &name)?;
+            Ok(opened((settings, layers, Open::Cxdlp(file))))
         } else if first.starts_with(b"V3.0") {
             let (settings, layers, file) = goo::open(BufReader::new(file), &name)?;
             Ok(opened((settings, layers, Open::Goo(file))))
@@ -193,7 +199,7 @@ impl PrintFile {
         let heights = match &self.open {
             Open::Ctb(file) => &file.heights,
             Open::Goo(file) => &file.heights,
-            Open::Pwsz(_) | Open::Anycubic(_) | Open::Sl1(_) => {
+            Open::Pwsz(_) | Open::Anycubic(_) | Open::Cxdlp(_) | Open::Sl1(_) => {
                 return Ok(vec![(self.settings.exposure_of_layer_s(index), index)]);
             }
         };
@@ -209,6 +215,7 @@ impl PrintFile {
             Open::Pwsz(zip) => code::decode(&read(zip, &self.path, &layer_name(number))?),
             Open::Anycubic(file) => file.layer(number),
             Open::Ctb(file) => file.row(number),
+            Open::Cxdlp(file) => file.layer(number),
             Open::Goo(file) => file.row(number),
             Open::Sl1(file) => file.layer(number),
         };

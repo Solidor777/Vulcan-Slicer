@@ -12,13 +12,11 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use super::bytes::{density, ending_of, field_text, shortest, text_field};
+use super::bytes::{density, ending_of, field_text, rgb565, shortest, text_field, u16s, u32s};
 use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
 use super::reader::Heights;
 use super::scene::micron;
-use super::{
-    Exposures, FileKind, Format, Moves, Picture, PrintError, PrintSettings, Row, TimesWay, Travel,
-};
+use super::{Exposures, FileKind, Format, Moves, PrintError, PrintSettings, Row, TimesWay, Travel};
 use crate::raster::{Edges, LayerRuns, Run, Screen};
 
 /// The sizes of the two preview pictures, smallest first.
@@ -68,6 +66,8 @@ impl Form for Goo {
             resting: Resting::Each,
             fades_from_first: false,
             least_grey: 1,
+            transitions: true,
+            whole_numbers: false,
         }
     }
 
@@ -241,23 +241,6 @@ fn entry(settings: &PrintSettings, row: Row, code_bytes: u32) -> Vec<u8> {
     out.extend_from_slice(&DELIMITER);
     u32s(&mut out, &[code_bytes]);
     out
-}
-
-/// A picture in 16 bits a dot, five of red, six of green and five of blue, laid over black.
-fn rgb565(out: &mut Vec<u8>, picture: &Picture) {
-    for dot in picture.rgba.as_chunks::<4>().0 {
-        let [red, green, blue] =
-            [0, 1, 2].map(|colour| u16::from(dot[colour]) * u16::from(dot[3]) / 255);
-        u16s(out, &[(red >> 3) << 11 | (green >> 2) << 5 | blue >> 3]);
-    }
-}
-
-fn u16s(out: &mut Vec<u8>, values: &[u16]) {
-    out.extend(values.iter().flat_map(|value| value.to_be_bytes()));
-}
-
-fn u32s(out: &mut Vec<u8>, values: &[u32]) {
-    out.extend(values.iter().flat_map(|value| value.to_be_bytes()));
 }
 
 fn f32s(out: &mut Vec<u8>, values: &[f32]) {

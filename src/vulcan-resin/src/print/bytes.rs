@@ -7,6 +7,35 @@
 
 use std::path::Path;
 
+use super::Picture;
+
+/// The checksum of Creality's print files, carried on from `sum`, which is 0 at the start of a
+/// file, over `bytes`: a CRC-32 that starts at 0 and is not inverted at the end.
+pub(super) fn checksum(sum: u32, bytes: &[u8]) -> u32 {
+    let mut crc = crc32fast::Hasher::new_with_initial(!sum);
+    crc.update(bytes);
+    !crc.finalize()
+}
+
+/// A picture in 16 bits a dot, five of red, six of green and five of blue, laid over black.
+pub(super) fn rgb565(out: &mut Vec<u8>, picture: &Picture) {
+    for dot in picture.rgba.as_chunks::<4>().0 {
+        let [red, green, blue] =
+            [0, 1, 2].map(|colour| u16::from(dot[colour]) * u16::from(dot[3]) / 255);
+        u16s(out, &[(red >> 3) << 11 | (green >> 2) << 5 | blue >> 3]);
+    }
+}
+
+/// `values` with the high byte first.
+pub(super) fn u16s(out: &mut Vec<u8>, values: &[u16]) {
+    out.extend(values.iter().flat_map(|value| value.to_be_bytes()));
+}
+
+/// `values` with the high byte first.
+pub(super) fn u32s(out: &mut Vec<u8>, values: &[u32]) {
+    out.extend(values.iter().flat_map(|value| value.to_be_bytes()));
+}
+
 /// The little-endian 32-bit word number `index` of `bytes`.
 pub(super) fn word(bytes: &[u8], index: usize) -> u32 {
     let at = index * 4;

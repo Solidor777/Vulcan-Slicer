@@ -70,6 +70,8 @@ impl Form for Ctb {
             resting: Resting::OnePause,
             fades_from_first: false,
             least_grey: 1,
+            transitions: true,
+            whole_numbers: false,
         }
     }
 

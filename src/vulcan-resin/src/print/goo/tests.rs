@@ -7,7 +7,7 @@ use super::*;
 use crate::print::LayerFacts;
 use crate::print::layers::write_as;
 use crate::print::tests::write_lit_twice;
-use crate::print::{Layers, Row};
+use crate::print::{Layers, Picture, Row};
 
 const PIXELS: [u32; 2] = [640, 480];
 

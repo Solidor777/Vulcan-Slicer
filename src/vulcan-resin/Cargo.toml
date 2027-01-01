@@ -18,6 +18,7 @@ vulcan-task = { workspace = true }
 vulcan-geom = { workspace = true }
 vulcan-io = { workspace = true }
 glam = { workspace = true }
+crc32fast = { workspace = true }
 earcutr = { workspace = true }
 png = { workspace = true }
 serde_json = { workspace = true }

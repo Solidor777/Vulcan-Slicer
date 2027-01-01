@@ -384,6 +384,8 @@ impl Form for Limited {
             resting: Resting::Each,
             fades_from_first: false,
             least_grey: 1,
+            transitions: true,
+            whole_numbers: false,
         }
     }
 

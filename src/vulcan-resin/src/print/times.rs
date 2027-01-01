@@ -4,6 +4,7 @@
 
 use super::FileKind;
 use super::form::form_of;
+use super::narrow::held_exposure_s;
 
 /// A way a print file gives parts of one layer different times.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +82,7 @@ impl TimePlan {
 
     /// With [`TimesWay::Grey`], turns each time into the one that a file of the kind `file` gives:
     /// that of the nearest grey it holds, `half_grey` being the grey that cures as much as white
-    /// does in half the time. Times of one grey become one. Returns the grey of each time, shortest
+    /// does in half the time. The longest is the one the file states. Times of one grey become one. Returns the grey of each time, shortest
     /// first, the last 255; none the other ways and with at most one time.
     pub fn hold_greys(&mut self, half_grey: u8, file: &FileKind) -> Vec<u8> {
         if self.way != TimesWay::Grey {
@@ -91,6 +92,11 @@ impl TimePlan {
             return Vec::new();
         };
         let form = form_of(file);
+        let longest_s = if form.holds().whole_numbers {
+            held_exposure_s(longest_s)
+        } else {
+            longest_s
+        };
         let power = power_of(half_grey);
         let mut greys: Vec<u8> = Vec::new();
         // For each time, the place of its grey in `greys`.

@@ -35,6 +35,8 @@ impl Form for Pwsz {
             resting: Resting::Each,
             fades_from_first: false,
             least_grey: 1,
+            transitions: true,
+            whole_numbers: false,
         }
     }
 

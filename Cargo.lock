@@ -4614,6 +4614,7 @@ dependencies = [
 name = "vulcan-resin"
 version = "0.0.0"
 dependencies = [
+ "crc32fast",
  "earcutr",
  "glam 0.34.4",
  "png",

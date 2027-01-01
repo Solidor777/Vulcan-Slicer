@@ -184,8 +184,11 @@ pub(crate) fn names_left_out(settings: &PrintSettings) -> Vec<ParamName> {
     let left_out = narrowed(settings).left_out.into_iter();
     left_out
         .map(|gone| match gone {
+            LeftOut::Exposure => name("exposure"),
+            LeftOut::BottomExposure => name("bottom_exposure"),
             LeftOut::SupportExposure => name("support_exposure"),
             LeftOut::BottomLayers => name("bottom_layers"),
+            LeftOut::TransitionLayers => name("transition_layers"),
             LeftOut::FaintestGrey => name("faintest_grey"),
             LeftOut::Move { bottom, setting } => {
                 let prefix = if bottom { "bottom" } else { "normal" };
@@ -243,7 +246,7 @@ fn times_way_of(machine: &MachineValues) -> TimesWay {
         "automatic" => match file.format {
             Format::Ctb => TimesWay::Again,
             Format::Pwsz => TimesWay::Second,
-            Format::Anycubic { .. } | Format::Goo | Format::Sl1 => TimesWay::One,
+            Format::Anycubic { .. } | Format::Cxdlp | Format::Goo | Format::Sl1 => TimesWay::One,
         },
         "again" => TimesWay::Again,
         "second" => TimesWay::Second,

@@ -376,7 +376,7 @@ pub(super) fn read(
         split_from: print
             .as_ref()
             .filter(|_| several)
-            .map_or(0, PrintSettings::first_full_layer),
+            .map_or(0, |print| narrowed(print).settings.first_full_layer()),
     };
     let incomplete = incomplete(document, plate);
     let layer_range_mm = machine.map(|machine| machine.layer_mm);

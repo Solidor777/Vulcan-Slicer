@@ -6,7 +6,10 @@
 //! gets 1 bottom layer, and its fade is as long as the bottom and transition layers together:
 //! further bottom layers are lit for less than the full bottom exposure. A faintest grey below the
 //! least grey a form holds as lit is raised to it, so that no lit pixel is written as dark. A time
-//! of their own for supports is left out where every part of a layer gets the same time.
+//! of their own for supports is left out where every part of a layer gets the same time. A form
+//! without transition layers gets none. A form of whole numbers gets each value rounded, half away
+//! from zero, and a value above 0 stays at least one step above it; the rest before exposure is at
+//! least 1 s there.
 
 use std::collections::BTreeSet;
 
@@ -43,10 +46,16 @@ pub enum MoveSetting {
 /// A setting that the file does not state as it was set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeftOut {
+    /// The time of a normal layer.
+    Exposure,
+    /// The time of a bottom layer.
+    BottomExposure,
     /// The time of the supports.
     SupportExposure,
     /// The number of bottom layers.
     BottomLayers,
+    /// The number of transition layers.
+    TransitionLayers,
     /// A setting of the movement.
     Move {
         /// Whether it is that of the bottom layers.
@@ -146,6 +155,22 @@ pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
         }
     }
     let mut left_out = Vec::new();
+    if holds.whole_numbers {
+        out.exposure_s = held_exposure_s(settings.exposure_s);
+        if out.exposure_s != settings.exposure_s {
+            left_out.push(LeftOut::Exposure);
+        }
+        out.bottom_exposure_s = whole(settings.bottom_exposure_s);
+        if out.bottom_exposure_s != settings.bottom_exposure_s {
+            left_out.push(LeftOut::BottomExposure);
+        }
+        for (moves, set, bottom) in [
+            (&mut out.bottom, &settings.bottom, true),
+            (&mut out.normal, &settings.normal, false),
+        ] {
+            whole_moves(moves, set, bottom, &mut gone);
+        }
+    }
     if settings.exposures.way == TimesWay::One
         && settings
             .support_exposure_s
@@ -161,6 +186,10 @@ pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
             left_out.push(LeftOut::BottomLayers);
         }
     }
+    if !holds.transitions && settings.transition_layers != 0 {
+        out.transition_layers = 0;
+        left_out.push(LeftOut::TransitionLayers);
+    }
     left_out.extend(gone.0.into_iter().map(|(normal, setting)| LeftOut::Move {
         bottom: !normal,
         setting,
@@ -173,6 +202,39 @@ pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
     Narrowed {
         settings: out,
         left_out,
+    }
+}
+
+/// The exposure of a normal layer as a form of whole numbers holds it: in tenths of a second.
+pub(super) fn held_exposure_s(seconds: f64) -> f64 {
+    whole(seconds * 10.0) / 10.0
+}
+
+/// `value` to the nearest whole number, half away from zero, and at least 1 where it is above 0.
+fn whole(value: f64) -> f64 {
+    if value > 0.0 {
+        value.round().max(1.0)
+    } else {
+        value
+    }
+}
+
+/// Rounds the one stage and the rest of `moves`, whose settings as they were asked for are `set`.
+fn whole_moves(moves: &mut Moves, set: &Moves, bottom: bool, gone: &mut Gone) {
+    let [lift, _] = &mut moves.lift;
+    for (setting, value) in [
+        (MoveSetting::Lift1, &mut lift.height_mm),
+        (MoveSetting::Lift1Speed, &mut lift.speed_mm_s),
+        (MoveSetting::Return1Speed, &mut moves.down_speed_mm_s[0]),
+    ] {
+        let rounded = whole(*value);
+        gone.note(bottom, setting, *value, rounded);
+        *value = rounded;
+    }
+    // A rest of 0 is raised too, which changes what was asked for.
+    moves.rest_before_exposure_s = moves.rest_before_exposure_s.round().max(1.0);
+    if moves.rest_before_exposure_s != set.rest_before_exposure_s {
+        gone.0.insert((!bottom, MoveSetting::RestBeforeExposure));
     }
 }
 

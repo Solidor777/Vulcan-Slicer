@@ -6,6 +6,7 @@ mod anycubic;
 mod bytes;
 mod code;
 mod ctb;
+mod cxdlp;
 mod form;
 mod goo;
 mod layers;
@@ -48,6 +49,8 @@ pub enum Format {
     Goo,
     /// The ZIP of the Prusa printers, `.sl1` and `.sl1s`.
     Sl1,
+    /// The file of Creality's printers, `.cxdlp`, version 3.
+    Cxdlp,
 }
 
 /// What kind of file a machine reads.
@@ -237,6 +240,14 @@ pub enum PrintError {
     /// The caller asked to stop.
     #[error("Stopped.")]
     Stopped,
+    /// The file is of a version of its form that is not read.
+    #[error("{file} is a version {version} print file, which cannot be read.")]
+    OtherVersion {
+        /// The file's name.
+        file: String,
+        /// The version it states.
+        version: u16,
+    },
     /// The layers are larger than the file's form can address.
     #[error("This file would be larger than its format allows.")]
     TooLarge,

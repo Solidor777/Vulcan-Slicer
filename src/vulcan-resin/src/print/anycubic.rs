@@ -48,6 +48,8 @@ impl Form for Anycubic {
             resting: Resting::OneBeforeExposure,
             fades_from_first: false,
             least_grey: if self.on_off { planes::LEAST_GREY } else { 1 },
+            transitions: true,
+            whole_numbers: false,
         }
     }
 

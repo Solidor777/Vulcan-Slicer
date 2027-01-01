@@ -6,6 +6,7 @@ use std::io::{self, Seek, Write};
 
 use super::anycubic::Anycubic;
 use super::ctb::Ctb;
+use super::cxdlp::Cxdlp;
 use super::goo::Goo;
 use super::pwsz::Pwsz;
 use super::sl1::Sl1;
@@ -48,6 +49,12 @@ pub(super) struct Holds {
     pub(super) fades_from_first: bool,
     /// The least grey above 0 that a layer holds as lit; 1 when it holds every one.
     pub(super) least_grey: u8,
+    /// The file states how many layers step from the bottom exposure to the normal one.
+    pub(super) transitions: bool,
+    /// The form keeps whole numbers: bottom exposure in seconds, exposure in tenths of a second,
+    /// lifts in millimetres, speeds in millimetres per second and the rest before exposure in
+    /// seconds, at least 1.
+    pub(super) whole_numbers: bool,
 }
 
 /// Everything that goes into one print file.
@@ -103,6 +110,7 @@ pub(super) fn form_of(file: &FileKind) -> Box<dyn Form> {
             on_off: file.ending == "pws",
         }),
         Format::Ctb => Box::new(Ctb),
+        Format::Cxdlp => Box::new(Cxdlp),
         Format::Goo => Box::new(Goo {
             differences: file.ending != "prz",
         }),

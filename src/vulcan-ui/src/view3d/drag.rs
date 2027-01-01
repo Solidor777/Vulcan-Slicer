@@ -111,9 +111,16 @@ impl HandleDrag {
     }
 
     /// The handles where the drag has taken them.
-    pub(super) fn gizmo(&self) -> Gizmo {
+    pub(super) fn gizmo(&self, target: Option<&Target>) -> Gizmo {
+        // A turned or scaled model that drops back to the plate takes its handles along.
+        let centre = match self.handle {
+            Handle::Ring(_) | Handle::ScaleBox(_) | Handle::ScaleCentre => {
+                target.map(|target| target.centre)
+            }
+            _ => None,
+        };
         Gizmo {
-            centre: self.gizmo.centre + self.moved,
+            centre: centre.unwrap_or(self.gizmo.centre + self.moved),
             ..self.gizmo
         }
     }
@@ -147,9 +154,18 @@ impl HandleDrag {
             GizmoChange::Turn { axis, angle } => {
                 self.readout = crate::units::display_number(Unit::Radian, angle);
                 let total = DMat3::from_axis_angle(axis, angle);
-                let by = turn_angles(total * self.turned.transpose(), DVec3::ZERO);
-                if by.length() > LEAST {
+                let step = turn_angles(total * self.turned.transpose(), DVec3::ZERO);
+                if step.length() > LEAST {
                     self.turned = total;
+                    // Several models that drop back to the plate move sideways by the way they
+                    // were turned, so each step turns them anew from where the press found them.
+                    let anew = self.keep_on_plate && self.nodes.len() > 1;
+                    let by = if anew {
+                        cx.cancel_gesture(self.gesture);
+                        turn_angles(total, DVec3::ZERO)
+                    } else {
+                        step
+                    };
                     let values = vec![
                         ("by", Value::Rotation(by)),
                         ("centre", centre_value(&self.nodes, centre)),

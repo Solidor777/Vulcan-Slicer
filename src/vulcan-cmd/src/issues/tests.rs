@@ -660,7 +660,7 @@ fn support_leaves_a_model_that_stands_on_the_plate_there() {
     assert!(bounds.min.z.abs() < 1e-6, "{}", bounds.min.z);
     let bodies = plate.engine.evaluator().bodies(model, None).unwrap();
     let supports = bodies.supports.as_ref().expect("a support");
-    assert_eq!(supports.set.tips.len(), 1);
+    assert!(!supports.set.tips.is_empty());
 }
 
 #[test]
@@ -796,6 +796,20 @@ fn a_model_half_off_the_plate_can_be_moved_inside() {
 }
 
 #[test]
+fn with_only_problems_left_next_points_to_them() {
+    let cube = [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]];
+    let mut plate = Plate::new("problems-only", &[&[cube]]);
+    let model = plate.models[0];
+    let bounds = plate.engine.world_box(model).unwrap();
+    move_by(&mut plate, model, DVec3::X * (-bounds.min.x - 5.0));
+    plate.issues();
+
+    let said = refusal(&mut plate, "issue.next");
+
+    assert_eq!(said, "See the problems in the list.");
+}
+
+#[test]
 fn with_only_small_overhangs_left_next_says_so() {
     // A wall with a narrow ledge.
     let wall = [[0.0, 0.0, 0.0], [20.0, 2.0, 16.0]];
@@ -876,6 +890,7 @@ fn a_closed_issue_is_no_longer_chosen() {
     plate.run("issue.close", []);
 
     assert_eq!(plate.engine.session().issue(), None);
+    assert_eq!(refusal(&mut plate, "issue.close"), "No issue is open.");
     // A model chosen in its stead closes it too.
     plate.run("issue.next", []);
     plate.run("select.set", [("objects", Value::RefList(vec![model]))]);

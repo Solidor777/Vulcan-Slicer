@@ -4,7 +4,6 @@
 //! A setting that differs from its default is bold, with the default beside it and an arrow
 //! that reverts to it. Every change runs a command.
 
-use egui::emath::round_to_decimals;
 use vulcan_cmd::CommandId;
 use vulcan_cmd::objects::{PlaceTarget, place_target};
 use vulcan_cmd::plate::{changes, picked_resin};
@@ -33,7 +32,7 @@ use crate::shell_mod::{command_id, panel_id};
 use crate::strings::define_texts;
 use crate::support::{edit_list, rule_cards};
 use crate::theme::{self, PANEL_MARGIN};
-use crate::units::{DECIMALS, display_number, suffix, to_display};
+use crate::units::{self, display_number, suffix, to_display};
 use crate::{Icon, PanelContext, PanelView, Strings, Text, labels};
 
 #[cfg(test)]
@@ -48,6 +47,8 @@ define_texts! {
         UndoChanges => "properties.undo_changes" = "Undo",
         /// Placeholder: `name`.
         ResetToResin => "properties.reset_to_resin" = "Reset {name} to the resin's value",
+        ResetToResinHelp => "properties.reset_to_resin_help"
+            = "Goes back to the value of the resin you chose.",
     }
 }
 
@@ -260,9 +261,9 @@ fn edited(edit: ParamEdit, current: Option<&Value>) -> Option<Value> {
 /// A default value as the panel writes it beside a changed setting.
 pub(crate) fn default_text(def: &ParamDef, value: &Value, strings: &Strings) -> String {
     let triple = |vector: glam::DVec3, unit: Unit| {
-        let shown = |number| round_to_decimals(to_display(unit, number), DECIMALS) + 0.0;
+        let shown = |number| units::number(to_display(unit, number));
         let [x, y, z] = vector.to_array().map(shown);
-        format!("{x:.p$} {y:.p$} {z:.p$} {}", suffix(unit), p = DECIMALS)
+        format!("{x} {y} {z} {}", suffix(unit))
     };
     match value {
         Value::Bool(true) => strings.text(Text::FieldOn).to_owned(),
@@ -648,15 +649,14 @@ pub(crate) fn setting_rows(
                         let family = egui::FontFamily::Name(ICON_FAMILY.into());
                         let arrow = egui::RichText::new(Icon::UNDO.0).family(family);
                         let args = [("name", name)];
-                        let reset = if held.is_some() {
-                            strings.format(SliceText::ResetToResin, &args)
+                        let (reset, help) = if held.is_some() {
+                            let reset = strings.format(SliceText::ResetToResin, &args);
+                            (reset, strings.text(SliceText::ResetToResinHelp))
                         } else {
-                            strings.format(Text::PropertiesReset, &args)
+                            let reset = strings.format(Text::PropertiesReset, &args);
+                            (reset, strings.text(Text::PropertiesResetHelp))
                         };
-                        let response = ui
-                            .button(arrow)
-                            .on_hover_text(&reset)
-                            .accessible_name(&reset);
+                        let response = ui.button(arrow).on_hover_text(help).accessible_name(&reset);
                         follow_focus(&response);
                         if response.clicked() {
                             write(cx, ParamEdit::Set(default.clone()), None);

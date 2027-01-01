@@ -7,15 +7,17 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use vulcan_cmd::slice::SliceState;
 use vulcan_cmd::{Mod, Value};
 use vulcan_graph::scene;
-use vulcan_render::LayerColours;
+use vulcan_render::{Detail, LayerColours};
 
 use super::super::look::NONE;
 use super::super::view::View3dView;
 use super::super::{View3dUiMod, lock};
+use super::rating;
 use crate::fixtures::PanelBench;
 use crate::panel_context::plate_of;
 use crate::preview::{Level, PreviewUiMod};
-use crate::theme::{Base, stock};
+use crate::strings::TextKey;
+use crate::theme::{Base, Role, stock};
 use crate::{PanelContext, PanelView};
 
 type Table = Arc<Mutex<Option<Arc<LayerColours>>>>;
@@ -77,25 +79,35 @@ fn colours(table: &Table) -> Vec<[u8; 4]> {
         .clone()
 }
 
+/// The colour of `level` in the dark theme, which the bench draws in.
+fn colour(level: Level) -> [u8; 4] {
+    stock(Base::Dark, level.role()).to_array()
+}
+
+/// The colour a quarter of the way from the lowest level to the next: that of the post, whose area
+/// is a sixteenth of the plate's.
+fn post_colour() -> [u8; 4] {
+    let (low, middle) = (colour(Level::Low), colour(Level::Middle));
+    [0, 1, 2, 3].map(|c| (f32::from(low[c]) * 0.75 + f32::from(middle[c]) * 0.25).round() as u8)
+}
+
 /// The colours of the two parts of the stepped shape, 40 layers of the plate and 120 of the post,
 /// and of what is above the slice.
-fn parts(plate: Level, post: Level) -> Vec<[u8; 4]> {
-    // The bench draws in the dark theme.
-    let colour = |level: Level| stock(Base::Dark, level.role()).to_array();
-    let mut colours = vec![colour(plate); 40];
-    colours.resize(160, colour(post));
+fn stacked(plate: [u8; 4], post: [u8; 4]) -> Vec<[u8; 4]> {
+    let mut colours = vec![plate; 40];
+    colours.resize(160, post);
     colours.push(NONE);
     colours
 }
 
 #[test]
-fn each_layer_wears_its_level() {
+fn each_layer_wears_the_blend_of_its_share() {
     let (mut bench, table) = stepped();
     slice(&mut bench);
     choose(&mut bench, "preview.peel_shows", "value", "area");
     choose(&mut bench, "view.colours", "colours", "peel");
 
-    let expected = parts(Level::Top, Level::Low);
+    let expected = stacked(colour(Level::Top), post_colour());
     assert_eq!(colours(&table), expected);
     assert_eq!(lock(&table).as_ref().unwrap().layer_mm, 0.05);
     assert!(bench.harness.query_by_label("Old").is_none());
@@ -120,12 +132,16 @@ fn the_colours_change_with_the_value_chosen() {
     slice(&mut bench);
     choose(&mut bench, "view.colours", "colours", "peel");
 
-    // Every pull of so small a print is far below the limit of the printer.
-    assert_eq!(colours(&table), parts(Level::Low, Level::Low));
+    // The pull colours each part, so no layer has a colour of its own.
+    assert_eq!(colours(&table), stacked(NONE, NONE));
+    assert!(matches!(
+        lock(&table).as_ref().unwrap().detail,
+        Detail::Parts(_)
+    ));
     bench.harness.get_by_label("Under 7.5 N");
 
     choose(&mut bench, "preview.peel_shows", "value", "area");
-    assert_eq!(colours(&table), parts(Level::Top, Level::Low));
+    assert_eq!(colours(&table), stacked(colour(Level::Top), post_colour()));
     bench.harness.get_by_label("Under 100 mm\u{b2}");
     assert!(bench.harness.query_by_label("Under 7.5 N").is_none());
 }
@@ -143,4 +159,43 @@ fn without_a_slice_peel_is_grey_and_says_why() {
     entry.hover();
     bench.draw();
     bench.harness.get_by_label("Slice first.");
+}
+
+#[test]
+fn plate_contact_says_how_well_the_print_is_held() {
+    let (mut bench, table) = stepped();
+    choose(&mut bench, "view.colours", "colours", "contact");
+    bench.draw();
+    bench.harness.get_by_label("Slice for area");
+
+    slice(&mut bench);
+    bench.draw();
+    let held = lock(&table).clone().expect("contact has colours");
+    let Detail::Undersides(under) = held.detail else {
+        panic!("no undersides: {held:?}");
+    };
+    let green = stock(Base::Dark, Role::Contact).to_array();
+    assert_eq!(under.on_plate, [green[0], green[1], green[2]]);
+    for words in [
+        "On the plate",
+        "Low underside",
+        "Contact: 400 mm\u{b2}",
+        "100 % of largest layer",
+        "Excellent",
+    ] {
+        bench.harness.get_by_label(words);
+    }
+}
+
+#[test]
+fn the_contact_is_rated_by_its_share_of_the_largest_layer() {
+    for (contact_mm2, word) in [
+        (0.0, "view3d.no_contact"),
+        (4.0, "view3d.poor"),
+        (5.0, "view3d.weak"),
+        (15.0, "view3d.good"),
+        (30.0, "view3d.excellent"),
+    ] {
+        assert_eq!(rating(contact_mm2, 100.0).1.key(), word, "{contact_mm2}");
+    }
 }

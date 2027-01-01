@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-use eframe::egui::Pos2;
+use eframe::egui::{self, Pos2};
 use egui_kittest::kittest::Queryable;
 use vulcan_cmd::Value;
+use vulcan_cmd::plate::print_settings;
 use vulcan_cmd::slice::SliceState;
-use vulcan_graph::scene;
+use vulcan_graph::{ParamName, scene};
+use vulcan_profile::{Kind, Profile};
 use vulcan_render::CutPlane;
 
 use super::super::tests::view_with_commands;
@@ -136,4 +138,92 @@ fn both_knobs_of_the_layer_slider_have_names() {
 
     bench.harness.get_by_label("Layer knob");
     bench.harness.get_by_label("From layer knob");
+}
+
+#[test]
+fn the_knob_says_its_height_share_and_time() {
+    let (mut bench, _ui_mod) = preview();
+    bench.run("view.layer", &[("layer", Value::Int(39))]);
+    bench.draw();
+    bench.harness.get_by_label("2.00 mm\n20 %");
+
+    // Every value the time of a print needs.
+    let empty = Profile::new(Kind::Resin, "My grey");
+    let step = bench.first_of(scene::SLICE);
+    for (name, number) in [
+        ("layer_height", 0.05),
+        ("exposure", 2.0),
+        ("bottom_exposure", 30.0),
+        ("bottom_lift_1", 5.0),
+        ("bottom_lift_1_speed", 1.0),
+        ("normal_lift_1", 5.0),
+        ("normal_lift_1_speed", 1.0),
+        ("bottom_return_1_speed", 1.0),
+        ("normal_return_1_speed", 1.0),
+    ] {
+        let Value::Number { unit, .. } = empty.values[&ParamName::new(name).unwrap()] else {
+            panic!("{name} is not a number");
+        };
+        let value = Value::Number {
+            value: number,
+            unit,
+        };
+        let settings = [
+            ("step", Value::Ref(Some(step))),
+            ("name", Value::Text(name.to_owned())),
+            ("value", value),
+        ];
+        bench.run("step.set", &settings);
+    }
+    let plate = bench.first_of(scene::PLATE);
+    bench.run("slice.run", &[]);
+    bench.wait_until("the plate is sliced", |engine| {
+        engine.slice(plate).state == SliceState::Ready
+    });
+    bench.draw();
+    bench.harness.get_by_label_contains("2.00 mm\n20 %\n0 h ");
+}
+
+#[test]
+fn the_menu_goes_to_the_smallest_and_largest_layers() {
+    let (mut bench, ui_mod) = view_with_commands();
+    bench.import_boxes(&[
+        [[0.0, 0.0, 0.0], [20.0, 20.0, 2.0]],
+        [[5.0, 5.0, 2.0], [10.0, 10.0, 8.0]],
+    ]);
+    bench.pick_resin();
+    ui_mod.set_in_preview(true);
+    let plate = bench.first_of(scene::PLATE);
+    bench.run("slice.run", &[]);
+    bench.wait_until("the plate is sliced", |engine| {
+        engine.slice(plate).state == SliceState::Ready
+    });
+    bench.draw();
+    let document = bench.engine().session().editor().document();
+    let bottom = print_settings(document, plate)
+        .expect("a resin")
+        .bottom_layers;
+
+    for (entry, layer) in [
+        ("Smallest layer", 40),
+        ("Largest layer", bottom),
+        ("Smallest bottom", 0),
+    ] {
+        let at = on_track(&bench, 100);
+        bench.harness.hover_at(at);
+        bench.harness.step();
+        for pressed in [true, false] {
+            bench.harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            bench.harness.step();
+        }
+        bench.draw();
+        bench.harness.get_by_label(entry).click();
+        bench.draw();
+        assert_eq!(shown(&bench).0, layer, "{entry}");
+    }
 }

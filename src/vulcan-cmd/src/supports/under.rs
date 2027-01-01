@@ -14,8 +14,8 @@ use vulcan_graph::{
 };
 use vulcan_ops::edit_supports::{described, try_edit};
 use vulcan_ops::supports::{empty_set, model_parts, starting_base};
-use vulcan_support::Base;
 use vulcan_support::placed::ModelParts;
+use vulcan_support::{Base, Raft};
 use vulcan_task::Queue;
 
 use super::hand::{
@@ -148,6 +148,7 @@ fn start(
             let bodies = if on_plate {
                 let base = Base {
                     lift_mm: 0.0,
+                    raft: Raft::None,
                     ..starting_base()
                 };
                 Arc::new(Bodies {
@@ -208,7 +209,7 @@ fn start(
                     context.say(not_held(lost, of));
                 }
                 // The step that the edits follow would else raise a model that stands.
-                push_edits(context, model, adds, copied, on_plate.then_some(0.0))
+                push_edits(context, model, adds, copied, on_plate)
             });
             Ok(finish)
         }),

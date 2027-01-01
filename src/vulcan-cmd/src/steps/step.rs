@@ -138,6 +138,11 @@ fn acted_on(session: &Session, given: &ParamValues) -> Option<ObjectId> {
     reference(given, "step").or_else(|| session.selected_step())
 }
 
+fn has_model(session: &Session) -> bool {
+    let mut objects = session.editor().document().objects();
+    objects.any(|object| object.kind().name().to_string() == MODEL)
+}
+
 fn is_frozen(session: &Session, step: ObjectId) -> bool {
     let object = session.editor().document().object(step);
     object.is_some_and(|object| object.value(&name("frozen")) == Some(&Value::Bool(true)))
@@ -159,15 +164,17 @@ fn commands() -> Vec<CommandDef> {
         max: i64::MAX,
     };
     vec![
-        command("step.add", "Add step", add).with_params(schema(vec![
-            model(),
-            text("kind", "Kind", "The kind of step to add."),
-            link(
-                "after",
-                "After",
-                "The step it follows; empty for the shown step, else the end.",
-            ),
-        ])),
+        command("step.add", "Add step", add)
+            .with_params(schema(vec![
+                model(),
+                text("kind", "Kind", "The kind of step to add."),
+                link(
+                    "after",
+                    "After",
+                    "The step it follows; empty for the shown step, else the end.",
+                ),
+            ]))
+            .with_enabled_because(|session, _| has_model(session), key("step.no_model")),
         command("step.remove", "Remove step", remove)
             .with_params(schema(vec![
                 step(),
@@ -200,7 +207,7 @@ fn commands() -> Vec<CommandDef> {
                 def("value", "Value", ParamType::Any, None, "Its new value."),
             ]))
             .internal(),
-        command("step.set_on", "Turn step on or off", set_on)
+        command("step.set_on", "Set step on", set_on)
             .with_params(schema(vec![
                 step(),
                 def("on", "On", ParamType::Bool, None, "Whether it runs."),

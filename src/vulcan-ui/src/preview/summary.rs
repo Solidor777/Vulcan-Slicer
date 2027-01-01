@@ -65,24 +65,24 @@ define_texts! {
         /// Placeholder: `amount`.
         Price => "preview.price" = "Price: {amount}",
         StrongestPullHelp => "preview.strongest_pull_help"
-            = "An estimate, not calibrated for your printer.",
+            = "A guess, not tested on your printer.",
         /// Placeholders: `name`, `layer`, `force`.
         Cup => "preview.cup"
             = "{name}: cup at layer {layer}, ~{force}",
         CupHelp => "preview.cup_help"
-            = "A suction cup; the force is an estimate, not calibrated for your printer.",
+            = "A hollow that sticks to the film (suction cup). The force is a guess, not tested on your printer.",
         Show => "preview.show_layer" = "Show",
         ShowHelp => "preview.show_layer_help" = "Goes to this layer.",
-        OneSpeck => "preview.one_speck" = "1 speck removed",
+        OneSpeck => "preview.one_speck" = "1 tiny island left out",
         /// Placeholder: `count`.
-        Specks => "preview.specks" = "{count} specks removed",
+        Specks => "preview.specks" = "{count} tiny islands left out",
         OneGap => "preview.one_gap" = "1 gap closed",
         /// Placeholder: `count`.
         Gaps => "preview.gaps" = "{count} gaps closed",
         OneSkipped => "preview.one_skipped" = "1 layer skipped",
         /// Placeholder: `count`.
         Skipped => "preview.skipped" = "{count} layers skipped",
-        ChangedHelp => "preview.changed_help" = "What the layer fixes changed in this slice.",
+        ChangedHelp => "preview.changed_help" = "What slicing changed: tiny islands left out, gaps closed, empty layers dropped.",
         FirstHelp => "preview.first_changed_help" = "Goes to the first layer that was changed.",
         Smallest => "preview.smallest" = "Smallest",
         /// Placeholders: `layer`, `area`.

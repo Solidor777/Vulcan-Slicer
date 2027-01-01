@@ -163,7 +163,7 @@ fn a_speck_the_check_shows_goes_with_smooth_edges() {
     let mut climb = Climb::new([PIXEL_MM; 2], PIXEL_MM);
     for layer in layers(false) {
         let cured = cure(&layer, [SIDE; 2], [PIXEL_MM; 2]);
-        let beyond = crate::checks::Beyond::of(&cured, climb.newest());
+        let beyond = crate::checks::Beyond::of(&cured, climb.newest(), &Default::default(), 0.0);
         climb.push(cured, beyond, PIXEL_MM);
     }
     let shown_mm2 = climb.finish().islands[0].area_mm2;

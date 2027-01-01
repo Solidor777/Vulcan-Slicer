@@ -69,7 +69,7 @@ fn fills_setting() -> ParamDef {
         label: "Place".to_owned(),
         ty: ParamType::Spot,
         default: None,
-        help: "A place on the wall of the hollow.".to_owned(),
+        help: "A place on the inside wall of the hollow to fill.".to_owned(),
     };
     let height = ParamType::Number {
         unit: Unit::Millimetre,

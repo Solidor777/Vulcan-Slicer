@@ -489,6 +489,7 @@ fn a_layer_has_the_colour_of_its_height() {
         .collect();
     let shown = Scene {
         colours: Colours::Layers(Arc::new(LayerColours {
+            detail: crate::Detail::None,
             layer_mm: 10.0,
             colours,
         })),
@@ -541,6 +542,7 @@ fn a_level_face_on_a_border_has_the_colour_of_its_own_layer() {
     let handles = GizmoDrawing::default();
     // Layers of 10 mm, each with its own red.
     let colours = Colours::Layers(Arc::new(LayerColours {
+        detail: crate::Detail::None,
         layer_mm: 10.0,
         colours: (0..13).map(|layer| [layer * 20, 0, 200, 255]).collect(),
     }));
@@ -672,4 +674,101 @@ fn edges_are_drawn_on_direct3d() {
     let background = Palette::PRINT.background;
     assert_eq!(pixel(&dots, 100, 75), background);
     assert_eq!(pixel(&dots, 50, 75), [51, 153, 102]);
+}
+
+#[test]
+fn each_part_has_the_colour_of_its_cell_and_a_layer_colour_wins() {
+    let mesh = Arc::new(cube());
+    let items = [item(
+        &mesh,
+        DAffine3::from_translation(dvec3(50.0, 50.0, 50.0)),
+    )];
+    let handles = GizmoDrawing::default();
+    let camera = Camera {
+        eye: dvec3(50.0, -500.0, 50.0),
+        target: dvec3(50.0, 50.0, 50.0),
+        up: DVec3::Z,
+        ..top()
+    };
+    let (calm, pulled) = ([0, 0, 200], [200, 0, 0]);
+    // Layers of 10 mm, of which only the eighth from the plate has a colour of its own.
+    let colours = (0..10)
+        .map(|layer| [0, 250, 0, if layer == 7 { 255 } else { 0 }])
+        .collect();
+    let shown = Scene {
+        light: Light::Flat,
+        colours: Colours::Layers(Arc::new(LayerColours {
+            layer_mm: 10.0,
+            colours,
+            detail: Detail::Parts(PartColours {
+                cell_mm: [50.0, 100.0, 100.0],
+                size: [2, 1, 1],
+                cells: Arc::new(vec![1, 100]),
+                whole: 100.0,
+                ramp: [(calm, 0.0), (calm, 0.25), (pulled, 0.55), (pulled, 0.8)],
+            }),
+        })),
+        ..scene(&items, DVec3::ZERO, &handles)
+    };
+    assert_eq!(drawn(&camera, &shown, 75, 100), calm);
+    assert_eq!(drawn(&camera, &shown, 125, 100), pulled);
+    assert_eq!(drawn(&camera, &shown, 125, 75), [0, 250, 0]);
+}
+
+#[test]
+fn a_low_underside_is_marked_unless_its_model_has_supports() {
+    let mesh = Arc::new(cube());
+    let handles = GizmoDrawing::default();
+    let (on_plate, low) = ([0, 200, 0], [200, 0, 0]);
+    let colours = Colours::Layers(Arc::new(LayerColours {
+        layer_mm: 10.0,
+        colours: vec![[0; 4]],
+        detail: Detail::Undersides(UndersideColours {
+            on_plate,
+            low,
+            low_mm: 3.0,
+        }),
+    }));
+    let shown = |items: &[SceneItem]| {
+        let shown = Scene {
+            colours: colours.clone(),
+            light: Light::Flat,
+            ..scene(items, DVec3::ZERO, &handles)
+        };
+        drawn(&below(), &shown, 100, 75)
+    };
+    let at = |z| item(&mesh, DAffine3::from_translation(dvec3(0.0, 0.0, z)));
+    assert_eq!(shown(&[at(50.0)]), on_plate);
+    assert_eq!(shown(&[at(52.0)]), low);
+    assert_eq!(shown(&[at(60.0)]), [51, 153, 102]);
+    // A support of the same model, out of the picture.
+    let support = SceneItem {
+        support: true,
+        ..item(&mesh, DAffine3::from_translation(dvec3(500.0, 0.0, 52.0)))
+    };
+    assert_eq!(shown(&[at(52.0), support]), [51, 153, 102]);
+}
+
+#[test]
+fn x_ray_shows_a_finding_inside_a_model_in_full() {
+    let mesh = Arc::new(cube());
+    let wall = item(&mesh, DAffine3::from_translation(dvec3(0.0, 0.0, 50.0)));
+    let inside = SceneItem {
+        colour: [1.0, 0.0, 0.0],
+        kind: ItemKind::Finding,
+        object: UNPICKED,
+        ..item(
+            &mesh,
+            DAffine3::from_translation(dvec3(0.0, 0.0, 50.0))
+                * DAffine3::from_scale(DVec3::splat(0.5)),
+        )
+    };
+    let handles = GizmoDrawing::default();
+    let items = [wall, inside];
+    let shown = Scene {
+        look: Look::Xray,
+        light: Light::Flat,
+        ..scene(&items, DVec3::ZERO, &handles)
+    };
+    assert_eq!(drawn(&front(), &shown, 100, 100), [255, 0, 0]);
 }

@@ -7,13 +7,17 @@ use eframe::egui::{
     self, EventFilter, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextEdit,
     Ui, WidgetInfo,
 };
+use vulcan_cmd::LayerFigure;
+use vulcan_cmd::plate::print_settings;
 use vulcan_cmd::slice::SliceInfo;
 
 use super::bars::View3dText;
-use super::issues::{shown_issues, tick_layer, tick_text, ticks};
+use super::issues::{knob_text, shown_issues, tick_layer, tick_text, ticks};
 use super::section::{show_layer, show_range};
 use crate::PanelContext;
 use crate::lists::issues::kind_colour;
+use crate::panel_context::plate_of;
+use crate::shortcuts::claim_escape;
 use crate::strings::define_texts;
 use crate::theme::{self, Role};
 
@@ -38,6 +42,19 @@ define_texts! {
         FromLayer => "view3d.from_layer" = "From layer",
         LayerKnob => "view3d.layer_knob" = "Layer knob",
         FromKnob => "view3d.from_knob" = "From layer knob",
+        SmallestBottom => "view3d.smallest_bottom" = "Smallest bottom",
+        SmallestBottomHelp => "view3d.smallest_bottom_help"
+            = "Goes to the bottom layer that prints the least area. Bottom layers are the first ones, lit longer to stick to the plate.",
+        LargestBottom => "view3d.largest_bottom" = "Largest bottom",
+        LargestBottomHelp => "view3d.largest_bottom_help"
+            = "Goes to the bottom layer that prints the most area.",
+        Smallest => "view3d.smallest_layer" = "Smallest layer",
+        SmallestHelp => "view3d.smallest_layer_help"
+            = "Goes to the layer above the bottom ones that prints the least area.",
+        Largest => "view3d.largest_layer" = "Largest layer",
+        LargestHelp => "view3d.largest_layer_help"
+            = "Goes to the layer above the bottom ones that prints the most area.",
+        NotSliced => "view3d.not_sliced" = "Slice first.",
     }
 }
 
@@ -61,6 +78,68 @@ pub(super) struct Slider {
     wheel: f32,
     /// The knob that the press on the track took.
     held: Option<Knob>,
+}
+
+/// Of the layers of `figures` from `first` up to `end` that cure something, the one that cures the
+/// least area and the one that cures the most, each the lowest of several alike.
+fn extremes(figures: &[LayerFigure], first: usize, end: usize) -> [Option<u32>; 2] {
+    let end = end.min(figures.len());
+    let lit = || (first..end).filter(|&layer| figures[layer].area_mm2 > 0.0);
+    let area = |a: &usize, b: &usize| figures[*a].area_mm2.total_cmp(&figures[*b].area_mm2);
+    [lit().min_by(area), lit().rev().max_by(area)].map(|layer| layer.map(|layer| layer as u32))
+}
+
+/// The menu of the slider: goes to the smallest and the largest layer, of the bottom layers and
+/// of the others.
+fn jumps(ui: &mut Ui, cx: &mut PanelContext<'_>, slice: &SliceInfo) {
+    let session = cx.session();
+    let print = print_settings(session.editor().document(), plate_of(session));
+    let bottom = print.map_or(0, |print| print.bottom_layers) as usize;
+    let [bottom_least, bottom_most] = extremes(&slice.figures, 0, bottom);
+    let [least, most] = extremes(&slice.figures, bottom, slice.figures.len());
+    for (layer, text, help) in [
+        (
+            bottom_least,
+            SliderText::SmallestBottom,
+            SliderText::SmallestBottomHelp,
+        ),
+        (
+            bottom_most,
+            SliderText::LargestBottom,
+            SliderText::LargestBottomHelp,
+        ),
+        (least, SliderText::Smallest, SliderText::SmallestHelp),
+        (most, SliderText::Largest, SliderText::LargestHelp),
+    ] {
+        let button = egui::Button::new(cx.strings().text(text));
+        let response = ui
+            .add_enabled(layer.is_some(), button)
+            .on_hover_text(cx.strings().text(help))
+            .on_disabled_hover_text(cx.strings().text(SliderText::NotSliced));
+        if let Some(layer) = layer.filter(|_| response.clicked()) {
+            show_layer(cx, layer);
+            ui.close();
+        }
+    }
+}
+
+/// Writes what stands beside the knob at the height `at`, left of the slider `column`, no higher
+/// than `ceiling`, under which the cube and the legend of the view are.
+fn beside_knob(ui: &Ui, column: Rect, at: f32, ceiling: f32, text: String) {
+    let ink = theme::colour(ui.ctx(), Role::Text);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text, egui::FontId::proportional(13.0), ink);
+    let size = galley.size() + egui::Vec2::splat(6.0);
+    let lowest = (column.bottom() - size.y).max(ceiling);
+    let top = (at - size.y / 2.0).clamp(ceiling, lowest);
+    let area = Rect::from_min_size(Pos2::new(column.left() - size.x - 4.0, top), size);
+    let said = ui.interact(area, ui.scope_id().with("knob_place"), Sense::hover());
+    said.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, galley.text()));
+    let fill = theme::veil(ui.ctx(), Role::Panel, 210);
+    ui.painter().rect_filled(area, 3.0, fill);
+    ui.painter()
+        .galley(area.min + egui::Vec2::splat(3.0), galley, ink);
 }
 
 /// The layer, counted from 0, that `text` names among `layers` layers of `layer_mm` millimetres.
@@ -89,6 +168,7 @@ fn layer_box(
     let edit = TextEdit::singleline(&mut shown).desired_width(WIDTH - 8.0);
     let response = ui.add(edit).accessible_name(&label).on_hover_text(label);
     if response.has_focus() {
+        claim_escape(ui.ctx());
         *text = Some(shown);
         return (true, None);
     }
@@ -193,6 +273,7 @@ impl Slider {
         slice: &SliceInfo,
         shown: (u32, Option<u32>),
         shows_issues: bool,
+        ceiling: f32,
     ) -> bool {
         let (layer, from) = shown;
         let low = from.unwrap_or(0);
@@ -266,6 +347,10 @@ impl Slider {
                     painter.rect_stroke(rect, 2.0, ring, StrokeKind::Outside);
                 }
             }
+
+            let place = knob_text(cx, slice, layer);
+            beside_knob(ui, area, upper.center().y, ceiling, place);
+            response.context_menu(|ui| jumps(ui, cx, slice));
 
             let top = slice.layers.saturating_sub(1);
             // The layer a knob is asked to go to.

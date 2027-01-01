@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use vulcan_cmd::checks::CheckState;
-use vulcan_cmd::{Issue, IssueKind, IssueList, IssueSize, IssueSort, ListRow};
-use vulcan_graph::{Message, ObjectId, Value};
+use vulcan_cmd::{FixAct, Issue, IssueKind, IssueList, IssueSize, IssueSort, ListRow};
+use vulcan_graph::{Message, ObjectId, Value, built_in_name};
 
 use super::problems::{fix_button, problem_row};
 use super::{glyph, icon_text, run, text_of};
@@ -31,31 +31,32 @@ define_texts! {
         Height => "issues.height" = "Height",
         Empty => "issues.empty" = "Empty layers",
         IslandHelp => "issues.island_help"
-            = "A piece with nothing under it. It floats off or sticks to the film.",
+            = "A piece that starts in mid-air (an island). It floats off or sticks to the film, the clear sheet under the resin.",
         OverhangHelp => "issues.overhang_help"
-            = "A part that reaches too far past the layer below and can sag or tear.",
-        TrapHelp => "issues.trap_help" = "Liquid resin shut inside the part.",
+            = "A part that sticks out too far with nothing under it, so it can sag or tear off.",
+        TrapHelp => "issues.trap_help" = "Liquid resin shut inside the model that cannot run out.",
         CupHelp => "issues.cup_help"
-            = "An open hollow that grips the film each time the plate lifts.",
+            = "A hollow that opens downward and sticks to the film each time the plate lifts.",
         BoundsHelp => "issues.bounds_help"
-            = "The model is against the edge of the screen, where detail is cut off.",
-        HeightHelp => "issues.height_help" = "Layers above the height your printer reaches.",
-        EmptyHelp => "issues.empty_help" = "Layers with nothing to cure.",
-        SupportHelp => "issues.support_help" = "Adds one support under this spot.",
+            = "The model reaches the edge of the screen, so detail there is cut off.",
+        HeightHelp => "issues.height_help" = "The model is taller than your printer can print.",
+        EmptyHelp => "issues.empty_help" = "Layers with nothing in them to harden.",
+        SupportHelp => "issues.support_help" = "Adds supports (thin struts that hold the model up while it prints) here.",
         RemoveSpeckHelp => "issues.remove_speck_help"
-            = "Sets \"Remove specks\" just above this size.",
-        CloseGapHelp => "issues.close_gap_help" = "Fills the layers down to the part below.",
-        VentHelp => "issues.vent_help" = "Adds a hole that lets air in.",
-        FillHelp => "issues.fill_help" = "Turns this hollow into solid resin.",
+            = "Leaves this tiny dot, and every one its size or smaller, out of the print. Nothing \
+               holds it up, so it would float in the resin.",
+        CloseGapHelp => "issues.close_gap_help" = "Fills the small gap below this piece, so it joins the part under it.",
+        VentHelp => "issues.vent_help" = "Adds a hole that lets air in, so the hollow cannot stick to the film.",
+        FillHelp => "issues.fill_help" = "Makes this hollow solid, so no resin is trapped in it.",
         DrainHelp => "issues.drain_help"
             = "Adds a hole that lets resin out. A trap needs a second one for air.",
-        MoveInHelp => "issues.move_in_help" = "Moves the model just inside the screen.",
+        MoveInHelp => "issues.move_in_help" = "Moves the model just inside the screen, so nothing is cut off.",
         ArrangeHelp => "issues.arrange_help" = "Places all models apart on the plate.",
-        ScaleHelp => "issues.scale_help" = "Shrinks the model until it fits.",
+        ScaleHelp => "issues.scale_help" = "Makes the model smaller until it fits the printer.",
         SkipEmptyHelp => "issues.skip_empty_help"
-            = "Leaves empty layers out of the file; what is above moves down.",
-        DropHelp => "issues.drop_help" = "Lowers the floating model onto the plate.",
-        Estimate => "issues.estimate" = "An estimate, not calibrated for your printer.",
+            = "Leaves layers with nothing in them out of the print file; what is above moves down.",
+        DropHelp => "issues.drop_help" = "Lowers the model, which hangs in mid-air, onto the plate.",
+        Estimate => "issues.estimate" = "A guess, not tested on your printer.",
         /// Placeholder: `layer`.
         Layer => "issues.layer" = "Layer {layer}",
         /// Placeholders: `first`, `last`.
@@ -82,14 +83,14 @@ define_texts! {
         SortHelp => "issues.sort_help"
             = "The order of the list, which previous and next follow.",
         StrongHelp => "issues.strong_help"
-            = "Pulls harder than your printer allows and can tear the print. An estimate, not calibrated.",
+            = "Pulls harder than your printer should take and can tear the print. A guess, not tested.",
         /// Placeholder: `size`.
         StrongName => "issues.strong_name" = "{size}, over the limit",
         /// Placeholders: `action`, `row`.
         ButtonName => "issues.button_name" = "{action}: {row}",
         SupportAll => "issues.support_all" = "Support all",
         SupportAllHelp => "issues.support_all_help"
-            = "Adds a support under each issue in this list.",
+            = "Adds supports under every problem in this list.",
         Hide => "issues.hide" = "Hide",
         HideHelp => "issues.hide_help" = "Hides this issue; \"Show all\" brings it back.",
         /// Placeholder: `percent`.
@@ -109,7 +110,7 @@ define_texts! {
         Show => "issues.show" = "Show",
         ShowHelp => "issues.show_help" = "Gives each small overhang a row of its own.",
         Close => "issues.close" = "Close",
-        CloseHelp => "issues.close_help" = "Closes this bar and lets go of the issue.",
+        CloseHelp => "issues.close_help" = "Closes this bar. The problem stays in the list.",
         /// Placeholders: `name`, `count`.
         Title => "issues.title" = "{name} ({count})",
     }
@@ -520,16 +521,19 @@ fn go_on(cx: &mut PanelContext<'_>, forward: bool) {
     run(cx, command, &[]);
 }
 
-/// One support under each issue of `rows`, in one run for each model.
+/// The supports of the Support button of each issue of `rows`, in one run for each model.
 fn support_all(cx: &mut PanelContext<'_>, rows: &[&Issue]) {
     let mut places: BTreeMap<ObjectId, Vec<Value>> = BTreeMap::new();
     for issue in rows {
         // An issue without buttons is of a shape that is being checked anew.
-        if let Some(model) = issue.model.filter(|_| !issue.fixes.is_empty()) {
-            places
-                .entry(model)
-                .or_default()
-                .push(Value::Point3(issue.at));
+        let held = issue.fixes.iter().find_map(|fix| match &fix.act {
+            FixAct::Run { command, params } if command.to_string() == "support.place_under" => {
+                params.get(&built_in_name("at"))
+            }
+            _ => None,
+        });
+        if let (Some(model), Some(Value::List(at))) = (issue.model, held) {
+            places.entry(model).or_default().extend_from_slice(at);
         }
     }
     for (model, at) in places {

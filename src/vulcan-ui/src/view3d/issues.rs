@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2020-2026 PTRTECH
 //! The issues of the plate in the 3D view: the findings drawn on the models, the box round the
 //! chosen issue with its bar, the click that chooses one and the ticks of the layer slider.
 
@@ -47,6 +48,12 @@ define_texts! {
         Time => "view3d.tick_time" = "{hours} h {minutes} min to here",
         /// Placeholders: `hours`, `minutes`.
         LeastTime => "view3d.tick_least_time" = "At least {hours} h {minutes} min to here",
+        /// Placeholders: `height`, `share`.
+        Knob => "view3d.knob_place" = "{height} mm\n{share} %",
+        /// Placeholders: `hours`, `minutes`.
+        KnobTime => "view3d.knob_time" = "{hours} h {minutes} min",
+        /// Placeholders: `hours`, `minutes`.
+        KnobLeastTime => "view3d.knob_least_time" = "{hours} h {minutes} min+",
     }
 }
 
@@ -103,6 +110,38 @@ pub(super) fn box_lines(bounds: Box3, colour: Rgba) -> impl Iterator<Item = Gizm
             to: corners[from | bit],
             colour,
         })
+    })
+}
+
+/// The share of its size that each line of the cross reaches from the middle of a box.
+const CROSS_SHARE: f64 = 0.35;
+
+/// A box with a cross in it round each suction cup and resin trap of `rows` but the chosen one,
+/// in the colour of its kind, for a print with layers of `layer_mm` millimetres. The outlines
+/// are those of UVtools (`LayerModel3DView`).
+pub(super) fn hollow_lines<'a>(
+    ctx: &'a egui::Context,
+    rows: &'a [Issue],
+    chosen: Option<&'a str>,
+    layer_mm: f64,
+) -> impl Iterator<Item = GizmoLine> + 'a {
+    let hollows = rows
+        .iter()
+        .filter(move |issue| matches!(issue.kind, IssueKind::Cup | IssueKind::Trap))
+        .filter(move |issue| chosen != Some(issue.key.as_str()));
+    hollows.flat_map(move |issue| {
+        let colour = theme::line_colour(ctx, theme::issue_role(issue.kind));
+        let bounds = chosen_box(issue, layer_mm);
+        let (middle, size) = (bounds.centre(), bounds.size());
+        let cross = [DVec3::X, DVec3::Y, DVec3::Z].map(|axis| {
+            let arm = axis * size * CROSS_SHARE;
+            GizmoLine {
+                from: middle - arm,
+                to: middle + arm,
+                colour,
+            }
+        });
+        box_lines(bounds, colour).chain(cross)
     })
 }
 
@@ -173,33 +212,65 @@ pub(super) fn tick_layer(
         .map(|(_, (_, layer))| layer)
 }
 
+/// How high above the plate the top of `layer` of `slice` is, millimetres, and how far up the print
+/// that is, percent, as they are told.
+fn height_and_share(slice: &SliceInfo, layer: u32) -> (String, String) {
+    let count = f64::from(layer + 1);
+    let height = format!("{:.2}", count * slice.layer_mm);
+    let share = format!("{:.0}", count * 100.0 / f64::from(slice.layers));
+    (height, share)
+}
+
+/// The hours and minutes the print of `slice` takes up to and with `layer`, and whether that
+/// is a lower bound, where the printer's own moves are left out. None for a layer that is not
+/// sliced.
+fn time_to(slice: &SliceInfo, layer: u32) -> Option<(String, String, bool)> {
+    let time_s = slice.parts(layer)[0].time_s;
+    let seconds = time_s.filter(|_| (layer as usize) < slice.figures.len())?;
+    let total = (seconds / 60.0).round() as u64;
+    let numbers = slice.numbers.as_ref();
+    Some((
+        (total / 60).to_string(),
+        (total % 60).to_string(),
+        numbers.is_some_and(|numbers| numbers.at_least),
+    ))
+}
+
 /// What a tick at `layer` of `slice` says on hover: the height and the layer, how far up the
 /// print that is and, once the plate is sliced, how long the print takes to get there.
 pub(super) fn tick_text(cx: &PanelContext<'_>, slice: &SliceInfo, layer: u32) -> String {
     let strings = cx.strings();
-    let count = layer + 1;
-    let height = format!("{:.2}", f64::from(count) * slice.layer_mm);
-    let share = format!("{:.0}", f64::from(count) * 100.0 / f64::from(slice.layers));
+    let (height, share) = height_and_share(slice, layer);
     let args = [
         ("height", height.as_str()),
-        ("layer", &count.to_string()),
+        ("layer", &(layer + 1).to_string()),
         ("share", &share),
     ];
     let mut text = strings.format(TickText::Layer, &args);
-    // The layers that are not sliced have no time.
-    let time_s = slice.parts(layer)[0].time_s;
-    if let Some(seconds) = time_s.filter(|_| (layer as usize) < slice.figures.len()) {
-        let total = (seconds / 60.0).round() as u64;
-        let (hours, minutes) = ((total / 60).to_string(), (total % 60).to_string());
-        // Where the printer's own moves are left out, the time is a lower bound.
-        let key = if slice
-            .numbers
-            .as_ref()
-            .is_some_and(|numbers| numbers.at_least)
-        {
+    if let Some((hours, minutes, at_least)) = time_to(slice, layer) {
+        let key = if at_least {
             TickText::LeastTime
         } else {
             TickText::Time
+        };
+        let time = strings.format(key, &[("hours", &hours), ("minutes", &minutes)]);
+        text = format!("{text}\n{time}");
+    }
+    text
+}
+
+/// What stands beside the knob of the layer shown: the height, the share of the print and, once
+/// the plate is sliced, the time up to there.
+pub(super) fn knob_text(cx: &PanelContext<'_>, slice: &SliceInfo, layer: u32) -> String {
+    let strings = cx.strings();
+    let (height, share) = height_and_share(slice, layer);
+    let args = [("height", height.as_str()), ("share", &share)];
+    let mut text = strings.format(TickText::Knob, &args);
+    if let Some((hours, minutes, at_least)) = time_to(slice, layer) {
+        let key = if at_least {
+            TickText::KnobLeastTime
+        } else {
+            TickText::KnobTime
         };
         let time = strings.format(key, &[("hours", &hours), ("minutes", &minutes)]);
         text = format!("{text}\n{time}");

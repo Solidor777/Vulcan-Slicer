@@ -18,7 +18,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use glam::{DAffine3, DVec2, DVec3, Vec3};
+use glam::{DAffine3, DVec2, DVec3, Vec2, Vec3};
 use vulcan_geom::Mesh;
 use vulcan_geom::outlines::{CutPlan, PlateSpot, SkinToCut, SolidToCut};
 use vulcan_geom::paint::Painted;
@@ -31,7 +31,8 @@ use faces::Faces;
 use field::{Field, Grid, Span};
 pub use islands::Island;
 use islands::{Trace, standing_on_nothing, take_dust};
-use sample::{end_reach, sample_ends, sample_piece, sample_rim};
+pub use sample::widest_reach_mm;
+use sample::{sample_rim, sample_whole};
 pub use sheets::{SHEET_CELL_MM, Sheet};
 use sheets::{Tally, counts, level};
 
@@ -196,6 +197,42 @@ impl Brushed<'_> {
         }
         Field::of_spans(found)
     }
+}
+
+/// Where supports go over an area seen from above, `spacing_mm` millimetres apart, as the rules
+/// spread them over a piece of a layer. The area is the union of `boxes`, each the lower and the
+/// upper corner of a rectangle in plate millimetres; a tip keeps `inset_mm` from its outline.
+pub fn spread(boxes: &[[Vec2; 2]], spacing_mm: f32, inset_mm: f32) -> Vec<Vec2> {
+    vulcan_prof::scope!(SUPPORT, "find.spread");
+    // A cell is of a box when its middle is.
+    let cell = |at_mm: f32| (at_mm / GRID.pitch_mm).round() as i32;
+    let mut spans: Vec<(i32, Span)> = boxes
+        .iter()
+        .flat_map(|&[low, high]| {
+            let span = Span {
+                x0: cell(low.x),
+                x1: cell(high.x),
+            };
+            (cell(low.y)..cell(high.y)).map(move |y| (y, span))
+        })
+        .filter(|(_, span)| span.x0 < span.x1)
+        .collect();
+    spans.sort_by_key(|&(y, span)| (y, span.x0));
+    spans.dedup_by(|next, last| {
+        let joins = next.0 == last.0 && next.1.x0 <= last.1.x1;
+        if joins {
+            last.1.x1 = last.1.x1.max(next.1.x1);
+        }
+        joins
+    });
+    let inset = GRID.cells_of(inset_mm + GRID.pitch_mm);
+    let spacing = GRID.cells_of(spacing_mm).max(1);
+    Field::of_spans(spans)
+        .pieces()
+        .iter()
+        .flat_map(|piece| sample_whole(piece, &piece.shrunk(inset), inset, spacing))
+        .map(|[x, y]| GRID.centre_mm(x, y))
+        .collect()
 }
 
 /// Answers `asks` about `model`, read in layers of `layer_mm` from the plate up.
@@ -514,19 +551,7 @@ impl Climb<'_> {
                     if rim {
                         return sample_rim(piece, room, inset, spacing);
                     }
-                    let mut cells = sample_piece(piece, room, inset, spacing);
-                    // The end of a toe is held unless a spot stands close to it, not only
-                    // within the spacing.
-                    let reach = end_reach(spacing);
-                    for end in sample_ends(piece, room, inset, spacing) {
-                        let near = |cell: &[i32; 2]| {
-                            (cell[0] - end[0]).pow(2) + (cell[1] - end[1]).pow(2) < reach.pow(2)
-                        };
-                        if !cells.iter().any(near) {
-                            cells.push(end);
-                        }
-                    }
-                    cells
+                    sample_whole(piece, room, inset, spacing)
                 };
                 // The area of a face is known only once all its layers are taken.
                 let by_face = angles.is_some() && ask.area_mm2 != [0.0, f32::INFINITY];

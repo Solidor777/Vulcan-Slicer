@@ -55,7 +55,7 @@ impl Import {
                 "Skipped triangles",
                 left_out,
                 Some(Value::Int(0)),
-                "Triangles of the file that could not be used; 0 means all were.",
+                "Pieces of the surface (triangles) in the file that could not be used; 0 means none.",
             ),
             def(
                 "not_read",

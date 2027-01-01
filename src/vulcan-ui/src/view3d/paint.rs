@@ -12,7 +12,7 @@ mod tests;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, Key, Modifiers, Pos2, Ui};
+use eframe::egui::{self, Id, Key, Modifiers, Pos2, Ui};
 use glam::{DAffine3, DVec3, Vec3};
 use vulcan_cmd::{CommandDef, ParamValues, Registrar, RegistryError, Session, Value, paint_marks};
 use vulcan_geom::anchor::Surface;
@@ -33,10 +33,10 @@ use super::supports::Sight;
 use super::{Shared, chosen, command_id, lock, name};
 use crate::TextKey;
 use crate::control::input_unanswered;
-use crate::editors::take_cancelled_gestures;
+use crate::editors::{show_field, taken_back, with_help};
 use crate::graph::name_of;
 use crate::theme::{self, Role};
-use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
+use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit};
 
 /// The widths of the brush, mm.
 const LEAST_MM: f64 = 0.2;
@@ -106,7 +106,11 @@ pub(super) fn register(
         else {
             return Ok(());
         };
-        lock(&held).paint_target = Some(target);
+        {
+            let mut shared = lock(&held);
+            shared.paint_target = Some(target);
+            shared.paint_for = None;
+        }
         let session = context.session();
         if let Some(model) = session.selection().primary() {
             let step = step_for(session, model, target);
@@ -135,6 +139,49 @@ pub(super) fn step_for(
         let step = document.object(step);
         step.is_some_and(|step| step.kind().to_string() == target.kind())
     })
+}
+
+/// Where a choice of what to paint was made. The choice holds there only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ChosenFor {
+    project: u64,
+    /// Whether the Support and whether the Preview workspace shows the view.
+    workspace: (bool, bool),
+    /// The model chosen for; none while none has been selected since the choice.
+    model: Option<ObjectId>,
+}
+
+impl ChosenFor {
+    /// The place of the project of `session` in `workspace` with `model` selected.
+    pub(super) fn new(session: &Session, workspace: (bool, bool), model: Option<ObjectId>) -> Self {
+        ChosenFor {
+            project: session.project(),
+            workspace,
+            model,
+        }
+    }
+
+    /// Whether `now` is another project, workspace or model than this one.
+    pub(super) fn left(self, now: ChosenFor) -> bool {
+        let another_model = self
+            .model
+            .zip(now.model)
+            .is_some_and(|(before, now)| before != now);
+        self.project != now.project || self.workspace != now.workspace || another_model
+    }
+
+    /// This place, with the model of `before` while no model is selected.
+    pub(super) fn keeping(self, before: Option<ChosenFor>) -> ChosenFor {
+        ChosenFor {
+            model: self.model.or_else(|| before?.model),
+            ..self
+        }
+    }
+
+    /// The model chosen for.
+    pub(super) fn model(self) -> Option<ObjectId> {
+        self.model
+    }
 }
 
 /// What a selected Skin or Supports step makes the brush paint.
@@ -213,6 +260,8 @@ type Tinted = Vec<(Arc<Mesh>, DAffine3)>;
 pub(super) struct PaintTool {
     /// What the brush was last told to paint.
     pub(super) target: Option<PaintTarget>,
+    /// The model `target` was chosen for; none while it holds for the next one painted.
+    pub(super) chosen_on: Option<ObjectId>,
     size_mm: f64,
     /// The angle of a fill, radians.
     angle: f64,
@@ -232,6 +281,7 @@ impl Default for PaintTool {
     fn default() -> PaintTool {
         PaintTool {
             target: None,
+            chosen_on: None,
             size_mm: 5.0,
             angle: 30.0_f64.to_radians(),
             fill: false,
@@ -245,6 +295,16 @@ impl Default for PaintTool {
             surfaces: Arc::default(),
         }
     }
+}
+
+/// What the brush paints on `model`: the `target`, but nothing on another model than the one it
+/// was chosen for.
+fn target_on(
+    target: Option<PaintTarget>,
+    chosen_on: Option<ObjectId>,
+    model: ObjectId,
+) -> Option<PaintTarget> {
+    target.filter(|_| chosen_on.is_none_or(|chosen| chosen == model))
 }
 
 fn holds_paint(cx: &PanelContext<'_>, step: ObjectId) -> bool {
@@ -428,10 +488,15 @@ impl PaintTool {
     }
 
     fn filled(&self, cx: &mut PanelContext<'_>, met: Met, erase: bool) {
-        let Some(painting) = painting(cx, met.model, self.target) else {
+        let target = target_on(self.target, self.chosen_on, met.model);
+        let painting = painting(cx, met.model, target);
+        // A model that takes no paint is selected too, so that the bar says so.
+        if painting.is_some() || self.target.is_some() {
+            select_model(cx, met.model);
+        }
+        let Some(painting) = painting else {
             return;
         };
-        select_model(cx, met.model);
         let Spot { at, facing, origin } = met.spot;
         let angle = Value::Number {
             value: self.angle,
@@ -481,8 +546,10 @@ impl PaintTool {
         let painted = stroke.spots.len();
         for met in met {
             if stroke.on.is_none() {
-                stroke.on = painting(cx, met.model, self.target);
-                if stroke.on.is_some() {
+                let target = target_on(self.target, self.chosen_on, met.model);
+                stroke.on = painting(cx, met.model, target);
+                // A model that takes no paint is selected too, so that the bar says so.
+                if stroke.on.is_some() || self.target.is_some() {
                     select_model(cx, met.model);
                 }
             }
@@ -723,7 +790,8 @@ impl PaintTool {
             self.size_mm = value.unwrap_or(self.size_mm);
         }
         let strings = cx.strings();
-        ui.toggle_value(&mut self.fill, strings.text(View3dText::Fill));
+        ui.toggle_value(&mut self.fill, strings.text(View3dText::Fill))
+            .on_hover_text(strings.text(View3dText::FillHelp));
         if self.fill
             && let Some(def) = paint_def(cx, "fill", "angle")
         {
@@ -733,12 +801,18 @@ impl PaintTool {
             };
             self.angle = number(ui, cx, &def, angle).unwrap_or(self.angle);
         }
-        ui.toggle_value(&mut self.erase, strings.text(View3dText::Erase));
+        ui.toggle_value(&mut self.erase, strings.text(View3dText::Erase))
+            .on_hover_text(strings.text(View3dText::EraseHelp));
         let painting = model.and_then(|model| painting(cx, model, lit));
         let step = painting.and_then(|painting| painting.step);
         let painted = step.filter(|&step| !items(cx, step).is_empty());
         let clear = egui::Button::new(strings.text(View3dText::Clear));
-        if ui.add_enabled(painted.is_some(), clear).clicked()
+        let help = strings.text(View3dText::ClearHelp);
+        if ui
+            .add_enabled(painted.is_some(), clear)
+            .on_hover_text(help)
+            .on_disabled_hover_text(help)
+            .clicked()
             && let Some(painting) = painting
         {
             run(cx, "shape.clear_paint", painting, ParamValues::new(), None);
@@ -776,13 +850,22 @@ fn number(ui: &mut Ui, cx: &mut PanelContext<'_>, def: &ParamDef, value: Value) 
         strings: cx.strings(),
         enabled: true,
     };
+    let Value::Number { value: shown, .. } = value else {
+        return None;
+    };
     let typed = named(ui, &[&def.label], |ui| {
         ui.push_id(("paint", def.name.as_str()), |ui| {
-            param_field(ui, def, &FieldValue::Single(value), &env)
+            let (typed, field) = show_field(ui, def, &FieldValue::Single(value), &env);
+            with_help(field, &def.help);
+            typed
         })
     });
-    // The brush is no part of the project, so there is no gesture to take back.
-    let _ = take_cancelled_gestures(ui.ctx());
+    let gesture = typed.as_ref().and_then(|typed| typed.gesture);
+    let field = Id::unique(("paint", def.name.as_str()));
+    // The brush is no part of the project, so the field itself takes a drag back.
+    if let Some(before) = taken_back(ui.ctx(), field, shown, gesture) {
+        return Some(before);
+    }
     match typed?.edit {
         ParamEdit::Set(Value::Number { value, .. }) => Some(value),
         _ => None,

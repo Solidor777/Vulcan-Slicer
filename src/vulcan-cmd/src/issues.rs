@@ -28,6 +28,7 @@ mod shape;
 pub(crate) mod tests;
 
 pub use rows::ListRow;
+pub(crate) use rows::SMALL_MM2;
 pub use shape::IssueShape;
 
 /// The empty pixels of the screen a model has to keep from its edge.

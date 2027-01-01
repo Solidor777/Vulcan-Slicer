@@ -111,8 +111,16 @@ impl Over<'_> {
     }
 
     /// A cross at the middle of the weight, a line from it to the plate with a circle there, and
-    /// the box round what touches the plate.
-    pub(super) fn balance(&self, balance: &Balance) {
+    /// the box round what touches the plate, with the verdict in words beside the cross.
+    /// `contact_mm2` is the area of the first layer of the last slice. `label` writes the words
+    /// at a place and answers where they are; answers that and the words.
+    pub(super) fn balance(
+        &self,
+        balance: &Balance,
+        contact_mm2: Option<f64>,
+        strings: &Strings,
+        label: impl Fn(Pos2, Align2, &str) -> Rect,
+    ) -> Option<(Rect, String)> {
         let role = if balance.stable {
             Role::Stable
         } else {
@@ -134,5 +142,23 @@ impl Over<'_> {
             self.line([round(piece), round(piece + 1)], colour);
         }
         self.rectangle(balance.contact, 0.0, colour);
+        let verdict = strings.text(if balance.stable {
+            View3dText::Stable
+        } else {
+            View3dText::Tipping
+        });
+        let words = contact_mm2.map_or_else(
+            || verdict.to_owned(),
+            |area| {
+                let area = format!("{area:.0}");
+                strings.format(
+                    View3dText::VerdictArea,
+                    &[("verdict", verdict), ("area", &area)],
+                )
+            },
+        );
+        let at = self.at(middle + DVec3::X * CROSS_MM)?;
+        let area = label(at + vec2(4.0, 0.0), Align2::LEFT_CENTER, &words);
+        Some((area, words))
     }
 }

@@ -40,10 +40,17 @@ define_texts! {
         NoPlugs => "shape_panel.no_plugs"
             = "Empty: the Drain holes step of {name}, or every plug in it, is switched off.",
         NewSeed => "shape_panel.new_seed" = "New seed",
+        NewSeedHelp => "shape_panel.new_seed_help" = "Makes the rough surface in a new random way.",
+        PrintTooHelp => "shape_panel.print_too_help"
+            = "Adds a copy of the other model beside this one, so that it prints too.",
+        GoToHelp => "shape_panel.go_to_help" = "Selects the other model.",
+        ChangeHelp => "shape_panel.change_help" = "Click another model in the view to use it here.",
         LayOnCut => "shape_panel.lay_on_cut" = "Lay on cut",
         LayOnCutHelp => "shape_panel.lay_on_cut_help"
             = "Turns the half so the cut face rests on the plate.",
         MovePlane => "shape_panel.move_plane" = "Move the plane",
+        MovePlaneHelp => "shape_panel.move_plane_help"
+            = "Shows the cut in the view, where you can drag and tilt it.",
     }
 }
 
@@ -179,7 +186,10 @@ pub(crate) fn under_field(
         return;
     };
     if name == "seed" && kind_is(object, SKIN) {
-        if ui.button(strings.text(ShapeText::NewSeed)).clicked()
+        if ui
+            .button(strings.text(ShapeText::NewSeed))
+            .on_hover_text(strings.text(ShapeText::NewSeedHelp))
+            .clicked()
             && let Some(&Value::Int(seed)) = value(object, "seed")
         {
             let settings = vec![
@@ -198,7 +208,11 @@ pub(crate) fn under_field(
 }
 
 fn print_too(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId, step: ObjectId) {
-    if ui.button(cx.strings().text(ShapeText::PrintToo)).clicked() {
+    let button = ui.button(cx.strings().text(ShapeText::PrintToo));
+    if button
+        .on_hover_text(cx.strings().text(ShapeText::PrintTooHelp))
+        .clicked()
+    {
         let settings = vec![
             ("model", Value::Ref(Some(model))),
             ("step", Value::Ref(Some(step))),
@@ -220,7 +234,11 @@ pub(crate) fn with_row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: Objec
         match with {
             Some(with) => {
                 ui.label(name_of(session, with));
-                if ui.button(strings.text(ShapeText::GoTo)).clicked() {
+                if ui
+                    .button(strings.text(ShapeText::GoTo))
+                    .on_hover_text(strings.text(ShapeText::GoToHelp))
+                    .clicked()
+                {
                     let settings = vec![
                         ("objects", Value::RefList(vec![with])),
                         ("step", Value::Ref(None)),
@@ -237,6 +255,7 @@ pub(crate) fn with_row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: Objec
         let change = ui.add_enabled(other, egui::Button::new(strings.text(ShapeText::Change)));
         let key = QualifiedName::parse(NO_OTHER_MODEL).expect("a built-in message key is valid");
         let why = strings.message(&Message::new(key));
+        let change = change.on_hover_text(strings.text(ShapeText::ChangeHelp));
         if change.on_disabled_hover_text(why).clicked() {
             cx.invoke(command_id("shape.set_tool"));
         }
@@ -257,7 +276,11 @@ pub(crate) fn cut_buttons(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: Ob
             let settings = vec![("model", Value::Ref(Some(model)))];
             run(cx, "shape.lay_on_cut", settings);
         }
-        if ui.button(strings.text(ShapeText::MovePlane)).clicked() {
+        if ui
+            .button(strings.text(ShapeText::MovePlane))
+            .on_hover_text(strings.text(ShapeText::MovePlaneHelp))
+            .clicked()
+        {
             turn_on(cx, "prepare", "cut");
         }
     });

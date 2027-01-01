@@ -28,7 +28,7 @@ const DROP: &str = "issue.drop";
 /// The words of the buttons.
 pub(super) const TEXTS: [(&str, &str); 10] = [
     (SUPPORT, "Support"),
-    (REMOVE_SPECK, "Remove speck"),
+    (REMOVE_SPECK, "Don't print"),
     (CLOSE_GAP, "Close gap"),
     (VENT, "Vent"),
     (FILL, "Fill"),
@@ -119,7 +119,7 @@ pub(super) fn layer_fixes(
         ])
     };
     let support = || {
-        let places = Value::List(vec![point(find.at)]);
+        let places = Value::List(find.holds.iter().map(|&at| point(at)).collect());
         let params = ParamValues::from([
             (name("model"), Value::Ref(Some(model))),
             (name("at"), places),

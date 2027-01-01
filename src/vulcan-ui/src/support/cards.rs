@@ -2,7 +2,6 @@
 //! The card of one rule: closed, a sentence made from its values; open, its settings and the
 //! sizes of its support type.
 
-use egui::emath::round_to_decimals;
 use vulcan_graph::{
     GestureId, Item, ItemKind, ObjectId, ParamDef, ParamType, Value, built_in_name,
 };
@@ -16,7 +15,7 @@ use crate::invoke::edited;
 use crate::profiles::{ProfileText, off_without_tines};
 use crate::shape::paint;
 use crate::strings::define_texts;
-use crate::units::{DECIMALS, to_display};
+use crate::units::{rounded, to_display};
 use crate::{EditorEnv, FieldValue, PanelContext, Strings};
 
 define_texts! {
@@ -128,9 +127,7 @@ pub(super) fn text<'a>(item: &'a Item, setting: &str) -> &'a str {
 /// The number an item holds as `setting`, as it is shown; 0 when it has none.
 fn shown_number(item: &Item, setting: &str) -> f64 {
     match item.values.get(&built_in_name(setting)) {
-        Some(&Value::Number { value, unit }) => {
-            round_to_decimals(to_display(unit, value), DECIMALS)
-        }
+        Some(&Value::Number { value, unit }) => rounded(to_display(unit, value)),
         _ => 0.0,
     }
 }

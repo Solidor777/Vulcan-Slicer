@@ -29,6 +29,15 @@ struct View {
     // The two stripes of what lies outside the build volume.
     stripe_light: vec4<f32>,
     stripe_dark: vec4<f32>,
+    // What the colours by layer tell beyond the height. x: 0 nothing, 1 the parts, 2 the faces
+    // that look down. y: with 1 the number of a cell that stands at 1 on the ramp, with 2 how
+    // high above the plate a face counts as low, millimetres.
+    detail: vec4<f32>,
+    // The size of a cell of the parts, millimetres.
+    cell: vec4<f32>,
+    // With the parts, colours and in w the shares they stand at; with the faces that look down,
+    // the colour on the plate and that of a low face.
+    ramp: array<vec4<f32>, 4>,
 }
 
 // How far past the build volume a point still counts as inside, and how high above the plate as
@@ -53,6 +62,13 @@ const BACK_LIGHT: vec3<f32> = vec3<f32>(0.4, 0.85, 0.35);
 const HOLDS_SUPPORTS: u32 = 1u;
 const IS_SELECTED: u32 = 2u;
 const IS_DIMMED: u32 = 4u;
+const IS_SUPPORTED: u32 = 8u;
+// How far down a face looks, as -z of its unit normal, from which it is an underside. Source:
+// UVtools (`LayerModel3DView`).
+const UNDER_FROM: f32 = 0.3;
+// How far into a body its cell is read, so that a face on the side of a cell takes the cell of
+// the body, millimetres.
+const INSIDE: f32 = 0.05;
 // How far the colour of a slope or a layer goes toward white on a selected object.
 const SELECTED_LIFT: f32 = 0.45;
 // How opaque a surface of glass is when seen edge-on, at least.
@@ -66,6 +82,21 @@ fn cut_away(world: vec3<f32>) -> bool {
 @group(0) @binding(0) var<uniform> view: View;
 // The colours of the layers, row by row.
 @group(0) @binding(1) var layers: texture_2d<f32>;
+// The numbers of the cells of the parts.
+@group(0) @binding(2) var parts: texture_3d<u32>;
+
+// The colour of the ramp at `share`.
+fn ramp_at(share: f32) -> vec3<f32> {
+    var colour = view.ramp[0].rgb;
+    for (var at = 1u; at < 4u; at++) {
+        let below = view.ramp[at - 1u];
+        let to = view.ramp[at];
+        if share > below.w {
+            colour = mix(below.rgb, to.rgb, clamp((share - below.w) / (to.w - below.w), 0.0, 1.0));
+        }
+    }
+    return colour;
+}
 
 struct MeshVertex {
     @builtin(position) clip: vec4<f32>,
@@ -199,8 +230,27 @@ fn painted(
         let layer = clamp(i32(floor(z / view.style.z)), 0, last);
         let row = i32(textureDimensions(layers).x);
         let colour = textureLoad(layers, vec2<i32>(layer % row, layer / row), 0);
+        if view.detail.x == 2.0 && -outward.z > UNDER_FROM {
+            if world.z <= OUTSIDE_SLACK {
+                return chosen(view.ramp[0].rgb, flags);
+            }
+            if world.z <= view.detail.y && (flags & (HOLDS_SUPPORTS | IS_SUPPORTED)) == 0u {
+                return chosen(view.ramp[1].rgb, flags);
+            }
+        }
         if colour.a > 0.0 {
             return chosen(colour.rgb, flags);
+        }
+        if view.detail.x == 1.0 {
+            let inside = vec3<f32>(world.xy - outward.xy * INSIDE, z);
+            let cell = vec3<i32>(floor(inside / view.cell.xyz));
+            let count = vec3<i32>(textureDimensions(parts));
+            if all(cell >= vec3<i32>(0)) && all(cell < count) {
+                let number = textureLoad(parts, cell, 0).r;
+                if number > 0u {
+                    return chosen(ramp_at(f32(number) / view.detail.y), flags);
+                }
+            }
         }
     }
     return own;

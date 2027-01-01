@@ -108,6 +108,7 @@ define_texts! {
         PropertiesNothingSelected => "properties.nothing_selected" = "Nothing selected",
         PropertiesObjects => "properties.objects" = "{count} objects",
         PropertiesReset => "properties.reset" = "Reset {name} to default",
+        PropertiesResetHelp => "properties.reset_help" = "Puts the standard value back.",
         MenuFile => "menu.file" = "File",
         MenuEdit => "menu.edit" = "Edit",
         MenuObject => "menu.object" = "Object",
@@ -115,6 +116,12 @@ define_texts! {
         MenuView => "menu.view" = "View",
         MenuHelp => "menu.help" = "Help",
         MenuFind => "menu.find" = "Find",
+        MenuFindHelp => "menu.find_help" = "Search for a command and run it.",
+        PrepareHelp => "menu.prepare_help" = "Place and shape the models.",
+        SupportHelp => "menu.support_help"
+            = "Add supports, the thin struts that hold a model up while it prints.",
+        PreviewHelp => "menu.preview_help" = "Look at the layers before you print.",
+        GraphHelp => "menu.graph_help" = "See the steps as boxes joined by lines.",
         /// Placeholders: `name`.
         MenuWorkspace => "menu.workspace" = "{name} workspace",
         /// An empty group.

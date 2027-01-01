@@ -9,7 +9,7 @@ use eframe::egui::{self, Ui};
 use vulcan_cmd::plate::print_settings;
 use vulcan_cmd::{CommandDef, KeyChord, ParamValues, Registrar, RegistryError, Value};
 use vulcan_graph::{KindId, ObjectId, scene};
-use vulcan_render::{Colours, CutPlane, LayerColours, Light, Look};
+use vulcan_render::{Colours, CutPlane, Detail, LayerColours, Light, Look};
 
 use super::bars::View3dText;
 use super::colours;
@@ -339,26 +339,32 @@ pub(super) fn layer_colours(
     let choice = shared.colours();
     if choice == ColourChoice::Peel {
         let peel = colours::peel(cx)?;
-        let table = colours::peel_colours(ctx, &peel.levels, peel.layer_mm);
+        let table = colours::peel_colours(ctx, &peel);
         return Some(Arc::new(table));
     }
     if !matches!(choice, ColourChoice::Zones | ColourChoice::Contact) {
         return None;
     }
     let print = print_settings(cx.session().editor().document(), plate);
-    let (layer_mm, colours) = if choice == ColourChoice::Zones {
+    let (layer_mm, colours, detail) = {
         let print = print?;
         let bottom = theme::colour(ctx, Role::Bottom).to_array();
         let mut colours = vec![bottom; print.bottom_layers as usize];
         let transition = colours.len() + print.transition_layers as usize;
         colours.resize(transition, theme::colour(ctx, Role::Transition).to_array());
         colours.push(NONE);
-        (print.layer_mm, colours)
-    } else {
-        let contact = theme::colour(ctx, Role::Contact).to_array();
-        (print?.layer_mm, vec![contact, NONE])
+        let detail = if choice == ColourChoice::Contact {
+            colours::undersides(ctx)
+        } else {
+            Detail::None
+        };
+        (print.layer_mm, colours, detail)
     };
-    Some(Arc::new(LayerColours { layer_mm, colours }))
+    Some(Arc::new(LayerColours {
+        layer_mm,
+        colours,
+        detail,
+    }))
 }
 
 /// What colours the models of the picture.

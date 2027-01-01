@@ -34,12 +34,12 @@ use super::cut::{CutDrag, CutTool, CutView};
 use super::drag::HandleDrag;
 use super::facts::Over;
 use super::holes::HoleTool;
-use super::issues::{IssueMarks, box_lines, chosen_box, issue_items, shown_issues};
+use super::issues::{IssueMarks, box_lines, chosen_box, hollow_lines, issue_items, shown_issues};
 use super::lay::{self, Areas};
 use super::look;
 use super::measure::Measure;
 use super::menu::MenuFor;
-use super::paint::{PaintTool, selected_target};
+use super::paint::{ChosenFor, PaintTool, selected_target};
 use super::picture::{Extra, Hit, Picture, Surroundings};
 use super::play::Motion;
 use super::save::Saving;
@@ -48,7 +48,8 @@ use super::section::{self, Cut, SectionDrag};
 use super::slider::{self, Slider};
 use super::supports::{Sight, SupportDrag, SupportView, Tooling};
 use super::{
-    Request, Shared, SupportTool, Tool, ViewTold, command_id, lock, menu, name, paints_supports,
+    Request, Shared, SupportTool, Tool, ViewTold, command_id, escape_free, lock, menu, name,
+    paints_supports,
 };
 use crate::control::input_unanswered;
 use crate::panel_context::{plate_of, right_clicked};
@@ -149,14 +150,14 @@ enum Pick {
     Click {
         toggle: bool,
         at: Pos2,
+        /// A click on a model goes to the layer at its height instead of choosing it.
+        to_layer: bool,
     },
     Box {
         add: bool,
     },
     /// A place to measure from or to.
     Measure,
-    /// The layer at the height of what was double clicked.
-    Layer,
     Pivot,
     /// The menu to open at this point of the screen.
     Menu(Pos2),
@@ -175,6 +176,8 @@ pub(super) struct View3dView {
     /// The camera of a project that holds none: the plate filling most of the view.
     home: Camera,
     picture: Option<Picture>,
+    /// The height the legend of the colours reaches down to, while it shows.
+    legend: Option<f32>,
     bounds: Bounds,
     drag: Option<Drag>,
     wanted: Option<(Pick, ScreenRect)>,
@@ -383,6 +386,7 @@ impl View3dView {
             plane: None,
             home: Camera::fixed(),
             picture: None,
+            legend: None,
             bounds: Bounds::default(),
             drag: None,
             wanted: None,
@@ -763,8 +767,7 @@ impl View3dView {
     fn escape(&mut self, ui: &Ui, cx: &mut PanelContext<'_>) {
         let pressed = self.drag.is_none()
             && self.menu.is_none()
-            && !cx.keys_blocked()
-            && !ui.ctx().text_edit_focused()
+            && escape_free(ui.ctx(), cx)
             && ui.input(|input| input.modifiers.is_none() && input.key_pressed(Key::Escape));
         if pressed && self.back(cx) {
             ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
@@ -1023,13 +1026,7 @@ impl View3dView {
                     let waiting = lock(&self.shared).other.is_some();
                     let face = lay::under(&over.faces, pos).filter(|_| !waiting);
                     let model = cx.session().selection().primary();
-                    let to_layer = content.preview
-                        && tool == Tool::Select
-                        && !waiting
-                        && response.double_clicked_by(egui::PointerButton::Primary);
-                    if to_layer {
-                        self.wanted = Some((Pick::Layer, ScreenRect::spanning(at, at)));
-                    } else if tool == Tool::Measure && !waiting {
+                    if tool == Tool::Measure && !waiting {
                         self.wanted = Some((Pick::Measure, ScreenRect::spanning(at, at)));
                     } else if let (Some(face), Some(view)) = (face, cutting) {
                         let face = &over.faces[face];
@@ -1056,7 +1053,13 @@ impl View3dView {
                             let seen = (sight, models, tooling);
                             self.support.click(ui, cx, seen, pos, None, toggle);
                         } else {
-                            let pick = Pick::Click { toggle, at: pos };
+                            let to_layer =
+                                content.preview && tool == Tool::Select && !toggle && !waiting;
+                            let pick = Pick::Click {
+                                toggle,
+                                at: pos,
+                                to_layer,
+                            };
                             self.wanted = Some((pick, ScreenRect::spanning(at, at)));
                         }
                     }
@@ -1146,7 +1149,11 @@ impl View3dView {
                 Some(Pick::Click { .. }) if lock(&self.shared).other.is_some() => {
                     Self::combine(&self.shared, cx, first.map(|(id, _)| id));
                 }
-                Some(Pick::Click { toggle, at }) => {
+                Some(Pick::Click {
+                    toggle,
+                    at,
+                    to_layer,
+                }) => {
                     let issue = (chooses && !toggle)
                         .then(|| {
                             let rows = shown_issues(cx);
@@ -1161,6 +1168,11 @@ impl View3dView {
                     } else if let Some(tooling) = support {
                         let seen = (sight, models, tooling);
                         self.support.click(ui, cx, seen, at, hits.first(), toggle);
+                    } else if let Some((_, place)) = first.filter(|_| to_layer) {
+                        let slice = cx.slice();
+                        if slice.layers > 0 && slice.layer_mm > 0.0 {
+                            section::show_layer(cx, layer_at(place.z, &slice));
+                        }
                     } else {
                         let ids = after_click(selection, first.map(|(id, _)| id), toggle);
                         select(cx, ids);
@@ -1178,15 +1190,6 @@ impl View3dView {
                         let project = cx.session().project();
                         lock(&self.shared).measure.click(project, place);
                         ui.ctx().request_repaint();
-                    }
-                }
-                Some(Pick::Layer) => {
-                    let slice = cx.slice();
-                    if let Some((_, place)) = first
-                        && slice.layers > 0
-                        && slice.layer_mm > 0.0
-                    {
-                        section::show_layer(cx, layer_at(place.z, &slice));
                     }
                 }
                 Some(Pick::Pivot) => {
@@ -1361,7 +1364,7 @@ impl View3dView {
         }
 
         let (gizmo, highlighted) = match &self.drag {
-            Some(Drag::Handle(drag)) => (Some(drag.gizmo()), Some(drag.handle)),
+            Some(Drag::Handle(drag)) => (Some(drag.gizmo(target)), Some(drag.handle)),
             Some(Drag::Cut(drag)) => (drag.shown(), Some(drag.handle)),
             _ => {
                 let at = ui.input(|input| input.pointer.hover_pos());
@@ -1381,6 +1384,16 @@ impl View3dView {
         let shows = lock(&self.shared).show().issues;
         let rows = list.rows(cx.session().issue_view());
         // The chosen issue shows also where the marks of the others are switched off.
+        if shows && choices.look == Look::Xray {
+            let marked = shown_issues(cx);
+            let layer_mm =
+                plate::print_settings(cx.session().editor().document(), plate_of(cx.session()))
+                    .map_or(0.0, |print| print.layer_mm);
+            let chosen = cx.session().issue();
+            handles
+                .lines
+                .extend(hollow_lines(ui.ctx(), &marked, chosen, layer_mm));
+        }
         let chosen = cx.session().issue();
         let chosen = chosen.and_then(|key| rows.iter().copied().find(|issue| issue.key == key));
         let chosen = chosen.map(|issue| {
@@ -1398,11 +1411,15 @@ impl View3dView {
         // Texts over the picture stand on a veil of the panel, so any picture keeps them legible.
         let plate_fill = theme::veil(ui.ctx(), Role::Panel, 180);
         let ink = theme::colour(ui.ctx(), Role::Text);
-        let text = |at: Pos2, align: Align2, words: &str| {
+        let tag = |at: Pos2, align: Align2, words: &str| {
             let galley = painter.layout_no_wrap(words.to_owned(), FontId::proportional(13.0), ink);
             let area = align.anchor_size(at, galley.size());
             painter.rect_filled(area.expand(3.0), 3.0, plate_fill);
             painter.galley(area.min, galley, ink);
+            area
+        };
+        let text = |at: Pos2, align: Align2, words: &str| {
+            tag(at, align, words);
         };
 
         let mut behind = models.iter().any(|model| !model.current);
@@ -1534,6 +1551,7 @@ impl View3dView {
             let pick = Pick::Click {
                 toggle: false,
                 at: pos,
+                to_layer: content.preview && tool == Tool::Select,
             };
             self.wanted = Some((pick, ScreenRect::spanning(at, at)));
         }
@@ -1594,7 +1612,14 @@ impl View3dView {
         if choices.show.balance
             && let Some(balance) = cx.balance()
         {
-            facts.balance(&balance);
+            let sliced = cx.slice().figures.first().map(|figure| figure.area_mm2);
+            if let Some((area, words)) = facts.balance(&balance, sliced, cx.strings(), tag) {
+                let help = cx.strings().text(View3dText::BalanceHelp);
+                let id = ui.scope_id().with("view3d.balance");
+                let said = ui.interact(area, id, egui::Sense::hover());
+                said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &words));
+                said.on_hover_text(help);
+            }
         }
 
         if behind {
@@ -1692,7 +1717,7 @@ impl View3dView {
         }
         // The legend stands under the cube.
         let under = rect.with_min_y(cube::area(rect).bottom().min(rect.bottom()));
-        colours::legend(ui, cx, &self.shared, under);
+        self.legend = colours::legend(ui, cx, &self.shared, under);
         cube::show(ui, cx, &self.camera, rect);
         self.save(ui, cx, rect);
         self.store_camera(cx);
@@ -1739,10 +1764,24 @@ impl PanelView for View3dView {
         {
             // A selected Skin or Supports step is a choice of what to paint.
             let mut shared = lock(&self.shared);
+            let model = cx.session().selection().primary();
+            let here = ChosenFor::new(cx.session(), (shared.support, shared.preview), model);
             if let Some(target) = selected_target(cx.session()) {
                 shared.paint_target = Some(target);
+                shared.paint_for = None;
+            }
+            match shared.paint_for {
+                Some(chosen) if chosen.left(here) => {
+                    shared.paint_target = None;
+                    shared.paint_for = None;
+                }
+                chosen if shared.paint_target.is_some() => {
+                    shared.paint_for = Some(here.keeping(chosen));
+                }
+                _ => {}
             }
             self.painter.target = shared.paint_target;
+            self.painter.chosen_on = shared.paint_for.and_then(ChosenFor::model);
         }
         match &tooling {
             Some(tooling) => {
@@ -1839,7 +1878,7 @@ impl PanelView for View3dView {
                 plane_set = cutting.is_some_and(|view| view.is_set());
                 unchosen = match tool {
                     Tool::Move | Tool::Turn | Tool::Scale => target.is_none(),
-                    Tool::Cut | Tool::DrainHole | Tool::Attach => {
+                    Tool::Cut | Tool::Attach => {
                         !models.iter().any(|model| Some(model.id) == selected)
                     }
                     _ => false,
@@ -1938,7 +1977,8 @@ impl PanelView for View3dView {
                     };
                     // In a scope of its own, so that a bar floating over the picture does not move
                     // what stands beside it.
-                    ui.scope(|ui| self.view(ui, cx, &content, size));
+                    let pictured = ui.scope(|ui| self.view(ui, cx, &content, size));
+                    let pictured = pictured.response.rect;
                     // The status bar says what the next click does, and is drawn before the view.
                     let drawing = self.support.drawing_fin();
                     if std::mem::replace(&mut lock(&self.shared).drawing_fin, drawing) != drawing {
@@ -1950,7 +1990,9 @@ impl PanelView for View3dView {
                             self.motion.controls(ui, cx);
                             let shows = lock(&self.shared).show().issues;
                             let shown = (layer, from);
-                            if self.slider.show(ui, cx, &slice, shown, shows) {
+                            let cube = cube::area(pictured).bottom();
+                            let ceiling = self.legend.map_or(cube, |legend| legend.max(cube));
+                            if self.slider.show(ui, cx, &slice, shown, shows, ceiling) {
                                 self.motion.stop_play();
                             }
                         });

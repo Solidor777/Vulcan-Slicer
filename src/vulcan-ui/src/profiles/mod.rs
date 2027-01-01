@@ -119,8 +119,13 @@ define_texts! {
         /// Placeholder: `name`.
         Reset => "profiles.reset" = "Reset {name} to the saved value",
         Needed => "profiles.needed" = "! needed to save",
-        Check => "profiles.check" = "check",
-        Ok => "profiles.ok" = "ok",
+        Check => "profiles.check" = "Check",
+        /// The hover text of Check.
+        CheckHelp => "profiles.check_help"
+            = "This value was not tried on your printer. Make sure it is right before you print.",
+        Ok => "profiles.ok" = "OK",
+        /// The hover text of OK.
+        OkHelp => "profiles.ok_help" = "Says you have checked this value, and takes the mark away.",
         ConfirmAll => "profiles.confirm_all" = "Confirm all",
         /// Placeholder: `settings`.
         Lacks => "profiles.lacks" = "Lacks {settings}",

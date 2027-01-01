@@ -19,8 +19,8 @@ pub use gizmo::{
     GizmoTriangle, Handle, Rgba,
 };
 pub use gpu::{
-    Colours, CutPlane, ItemKind, LayerColours, Light, Look, MESH_MEMORY_BYTES, MeshBlock, PickHit,
-    Scene, SceneItem, UNPICKED, ViewRenderer, WireBlock, block_count, build_block, build_wire,
-    picture,
+    Colours, CutPlane, Detail, ItemKind, LayerColours, Light, Look, MESH_MEMORY_BYTES, MeshBlock,
+    PartColours, PickHit, Scene, SceneItem, UNPICKED, UndersideColours, ViewRenderer, WireBlock,
+    block_count, build_block, build_wire, picture,
 };
 pub use palette::{Palette, Rgb};

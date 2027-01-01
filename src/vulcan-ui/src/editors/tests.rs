@@ -712,6 +712,19 @@ fn typing_into_a_clicked_box_replaces_its_number() {
 }
 
 #[test]
+fn a_box_with_three_decimals_left_as_it_is_writes_nothing() {
+    let value = FieldValue::Single(Value::mm(0.025));
+    let mut harness = harness_following(width_def(), value, true);
+    harness.run();
+    assert_eq!(role_and_text(&harness, "Width").1, "0.025 mm");
+    harness.get_by_label("Width").click();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().changes.is_empty());
+}
+
+#[test]
 fn an_emptied_box_keeps_its_value() {
     let value = FieldValue::Single(Value::mm(5.0));
     let mut harness = harness_following(width_def(), value, true);

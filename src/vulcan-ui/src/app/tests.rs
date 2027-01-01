@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use glam::DVec3;
 use vulcan_cmd::control::{
     ControlAnswer, ControlInfo, ControlReply, ControlRequest, KeysAction, WaitUntil,
@@ -15,8 +15,9 @@ use vulcan_cmd::slice::SliceState;
 use vulcan_cmd::{JobState, KeyChord};
 use vulcan_graph::project::value_to_json;
 use vulcan_graph::scene::{EDIT_SUPPORTS, steps_of};
-use vulcan_graph::{ObjectId, Value, scene};
-use vulcan_profile::{Kind, Profile};
+use vulcan_graph::{ObjectId, ParamDef, ParamType, Value, scene};
+use vulcan_profile::{Kind, Profile, fields};
+use vulcan_task::Queue;
 
 use super::*;
 use crate::FileKind;
@@ -933,6 +934,18 @@ fn closing_while_a_print_file_is_written_asks_first() {
     let path = ParamName::new("path").unwrap();
     let settings = ParamValues::from([(path, Value::Path(print))]);
     let save = CommandId::parse("slice.save").unwrap();
+    // The file is small: with free workers it can be written before the window closes.
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Arc::new(Mutex::new(released));
+    let pool = window.app().core.engine.pool();
+    let blocked: Vec<_> = (0..pool.stats().workers.len())
+        .map(|_| {
+            let released = Arc::clone(&released);
+            pool.submit(Queue::Background, "test.block", move |_| {
+                released.lock().unwrap().recv().ok();
+            })
+        })
+        .collect();
     window
         .app()
         .core
@@ -943,6 +956,7 @@ fn closing_while_a_print_file_is_written_asks_first() {
     assert!(window.close());
     window.harness.get_by_label("Close anyway");
     window.click("Cancel");
+    drop((release, blocked));
     window.finish_jobs();
 }
 
@@ -1613,4 +1627,231 @@ fn nothing_overlaps_in_the_smallest_window() {
             );
         }
     }
+}
+
+/// The kinds of control a person sets something with: button, tick box, choice and slider.
+const SET_WITH: [&str; 7] = [
+    "button",
+    "check_box",
+    "radio_button",
+    "spin_button",
+    "slider",
+    "combo_box",
+    "switch",
+];
+
+/// Left out as menu entries: the headings of the menu bar, which only open their menus.
+const MENU_HEADS: [&str; 6] = ["File", "Edit", "Object", "Step", "View", "Help"];
+
+/// Left out as rows of lists: the rows of Objects and Steps, named by the model and its steps.
+const LIST_ROWS: [&str; 10] = [
+    "solid",
+    "Import",
+    "Repair",
+    "Drain holes",
+    "Fill hollow",
+    "Skin",
+    "Cut",
+    "Boolean",
+    "Supports",
+    "Edit supports",
+];
+
+impl Window {
+    /// The words that show at `pos` once the pointer rests there and did not show before.
+    fn hover_words(&mut self, pos: egui::Pos2) -> Vec<String> {
+        self.harness.event(egui::Event::PointerGone);
+        self.frames();
+        let before = self.words();
+        self.harness.hover_at(pos);
+        self.frames();
+        let mut after = self.words();
+        after.retain(|id, _| !before.contains_key(id));
+        after.into_values().collect()
+    }
+
+    /// The plain texts of the last drawn pass.
+    fn words(&self) -> BTreeMap<egui::accesskit::NodeId, String> {
+        let labels = self.harness.query_all_by_role(egui::accesskit::Role::Label);
+        labels
+            .filter_map(|label| {
+                let node = label.accesskit_node();
+                let words = node.value().or_else(|| node.label())?;
+                Some((node.locate().0, words))
+            })
+            .collect()
+    }
+
+    /// Hovers each control not judged yet and notes those that say no more than their name.
+    fn judge(
+        &mut self,
+        workspace: &str,
+        judged: &mut BTreeSet<(String, String)>,
+        silent: &mut Vec<String>,
+    ) {
+        self.settle();
+        self.finish_jobs();
+        let reply = self.call(ControlRequest::ListControls);
+        let Ok(ControlAnswer::Controls(controls)) = reply else {
+            panic!("{reply:?}");
+        };
+        for control in controls {
+            let kind = control.kind.clone();
+            let name = control.name.as_str();
+            if !SET_WITH.contains(&kind.as_str())
+                || kind == "button" && (MENU_HEADS.contains(&name) || LIST_ROWS.contains(&name))
+                || !judged.insert((control.name.clone(), kind.clone()))
+            {
+                continue;
+            }
+            let [x, y, width, height] = control.rect.map(|value| value as f32);
+            let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, height));
+            let part = shown_part(&self.harness.ctx, rect);
+            if !part.is_positive() {
+                judged.remove(&(control.name.clone(), kind));
+                continue;
+            }
+            let words = self.hover_words(part.center());
+            if words.iter().all(|word| word.trim() == control.name) {
+                silent.push(format!("{workspace}: {kind} {:?}", control.name));
+            }
+        }
+    }
+
+    /// Imports two models and gives the first a step of every kind.
+    fn every_step(&mut self) -> (ObjectId, Vec<ObjectId>) {
+        self.ready_to_slice();
+        let (model, _) = self.chain();
+        self.change_project();
+        let (other, _) = self.chain();
+        let select = [("objects", Value::RefList(vec![model]))];
+        self.edit("select.set", &select);
+        for kind in [
+            "place",
+            "repair",
+            "hollow",
+            "holes",
+            "fill",
+            "skin",
+            "cut",
+            "supports",
+            "edit_supports",
+        ] {
+            let kind = Value::Text(format!("step.{kind}"));
+            self.edit("step.add", &[("kind", kind)]);
+        }
+        self.edit("shape.subtract", &[("with", Value::Ref(Some(other)))]);
+        self.settle();
+        let (_, chain) = self.chain();
+        (model, chain)
+    }
+}
+
+/// Why a lift stage has a long name.
+const STAGE: &str = "it tells the stages of one movement apart";
+
+/// The names that need more than three words, each with why.
+const LONG_NAMES: [(&str, &str); 12] = [
+    ("Lift distance stage 1", STAGE),
+    ("Bottom lift distance stage 1", STAGE),
+    ("Lift distance stage 2", STAGE),
+    ("Bottom lift distance stage 2", STAGE),
+    ("Lift speed stage 1", STAGE),
+    ("Bottom lift speed stage 1", STAGE),
+    ("Lift speed stage 2", STAGE),
+    ("Bottom lift speed stage 2", STAGE),
+    ("Return speed stage 1", STAGE),
+    ("Bottom return speed stage 1", STAGE),
+    ("Return speed stage 2", STAGE),
+    ("Bottom return speed stage 2", STAGE),
+];
+
+/// The words of `label` and of the labels of the settings and choices of `defs`.
+fn long_names(label: &str, defs: &[ParamDef], long: &mut BTreeSet<String>) {
+    let mut names = vec![label];
+    for def in defs {
+        names.push(&def.label);
+        match &def.ty {
+            ParamType::Choice { options } => {
+                names.extend(options.iter().map(|option| option.label.as_str()));
+            }
+            ParamType::Items { kinds, .. } => {
+                for kind in kinds {
+                    long_names(&kind.label, kind.params.defs(), long);
+                }
+            }
+            _ => {}
+        }
+    }
+    let long_ones = names
+        .into_iter()
+        .filter(|name| name.split_whitespace().count() > 3);
+    long.extend(long_ones.map(str::to_owned));
+}
+
+#[test]
+fn names_are_brief() {
+    let mut window = Window::new(None);
+    let registry = window.app().session().registry();
+    let mut long = BTreeSet::new();
+    for command in registry.commands() {
+        long_names(&command.label, command.params.defs(), &mut long);
+    }
+    for kind in registry.catalog().kinds() {
+        long_names(&kind.label, kind.params.defs(), &mut long);
+    }
+    for kind in [
+        Kind::Machine,
+        Kind::Resin,
+        Kind::SupportType,
+        Kind::SupportRules,
+    ] {
+        for field in fields(kind) {
+            long_names("", std::slice::from_ref(&field.def), &mut long);
+        }
+    }
+    for (name, _) in LONG_NAMES {
+        assert!(long.remove(name), "{name} needs no exception");
+    }
+    assert_eq!(long, BTreeSet::new());
+}
+
+#[test]
+fn every_control_says_what_it_does() {
+    let mut window = Window::new(None);
+    let (model, chain) = window.every_step();
+    window.slice();
+    window.harness.set_size(egui::vec2(1600.0, 2400.0));
+    window.harness.ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    let mut judged = BTreeSet::new();
+    let mut silent = Vec::new();
+    for workspace in ["prepare", "support", "preview", "graph"] {
+        window.show(workspace);
+        let Ok(ControlAnswer::Tools(tools)) = window.call(ControlRequest::ListTools) else {
+            panic!("the tools are listed");
+        };
+        for tool in tools {
+            let request = ControlRequest::SetTool {
+                tool: tool.id,
+                on: true,
+                options: ParamValues::new(),
+            };
+            // A tool that cannot be turned on here is refused and shows nothing of its own.
+            let _ = window.call(request);
+            window.frames();
+            window.judge(workspace, &mut judged, &mut silent);
+        }
+        for &step in &chain {
+            let select = [
+                ("objects", Value::RefList(vec![model])),
+                ("step", Value::Ref(Some(step))),
+            ];
+            window.edit("select.set", &select);
+            window.judge(workspace, &mut judged, &mut silent);
+        }
+    }
+    assert!(silent.is_empty(), "{}", silent.join("\n"));
 }

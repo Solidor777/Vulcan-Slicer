@@ -17,7 +17,12 @@ const LARGEST_MM2: f64 = 1_000_000.0;
 
 /// The kind of item that is a support type: its name, then every setting of a support type.
 pub fn type_item() -> ItemKind {
-    let name = text("name", "Name", "", "The name rules look the type up by.");
+    let name = text(
+        "name",
+        "Name",
+        "",
+        "The name the rules use for these support sizes.",
+    );
     let settings = fields(Kind::SupportType)
         .iter()
         .map(|field| field.def.clone());
@@ -40,13 +45,13 @@ pub fn rule_items() -> Vec<ItemKind> {
                 "angle_from",
                 "Angle from",
                 45.0,
-                "The smaller lean from the vertical of the surfaces picked.",
+                "Picks surfaces that lean at least this far from upright. 90 is a flat underside.",
             ),
             angle(
                 "angle_to",
                 "Angle to",
                 90.0,
-                "The larger lean from the vertical of the surfaces picked.",
+                "Picks surfaces that lean at most this far from upright. 90 is a flat underside.",
             ),
         ]
     };
@@ -58,7 +63,7 @@ pub fn rule_items() -> Vec<ItemKind> {
             ("islands", "Islands"),
             ("both", "Both"),
         ],
-        "What the edges are the rim of.",
+        "Which edges get supports: of overhangs (parts that stick out), of islands, or both.",
     );
     vec![
         rule("islands", "Islands", Vec::new(), true),
@@ -85,14 +90,14 @@ fn rule(id: &str, label: &str, own: Vec<ParamDef>, has_area: bool) -> ItemKind {
         "Height from",
         Unit::Millimetre,
         HIGHEST_MM,
-        "The lowest height above the model's lowest point.",
+        "Only places at least this far above the lowest point of the model.",
     ));
     params.push(limit(
         "height_to",
         "Height to",
         Unit::Millimetre,
         HIGHEST_MM,
-        "The highest height above the model's lowest point, or 0 for no limit.",
+        "Only places at most this far above the lowest point of the model; 0 for no limit.",
     ));
     if has_area {
         params.push(limit(
@@ -100,14 +105,14 @@ fn rule(id: &str, label: &str, own: Vec<ParamDef>, has_area: bool) -> ItemKind {
             "Area from",
             Unit::SquareMillimetre,
             LARGEST_MM2,
-            "The smallest area of a spot.",
+            "Only places at least this large.",
         ));
         params.push(limit(
             "area_to",
             "Area to",
             Unit::SquareMillimetre,
             LARGEST_MM2,
-            "The largest area of a spot, or 0 for no limit.",
+            "Only places at most this large; 0 for no limit.",
         ));
     }
     let mut shapes = vec![
@@ -122,7 +127,7 @@ fn rule(id: &str, label: &str, own: Vec<ParamDef>, has_area: bool) -> ItemKind {
         "shape",
         "Shape",
         &shapes,
-        "How a support gets from its tip down.",
+        "Straight, leaning, branching like a tree, or a thin wall (fin).",
     )
     .def;
     shape.default = Some(Value::Choice("tree".to_owned()));
@@ -131,7 +136,7 @@ fn rule(id: &str, label: &str, own: Vec<ParamDef>, has_area: bool) -> ItemKind {
             "type",
             "Type",
             "Medium",
-            "Sets the sizes of tip, trunk and foot.",
+            "Which sizes the supports have: tip, stem and foot.",
         )
         .def,
         shape,
@@ -141,7 +146,7 @@ fn rule(id: &str, label: &str, own: Vec<ParamDef>, has_area: bool) -> ItemKind {
             Unit::Radian,
             [5.0_f64.to_radians(), 60.0_f64.to_radians()],
             45.0_f64.to_radians(),
-            "How far an angled trunk leans from the vertical.",
+            "How far a leaning support leans from straight up.",
         )
         .def,
         ranged(
@@ -150,14 +155,14 @@ fn rule(id: &str, label: &str, own: Vec<ParamDef>, has_area: bool) -> ItemKind {
             Unit::Millimetre,
             [0.5, 50.0],
             4.0,
-            "How far apart the tips are put.",
+            "How far apart supports touch the model. Closer holds better and leaves more marks.",
         )
         .def,
         yes_no(
             "join",
             "Join earlier supports",
             true,
-            "Whether trees may run into thicker supports of earlier rules.",
+            "Lets tree supports branch off thicker supports made by earlier rules.",
         )
         .def,
     ]);

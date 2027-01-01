@@ -32,6 +32,8 @@ define_texts! {
         UpdateHelp => "support.update_help" = "Works the step out again with this version.",
         Older => "support.older" = "Made by an older version.",
         RuleList => "support.rule_list" = "Rule list",
+        RuleListHelp => "support.rule_list_help"
+            = "A saved set of rules for placing supports. Choose one, or save your own.",
         /// Placeholder: `name`.
         Changed => "support.list_changed" = "{name}, changed",
         SaveAs => "support.save_as" = "Save as…",
@@ -40,6 +42,8 @@ define_texts! {
         Save => "support.save" = "Save",
         Cancel => "support.cancel" = "Cancel",
         AddRule => "support.add_rule" = "Add rule",
+        AddRuleHelp => "support.add_rule_help"
+            = "Adds a rule for where supports (thin struts that hold the model up) go.",
     }
 }
 
@@ -309,7 +313,8 @@ fn list_menu(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId, namin
             }
         })
         .response
-        .accessible_name(name);
+        .accessible_name(name)
+        .on_hover_text(strings.text(RulesText::RuleListHelp));
 }
 
 /// Asks for the name the step's rules are saved under, while one is wanted.
@@ -351,7 +356,8 @@ fn naming_row(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId, nami
 /// The button that adds a rule of each kind.
 fn add_rule(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId) {
     let text = cx.strings().text(RulesText::AddRule);
-    ui.menu_button(text, |ui| {
+    let help = cx.strings().text(RulesText::AddRuleHelp).to_owned();
+    let menu = ui.menu_button(text, |ui| {
         for kind in rule_items() {
             if ui.button(&kind.label).clicked() {
                 let settings = vec![
@@ -364,6 +370,7 @@ fn add_rule(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId) {
             }
         }
     });
+    menu.response.on_hover_text(help);
 }
 
 /// While an item of the list `setting` of `step` is dragged, marks where it would go; on release

@@ -29,7 +29,43 @@ define_texts! {
     pub(crate) enum DockText {
         LayoutDefault => "dock.layout_default" = "The saved window layout does not fit this program, so the default layout is shown.",
         SettingsUnusable => "dock.settings_unusable" = "{file} could not be used and is left as it is: {detail}",
+        /// Hover texts of the tabs of the panels.
+        ViewTab => "dock.tab.view" = "Shows the models on the printer's plate.",
+        ObjectsTab => "dock.tab.objects" = "Lists the models on the plate.",
+        StepsTab => "dock.tab.steps" = "Lists what is done to the chosen model, in order.",
+        HistoryTab => "dock.tab.history" = "Lists your changes, so you can go back.",
+        IssuesTab => "dock.tab.issues" = "Lists what may go wrong when printing.",
+        TasksTab => "dock.tab.tasks" = "Shows the work the program is doing now.",
+        SettingsTab => "dock.tab.settings" = "Shows the settings of what is chosen.",
+        LayerTab => "dock.tab.layer" = "Shows one layer, a thin slice of the print that hardens at once.",
+        SliceSettingsTab => "dock.tab.slice_settings" = "How the models are cut into layers and lit.",
+        SummaryTab => "dock.tab.summary" = "Shows how long the print takes and how much resin it needs.",
+        PeelTab => "dock.tab.peel" = "Shows how hard each layer pulls on the print as it comes loose.",
+        RulesTab => "dock.tab.rules" = "Says where supports (thin struts that hold the model up) go.",
+        EditsTab => "dock.tab.edits" = "Lists the supports you changed by hand.",
+        GraphTab => "dock.tab.graph" = "Shows the steps as boxes joined by lines.",
     }
+}
+
+/// The hover text of the tab of the panel `panel`; none for a panel of a mod from outside.
+fn tab_help(panel: &str) -> Option<DockText> {
+    Some(match panel {
+        "view.view3d" => DockText::ViewTab,
+        "lists.objects" => DockText::ObjectsTab,
+        "lists.steps" => DockText::StepsTab,
+        "lists.history" => DockText::HistoryTab,
+        "lists.issues" => DockText::IssuesTab,
+        "lists.tasks" => DockText::TasksTab,
+        "app.properties" => DockText::SettingsTab,
+        "preview.layer" => DockText::LayerTab,
+        "preview.settings" => DockText::SliceSettingsTab,
+        "preview.summary" => DockText::SummaryTab,
+        "preview.peel" => DockText::PeelTab,
+        "support.rules" => DockText::RulesTab,
+        "support.edits" => DockText::EditsTab,
+        "graph.view" => DockText::GraphTab,
+        _ => return None,
+    })
 }
 
 /// The name of the layouts file in the config folder.
@@ -747,6 +783,10 @@ impl Behavior<Pane> for DockBehavior<'_> {
         let pane = tiles.get_pane(&tile_id);
         let Some(panel) = pane.and_then(|pane| PanelId::parse(&pane.panel).ok()) else {
             return button_response;
+        };
+        let button_response = match pane.and_then(|pane| tab_help(&pane.panel)) {
+            Some(help) => button_response.on_hover_text(self.env.strings.text(help)),
+            None => button_response,
         };
         button_response.context_menu(|ui| {
             let focus = PaneFocus::default();

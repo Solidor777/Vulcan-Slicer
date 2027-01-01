@@ -2,6 +2,7 @@
 //! The worker threads and the queues that feed them.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -107,14 +108,34 @@ pub(crate) struct Shared {
     state: Mutex<State>,
     work: Condvar,
     screen_work: Condvar,
+    /// A bit for each queue that holds a job, for loops to read without the lock.
+    queued: AtomicU32,
     waker: Mutex<Option<Waker>>,
     pub(crate) workers: usize,
 }
 
 impl Shared {
     pub(crate) fn push(&self, job: Job) {
+        self.insert(job, VecDeque::push_back);
+    }
+
+    /// Puts `job` ahead of the others of its queue.
+    pub(crate) fn push_first(&self, job: Job) {
+        self.insert(job, VecDeque::push_front);
+    }
+
+    /// Whether a job waits in a queue that is read before `queue`.
+    pub(crate) fn waits_before(&self, queue: Queue) -> bool {
+        self.queued.load(Ordering::Relaxed) & ((1 << queue as u32) - 1) != 0
+    }
+
+    fn insert(&self, job: Job, put: fn(&mut VecDeque<Job>, Job)) {
         let queue = job.queue as usize;
-        lock(&self.state).queues[queue].push_back(job);
+        {
+            let mut state = lock(&self.state);
+            put(&mut state.queues[queue], job);
+            self.queued.fetch_or(1 << queue, Ordering::Relaxed);
+        }
         self.work.notify_one();
         if queue < SCREEN_QUEUES {
             self.screen_work.notify_one();
@@ -155,6 +176,7 @@ impl Pool {
             }),
             work: Condvar::new(),
             screen_work: Condvar::new(),
+            queued: AtomicU32::new(0),
             waker: Mutex::new(None),
             workers: config.workers,
         });
@@ -178,6 +200,21 @@ impl Pool {
         let (job, task) = Task::create(&self.handle.0, queue, name, work);
         self.handle.0.push(job);
         task
+    }
+
+    /// Drops `value` on a worker, for a value whose release takes long. It waits in the
+    /// `Background` queue.
+    pub fn discard<T: Send + 'static>(&self, value: T) {
+        self.handle.0.push(Job {
+            queue: Queue::Background,
+            name: "task.discard",
+            counted: false,
+            submitted: Instant::now(),
+            run: Box::new(move || {
+                drop(value);
+                None
+            }),
+        });
     }
 
     /// Sets the function a worker calls whenever a task ends.
@@ -275,9 +312,12 @@ fn next_job(shared: &Shared, index: usize, screen: bool) -> Option<Job> {
     loop {
         let mut read = state.queues.iter_mut().take(queues);
         if let Some(job) = read.find_map(VecDeque::pop_front) {
+            let queue = job.queue as usize;
+            if state.queues[queue].is_empty() {
+                shared.queued.fetch_and(!(1 << queue), Ordering::Relaxed);
+            }
             state.workers[index] = Some(job.name);
             if job.counted {
-                let queue = job.queue as usize;
                 state.running[queue] += 1;
                 state.longest_wait[queue] = state.longest_wait[queue].max(job.submitted.elapsed());
             }

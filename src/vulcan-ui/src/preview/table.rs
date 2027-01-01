@@ -23,13 +23,13 @@ define_texts! {
         Height => "preview.table_height" = "Height",
         HeightHelp => "preview.table_height_help" = "The top of the layer above the plate.",
         Area => "preview.table_area" = "Area",
-        AreaHelp => "preview.table_area_help" = "What the layer cures.",
+        AreaHelp => "preview.table_area_help" = "How much of the layer hardens.",
         Pull => "preview.table_pull" = "Pull",
         PullHelp => "preview.table_pull_help"
-            = "The pull on the film, an estimate, not calibrated for your printer.",
+            = "How hard the layer pulls on the film as it comes off. A guess, not tested on your printer.",
         Time => "preview.table_time" = "Time",
         TimeHelp => "preview.table_time_help"
-            = "The exposure with the rests and moves of the layer.",
+            = "How long the layer takes: lighting, waiting and moving the plate.",
         Exposure => "preview.table_exposure" = "Exposure",
         ExposureHelp => "preview.table_exposure_help" = "How long the layer is lit.",
         RowHelp => "preview.table_row_help" = "Goes to this layer.",

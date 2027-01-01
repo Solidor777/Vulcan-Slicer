@@ -86,14 +86,14 @@ impl Boolean {
                 "Operation",
                 operations,
                 Value::Choice("subtract".to_owned()),
-                "What is done with the other model.",
+                "Whether to add the other model, cut it away, or keep only where they overlap.",
             ),
             made::def(
                 "clearance",
                 "Clearance",
                 clearance,
                 Value::mm(0.0),
-                "The gap a subtraction leaves round the other model.",
+                "Extra room left around the other model when cutting it away.",
             ),
         ];
         Boolean {

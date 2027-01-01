@@ -130,14 +130,7 @@ pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryErro
     registrar.command(command("shape.join", "Join", join, pair()))?;
     registrar.command(command("shape.subtract", "Subtract", subtract, subtracting))?;
     registrar.command(command("shape.intersect", "Intersect", intersect, pair()))?;
-    registrar.command(
-        command(
-            "shape.set_tool",
-            "Change the other model",
-            set_tool,
-            retooled,
-        )
-        .internal(),
-    )?;
+    registrar
+        .command(command("shape.set_tool", "Change other model", set_tool, retooled).internal())?;
     registrar.command(command("shape.print_too", "Print it too", print_too, of_step()).internal())
 }

@@ -12,7 +12,7 @@ define_texts! {
     enum AllLayersText {
         Picture => "preview.all_layers_picture" = "All layers picture",
         Help => "preview.all_layers_picture_help"
-            = "The plate from above: brighter is cured in more layers, white in all.",
+            = "The plate from above: brighter is hardened in more layers, white in all.",
     }
 }
 

@@ -135,6 +135,22 @@ fn find_says_when_nothing_matches() {
 }
 
 #[test]
+fn every_entry_of_find_has_its_own_name() {
+    let (mut bench, shown) = open_palette();
+    bench.import();
+
+    let mut labels = shown.borrow().labels.clone();
+    labels.sort();
+    let mut twice: Vec<&String> = labels
+        .windows(2)
+        .filter(|w| w[0] == w[1])
+        .map(|w| &w[0])
+        .collect();
+    twice.dedup();
+    assert!(twice.is_empty(), "{twice:?}");
+}
+
+#[test]
 fn find_knows_the_kinds_of_steps() {
     let (mut bench, shown) = open_palette();
     bench.import();

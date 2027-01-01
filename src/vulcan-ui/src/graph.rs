@@ -58,6 +58,12 @@ define_texts! {
             = "Template\nShows this step's result faintly beside the one you work on.",
         ImportAlwaysOn => "graph_view.import_always_on" = "On\nImport is always on.",
         Output => "graph_view.output" = "Output of {name}",
+        /// Hover text of an output.
+        OutputHelp => "graph_view.output_help" = "Drag from here to use this result in another step.",
+        /// Hover text of the word that shows all models.
+        SceneHelp => "graph_view.scene_help" = "Shows all the models.",
+        /// Hover text of Tidy.
+        TidyHelp => "graph_view.tidy_help" = "Lines the boxes up neatly.",
         MenuOpen => "graph_view.menu.open" = "Open",
         MenuShow => "graph_view.menu.show" = "Show this step",
         MenuFinal => "graph_view.menu.final" = "Show final",
@@ -236,7 +242,10 @@ impl GraphView {
         let row = |ui: &mut egui::Ui| {
             ui.horizontal(|ui| {
                 let scene = strings.text(GraphText::Scene);
-                if ui.selectable_label(name.is_none(), scene).clicked() && name.is_some() {
+                let scene = ui
+                    .selectable_label(name.is_none(), scene)
+                    .on_hover_text(strings.text(GraphText::SceneHelp));
+                if scene.clicked() && name.is_some() {
                     self.open(None);
                 }
                 if let Some(name) = name {
@@ -244,7 +253,10 @@ impl GraphView {
                     let _ = ui.selectable_label(true, name);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(strings.text(GraphText::Tidy)).clicked() {
+                    let tidy = ui
+                        .button(strings.text(GraphText::Tidy))
+                        .on_hover_text(strings.text(GraphText::TidyHelp));
+                    if tidy.clicked() {
                         self.tidy(cx);
                     }
                 });

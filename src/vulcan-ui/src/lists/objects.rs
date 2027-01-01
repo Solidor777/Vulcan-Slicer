@@ -168,13 +168,14 @@ impl ObjectsPanel {
                 };
                 model_menu(ui, cx, visible, &words);
             });
-            let (icon, key) = if visible {
-                (glyph::EYE, ListText::Hide)
+            let (icon, key, help) = if visible {
+                (glyph::EYE, ListText::Hide, ListText::HideHelp)
             } else {
-                (glyph::EYE_SLASH, ListText::Show)
+                (glyph::EYE_SLASH, ListText::Show, ListText::ShowHelp)
             };
             let label = cx.strings().format(key, &[("name", name)]);
-            if switch(ui, icon, &label, Some(visible), true).clicked() {
+            let eye = switch(ui, icon, &label, Some(visible), true);
+            if eye.on_hover_text(cx.strings().text(help)).clicked() {
                 let settings = [
                     ("objects", Value::RefList(vec![node])),
                     ("visible", Value::Bool(!visible)),

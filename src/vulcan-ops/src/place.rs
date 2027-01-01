@@ -59,14 +59,14 @@ impl Place {
                 "Keep proportions",
                 ParamType::Bool,
                 Value::Bool(true),
-                "Change the three factors together.",
+                "Changes all three sizes together.",
             ),
             def(
                 "pivot",
                 "Pivot",
                 ParamType::Point3,
                 Value::Point3(DVec3::ZERO),
-                "The point that turning and scaling keep still, in imported coordinates.",
+                "The point that stays still when you turn or resize.",
             ),
         ])
         .expect("the Place schema is valid");

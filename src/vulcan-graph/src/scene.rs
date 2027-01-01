@@ -177,7 +177,7 @@ fn attach_def() -> ParamDef {
     };
     let params = vec![
         spot("here", "Place here", "The place on this model."),
-        spot("there", "Place on the parent", "The place on the parent."),
+        spot("there", "Place on parent", "The place on the parent."),
         number(
             "turn",
             "Rotate",

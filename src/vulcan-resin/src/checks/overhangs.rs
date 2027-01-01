@@ -7,6 +7,8 @@
 //! part counts where it is wide. Vulcan measures from the layer below instead: what lies farther
 //! than a reach from it counts, however narrow. The reach is a length, so that it holds on every
 //! screen, and it is measured between squares of whole pixels, which costs runs and no picture.
+//! Round the tip of a support the reach is the caller's, as wide as what the tips are spread by:
+//! a flat underside prints on tips that stand apart, where from a wall it would sag.
 //! The farthest spots are searched by bound and branch: the distance changes no faster than the
 //! place does.
 
@@ -189,8 +191,78 @@ impl Overhangs {
     }
 }
 
-/// What a layer cures beyond the reach of the layer under it. It depends on those two layers
-/// only, so it can be worked out for many layers at once.
+/// Where supports touch the print, and how far round each such contact it is held.
+///
+/// A contact holds the layers that are near its height: those that a surface reaches which rises
+/// by a layer in each reach, the steepest of which anything is listed at all.
+#[derive(Debug, Clone, Default)]
+pub struct Contacts {
+    /// Millimetres from the screen's lower left corner, and above the plate.
+    at_mm: Vec<[f64; 3]>,
+    reach_mm: f64,
+    /// How far above or below a contact a layer's middle may be for the contact to hold it.
+    near_mm: f64,
+}
+
+impl Contacts {
+    /// Contacts at `at_mm`, each millimetres from the screen's lower left corner and above the
+    /// plate, that hold `reach_mm` round them, in layers `layer_mm` thick.
+    pub fn new(at_mm: Vec<[f64; 3]>, reach_mm: f64, layer_mm: f64) -> Contacts {
+        Contacts {
+            at_mm,
+            reach_mm,
+            near_mm: layer_mm * (1.0 + reach_mm / REACH_MM),
+        }
+    }
+
+    /// The pixels of `runs` of `layer`, whose middle is `height_mm` above the plate, that no
+    /// contact holds, each with its piece, in reading order.
+    fn leave(&self, mut runs: Vec<(Run, u32)>, layer: &Cured, height_mm: f64) -> Vec<(Run, u32)> {
+        let [pixel_x, _] = layer.pixel_mm();
+        let near: Vec<_> = self
+            .at_mm
+            .iter()
+            .filter(|at| (at[2] - height_mm).abs() <= self.near_mm)
+            .collect();
+        if near.is_empty() {
+            return runs;
+        }
+        let mut left = Vec::new();
+        for ((row, x0, x1), piece) in runs.drain(..) {
+            let [_, y_mm] = layer.pixel_centre([x0, row]);
+            // The columns whose centres each contact holds on this row.
+            let mut held: Vec<(u32, u32)> = near
+                .iter()
+                .filter_map(|&&[x, y, _]| {
+                    let half = (self.reach_mm.powi(2) - (y - y_mm).powi(2)).sqrt();
+                    // Not a number past the reach.
+                    (half >= 0.0).then(|| {
+                        let column = |mm: f64| (mm / pixel_x - 0.5).max(0.0);
+                        (
+                            column(x - half).ceil() as u32,
+                            column(x + half).floor() as u32 + 1,
+                        )
+                    })
+                })
+                .collect();
+            held.sort_unstable();
+            let mut from = x0;
+            for (a, b) in held {
+                if a.min(x1) > from {
+                    left.push(((row, from, a.min(x1)), piece));
+                }
+                from = from.max(b);
+            }
+            if from < x1 {
+                left.push(((row, from, x1), piece));
+            }
+        }
+        left
+    }
+}
+
+/// What a layer cures beyond the reach of the layer under it and of the supports. It depends on
+/// those two layers only, so it can be worked out for many layers at once.
 #[derive(Debug, Clone, Default)]
 pub struct Beyond {
     parts: Vec<Part>,
@@ -198,8 +270,9 @@ pub struct Beyond {
 
 impl Beyond {
     /// What `layer` cures farther than the reach from everything cured in `below`, the layer
-    /// under it; nothing for the first layer, which lies on the plate.
-    pub fn of(layer: &Cured, below: Option<&Cured>) -> Beyond {
+    /// under it, and that no contact of `supports` holds; nothing for the first layer, which lies
+    /// on the plate. `height_mm` is how far the middle of `layer` is above the plate.
+    pub fn of(layer: &Cured, below: Option<&Cured>, supports: &Contacts, height_mm: f64) -> Beyond {
         let Some(below) = below else {
             return Beyond::default();
         };
@@ -213,7 +286,7 @@ impl Beyond {
             return Beyond::default();
         }
         let under = Squares::of(below);
-        let far = under.beyond_reach(&bare);
+        let far = supports.leave(under.beyond_reach(&bare), layer, height_mm);
         let mut roots = Roots::new(far.len());
         join(&far, |&(run, _)| run, &mut roots);
         let mut part_of = vec![usize::MAX; far.len()];

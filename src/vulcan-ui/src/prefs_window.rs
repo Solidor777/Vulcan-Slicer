@@ -43,8 +43,7 @@ define_texts! {
         RenameName => "prefs.theme.rename_name" = "Rename theme",
         Delete => "prefs.theme.delete" = "Delete",
         DeleteName => "prefs.theme.delete_name" = "Delete theme",
-        CopyToChange => "prefs.theme.copy_to_change" = "Copy this theme to change it.",
-        CopyHelp => "prefs.theme.copy_help" = "Makes a theme of your own from this one.",
+        CopyHelp => "prefs.theme.copy_help" = "Makes a theme of your own from this one. Only a theme of your own can be changed.",
         RenameHelp => "prefs.theme.rename_help" = "Gives this theme another name.",
         DeleteHelp => "prefs.theme.delete_help" = "Deletes this theme; its file goes to the recycle bin.",
         ResetAll => "prefs.theme.reset_all" = "Reset all",
@@ -79,7 +78,7 @@ define_texts! {
         AddShortcutFace => "prefs.add_shortcut_face" = "Add",
         LimitMemory => "prefs.limit_memory" = "Limit memory",
         LimitMemoryHelp => "prefs.limit_memory_help"
-            = "Most memory for stored step results. Without a limit, a quarter of this computer's memory.",
+            = "The most memory used to keep finished results, so they need not be worked out again. Without a limit, a quarter of this computer's memory.",
         MemoryLimit => "prefs.memory_limit" = "Memory limit (GiB)",
         MemoryNote => "prefs.memory_note" = "Applies at the next start.",
         RemoteAllow => "prefs.remote_allow" = "Allow outside control",
@@ -591,7 +590,8 @@ fn memory(ui: &mut egui::Ui, strings: &Strings, limit: Option<u64>, answer: &mut
             let name = strings.text(PrefsText::MemoryLimit);
             let label = ui.label(name);
             let drag = egui::DragValue::new(&mut gib).range(1..=MAX_LIMIT_GIB);
-            ui.add(drag).labelled_by(label.id);
+            let help = strings.text(PrefsText::MemoryNote);
+            ui.add(drag).labelled_by(label.id).on_hover_text(help);
         });
         if gib != shown {
             answer
@@ -599,7 +599,6 @@ fn memory(ui: &mut egui::Ui, strings: &Strings, limit: Option<u64>, answer: &mut
                 .push(PrefsChange::MemoryLimit(Some(gib * GIB)));
         }
     }
-    ui.label(strings.text(PrefsText::MemoryNote));
 }
 
 /// The remote-control page: the switch, the reason the last start failed, the address a caller

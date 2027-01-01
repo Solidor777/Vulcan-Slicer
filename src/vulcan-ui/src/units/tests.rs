@@ -15,3 +15,12 @@ fn values_convert_between_display_and_stored_units() {
     assert!((from_display(Unit::Radian, 180.0) - half_turn).abs() < 1e-12);
     assert!((from_display(Unit::Dimensionless, 10.0) - 0.1).abs() < 1e-12);
 }
+
+/// A number below 1 whose third decimal is not 0 keeps it; every other number has two.
+#[test]
+fn a_fine_layer_height_is_shown_with_three_decimals() {
+    assert_eq!(display_number(Unit::Millimetre, 0.025), "0.025 mm");
+    assert_eq!(display_number(Unit::Millimetre, 0.05), "0.05 mm");
+    assert_eq!(display_number(Unit::Millimetre, 1.025), "1.02 mm");
+    assert_eq!(display_number(Unit::Millimetre, 0.9999), "1.00 mm");
+}

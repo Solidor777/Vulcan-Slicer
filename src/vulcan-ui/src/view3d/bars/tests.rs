@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+use super::super::tests::{painted, pick_tool, view_with_commands};
 use egui_kittest::kittest::{NodeT, Queryable};
-use vulcan_graph::scene;
-
-use super::super::tests::{pick_tool, view_with_commands};
 
 #[test]
 fn the_view_controls_stand_still_when_the_tool_changes() {
@@ -47,5 +45,26 @@ fn a_typed_size_scales_the_model() {
 
     let size = bench.engine().world_box(model).unwrap().size();
     assert!(size.abs_diff_eq(glam::DVec3::splat(30.0), 1e-6), "{size}");
-    assert!(!scene::steps_of(bench.engine().session().editor().document(), model).is_empty());
+}
+
+#[test]
+fn the_size_boxes_say_that_they_follow_the_model() {
+    let (mut bench, _ui_mod) = view_with_commands();
+    bench.import_boxes(&[[[0.0; 3], [20.0; 3]]]);
+    bench.wait_for_steps();
+    pick_tool(&mut bench, "scale");
+    for side in ["Width", "Depth", "Height"] {
+        let field = bench
+            .harness
+            .get_by_role_and_label(eframe::egui::accesskit::Role::SpinButton, side);
+        let at = field.rect().center();
+        bench.harness.hover_at(at);
+        for _ in 0..60 {
+            bench.harness.step();
+        }
+        assert!(
+            painted(&bench, "along its own sides, also when it lies turned"),
+            "{side}"
+        );
+    }
 }

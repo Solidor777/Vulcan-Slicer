@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The commands that go through the issues of the plate and hide them.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use vulcan_graph::{ChoiceOption, Message, ParamType, ParamValues, Value, built_in_name as name};
+use vulcan_graph::{
+    ChoiceOption, Message, ObjectId, ParamType, ParamValues, QualifiedName, Value,
+    built_in_name as name,
+};
 
 use super::rows::folded;
 use super::{Issue, IssueKind, IssueList, IssueSize, hidden_keys};
@@ -21,11 +25,15 @@ const ALL_KINDS: &str = "all";
 
 const NONE: &str = "issue.none";
 const ONLY_SMALL: &str = "issue.only_small";
+const TOLD: &str = "issue.only_problems";
+const NONE_OPEN: &str = "issue.none_open";
 const GONE: &str = "issue.gone";
 const NOT_CHECKED: &str = "issue.not_checked";
 const CHECK_FAILED: &str = "issue.check_failed";
 
-const TEXTS: [(&str, &str); 5] = [
+const TEXTS: [(&str, &str); 7] = [
+    (TOLD, "See the problems in the list."),
+    (NONE_OPEN, "No issue is open."),
     (NONE, "No issues."),
     (ONLY_SMALL, "Only small overhangs are left."),
     (GONE, "That issue is gone."),
@@ -60,7 +68,9 @@ pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryErro
     let show_all = CommandDef::new(command_id("issue.show_all"), "Show all issues", show_all);
     registrar.command(show_all)?;
     let close = CommandDef::new(command_id("issue.close"), "Close issue", close);
-    registrar.command(close)?;
+    let none_open = QualifiedName::parse(NONE_OPEN).expect("a built-in message key is valid");
+    registrar
+        .command(close.with_enabled_because(|session, _| session.issue().is_some(), none_open))?;
     let on = setting("on", "On", ParamType::Bool, None, "Whether each has a row.");
     let show_small = CommandDef::new(
         command_id("issue.show_small"),
@@ -78,11 +88,7 @@ pub(super) fn register(registrar: &mut Registrar<'_>) -> Result<(), RegistryErro
         options: kinds.collect(),
     };
     let kinds = setting("kind", "Kind", kinds, None, "The one kind of issue shown.");
-    let show_kind = CommandDef::new(
-        command_id("issue.show_kind"),
-        "Show kind of issue",
-        show_kind,
-    );
+    let show_kind = CommandDef::new(command_id("issue.show_kind"), "Show issue kind", show_kind);
     registrar.command(show_kind.with_params(schema(vec![kinds])).internal())?;
     let orders = ParamType::Choice {
         options: IssueSort::ALL
@@ -224,13 +230,22 @@ fn refused(key: &str) -> CommandError {
 }
 
 /// Why `list`, shown as `view` says, has no issue to go to.
-fn why_none(list: &IssueList, view: IssueView) -> CommandError {
+fn why_none(
+    list: &IssueList,
+    view: IssueView,
+    told: &BTreeSet<(ObjectId, IssueKind)>,
+) -> CommandError {
+    let is_told = |issue: &Issue| {
+        let model = issue.model;
+        model.is_some_and(|model| told.contains(&(model, issue.kind)))
+    };
     refused(match list.state {
         CheckState::Checking { .. } => NOT_CHECKED,
         CheckState::Failed => CHECK_FAILED,
         CheckState::NoPrinter => slice::NO_MACHINE,
         CheckState::NoResin => slice::NO_RESIN,
         CheckState::Ready if !list.unchecked.is_empty() => CHECK_FAILED,
+        CheckState::Ready if list.rows(view).into_iter().any(is_told) => TOLD,
         CheckState::Ready if list.rows(view).into_iter().any(|issue| folded(issue, view)) => {
             ONLY_SMALL
         }
@@ -278,7 +293,7 @@ fn step(context: &mut CommandContext<'_>, forward: bool) -> Result<(), CommandEr
     let rows = list.stepped(session.issue_view(), session.found_told());
     let count = rows.len();
     if count == 0 {
-        return Err(why_none(&list, session.issue_view()));
+        return Err(why_none(&list, session.issue_view(), session.found_told()));
     }
     // The rows that "next" and "previous" count from.
     let (after, before) = match session.chosen_issue() {

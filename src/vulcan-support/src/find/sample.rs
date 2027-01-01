@@ -23,6 +23,17 @@ const END_SHARE: i32 = 3;
 /// degrees, which a square has and a circle wider than a few arms does not.
 const CORNER_TURN_COS: f32 = 0.707;
 
+/// How far a place of a piece that supports are spread over, `spacing_mm` apart, can be from the
+/// nearest of them, millimetres.
+///
+/// Each point of the grid that fills the gaps is nearer to a support than `FILL_REACH` of the
+/// spacing, and a place between those points is at most half a diagonal of the grid from one.
+pub fn widest_reach_mm(spacing_mm: f32) -> f32 {
+    let filled = FILL_REACH.0 as f32 / FILL_REACH.1 as f32;
+    let between = std::f32::consts::FRAC_1_SQRT_2 / FILL_STEPS as f32;
+    spacing_mm * (filled + between)
+}
+
 /// Where supports go on one unsupported piece, as cells: corners, outline, then a grid-anchored
 /// lattice so layers agree; `room` is `inset` cells in, a narrow piece uses its own; never empty.
 ///
@@ -62,6 +73,22 @@ pub(super) fn sample_piece(piece: &Field, room: &Field, inset: i32, spacing: i32
         return middle_of(room).into_iter().collect();
     }
     points
+}
+
+/// Where supports go on one piece that is held all over: those of [`sample_piece`], and one at
+/// each end that [`sample_ends`] finds with none close to it.
+pub(super) fn sample_whole(piece: &Field, room: &Field, inset: i32, spacing: i32) -> Vec<[i32; 2]> {
+    let mut cells = sample_piece(piece, room, inset, spacing);
+    // The end of a toe is held unless a spot stands close to it, not only within the spacing.
+    let reach = end_reach(spacing);
+    for end in sample_ends(piece, room, inset, spacing) {
+        let near =
+            |cell: &[i32; 2]| (cell[0] - end[0]).pow(2) + (cell[1] - end[1]).pow(2) < reach.pow(2);
+        if !cells.iter().any(near) {
+            cells.push(end);
+        }
+    }
+    cells
 }
 
 /// How far a support at a toe's end holds, in cells, for a piece sampled `spacing` apart: what

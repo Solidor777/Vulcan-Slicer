@@ -10,6 +10,7 @@ use vulcan_graph::scene::{PLATE, SLICE};
 use vulcan_graph::{KindId, ObjectId, Value};
 
 use super::*;
+use crate::View3dUiMod;
 use crate::fixtures::{PanelBench, scratch_dir};
 use crate::lists::issues::kind_colour;
 use crate::preview::PreviewUiMod;
@@ -68,7 +69,8 @@ fn disc() -> (PanelBench, Arc<SeenLayer>) {
 
 /// The layer panel over the ASCII STL `text` on a Saturn 3, with the picture of layer `layer`.
 fn on_saturn(text: &str, layer: u32) -> (PanelBench, Arc<SeenLayer>) {
-    let commands: Vec<Box<dyn Mod>> = vec![Box::new(PreviewUiMod)];
+    let commands: Vec<Box<dyn Mod>> =
+        vec![Box::new(PreviewUiMod), Box::new(View3dUiMod::default())];
     let mut bench = PanelBench::with_mods(Box::<LayerPanel>::default(), commands);
     let folder = scratch_dir();
     let path = folder.join("model.stl");
@@ -142,6 +144,22 @@ fn lit(grey: &[u8], dots: usize) -> [[usize; 2]; 2] {
         let along = at.iter().map(|at| at[axis]);
         [along.clone().min().unwrap(), along.max().unwrap()]
     })
+}
+
+#[test]
+fn a_layer_not_drawn_yet_is_named_and_the_picture_of_another_dimmed() {
+    // Nothing here asks the engine for a picture, so that of layer 6 stays.
+    let (mut bench, _) = disc();
+    bench.run("view.layer", &[("layer", Value::Int(9))]);
+    for _ in 0..3 {
+        bench.harness.step();
+    }
+    bench.harness.get_by_label("Layer 10 of 40");
+    let dimmed = bench.harness.output().shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, Shape::Mesh(mesh)
+            if mesh.vertices.iter().all(|at| at.color == Color32::from_gray(OLD_TINT)))
+    });
+    assert!(dimmed, "the picture of another layer is not dimmed");
 }
 
 #[test]

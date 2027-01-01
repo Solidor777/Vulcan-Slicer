@@ -23,26 +23,26 @@ define_texts! {
         WithHelp => "preview.compare_with_help" = "What the layer is compared with.",
         Layers => "preview.compare_layers" = "Layers",
         LayersHelp => "preview.compare_layers_help"
-            = "3, 5 or 7 layers of onion skin, or how far the other layer of a split is from this one.",
+            = "How many layers are shown around this one, or how far away the other layer of a split view is.",
         Off => "preview.compare_off" = "Off",
         OffHelp => "preview.compare_off_help" = "Shows this layer alone.",
         Below => "preview.compare_below" = "Below",
         BelowHelp => "preview.compare_below_help"
-            = "Blue shows what only the layer below cures.",
+            = "Marks what only the layer below hardens.",
         Above => "preview.compare_above" = "Above",
         AboveHelp => "preview.compare_above_help"
-            = "Orange shows what only the layer above cures.",
+            = "Marks what only the layer above hardens.",
         Both => "preview.compare_both" = "Both",
         BothHelp => "preview.compare_both_help"
-            = "Blue shows what the layer below cures and this one does not, orange the same for the layer above.",
+            = "Marks what the layer below or above hardens and this one does not, each in its own colour.",
         Shared => "preview.compare_shared" = "Shared",
         SharedHelp => "preview.compare_shared_help"
-            = "Green shows what this layer and its neighbours all cure.",
+            = "Marks what this layer and the layers next to it all harden.",
         Onion3 => "preview.compare_onion_3" = "Onion 3",
         Onion5 => "preview.compare_onion_5" = "Onion 5",
         Onion7 => "preview.compare_onion_7" = "Onion 7",
         OnionHelp => "preview.compare_onion_help"
-            = "Shows the layers around this one, fainter the further they are: blue below, orange above.",
+            = "Shows the layers around this one, fainter the further away they are.",
         SplitDown10 => "preview.compare_split_down_10" = "Split -10",
         SplitDown1 => "preview.compare_split_down_1" = "Split -1",
         SplitUp1 => "preview.compare_split_up_1" = "Split +1",

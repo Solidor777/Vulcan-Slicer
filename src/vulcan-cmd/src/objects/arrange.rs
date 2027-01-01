@@ -162,7 +162,7 @@ pub(crate) fn arrange_command() -> CommandDef {
             "Rotate models",
             ParamType::Bool,
             Some(Value::Bool(true)),
-            "Allow quarter turns about the vertical.",
+            "Lets models turn a quarter circle to fit closer together.",
         ),
     ];
     CommandDef::job(command_id("plate.arrange"), "Arrange", start)

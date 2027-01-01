@@ -477,6 +477,16 @@ fn a_fold_stays_in_one_piece_and_goes_with_its_last_step() {
 }
 
 #[test]
+fn a_step_cannot_be_added_without_a_model() {
+    let mods: [&dyn Mod; 3] = [&SceneKinds, &StepMod, &GraphMod];
+    let session = Session::new(Arc::new(Registry::from_mods(mods).unwrap()));
+
+    let why = session.disabled_reason(&cmd("step.add")).unwrap();
+
+    assert_eq!(session.registry().text(&why), "Select a model first.");
+}
+
+#[test]
 fn fold_says_why_it_cannot_run() {
     let (mut session, model, [import, place]) = session();
     let second = add_last(&mut session, model);

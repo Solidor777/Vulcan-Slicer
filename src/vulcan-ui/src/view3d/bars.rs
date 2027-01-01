@@ -9,7 +9,7 @@ use std::path::Path;
 
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, InnerResponse, Rect, Ui};
+use eframe::egui::{self, Id, InnerResponse, Rect, Ui};
 use glam::DVec3;
 use vulcan_cmd::{Action, ParamValues, Value};
 use vulcan_graph::frames::{turn_angles, turn_matrix};
@@ -19,13 +19,14 @@ use vulcan_render::{GizmoDrawing, GizmoLine};
 use super::drag::{cancel_drag, centre_value, scale_settings, settings, shown_steps};
 use super::scene::{Target, selected_nodes, text};
 use super::{Tool, command_id, name};
-use crate::editors::{show_field, take_cancelled_gestures};
+use crate::editors::{show_field, take_cancelled_gestures, taken_back, with_help};
 use crate::invoke::select_all;
 use crate::labels::shortcut_text;
 use crate::palette::PaletteText;
+use crate::shortcuts::claim_escape;
 use crate::strings::{Text, define_texts};
 use crate::theme::{self, Role};
-use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
+use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit};
 
 define_texts! {
     pub enum View3dText {
@@ -62,7 +63,7 @@ define_texts! {
         DrainHoleHelp => "view3d.drain_hole_help"
             = "Add holes that let resin out. Drag a hole to move it, Delete removes it.",
         PaintHelp => "view3d.paint_help"
-            = "Paint where a skin or supports go. [ and ] change the brush size.",
+            = "Paint where a rough surface or supports go. [ and ] change the brush size.",
         PickSupportHelp => "view3d.pick_support_help" = "Click a support to select it.",
         AddSupportHelp => "view3d.add_support_help" = "Click a model to add a support.",
         BraceHelp => "view3d.brace_help" = "Click two supports to brace them.",
@@ -96,13 +97,18 @@ define_texts! {
         Depth => "view3d.depth" = "Depth",
         Height => "view3d.height" = "Height",
         PaintSkin => "view3d.paint_skin" = "Skin",
-        PaintSkinHelp => "view3d.paint_skin_help" = "Paints where the skin goes.",
+        PaintSkinHelp => "view3d.paint_skin_help" = "Paints where the rough surface (skin) goes.",
         PaintSupports => "view3d.paint_supports" = "Supports",
-        PaintSupportsHelp => "view3d.paint_supports_help" = "Paints where supports go.",
+        PaintSupportsHelp => "view3d.paint_supports_help" = "Paints where supports (thin struts that hold the model up) go.",
         ChooseToPaint => "view3d.choose_to_paint" = "Choose what to paint.",
         AddSupportsFirst => "view3d.add_supports_first" = "Add supports first.",
         NothingHollow => "view3d.nothing_hollow" = "Nothing hollow here yet.",
         Section => "view3d.section" = "Cross-section",
+        SectionHelp => "view3d.section_help"
+            = "Cuts the picture open so you can see inside. The models do not change.",
+        LayersHelp => "view3d.layers_help" = "Cuts level, the way the layers lie.",
+        AxisXHelp => "view3d.axis_x_help" = "Cuts upright, across the width of the plate.",
+        AxisYHelp => "view3d.axis_y_help" = "Cuts upright, across the depth of the plate.",
         Flip => "view3d.flip" = "Flip",
         FlipHelp => "view3d.flip_help" = "Keeps the other side of the cut.",
         Slab => "view3d.slab" = "Slab",
@@ -140,13 +146,34 @@ define_texts! {
         TransitionLayers => "view3d.transition_layers" = "Transition layers",
         Overhang => "view3d.overhang" = "Overhang",
         OverhangHelp => "view3d.overhang_help"
-            = "Faces that look down: yellow within 60 degrees of flat, red within 45.",
+            = "Marks faces that look down, the flatter ones more strongly. They may need supports.",
         Zones => "view3d.zones" = "Exposure zones",
         ZonesHelp => "view3d.zones_help"
-            = "Blue marks the bottom layers, light blue the transition layers. Needs a printer and a resin.",
+            = "Marks the bottom layers and the transition layers after them. Needs a printer and a resin.",
         Contact => "view3d.contact" = "Plate contact",
         ContactHelp => "view3d.contact_help"
-            = "Orange marks what the first layer cures. Needs a printer and a resin.",
+            = "Whether the print will stay on the build plate: the more of it that lies on the plate, the better. Needs a printer and a resin.",
+        OnPlate => "view3d.on_plate" = "On the plate",
+        OnPlateHelp => "view3d.on_plate_help" = "Faces that stick to the build plate.",
+        LowUnderside => "view3d.low_underside" = "Low underside",
+        LowUndersideHelp => "view3d.low_underside_help"
+            = "Faces that look down just above the plate, on a model without supports. They may print badly; add supports under them.",
+        ContactArea => "view3d.contact_area" = "Contact: {area} mm²",
+        ContactShare => "view3d.contact_share" = "{share} % of largest layer",
+        NoContact => "view3d.no_contact" = "Not on plate",
+        Excellent => "view3d.excellent" = "Excellent",
+        Good => "view3d.good" = "Good",
+        Weak => "view3d.weak" = "Weak",
+        Poor => "view3d.poor" = "Poor",
+        SliceForContact => "view3d.slice_for_contact" = "Slice for area",
+        PullHelp => "view3d.pull_help"
+            = "Peel force: how hard the printer pulls when it lifts a layer off the clear film. Each part has the colour of its own pull. A suction cup, a hollow that sticks to the film, adds its pull to the walls round it.",
+        Largest => "view3d.largest_pull" = "Largest: {value}",
+        LargestHelp => "view3d.largest_pull_help" = "The strongest pull on any one part.",
+        Stable => "view3d.stable" = "Stable",
+        Tipping => "view3d.tipping" = "Likely to tip",
+        /// Placeholders: `verdict`, `area`.
+        VerdictArea => "view3d.verdict_area" = "{verdict}, {area} mm² on plate",
         Show => "view3d.show" = "Show",
         ShowHelp => "view3d.show_help" = "What shows besides the models, and the light on them.",
         Issues => "view3d.issues" = "Issues",
@@ -157,7 +184,7 @@ define_texts! {
         Length => "view3d.length" = "{length} mm",
         Balance => "view3d.balance" = "Balance",
         BalanceHelp => "view3d.balance_help"
-            = "Shows where the weight falls; red means it may need a wider foot.",
+            = "Shows where the weight falls. Stable: the weight is over the part that sticks to the plate. Likely to tip: it is beside it, so widen the foot or add supports.",
         CutPart => "view3d.cut_part" = "Cut part",
         CutPartHelp => "view3d.cut_part_help" = "Draws what is cut away faintly.",
         CutPartNeedsCut => "view3d.cut_part_needs_cut" = "Turn on Cross-section first.",
@@ -176,9 +203,9 @@ define_texts! {
         AxisZ => "view3d.axis_z" = "Z",
         Cut => "view3d.cut" = "Cut model",
         ChooseModel => "view3d.choose_model" = "Choose a model first.",
-        PlaneXHelp => "view3d.plane_x_help" = "Sets the plane across X.",
-        PlaneYHelp => "view3d.plane_y_help" = "Sets the plane across Y.",
-        PlaneZHelp => "view3d.plane_z_help" = "Sets the plane across Z.",
+        PlaneXHelp => "view3d.plane_x_help" = "Cuts upright, across the width.",
+        PlaneYHelp => "view3d.plane_y_help" = "Cuts upright, across the depth.",
+        PlaneZHelp => "view3d.plane_z_help" = "Cuts level.",
         SideA => "view3d.side_a" = "A",
         SideB => "view3d.side_b" = "B",
         Attach => "view3d.attach" = "Attach",
@@ -199,8 +226,24 @@ define_texts! {
         SupportsApartHelp => "view3d.supports_apart_help" = "Join the two models to support them as one.",
         Join => "view3d.join" = "Join",
         Fill => "view3d.fill" = "Fill",
+        MoveFieldHelp => "view3d.move_field_help"
+            = "Where the model is. X goes left to right, Y front to back, Z up.",
+        TurnFieldHelp => "view3d.turn_field_help"
+            = "Turns the model around a line. X goes left to right, Y front to back, Z up.",
+        ScaleFieldHelp => "view3d.scale_field_help"
+            = "How big the model is compared with its file. 100 % is unchanged.",
+        WidthHelp => "view3d.width_help"
+            = "How wide the model is along its own sides, also when it lies turned.",
+        DepthHelp => "view3d.depth_help"
+            = "How deep the model is along its own sides, also when it lies turned.",
+        HeightHelp => "view3d.height_help"
+            = "How tall the model is along its own sides, also when it lies turned.",
+        FillHelp => "view3d.fill_help"
+            = "One click paints a whole area, up to where the surface bends sharply.",
         Erase => "view3d.erase" = "Erase",
+        EraseHelp => "view3d.erase_help" = "Takes paint away instead of adding it.",
         Clear => "view3d.clear" = "Clear",
+        ClearHelp => "view3d.clear_help" = "Removes all the paint of this step.",
         /// Placeholder: `step`.
         PaintingStep => "view3d.painting_step" = "Painting: {step}",
         PaintingNewSkin => "view3d.painting_new_skin" = "Painting a new skin",
@@ -211,7 +254,7 @@ define_texts! {
         Measure => "view3d.measure" = "Measure",
         MeasureHelp => "view3d.measure_help" = "Click twice for a distance. Escape ends.",
         /// Placeholders: `length`, `x`, `y`, `z`.
-        Measured => "view3d.measured" = "{length} mm (x {x}, y {y}, z {z})",
+        Measured => "view3d.measured" = "{length} mm (across {x}, deep {y}, up {z})",
         Play => "view3d.play" = "Play",
         PlayHelp => "view3d.play_help" = "Moves up through the layers. A key stops it.",
         SpeedHelp => "view3d.speed_help" = "How fast to play; 1× is 10 layers a second.",
@@ -476,7 +519,11 @@ impl ArrangeBar {
                 field
                     .on_hover_text(&gap.help)
                     .on_disabled_hover_text(&gap.help);
-                if let Some(typed) = typed
+                let gesture = typed.as_ref().and_then(|typed| typed.gesture);
+                let id = Id::unique("arrange_gap");
+                if let Some(before) = taken_back(ui.ctx(), id, self.gap_mm, gesture) {
+                    self.gap_mm = before;
+                } else if let Some(typed) = typed
                     && let ParamEdit::Set(Value::Number { value, .. }) = typed.edit
                 {
                     self.gap_mm = Some(value);
@@ -502,6 +549,9 @@ pub(super) fn how_many(ui: &mut Ui, cx: &mut PanelContext<'_>, text: &mut String
         let response = ui.add(edit).accessible_name(&question);
         InnerResponse::new(response.clone(), response)
     });
+    if response.has_focus() {
+        claim_escape(ui.ctx());
+    }
     if !response.lost_focus() {
         // Typing replaces the number the box starts with.
         if !response.has_focus() {
@@ -552,7 +602,7 @@ fn numbers(
     keep_on_plate: bool,
     drag: &mut Option<NumberDrag>,
 ) {
-    let (label, unit, held) = match tool {
+    let (label, help, unit, held) = match tool {
         Tool::Select
         | Tool::LayOnFace
         | Tool::Cut
@@ -560,10 +610,26 @@ fn numbers(
         | Tool::DrainHole
         | Tool::Paint
         | Tool::Measure => return,
-        Tool::Move => (View3dText::Move, Unit::Millimetre, target.moved),
-        Tool::Turn => (View3dText::Turn, Unit::Radian, target.turn),
-        Tool::Scale => (View3dText::Scale, Unit::Dimensionless, target.scale),
+        Tool::Move => (
+            View3dText::Move,
+            View3dText::MoveFieldHelp,
+            Unit::Millimetre,
+            target.moved,
+        ),
+        Tool::Turn => (
+            View3dText::Turn,
+            View3dText::TurnFieldHelp,
+            Unit::Radian,
+            target.turn,
+        ),
+        Tool::Scale => (
+            View3dText::Scale,
+            View3dText::ScaleFieldHelp,
+            Unit::Dimensionless,
+            target.scale,
+        ),
     };
+    let help = cx.strings().text(help);
     if !ui.input(|input| input.pointer.any_down() || input.pointer.any_released()) {
         *drag = None;
     }
@@ -609,7 +675,7 @@ fn numbers(
         // stays.
         let salt = (tool.id(), &target.nodes, axis);
         let value = (now[axis], unit);
-        if let Some((value, gesture)) = number(ui, cx, names, (full, ty), value, salt) {
+        if let Some((value, gesture)) = number(ui, cx, names, (full, ty, help), value, salt) {
             set(axis, value, gesture);
         }
     }
@@ -626,8 +692,13 @@ fn numbers(
         // Percentages and sizes do not fit one row of a panel beside each other.
         ui.end_row();
         let unit = Unit::Millimetre;
-        let sides = [View3dText::Width, View3dText::Depth, View3dText::Height];
-        for (axis, side) in sides.into_iter().enumerate() {
+        let sides = [
+            (View3dText::Width, View3dText::WidthHelp),
+            (View3dText::Depth, View3dText::DepthHelp),
+            (View3dText::Height, View3dText::HeightHelp),
+        ];
+        for (axis, (side, help)) in sides.into_iter().enumerate() {
+            let help = cx.strings().text(help);
             let side = cx.strings().text(side).to_owned();
             let ty = ParamType::Number {
                 unit,
@@ -636,7 +707,7 @@ fn numbers(
             };
             let salt = ("size", &target.nodes, axis);
             let value = (per_mm[axis] * now[axis], unit);
-            let full = (side.clone(), ty);
+            let full = (side.clone(), ty, help);
             if let Some((value, gesture)) = number(ui, cx, &[&side], full, value, salt) {
                 set(axis, value / per_mm[axis], gesture);
             }
@@ -662,7 +733,16 @@ fn numbers(
             settings(nodes, vec![("by", Value::Point3(wanted - now))]),
         ),
         Tool::Turn => {
-            let turned = turn_matrix(wanted) * turn_matrix(now).transpose();
+            // A drag of several models that drop back to the plate turns them anew from where it
+            // began, as the ring does.
+            let anew = gesture.filter(|_| keep_on_plate && nodes.len() > 1);
+            let from = if let Some(gesture) = anew {
+                cx.cancel_gesture(gesture);
+                held
+            } else {
+                now
+            };
+            let turned = turn_matrix(wanted) * turn_matrix(from).transpose();
             let values = vec![
                 ("by", Value::Rotation(turn_angles(turned, DVec3::ZERO))),
                 ("centre", centre_value(nodes, centre)),
@@ -697,14 +777,14 @@ fn number(
     ui: &mut Ui,
     cx: &mut PanelContext<'_>,
     names: &[&str],
-    (full, ty): (String, ParamType),
+    (full, ty, help): (String, ParamType, &str),
     (value, unit): (f64, Unit),
     salt: impl std::hash::Hash + std::fmt::Debug,
 ) -> Option<(f64, Option<GestureId>)> {
     let def = ParamDef {
         name: name("value"),
         label: full,
-        help: String::new(),
+        help: help.to_owned(),
         ty,
         default: None,
     };
@@ -714,7 +794,11 @@ fn number(
         enabled: true,
     };
     let typed = named(ui, names, |ui| {
-        ui.push_id(salt, |ui| param_field(ui, &def, &value, &env))
+        ui.push_id(salt, |ui| {
+            let (typed, field) = show_field(ui, &def, &value, &env);
+            with_help(field, &def.help);
+            typed
+        })
     });
     let typed = typed?;
     match typed.edit {

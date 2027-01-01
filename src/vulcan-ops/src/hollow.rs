@@ -91,21 +91,21 @@ impl Hollow {
                 "Wall",
                 wall,
                 Value::mm(WALL_MM),
-                "How thick the wall that is left is.",
+                "How thick the shell of the hollow model is. Too thin can break.",
             ),
             made::def(
                 "pattern",
                 "Pattern inside",
                 patterns,
                 Value::Choice("none".to_owned()),
-                "A structure that stiffens the hollow; None leaves it empty.",
+                "A lattice inside that stiffens the hollow model; None leaves it empty.",
             ),
             made::def(
                 "cell",
                 "Cell size",
                 cell,
                 Value::mm(CELL_MM),
-                "The size of one cell of the pattern.",
+                "How big each cell of the lattice is.",
             ),
             made::def(
                 "amount",
@@ -115,7 +115,7 @@ impl Hollow {
                     value: AMOUNT,
                     unit: Unit::Dimensionless,
                 },
-                "The share of the cavity the pattern is sized for, 1 for all of it.",
+                "How much of the hollow the lattice is made for; 1 is all of it.",
             ),
         ];
         Hollow {

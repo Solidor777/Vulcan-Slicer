@@ -26,7 +26,7 @@ fn grid_dot(picture: &[u8]) -> [u8; 3] {
 
 #[test]
 fn print_pictures_keep_their_colours() {
-    let picture = ViewPictures::default()
+    let picture = ViewPictures
         .draw(&[], DVec3::splat(100.0), [SIDE, SIDE])
         .expect("a graphics device");
     assert_eq!(corner(&picture), [41, 43, 48]);

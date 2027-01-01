@@ -76,28 +76,28 @@ impl Repair {
                 "Join distance",
                 distance,
                 Value::mm(JOIN_DISTANCE_MM),
-                "Corners this close to each other or to an open edge are joined.",
+                "Points this close together are joined, which closes small cracks.",
             ),
             made::def(
                 "fill_holes",
                 "Fill holes",
                 ParamType::Bool,
                 Value::Bool(true),
-                "Close the holes that are left with new triangles.",
+                "Closes the holes that remain with new surface.",
             ),
             made::def(
                 "rebuild",
                 "Rebuild",
                 ParamType::Bool,
                 Value::Bool(false),
-                "Draw the whole surface anew from what is inside and what is outside.",
+                "Makes a whole new surface around the model. Use when the other repairs fail.",
             ),
             made::def(
                 "fineness",
                 "Fineness",
                 fineness,
                 Value::mm(FINENESS_MM),
-                "The size of the steps a surface is drawn anew in.",
+                "How fine the new surface is; smaller keeps more detail.",
             ),
         ];
         Repair {

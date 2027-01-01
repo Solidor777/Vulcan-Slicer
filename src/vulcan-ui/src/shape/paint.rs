@@ -18,9 +18,11 @@ define_texts! {
         /// Placeholder: `count`.
         Fills => "shape_panel.fills" = "{count} fills",
         Paint => "shape_panel.paint" = "Paint",
+        PaintHelp => "shape_panel.paint_help" = "Lets you colour the places on the model with a brush.",
         Clear => "shape_panel.clear" = "Clear",
+        ClearHelp => "shape_panel.clear_help" = "Removes all the paint of this step.",
         Shared => "shape_panel.paint_shared"
-            = "All painted area rules of this step use the same paint.",
+            = "Lets you colour the places on the model with a brush. All painted area rules of this step use the same paint.",
     }
 }
 
@@ -73,8 +75,15 @@ fn places(ui: &mut egui::Ui, cx: &PanelContext<'_>, step: ObjectId) {
 }
 
 /// The button that selects `step`, shows `workspace` and turns the Paint tool on there.
-fn paint_button(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId, workspace: &str) {
-    if !ui.button(cx.strings().text(PaintText::Paint)).clicked() {
+fn paint_button(
+    ui: &mut egui::Ui,
+    cx: &mut PanelContext<'_>,
+    step: ObjectId,
+    workspace: &str,
+    help: PaintText,
+) {
+    let button = ui.button(cx.strings().text(PaintText::Paint));
+    if !button.on_hover_text(cx.strings().text(help)).clicked() {
         return;
     }
     let session = cx.session();
@@ -97,9 +106,14 @@ pub(crate) fn line(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: ObjectId)
     let painted = items(cx, step);
     ui.horizontal_wrapped(|ui| {
         ui.label(summary(strings, painted));
-        paint_button(ui, cx, step, "prepare");
+        paint_button(ui, cx, step, "prepare", PaintText::PaintHelp);
         let clear = egui::Button::new(strings.text(PaintText::Clear));
-        if ui.add_enabled(!painted.is_empty(), clear).clicked()
+        let clear = ui.add_enabled(!painted.is_empty(), clear);
+        let help = strings.text(PaintText::ClearHelp);
+        if clear
+            .on_hover_text(help)
+            .on_disabled_hover_text(help)
+            .clicked()
             && let Some(model) = owner(cx.session(), step)
         {
             let settings = vec![
@@ -118,10 +132,12 @@ pub(crate) fn on_card(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, step: Object
     let strings = cx.strings();
     ui.horizontal_wrapped(|ui| {
         ui.label(summary(strings, items(cx, step)));
-        paint_button(ui, cx, step, "support");
+        let help = if rules > 1 {
+            PaintText::Shared
+        } else {
+            PaintText::PaintHelp
+        };
+        paint_button(ui, cx, step, "support", help);
     });
-    if rules > 1 {
-        ui.weak(strings.text(PaintText::Shared));
-    }
     places(ui, cx, step);
 }

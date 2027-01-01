@@ -3,6 +3,7 @@
 //! the issues and repairs marked on them and the comparison with other layers.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use egui::{Color32, CursorIcon, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
 use vulcan_cmd::plate::machine;
@@ -26,7 +27,7 @@ use crate::properties::slice_step;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
 use crate::theme::{self, Role};
-use crate::{PanelContext, PanelView};
+use crate::{PanelContext, PanelView, units};
 
 mod compare;
 mod filters;
@@ -57,7 +58,7 @@ define_texts! {
         Fit => "preview.fit" = "Fit",
         FitHelp => "preview.fit_help" = "Shows the whole layer.",
         Actual => "preview.actual" = "1:1",
-        ActualHelp => "preview.actual_help" = "One screen pixel to a printer pixel.",
+        ActualHelp => "preview.actual_help" = "Shows each printer pixel as one dot on your screen.",
         Picture => "preview.picture" = "Layer picture",
         SplitLine => "preview.split_line" = "Split line",
         SplitLineHelp => "preview.split_line_help" = "Drag to move the split.",
@@ -78,6 +79,9 @@ const KEY_PAN: f32 = 40.0;
 const LEAST_HEIGHT: f32 = 80.0;
 /// What an old layer is multiplied with, a grey.
 const OLD_TINT: u8 = 110;
+/// How long the picture of another layer than the one asked for stays bright, seconds. While the
+/// slider moves and pictures keep up, each is replaced sooner, so nothing flickers.
+const DIM_AFTER_S: f64 = 0.25;
 /// How wide the split line is grabbed, points.
 const SPLIT_GRAB: f32 = 9.0;
 /// The room left round the issue the picture moves to, as a share of the issue.
@@ -494,6 +498,8 @@ pub(super) struct LayerPanel {
     measure: Measure,
     /// The height the rows under the picture took last, points.
     below: Option<f32>,
+    /// The picture of another layer than the one asked for, and since when it is shown.
+    behind: Option<(f64, Arc<SeenLayer>)>,
 }
 
 impl Default for LayerPanel {
@@ -509,6 +515,7 @@ impl Default for LayerPanel {
             traced: None,
             measure: Measure::default(),
             below: None,
+            behind: None,
         }
     }
 }
@@ -527,8 +534,10 @@ impl LayerPanel {
         let Some(seen) = cx.seen_layer().filter(|_| info.layers > 0) else {
             return;
         };
+        // The layer the slider stands on, whose picture may still be on its way.
+        let wanted = cx.session().view_state().layer.min(info.layers - 1);
         let strings = cx.strings();
-        let number = grouped(u64::from(seen.index) + 1);
+        let number = grouped(u64::from(wanted) + 1);
         let count = grouped(u64::from(info.layers));
         let args = [("number", number.as_str()), ("count", &count)];
         ui.strong(strings.format(LayerText::Heading, &args));
@@ -537,10 +546,10 @@ impl LayerPanel {
         let height = (ui.available_height() - below).max(LEAST_HEIGHT);
         let size = egui::vec2(ui.available_width(), height);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        let (zoom, hovered) = self.picture(ui, cx, rect, response, &seen, info.layers);
+        let (zoom, hovered, dimmed) = self.picture(ui, cx, rect, response, &seen, info.layers);
         // The layer is looked at through its middle; its number counts up to its top.
         let number = f64::from(seen.index);
-        let height = format!("{:.2}", seen.z_mm * (number + 1.0) / (number + 0.5));
+        let height = units::number(seen.z_mm * (number + 1.0) / (number + 0.5));
         let area = grouped(seen.area_mm2.round() as u64);
         let pixel_mm = pixel_mm(cx);
         let bounds = seen.runs.lit_bounds().map_or([0.0; 2], |[first, past]| {
@@ -563,6 +572,9 @@ impl LayerPanel {
         }
         let strings = cx.strings().clone();
         let top = ui.cursor().top();
+        // The measures are those of the layer of the picture.
+        let line = egui::RichText::new(line);
+        let line = if dimmed { line.weak() } else { line };
         ui.add(egui::Label::new(line).truncate());
         ui.horizontal_wrapped(|ui| {
             let fit = ui
@@ -586,6 +598,29 @@ impl LayerPanel {
             measure::button(ui, cx);
         });
         self.below = Some(ui.cursor().top() - top);
+    }
+
+    /// Whether the picture drawn has been that of another layer than `wanted` for too long to
+    /// pass for it.
+    fn dimmed(&mut self, ctx: &egui::Context, wanted: u32) -> bool {
+        let shown = self.drawn.as_ref().map(|drawn| &drawn.of.seen);
+        let Some(shown) = shown.filter(|shown| shown.index != wanted) else {
+            self.behind = None;
+            return false;
+        };
+        let now = ctx.input(|input| input.time);
+        let since = match &self.behind {
+            Some((since, of)) if Arc::ptr_eq(of, shown) => *since,
+            _ => {
+                self.behind = Some((now, Arc::clone(shown)));
+                now
+            }
+        };
+        let left = since + DIM_AFTER_S - now;
+        if left > 0.0 {
+            ctx.request_repaint_after(Duration::from_secs_f64(left));
+        }
+        left <= 0.0
     }
 
     /// Asks for the layers compared with and gives those that are drawn, each with its offset.
@@ -614,7 +649,8 @@ impl LayerPanel {
     }
 
     /// Takes the wheel, drags and keys, then draws the part of the layer they lead to. Gives the
-    /// zoom, and the place in millimetres and the grey under the pointer.
+    /// zoom, the place in millimetres and the grey under the pointer, and whether the picture is
+    /// dimmed because it is of another layer than the slider's.
     fn picture(
         &mut self,
         ui: &mut egui::Ui,
@@ -623,7 +659,7 @@ impl LayerPanel {
         response: egui::Response,
         seen: &Arc<SeenLayer>,
         layers: u32,
-    ) -> (f64, Option<([f64; 2], u8)>) {
+    ) -> (f64, Option<([f64; 2], u8)>, bool) {
         let response = response.accessible_name(cx.strings().text(LayerText::Picture));
         let ppp = f64::from(ui.ctx().pixels_per_point());
         let dots =
@@ -817,6 +853,8 @@ impl LayerPanel {
             }
         }
         self.draw_texture(ui.ctx(), cx, &scene);
+        let wanted = cx.session().view_state().layer.min(layers - 1);
+        let dimmed = self.dimmed(ui.ctx(), wanted);
         let painter = ui.painter_at(rect);
         let themed = |role| theme::colour(painter.ctx(), role);
         let grid = themed(Role::Grid);
@@ -840,7 +878,7 @@ impl LayerPanel {
             let [x, y] = shown.from;
             let area = Rect::from_two_pos(at(x, y), at(x + width, y + height));
             let whole = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
-            let tint = if seen.old {
+            let tint = if seen.old || dimmed {
                 Color32::from_gray(OLD_TINT)
             } else {
                 Color32::WHITE
@@ -937,7 +975,7 @@ impl LayerPanel {
                 ([x * pixel_mm[0], (layer[1] - y) * pixel_mm[1]], pixel[0])
             })
         });
-        (part.zoom, hovered)
+        (part.zoom, hovered, dimmed)
     }
 
     /// Takes the drags and clicks on the map, which give the middle of what is to be shown.

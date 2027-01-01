@@ -31,7 +31,7 @@ define_texts! {
         Map => "preview.map" = "Map",
         MapHelp => "preview.map_help" = "A map of the whole layer with the part in view.",
         Edges => "preview.edges" = "Edge view",
-        EdgesHelp => "preview.edges_help" = "Shows only the borders of what cures.",
+        EdgesHelp => "preview.edges_help" = "Shows only the borders of what hardens.",
         Distance => "preview.distance" = "Distance map",
         DistanceHelp => "preview.distance_help" = "Brighter is further from the border.",
         Skeleton => "preview.skeleton" = "Skeleton",

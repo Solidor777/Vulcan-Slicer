@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2020-2026 PTRTECH
 //! The colours of the slice on the models, and the legend in the view that names the colours by
 //! layer.
 
@@ -9,21 +10,33 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Color32, Rect, Sense, Ui};
 use vulcan_cmd::slice::SliceState;
-use vulcan_cmd::{PeelValue, changes};
-use vulcan_render::LayerColours;
+use vulcan_cmd::{PeelValue, PullVolume, changes};
+use vulcan_render::{Detail, LayerColours, PartColours, UndersideColours};
 
 use super::bars::View3dText;
 use super::look::{self, ColourChoice};
 use super::{Shared, lock};
 use crate::PanelContext;
 use crate::panel_context::plate_of;
-use crate::preview::{Level, level_starts, levels, peel_limit, told, value_help, value_name};
+use crate::preview::{
+    Level, SHARES, level_starts, levels, peel_limit, told, value_help, value_name, values,
+};
 use crate::theme::{self, Role};
 
 /// The room between the legend and the sides of the view, in points.
 const MARGIN: f32 = 8.0;
 /// The side of the square of a colour, in points.
 const SQUARE: f32 = 12.0;
+/// How high above the plate an underside counts as low, millimetres. Source: UVtools
+/// (`LayerModel3DView`).
+const LOW_MM: f64 = 3.0;
+/// The shares of the largest layer from which the contact with the plate is rated weak, good
+/// and excellent, percent. Source: UVtools (`LayerModel3DView`).
+const WEAK_PERCENT: f64 = 5.0;
+const GOOD_PERCENT: f64 = 15.0;
+const EXCELLENT_PERCENT: f64 = 30.0;
+/// The least contact that is one, square millimetres.
+const NO_CONTACT_MM2: f64 = 0.001;
 
 /// The value chosen in the Peel panel over the layers of the last slice.
 pub(super) struct Peel {
@@ -32,6 +45,12 @@ pub(super) struct Peel {
     pub(super) levels: Vec<Level>,
     /// The values from which a layer is middle, high and top.
     starts: [f64; 3],
+    /// The number of each layer.
+    values: Vec<f64>,
+    /// The number that the shares of the colours are shares of.
+    whole: f64,
+    /// Where each part is pulled, for the pull.
+    volume: Option<Arc<PullVolume>>,
     /// The height of one layer, millimetres.
     pub(super) layer_mm: f64,
     /// The plate is no longer what was sliced.
@@ -49,54 +68,163 @@ pub(super) fn peel(cx: &PanelContext<'_>) -> Option<Peel> {
     let value = session.peel_value();
     let changes = changes(&info.figures);
     let limit = peel_limit(session.editor().document(), plate_of(session), value);
+    let values = values(value, &info.figures, &changes);
+    let volume = info.volume.filter(|_| value == PeelValue::Pull);
+    // The parts are shares of what the largest of them pulls, cups counted in, where the
+    // printer states no limit.
+    let largest = match &volume {
+        Some(volume) => volume.largest_n(),
+        None => values
+            .iter()
+            .fold(0.0, |most, number| number.abs().max(most)),
+    };
+    let whole = limit.unwrap_or(largest);
+    let starts = match value {
+        PeelValue::Pull => SHARES.map(|share| share * whole),
+        _ => level_starts(value, &info.figures, &changes, limit),
+    };
     Some(Peel {
         value,
         levels: levels(value, &info.figures, &changes, limit),
-        starts: level_starts(value, &info.figures, &changes, limit),
+        starts,
+        values,
+        whole,
+        volume,
         layer_mm: info.figures_layer_mm,
         old: info.state != SliceState::Ready,
     })
 }
 
-/// Each layer of `layer_mm` millimetres in the colour of its level. What is above the last layer
-/// keeps its own colour.
-pub(super) fn peel_colours(ctx: &egui::Context, levels: &[Level], layer_mm: f64) -> LayerColours {
-    let colours = levels
+/// The colours of the levels below [`Level::Growth`], each with the share of the whole at which it
+/// stands.
+fn ramp(ctx: &egui::Context) -> [([u8; 3], f32); 4] {
+    let [middle, high, top] = SHARES.map(|share| share as f32);
+    [
+        (Level::Low, 0.0),
+        (Level::Middle, middle),
+        (Level::High, high),
+        (Level::Top, top),
+    ]
+    .map(|(level, share)| {
+        let [r, g, b, _] = theme::colour(ctx, level.role()).to_array();
+        ([r, g, b], share)
+    })
+}
+
+/// The colour of `ramp` at `share`, opaque.
+fn blend(ramp: &[([u8; 3], f32); 4], share: f32) -> [u8; 4] {
+    let mut colour = ramp[0].0;
+    for pair in ramp.windows(2) {
+        let [(low, from), (high, to)] = [pair[0], pair[1]];
+        if share > from {
+            let way = ((share - from) / (to - from)).min(1.0);
+            colour = [0, 1, 2].map(|c| {
+                (f32::from(low[c]) + (f32::from(high[c]) - f32::from(low[c])) * way).round() as u8
+            });
+        }
+    }
+    let [r, g, b] = colour;
+    [r, g, b, 255]
+}
+
+/// The colours of `peel`: a blend by the share of each layer, for a risk the colour of its
+/// level, and for the pull the colour of each part. A layer that grows suddenly has its own
+/// colour throughout. What is above the last layer keeps its own colour.
+pub(super) fn peel_colours(ctx: &egui::Context, peel: &Peel) -> LayerColours {
+    let ramp = ramp(ctx);
+    let colours = peel
+        .levels
         .iter()
-        .map(|level| theme::colour(ctx, level.role()).to_array());
+        .zip(&peel.values)
+        .map(|(&level, &number)| {
+            if level == Level::Growth || peel.value == PeelValue::Risk {
+                theme::colour(ctx, level.role()).to_array()
+            } else if peel.volume.is_some() {
+                look::NONE
+            } else {
+                let share = if peel.whole > 0.0 {
+                    number.abs() / peel.whole
+                } else {
+                    0.0
+                };
+                blend(&ramp, share as f32)
+            }
+        });
+    let detail = peel.volume.as_ref().map_or(Detail::None, |volume| {
+        Detail::Parts(PartColours {
+            cell_mm: volume.cell_mm,
+            size: volume.size,
+            cells: Arc::clone(&volume.cells),
+            whole: (peel.whole / volume.unit_n).max(1.0),
+            ramp,
+        })
+    });
     LayerColours {
-        layer_mm,
+        layer_mm: peel.layer_mm,
         colours: colours.chain([look::NONE]).collect(),
+        detail,
     }
 }
 
+/// The colours of the faces on the plate and of the low ones above it.
+pub(super) fn undersides(ctx: &egui::Context) -> Detail {
+    let rgb = |role| {
+        let [r, g, b, _] = theme::colour(ctx, role).to_array();
+        [r, g, b]
+    };
+    Detail::Undersides(UndersideColours {
+        on_plate: rgb(Role::Contact),
+        low: rgb(Role::LowUnderside),
+        low_mm: LOW_MM,
+    })
+}
+
+/// How well a print of which `contact_mm2` square millimetres lie on the plate, whose largest
+/// layer is `largest_mm2`, is held: the share of the one in the other, percent, and a word.
+fn rating(contact_mm2: f64, largest_mm2: f64) -> (f64, View3dText) {
+    if contact_mm2 <= NO_CONTACT_MM2 {
+        return (0.0, View3dText::NoContact);
+    }
+    let share = (contact_mm2 / largest_mm2.max(contact_mm2) * 100.0).min(100.0);
+    let word = if share >= EXCELLENT_PERCENT {
+        View3dText::Excellent
+    } else if share >= GOOD_PERCENT {
+        View3dText::Good
+    } else if share >= WEAK_PERCENT {
+        View3dText::Weak
+    } else {
+        View3dText::Poor
+    };
+    (share, word)
+}
+
 /// Draws the legend of the colours by layer in the top right corner of the view `rect`, while the
-/// models wear them.
-pub(super) fn legend(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shared>, rect: Rect) {
+/// models wear them. Answers the height it reaches down to.
+pub(super) fn legend(
+    ui: &mut Ui,
+    cx: &mut PanelContext<'_>,
+    shared: &Mutex<Shared>,
+    rect: Rect,
+) -> Option<f32> {
     let choice = lock(shared).colours();
     let held = match choice {
-        ColourChoice::Peel => match peel(cx) {
-            Some(held) => Some(held),
-            None => return,
-        },
+        ColourChoice::Peel => Some(peel(cx)?),
         ColourChoice::Zones | ColourChoice::Contact => {
             let table: Option<Arc<LayerColours>> =
                 look::layer_colours(&lock(shared), ui.ctx(), cx, plate_of(cx.session()));
-            if table.is_none() {
-                return;
-            }
+            table?;
             None
         }
-        ColourChoice::Own | ColourChoice::Overhang => return,
+        ColourChoice::Own | ColourChoice::Overhang => return None,
     };
     // The legend takes the clicks on it, which would else reach the model behind it.
     let builder = egui::UiBuilder::new()
         .max_rect(rect.shrink(MARGIN))
         .layout(egui::Layout::top_down(egui::Align::Max))
         .sense(Sense::click_and_drag());
-    ui.scope_builder(builder, |ui| {
+    let drawn = ui.scope_builder(builder, |ui| {
         ui.set_clip_rect(rect);
-        egui::Frame::popup(ui.style()).show(ui, |ui| {
+        let frame = egui::Frame::popup(ui.style()).show(ui, |ui| {
             let strings = cx.strings();
             if let Some(peel) = &held {
                 let help = value_help(strings, peel.value);
@@ -107,6 +235,10 @@ pub(super) fn legend(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shar
                         .on_hover_text(strings.text(View3dText::OldHelp));
                 }
                 let [middle, high, top] = peel.starts.map(|start| told(peel.value, start));
+                let help = match peel.value {
+                    PeelValue::Pull => strings.text(View3dText::PullHelp),
+                    _ => help,
+                };
                 let rows = [
                     (
                         Level::Low,
@@ -125,14 +257,31 @@ pub(super) fn legend(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shar
                         strings.format(View3dText::Over, &[("value", &top)]),
                     ),
                 ];
-                for (level, words) in rows {
-                    let colour = theme::colour(ui.ctx(), level.role());
-                    row(ui, colour.to_array(), &words, help);
-                }
+                // The squares join into one bar, which blends as the models do; a risk
+                // is in steps.
+                let next = [Level::Middle, Level::High, Level::Top, Level::Top];
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for ((level, words), next) in rows.into_iter().zip(next) {
+                        let next = if peel.value == PeelValue::Risk {
+                            level
+                        } else {
+                            next
+                        };
+                        let ends = [level, next].map(|level| theme::colour(ui.ctx(), level.role()));
+                        blended_row(ui, ends, &words, help);
+                    }
+                });
                 let words = strings.text(View3dText::SuddenGrowth);
                 let help = strings.text(View3dText::SuddenGrowthHelp);
                 let colour = theme::colour(ui.ctx(), Level::Growth.role());
                 row(ui, colour.to_array(), words, help);
+                if let Some(volume) = &peel.volume {
+                    let value = told(peel.value, volume.largest_n());
+                    let words = strings.format(View3dText::Largest, &[("value", &value)]);
+                    ui.label(words)
+                        .on_hover_text(strings.text(View3dText::LargestHelp));
+                }
             } else if choice == ColourChoice::Zones {
                 let help = strings.text(View3dText::ZonesHelp);
                 let words = strings.text(View3dText::BottomLayers);
@@ -142,12 +291,82 @@ pub(super) fn legend(ui: &mut Ui, cx: &mut PanelContext<'_>, shared: &Mutex<Shar
                 let colour = theme::colour(ui.ctx(), Role::Transition);
                 row(ui, colour.to_array(), words, help);
             } else {
-                let words = strings.text(View3dText::Contact);
-                let help = strings.text(View3dText::ContactHelp);
-                let colour = theme::colour(ui.ctx(), Role::Contact);
-                row(ui, colour.to_array(), words, help);
+                contact_legend(ui, cx);
             }
         });
+        frame.response.rect.bottom()
+    });
+    Some(drawn.inner)
+}
+
+/// The legend of the plate contact: its colours, and how well the last slice is held.
+fn contact_legend(ui: &mut Ui, cx: &PanelContext<'_>) {
+    let strings = cx.strings();
+    let rows = [
+        (Role::Contact, View3dText::OnPlate, View3dText::OnPlateHelp),
+        (
+            Role::Bottom,
+            View3dText::BottomLayers,
+            View3dText::ZonesHelp,
+        ),
+        (
+            Role::Transition,
+            View3dText::TransitionLayers,
+            View3dText::ZonesHelp,
+        ),
+        (
+            Role::LowUnderside,
+            View3dText::LowUnderside,
+            View3dText::LowUndersideHelp,
+        ),
+    ];
+    for (role, words, help) in rows {
+        let colour = theme::colour(ui.ctx(), role);
+        row(
+            ui,
+            colour.to_array(),
+            strings.text(words),
+            strings.text(help),
+        );
+    }
+    let help = strings.text(View3dText::ContactHelp);
+    let info = cx.slice();
+    let Some(first) = info.figures.first() else {
+        ui.label(strings.text(View3dText::SliceForContact))
+            .on_hover_text(help);
+        return;
+    };
+    let largest = info.figures.iter().map(|figure| figure.area_mm2);
+    let (share, word) = rating(first.area_mm2, largest.fold(0.0, f64::max));
+    let area = format!("{:.0}", first.area_mm2);
+    let words = strings.format(View3dText::ContactArea, &[("area", &area)]);
+    ui.label(words).on_hover_text(help);
+    let share = format!("{share:.0}");
+    let words = strings.format(View3dText::ContactShare, &[("share", &share)]);
+    ui.label(words).on_hover_text(help);
+    ui.strong(strings.text(word)).on_hover_text(help);
+}
+
+/// A square that blends from the first of `ends` at its top to the second at its bottom, and what
+/// it stands for.
+fn blended_row(ui: &mut Ui, [top, bottom]: [Color32; 2], words: &str, help: &str) {
+    ui.horizontal(|ui| {
+        let size = egui::vec2(SQUARE, ui.spacing().interact_size.y);
+        let (square, response) = ui.allocate_exact_size(size, Sense::hover());
+        let mut mesh = egui::Mesh::default();
+        for (corner, colour) in [
+            (square.left_top(), top),
+            (square.right_top(), top),
+            (square.right_bottom(), bottom),
+            (square.left_bottom(), bottom),
+        ] {
+            mesh.colored_vertex(corner, colour);
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().add(mesh);
+        response.on_hover_text(help);
+        ui.label(words).on_hover_text(help);
     });
 }
 

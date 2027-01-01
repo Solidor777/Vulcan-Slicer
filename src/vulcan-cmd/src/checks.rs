@@ -9,23 +9,27 @@ use std::mem::discriminant;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use glam::{DAffine3, DMat3, DVec2, DVec3};
+use glam::{DAffine3, DMat3, DVec2, DVec3, Vec2};
 use vulcan_geom::outlines::{CutPlan, PlateSpot, SolidToCut};
 use vulcan_geom::skin::Skin;
 use vulcan_geom::{Box3, placed_bounds};
 use vulcan_graph::eval::{Evaluator, MeshSource, ShapeKey, StepState, visible};
 use vulcan_graph::frames::keeps_upright;
 use vulcan_graph::scene::{self, MODEL, SUPPORTS};
-use vulcan_graph::{Document, KindId, Object, ObjectId, Value, built_in_name as name, copies};
+use vulcan_graph::{
+    Document, KindId, Object, ObjectId, ParamDef, Value, built_in_name as name, copies,
+};
 use vulcan_io::MeshStore;
-use vulcan_profile::{MachineValues, Profile};
-use vulcan_resin::checks::{Beyond, Climb, Cured, Extent, cure};
+use vulcan_profile::support::rule_items;
+use vulcan_profile::{Kind, MachineValues, Profile, fields};
+use vulcan_resin::checks::{Beyond, Climb, Contacts, Cured, Extent, cure};
 use vulcan_resin::raster::{Edges, LayerRuns, Rings, Screen, draw};
 use vulcan_resin::repair::{RepairSettings, Repaired, Repairer};
-use vulcan_support::NoStand;
+use vulcan_support::find::{spread, widest_reach_mm};
+use vulcan_support::{NoStand, fins};
 use vulcan_task::{Pool, Queue, Task, TaskContext, TaskEnd};
 
-use crate::issues::{IssueKind, IssueList, IssueShape};
+use crate::issues::{IssueKind, IssueList, IssueShape, SMALL_MM2};
 use crate::problems::{self, title};
 use crate::slice::{failed_step, mesh_of, repairs, skin_to_cut};
 use crate::{Problem, plate};
@@ -71,6 +75,9 @@ pub(crate) struct Find {
     pub(crate) layer: u32,
     /// A place of it, halfway up its layer.
     pub(crate) at: DVec3,
+    /// Where its Support button puts supports: its place, or places all over a large overhang;
+    /// none for a cup or a pocket.
+    pub(crate) holds: Vec<DVec3>,
     /// A place inside a hollow on its first layer.
     pub(crate) low: DVec3,
     /// The same on its last layer.
@@ -397,12 +404,14 @@ impl Checks {
             };
             let drawn_at = own.map_or_else(|| frames.end(model), |own| frames.before(model, own));
             let to_imported = drawn_at.inverse();
+            let contacts = contacts(evaluator, model, last, drawn_at);
             let meshes = Arc::clone(meshes);
             let task = pool.submit(Queue::Background, "engine.checks", move |task| {
                 let parts = parts
                     .into_iter()
                     .map(|part| (part.mesh, part.placement, part.skin));
-                check(parts.collect(), &meshes, made_from, to_imported, task)
+                let parts = parts.collect();
+                check(parts, contacts, &meshes, made_from, to_imported, task)
             });
             self.running = Some(Running {
                 model,
@@ -627,15 +636,42 @@ fn on_workers<T: Sync, R: Send>(
     Some(chunks.into_iter().flatten().collect())
 }
 
+/// Where the supports of `model` after `step` touch it, on the plate, where `drawn_at` takes its
+/// imported coordinates.
+fn contacts(
+    evaluator: &Evaluator,
+    model: ObjectId,
+    step: Option<ObjectId>,
+    drawn_at: DAffine3,
+) -> Vec<DVec3> {
+    let Ok(Some(supports)) = evaluator.supports(model, step) else {
+        return Vec::new();
+    };
+    let lift = DVec3::Z * f64::from(supports.set.base.lift_mm);
+    let tips = supports.set.tips.iter();
+    let tips = tips.map(|tip| drawn_at.transform_point3(tip.spot.at) + lift);
+    let walls = supports.set.fins.iter().flat_map(fins::contacts);
+    let walls = walls.map(|at| supports.placement.transform_point3(at.as_dvec3()));
+    tips.chain(walls).collect()
+}
+
 /// Reads the next layers of a model, from the lowest up; none when stopped.
-fn read_on(climb: &mut Climb, cured: Vec<Cured>, layer_mm: f64, task: &TaskContext) -> Option<()> {
+fn read_on(
+    climb: &mut Climb,
+    cured: Vec<Cured>,
+    supports: &Contacts,
+    layer_mm: f64,
+    task: &TaskContext,
+) -> Option<()> {
     // What each layer reaches beyond the one under it, the first of them beyond the last one
     // read.
     let newest = climb.newest();
+    let first = climb.taken();
     let numbers: Vec<usize> = (0..cured.len()).collect();
     let beyond = on_workers(task, &numbers, |&number| {
         let below = number.checked_sub(1).map(|under| &cured[under]);
-        Beyond::of(&cured[number], below.or(newest))
+        let height_mm = (f64::from(first) + number as f64 + 0.5) * layer_mm;
+        Beyond::of(&cured[number], below.or(newest), supports, height_mm)
     })?;
     for (layer, beyond) in cured.into_iter().zip(beyond) {
         task.check().ok()?;
@@ -645,10 +681,11 @@ fn read_on(climb: &mut Climb, cured: Vec<Cured>, layer_mm: f64, task: &TaskConte
 }
 
 /// Draws the layers of `parts`, each a mesh with its placement and skin, on a screen as large as their box,
-/// and reads them from the plate up. The findings are put through `to_imported`. None when a mesh
+/// and reads them from the plate up, `contacts` being where supports touch them. The findings are put through `to_imported`. None when a mesh
 /// cannot be read or the check is stopped.
 fn check(
     parts: Vec<(MeshSource, DAffine3, Option<Arc<Skin>>)>,
+    contacts: Vec<DVec3>,
     meshes: &MeshStore,
     made_from: MadeFrom,
     to_imported: DAffine3,
@@ -713,6 +750,13 @@ fn check(
         })
         .collect();
     let plan = CutPlan::new(solids, &heights, task).ok()?;
+    // A support holds from its tip's rim as far as the starting rules leave a place from one.
+    let on_screen = contacts
+        .into_iter()
+        .map(|at| (at.truncate() + shift).extend(at.z).to_array())
+        .collect();
+    let reach_mm = f64::from(widest_reach_mm(overhang_spacing_mm()) + tip_radius_mm());
+    let supports = Contacts::new(on_screen, reach_mm, layer_mm);
     let mut climb = Climb::new(pixel_mm, layer_mm);
     let drawn = |layer: u32| {
         let cut = plan.outlines(layer as usize);
@@ -746,12 +790,13 @@ fn check(
                 mended(ready)?
             }
         };
-        read_on(&mut climb, next, layer_mm, task)?;
+        read_on(&mut climb, next, &supports, layer_mm, task)?;
         done += batch.len();
         task.set_progress(done as f32 / layers.len() as f32);
     }
     if let Some(repairer) = repairer {
-        read_on(&mut climb, mended(repairer.finish())?, layer_mm, task)?;
+        let next = mended(repairer.finish())?;
+        read_on(&mut climb, next, &supports, layer_mm, task)?;
     }
     let found = climb.finish();
     let place = |at_mm: [f64; 2], layer: u32| {
@@ -766,6 +811,7 @@ fn check(
     for island in found.islands {
         let at = place(island.at_mm, island.layers.start);
         finds.push(Find {
+            holds: vec![at],
             kind: IssueKind::Island,
             layer: island.layers.start,
             layers: island.layers,
@@ -782,7 +828,21 @@ fn check(
     }
     for overhang in found.overhangs {
         let at = place(overhang.at_mm, overhang.layer);
+        // One small enough to be folded away in the list takes one support.
+        let mut holds = Vec::new();
+        if overhang.area_mm2 >= SMALL_MM2 {
+            holds = covering(&overhang.extent, pixel_mm, corner.truncate());
+        }
+        if holds.len() < 2 {
+            holds = vec![at];
+        } else {
+            for hold in &mut holds {
+                let layer = hold.z as u32;
+                *hold = place([hold.x + shift.x, hold.y + shift.y], layer);
+            }
+        }
         finds.push(Find {
+            holds,
             kind: IssueKind::Overhang,
             layer: overhang.layer,
             layers: overhang.layers,
@@ -799,6 +859,7 @@ fn check(
     }
     for cup in found.cups {
         finds.push(Find {
+            holds: Vec::new(),
             kind: IssueKind::Cup,
             layer: cup.layer,
             at: place(cup.at_mm, cup.layer),
@@ -815,6 +876,7 @@ fn check(
     }
     for pocket in found.pockets {
         finds.push(Find {
+            holds: Vec::new(),
             kind: IssueKind::Trap,
             layer: pocket.layer,
             at: place(pocket.at_mm, pocket.layer),
@@ -833,6 +895,63 @@ fn check(
         finds,
         lit: found.lit,
     })
+}
+
+/// Places all over the cells of `extent`, seen from above, as far apart as the overhang rule of
+/// the starting rules puts its supports: each its place on the plate, mm, and the lowest layer of
+/// the cells there. The cells count from the top left corner `corner` of the screen, on pixels of
+/// `pixel_mm` millimetres.
+fn covering(extent: &Extent, pixel_mm: [f64; 2], corner: DVec2) -> Vec<DVec3> {
+    let cells = extent.cells;
+    let [width_mm, depth_mm] = [0, 1].map(|axis| f64::from(cells.px[axis]) * pixel_mm[axis]);
+    let boxes: Vec<[Vec2; 2]> = extent
+        .runs
+        .iter()
+        .map(|run| {
+            let low = corner + DVec2::new(0.0, -f64::from(run.row + 1) * depth_mm);
+            let [x0, x1] = [run.x0, run.x1].map(|x| f64::from(x) * width_mm);
+            [
+                (low + DVec2::new(x0, 0.0)).as_vec2(),
+                (low + DVec2::new(x1, depth_mm)).as_vec2(),
+            ]
+        })
+        .collect();
+    spread(&boxes, overhang_spacing_mm(), tip_radius_mm())
+        .into_iter()
+        .filter_map(|at| {
+            let at = at.as_dvec2();
+            let x = ((at.x - corner.x) / width_mm) as u32;
+            let row = ((corner.y - at.y) / depth_mm) as u32;
+            // The runs are sorted by step, lowest first.
+            let run = extent
+                .runs
+                .iter()
+                .find(|run| run.row == row && (run.x0..run.x1).contains(&x))?;
+            Some(at.extend(f64::from(run.step * cells.layers)))
+        })
+        .collect()
+}
+
+/// Half the width of the tip a new support type starts with, millimetres.
+fn tip_radius_mm() -> f32 {
+    let fields = fields(Kind::SupportType);
+    let mut defs = fields.iter().map(|field| &field.def);
+    start_mm(defs.find(|def| def.name == name("tip"))) / 2.0
+}
+
+/// How far apart the overhang rule of the starting rules puts its supports, millimetres.
+fn overhang_spacing_mm() -> f32 {
+    let rules = rule_items();
+    let overhangs = rules.iter().find(|rule| rule.id.as_str() == "overhangs");
+    start_mm(overhangs.and_then(|rule| rule.params.get(&name("spacing"))))
+}
+
+/// The length a new item starts with for the setting `def`, millimetres.
+fn start_mm(def: Option<&ParamDef>) -> f32 {
+    match def.and_then(|def| def.default.as_ref()) {
+        Some(&Value::Number { value, .. }) => value as f32,
+        _ => unreachable!("the spacing and the tip of a support start with a length"),
+    }
 }
 
 /// Adds one problem for each reason for which the Supports step `step` left spots without a

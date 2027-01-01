@@ -36,7 +36,7 @@ use crate::screen::ScreenRect;
 use crate::{Camera, GizmoDrawing, Palette, Rgb};
 
 pub use blocks::{MeshBlock, block_count, build_block};
-pub use colours::{Colours, LayerColours};
+pub use colours::{Colours, Detail, LayerColours, PartColours, UndersideColours};
 pub use cut::CutPlane;
 pub use pick::PickHit;
 pub use wire::{WireBlock, build_wire};
@@ -69,7 +69,7 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 
 /// The bytes of the view uniform: the matrix, then twelve vectors of four floats.
-const UNIFORM_SIZE: u64 = 256;
+const UNIFORM_SIZE: u64 = 352;
 
 /// The graphics memory, in bytes, the meshes of a view may fill before those out of view go.
 pub const MESH_MEMORY_BYTES: u64 = 1 << 30;
@@ -82,6 +82,7 @@ const INSTANCE_STRIDE: u64 = 60;
 const HOLDS_SUPPORTS: u32 = 1;
 const IS_SELECTED: u32 = 2;
 const IS_DIMMED: u32 = 4;
+const IS_SUPPORTED: u32 = 8;
 
 /// The attributes of an instance.
 const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
@@ -468,7 +469,13 @@ fn unit(colour: Rgb) -> [f32; 3] {
 }
 
 /// The instance bytes of `item`, which shows `selected` when it is selected.
-fn push_instance(bytes: &mut Vec<u8>, item: &SceneItem, look: Look, selected: Rgb) {
+fn push_instance(
+    bytes: &mut Vec<u8>,
+    item: &SceneItem,
+    look: Look,
+    selected: Rgb,
+    supported: bool,
+) {
     let placement = item.placement;
     for column in [
         placement.matrix3.x_axis,
@@ -498,6 +505,7 @@ fn push_instance(bytes: &mut Vec<u8>, item: &SceneItem, look: Look, selected: Rg
         (item.support, HOLDS_SUPPORTS),
         (item.selected, IS_SELECTED),
         (item.dimmed, IS_DIMMED),
+        (supported, IS_SUPPORTED),
     ];
     let flags: u32 = flags
         .iter()
@@ -560,7 +568,39 @@ fn uniform_bytes(camera: &Camera, to_clip: &DMat4, drawn: &Drawn) -> Vec<u8> {
     for rgb in palette.overhang.into_iter().chain(palette.outside) {
         values.extend(colour(rgb));
     }
+    values.extend(detail_values(&drawn.colours));
     values.into_iter().flat_map(f32::to_ne_bytes).collect()
+}
+
+/// What the shaders take of the detail of `colours`: its kind with two numbers, the size of a
+/// cell, and four colours, each with a number beside it.
+fn detail_values(colours: &Colours) -> [f32; 24] {
+    let detail = match colours {
+        Colours::Layers(layers) => &layers.detail,
+        Colours::Own | Colours::Overhang => &Detail::None,
+    };
+    let mut values = [0.0; 24];
+    let mut put = |at: usize, rgb: Rgb, beside: f32| {
+        let [r, g, b] = unit(rgb);
+        values[8 + at * 4..12 + at * 4].copy_from_slice(&[r, g, b, beside]);
+    };
+    match detail {
+        Detail::None => {}
+        Detail::Parts(parts) => {
+            for (at, &(rgb, share)) in parts.ramp.iter().enumerate() {
+                put(at, rgb, share);
+            }
+            values[..2].copy_from_slice(&[1.0, parts.whole as f32]);
+            let cell = parts.cell_mm.map(|side| side as f32);
+            values[4..7].copy_from_slice(&cell);
+        }
+        Detail::Undersides(under) => {
+            put(0, under.on_plate, 0.0);
+            put(1, under.low, 0.0);
+            values[..2].copy_from_slice(&[2.0, under.low_mm as f32]);
+        }
+    }
+    values
 }
 
 /// One pipeline that draws mesh blocks.
@@ -658,6 +698,10 @@ fn bind_view(
                 binding: 1,
                 resource: wgpu::BindingResource::TextureView(&layers.view),
             },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&layers.cells),
+            },
         ],
     })
 }
@@ -745,6 +789,16 @@ impl ViewRenderer {
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D3,
                         multisampled: false,
                     },
                     count: None,
@@ -1051,8 +1105,17 @@ impl ViewRenderer {
         // The box around the objects, in world millimetres.
         let mut around: Option<Box3> = None;
         let mut instances = Vec::new();
+        let supports = drawn.items.iter().filter(|item| item.support);
+        let supported: HashSet<u32> = supports.map(|item| item.object).collect();
         for (instance, item) in drawn.items.iter().enumerate() {
-            push_instance(&mut instances, item, drawn.look, drawn.palette.selected);
+            let held = supported.contains(&item.object);
+            push_instance(
+                &mut instances,
+                item,
+                drawn.look,
+                drawn.palette.selected,
+                held,
+            );
             let Some(held) = self.meshes.get_mut(&item.mesh.as_ptr().addr()) else {
                 continue;
             };
@@ -1172,6 +1235,13 @@ impl ViewRenderer {
                 &self.markings,
             );
             if drawn.look == Look::Xray {
+                // Ahead of the depth of the solids, so that a finding inside one shows in full.
+                paint_blocks(
+                    &mut pass,
+                    &self.finding_pipeline,
+                    self.instances.as_ref(),
+                    &self.findings,
+                );
                 self.xray
                     .paint_depth(&mut pass, self.instances.as_ref(), &self.blocks);
             }
@@ -1179,8 +1249,10 @@ impl ViewRenderer {
                 self.cap.paint(&mut pass, &targets.sum_group);
             }
             // Faint first, so that the full colour lies over it where nothing hides the finding.
-            for pipeline in [&self.hidden_pipeline, &self.finding_pipeline] {
-                paint_blocks(&mut pass, pipeline, self.instances.as_ref(), &self.findings);
+            if drawn.look != Look::Xray {
+                for pipeline in [&self.hidden_pipeline, &self.finding_pipeline] {
+                    paint_blocks(&mut pass, pipeline, self.instances.as_ref(), &self.findings);
+                }
             }
             self.overlay.paint(&mut pass);
             // The overlay binds its own groups, and a ghost lies over the grid it hides in part.

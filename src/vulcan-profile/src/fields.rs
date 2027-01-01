@@ -215,7 +215,7 @@ fn machine_fields() -> Vec<Field> {
         "file_version",
         "Version",
         &[("1", "1"), ("516", "516"), ("517", "517"), ("518", "518")],
-        "The version of the file, for the older Anycubic format only.",
+        "Needed only for the older Anycubic print files.",
     );
     version.def.default = Some(Value::Choice("517".to_owned()));
     vec![
@@ -223,7 +223,7 @@ fn machine_fields() -> Vec<Field> {
             "print_name",
             "Printer code",
             "",
-            "The printer name written into print files.",
+            "The printer's name, as written into print files.",
         )),
         needed(field(
             "size",
@@ -232,37 +232,45 @@ fn machine_fields() -> Vec<Field> {
             Value::Point3(Default::default()),
             "The width, depth and height that can be printed, in millimetres.",
         )),
-        pixels("pixels_x", "Pixels across", "The screen's width."),
-        pixels("pixels_y", "Pixels deep", "The screen's depth."),
+        pixels(
+            "pixels_x",
+            "Pixels across",
+            "Dots across the printer's screen, left to right.",
+        ),
+        pixels(
+            "pixels_y",
+            "Pixels deep",
+            "Dots across the printer's screen, front to back.",
+        ),
         yes_no(
             "mirrored",
             "Image mirrored",
             true,
-            "Whether a layer is flipped left to right for the screen.",
+            "Flips each layer left to right, for a screen that shows it mirrored.",
         ),
         layer(
             "layer_min",
             "Thinnest layer",
             LAYER_MM[0],
-            "The smallest layer height. Except for the Photon P1 Max, this range is ours, not the maker's.",
+            "The thinnest layer allowed. Except for the Photon P1 Max, this range is ours, not the maker's.",
         ),
         layer(
             "layer_max",
             "Thickest layer",
             LAYER_MM[1],
-            "The largest layer height. Except for the Photon P1 Max, this range is ours, not the maker's.",
+            "The thickest layer allowed. Except for the Photon P1 Max, this range is ours, not the maker's.",
         ),
         limit(
             "peel_limit",
             "Peel force limit",
             30.0,
-            "The largest peel force of a layer wanted, a force that is not calibrated for this printer.",
+            "Layers that pull harder than this as they come off the film are warned about. Not tested on this printer.",
         ),
         limit(
             "cup_limit",
             "Suction cup limit",
             10.0,
-            "The largest pull of a suction cup wanted, a force that is not calibrated for this printer.",
+            "Hollows that stick to the film (suction cups) and pull harder than this are warned about. Not tested on this printer.",
         ),
         print_file(needed(choice(
             "file_type",
@@ -275,13 +283,13 @@ fn machine_fields() -> Vec<Field> {
                 ("ctb", ".ctb"),
                 ("sl1", ".sl1"),
             ],
-            "The format of the print files the printer reads.",
+            "The kind of print file the printer reads.",
         ))),
         print_file(text(
             "file_ending",
             "Ending",
             "",
-            "The ending of the printer's print files, without the point.",
+            "The letters after the dot in the printer's print files.",
         )),
         print_file(version),
     ]
@@ -314,35 +322,35 @@ fn support_type_fields() -> Vec<Field> {
             "Tip depth",
             [0.0, 1.0],
             0.07,
-            "How far the tip reaches into the model.",
+            "How far the tip reaches into the model. Deeper holds better and leaves a bigger mark.",
         ),
         size(
             "head",
             "Head length",
             [0.5, 10.0],
             2.0,
-            "The length between the tip and the trunk.",
+            "Length of the thin end between the tip and the main stem.",
         ),
         size(
             "trunk",
             "Trunk across",
             [0.2, 5.0],
             1.0,
-            "Thicker is stronger and leaves more to remove.",
+            "How thick the main stem is. Thicker is stronger and leaves more to remove.",
         ),
         size(
             "foot",
             "Foot across",
             [0.5, 30.0],
             6.0,
-            "Wider holds the plate better.",
+            "How wide a support is where it stands. Wider sticks better to the plate.",
         ),
         size(
             "foot_height",
             "Foot height",
             [0.1, 5.0],
             0.8,
-            "The thick base under a support.",
+            "How tall the thick base of a support is.",
         ),
         more(ranged(
             "widest_trunk",
@@ -350,7 +358,7 @@ fn support_type_fields() -> Vec<Field> {
             Unit::Millimetre,
             [0.2, 10.0],
             3.0,
-            "The most a tree trunk may grow across.",
+            "How thick the shared stem of a tree support may grow.",
         )),
         more(whole(
             "most_tips",
@@ -358,7 +366,7 @@ fn support_type_fields() -> Vec<Field> {
             1,
             100,
             6,
-            "The most tips one tree trunk carries.",
+            "The most tips one stem of a tree support can carry.",
         )),
         more(ranged(
             "distance",
@@ -366,7 +374,7 @@ fn support_type_fields() -> Vec<Field> {
             Unit::Millimetre,
             [0.0, 5.0],
             0.6,
-            "The gap supports keep from the model.",
+            "How far supports stay from the model, so they do not fuse to it.",
         )),
         more(ranged(
             "steepest_lean",
@@ -374,19 +382,19 @@ fn support_type_fields() -> Vec<Field> {
             Unit::Radian,
             [5.0_f64.to_radians(), 60.0_f64.to_radians()],
             45.0_f64.to_radians(),
-            "How far a strut leans from the vertical at most.",
+            "How far a support may lean from straight up. More reaches more places but is weaker.",
         )),
         more(yes_no(
             "small_pillars",
             "Small pillars",
             true,
-            "Whether thin pillars stand where only the model lies below.",
+            "Puts thin supports on the model itself where there is no way down to the plate.",
         )),
         fin(yes_no(
             "tines",
             "Tines",
             true,
-            "Small teeth hold the model. Without them the whole edge joins it: about 15 times the area, a stronger hold and a line to sand.",
+            "Small teeth along a fin (a thin wall support) hold the model. Without them the whole edge does: stronger, but more to sand.",
         )),
         fin(ranged(
             "gap",
@@ -394,7 +402,7 @@ fn support_type_fields() -> Vec<Field> {
             Unit::Millimetre,
             [0.1, 5.0],
             0.6,
-            "The distance between the wall and the model.",
+            "Space between a fin (a thin wall support) and the model.",
         )),
         fin(ranged(
             "tine_distance",
@@ -402,7 +410,7 @@ fn support_type_fields() -> Vec<Field> {
             Unit::Millimetre,
             [0.5, 50.0],
             4.0,
-            "How far apart the tines stand; never farther than the fins.",
+            "How far apart the teeth are; never farther than the fins are from each other.",
         )),
     ]
 }
@@ -425,13 +433,13 @@ fn support_rules_fields() -> Vec<Field> {
             "rules",
             "Rules",
             rule_items(),
-            "Where supports go, taken from the first rule to the last.",
+            "Where supports (thin struts that hold the model up) go, from the first rule to the last.",
         ),
         items(
             "types",
             "Support types",
             vec![type_item()],
-            "The support types the rules name.",
+            "The support sizes the rules use.",
         ),
     ]
 }
@@ -450,35 +458,35 @@ fn resin_fields() -> Vec<Field> {
             Unit::Millimetre,
             0.3,
             0.0,
-            "Thinner layers look smoother and print slower.",
+            "How thick each layer is. Thinner looks smoother and prints slower.",
         )),
         needed(seconds(
             "exposure",
             "Exposure",
             600.0,
-            "How long a normal layer is lit.",
+            "How long each layer is lit so that it hardens. Too short, layers come apart; too long, details swell.",
         )),
         needed(seconds(
             "bottom_exposure",
             "Bottom exposure",
             600.0,
-            "How long a bottom layer is lit.",
+            "How long the first layers are lit. Longer makes the print stick to the plate.",
         )),
         layers(
             "bottom_layers",
             "Bottom layers",
-            "First layers that get the bottom values; 0 for none.",
+            "How many first layers are lit longer to stick to the plate; 0 for none.",
         ),
         layers(
             "transition_layers",
             "Transition layers",
-            "Layers that step down to the normal exposure; 0 jumps straight.",
+            "Layers after the bottom ones whose light time steps down to normal; 0 changes at once.",
         ),
         text(
             "values_from",
             "From",
             "",
-            "Where the exposure values come from.",
+            "Where these light times come from.",
         ),
     ];
 
@@ -493,8 +501,14 @@ fn resin_fields() -> Vec<Field> {
             number(&name, label, Unit::MillimetrePerSecond, 30.0, 0.0, help)
         };
         for (stage, distance_help) in [
-            (1, "How far the plate rises first after a layer."),
-            (2, "How far the plate rises next. 0 leaves stage 2 out."),
+            (
+                1,
+                "How far the plate rises after a layer, to pull it off the film (the clear sheet under the resin).",
+            ),
+            (
+                2,
+                "How much farther the plate then rises in a second step. 0 leaves stage 2 out.",
+            ),
         ] {
             let name = format!("{prefix}_lift_{stage}");
             let label = title(&format!("lift distance stage {stage}"));
@@ -502,7 +516,7 @@ fn resin_fields() -> Vec<Field> {
             let speed = speed(
                 format!("{name}_speed"),
                 &title(&format!("lift speed stage {stage}")),
-                "How fast the plate rises in this stage.",
+                "How fast the plate rises in this stage. Too fast can tear the print.",
             );
             if stage == 1 {
                 movement.extend([distance, speed].map(needed));
@@ -513,13 +527,13 @@ fn resin_fields() -> Vec<Field> {
         let first_down = speed(
             format!("{prefix}_return_1_speed"),
             &title("return speed stage 1"),
-            "How fast the plate comes down; with two lift stages, over the first part.",
+            "How fast the plate comes back down; with two lift stages, the first part.",
         );
         movement.push(needed(first_down));
         movement.push(speed(
             format!("{prefix}_return_2_speed"),
             &title("return speed stage 2"),
-            "How fast the plate comes down over the last part, with two lift stages.",
+            "How fast the plate comes down in the last part, with two lift stages.",
         ));
         for (rest, label, help) in [
             (
@@ -549,7 +563,7 @@ fn resin_fields() -> Vec<Field> {
             "edges",
             "Edges",
             &[("smooth", "Smooth"), ("off", "Off")],
-            "Smooth gives a pixel the grey of the share of it that is covered.",
+            "Smooth uses grey pixels at the edges to hide the steps (anti-aliasing).",
         ),
         whole(
             "faintest_grey",
@@ -557,7 +571,7 @@ fn resin_fields() -> Vec<Field> {
             0,
             255,
             0,
-            "Lit pixels are at least this grey; 0 sets no floor.",
+            "Grey edge pixels are made at least this bright, so they still harden. 0 changes none.",
         ),
         number(
             "blur",
@@ -565,13 +579,13 @@ fn resin_fields() -> Vec<Field> {
             Unit::Millimetre,
             0.5,
             0.0,
-            "Softens edges, in steps of whole pixels; 0 is off.",
+            "Blurs edges to hide the pixel steps. Too much loses fine detail; 0 is off.",
         ),
         yes_no(
             "smooth_between_layers",
             "Smooth between layers",
             false,
-            "Averages several cuts inside each layer. Slicing is slower.",
+            "Softens the steps between layers. Slicing takes longer.",
         ),
     ];
 
@@ -581,7 +595,7 @@ fn resin_fields() -> Vec<Field> {
         Unit::GramPerMillilitre,
         5.0,
         0.0,
-        "Used for the weight shown and written into print files; empty gives no weight.",
+        "How heavy the resin is for its volume, used to show the weight. Empty shows none.",
     );
     let price = number(
         "price",
@@ -606,19 +620,19 @@ fn resin_fields() -> Vec<Field> {
             Unit::Celsius,
             80.0,
             20.0,
-            "The temperature the vat is heated to.",
+            "How warm the resin tray is kept.",
         ),
         text(
             "resin_type",
             "Type",
             "standard resin normal",
-            "Written into print files that name a resin type.",
+            "The kind of resin, written into print files that have a place for it.",
         ),
         text(
             "film",
             "Film",
             "",
-            "The vat film these values are for, written into newer Anycubic files. May be empty.",
+            "The film (the clear sheet under the resin) these values are for. Goes into newer Anycubic files; may be empty.",
         ),
         text("maker", "Maker", "", "Who makes the resin."),
     ];

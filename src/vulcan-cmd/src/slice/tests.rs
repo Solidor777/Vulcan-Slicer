@@ -330,6 +330,52 @@ fn the_layers_have_the_same_bytes_with_1_and_8_workers() {
 }
 
 #[test]
+fn the_end_of_a_slice_leaves_the_old_one_for_a_worker_to_drop() {
+    let folder = Folder::new("replaced");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    plate.slice();
+    let held_file = |plate: &Plate| {
+        let held = lock(&plate.engine.slices);
+        let made = held.plates[&plate.plate].made.as_ref();
+        made.unwrap()._file.0.clone()
+    };
+    let old = held_file(&plate);
+
+    let ran = plate.start();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let wait = |until: &dyn Fn() -> bool| {
+        while !until() {
+            assert!(Instant::now() < deadline, "waited too long");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let pool = plate.engine.pool().clone();
+    // Every worker is held before the job's end is taken in, so none can drop anything.
+    let (started, busy) = std::sync::mpsc::channel();
+    let holds: Vec<_> = (0..2)
+        .map(|_| {
+            let started = started.clone();
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let task = pool.submit(Queue::Background, "hold", move |_| {
+                started.send(()).ok();
+                held.recv().ok();
+            });
+            (release, task)
+        })
+        .collect();
+    busy.recv().unwrap();
+    busy.recv().unwrap();
+    plate.finish(ran);
+    assert!(
+        old.exists(),
+        "the thread of the session deleted the old file"
+    );
+    drop(holds);
+    wait(&|| !old.exists());
+    assert!(held_file(&plate).exists());
+}
+
+#[test]
 fn stop_and_a_change_leave_the_last_good_slice() {
     let folder = Folder::new("stop");
     let mut plate = Plate::new(&folder, 2, &resin(""));
@@ -1148,7 +1194,7 @@ fn a_removed_speck_is_gone_from_file_preview_and_issues() {
     let fix = islands[0]
         .fixes
         .iter()
-        .find(|fix| plate.text(&fix.label) == "Remove speck")
+        .find(|fix| plate.text(&fix.label) == "Don't print")
         .unwrap();
     let FixAct::Run { command, params } = fix.act.clone() else {
         panic!("the button runs no command");

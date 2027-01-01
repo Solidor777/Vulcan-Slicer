@@ -194,7 +194,7 @@ fn a_settings_help_shows_on_hover_in_the_panel_the_profiles_window_and_a_dialog(
     // The window was drawn before the resin was there.
     profiles.harness.get_by_label("Grey").click();
     profiles.harness.run();
-    let help = "Thinner layers look smoother and print slower.";
+    let help = "How thick each layer is. Thinner looks smoother and prints slower.";
     hovers(&mut profiles.harness, "Layer height", help);
 
     let registry: Arc<Registry> = say_registry();

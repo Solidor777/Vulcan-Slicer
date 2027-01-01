@@ -220,6 +220,12 @@ fn row(
             show_field_with(ui, def, &current, &env, Suffix::Shown)
         };
         attach_label(&response, &label, label_text, def);
+        // A box can be too narrow for its whole text.
+        if let Value::Text(text) = value
+            && !text.is_empty()
+        {
+            response.clone().on_hover_text(text);
+        }
         if state.off {
             response.on_disabled_hover_text(strings.text(ProfileText::TinesOff));
         }
@@ -274,10 +280,12 @@ fn row(
             }
         }
         if draft.to_check.contains(&def.name) {
-            ui.weak(strings.text(ProfileText::Check));
+            ui.weak(strings.text(ProfileText::Check))
+                .on_hover_text(strings.text(ProfileText::CheckHelp));
             let confirm = strings.format(ProfileText::Confirm, &args);
             if ui
                 .button(strings.text(ProfileText::Ok))
+                .on_hover_text(strings.text(ProfileText::OkHelp))
                 .accessible_name(&confirm)
                 .clicked()
             {

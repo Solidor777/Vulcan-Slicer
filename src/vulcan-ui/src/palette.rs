@@ -30,6 +30,16 @@ define_texts! {
         DuplicateHelp => "palette.duplicate_help" = "Adds a copy beside the model. Both change together.",
         /// The hover text of Fill plate.
         FillPlateHelp => "palette.fill_plate_help" = "Adds copies until the plate is full.",
+        /// The name of a tool that a command also has. Placeholder: `name`.
+        ToolEntry => "palette.tool_entry" = "{name} tool",
+        /// The name of a kind of step that a command also has. Placeholder: `name`.
+        StepEntry => "palette.step_entry" = "{name} step",
+        /// The hover text of Move.
+        MoveHelp => "palette.move_help" = "Moves the model by numbers you type.",
+        /// The hover text of Rotate.
+        TurnHelp => "palette.turn_help" = "Turns the model by the angles you type.",
+        /// The hover text of Scale.
+        ScaleHelp => "palette.scale_help" = "Changes the size by numbers you type.",
         /// The name of the Cut tool.
         CutModel => "palette.cut_model" = "Cut model",
         /// The hover text of Cut model.
@@ -164,7 +174,8 @@ pub(crate) fn entries(env: PanelEnv<'_>, recent: &[PathBuf]) -> Vec<PaletteEntry
         }
     });
     let mut found: Vec<PaletteEntry> = commands.collect();
-    found.extend(step_entries(env));
+    let steps = told_apart(env, step_entries(env), &found, PaletteText::StepEntry);
+    found.extend(steps);
     for command in ["view.tool", "view.support_tool", "workspace.show"] {
         let new = choice_entries(env, &command_id(command));
         // Both kinds of tool have a Select; one line stands for it.
@@ -172,6 +183,7 @@ pub(crate) fn entries(env: PanelEnv<'_>, recent: &[PathBuf]) -> Vec<PaletteEntry
             .into_iter()
             .filter(|entry| !found.iter().any(|old| same_choice(old, entry)))
             .collect();
+        let new = told_apart(env, new, &found, PaletteText::ToolEntry);
         found.extend(new);
     }
     let recent = recent.iter().map(|path| {
@@ -188,6 +200,21 @@ pub(crate) fn entries(env: PanelEnv<'_>, recent: &[PathBuf]) -> Vec<PaletteEntry
     });
     found.extend(recent);
     found
+}
+
+/// `new`, with each entry that reads as one of `old` named by `kind`.
+fn told_apart(
+    env: PanelEnv<'_>,
+    mut new: Vec<PaletteEntry>,
+    old: &[PaletteEntry],
+    kind: PaletteText,
+) -> Vec<PaletteEntry> {
+    for entry in &mut new {
+        if old.iter().any(|other| other.label == entry.label) {
+            entry.label = env.strings.format(kind, &[("name", entry.label.as_str())]);
+        }
+    }
+    new
 }
 
 /// One entry for each kind of step, which adds a step of that kind to the selected model.
@@ -275,6 +302,9 @@ fn help(command: &CommandId) -> Option<PaletteText> {
         "slice.save" => Some(PaletteText::SavePrintHelp),
         "object.copy" => Some(PaletteText::DuplicateHelp),
         "plate.fill" => Some(PaletteText::FillPlateHelp),
+        "object.move" => Some(PaletteText::MoveHelp),
+        "object.turn" => Some(PaletteText::TurnHelp),
+        "object.scale" => Some(PaletteText::ScaleHelp),
         _ => None,
     }
 }

@@ -259,13 +259,17 @@ fn picker(
             }
         }
         if !others.is_empty() {
-            ui.separator();
+            if !names.is_empty() {
+                ui.separator();
+            }
             ui.weak(strings.text(ProfileText::ForOtherMachines));
             for profile in &others {
                 choice(ui, profile);
             }
         }
-        ui.separator();
+        if held == PlateProfile::Machine || !names.is_empty() || !others.is_empty() {
+            ui.separator();
+        }
         let entries: &[(Entry, ProfileText)] = match held {
             PlateProfile::Machine => &[(Entry::Open, ProfileText::Open)],
             PlateProfile::Resin => &[

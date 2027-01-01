@@ -11,7 +11,9 @@ mod table;
 use std::sync::Arc;
 
 pub(crate) use layer::measure_tag;
-pub(crate) use peel::{Level, level_starts, levels, peel_limit, told, value_help, value_name};
+pub(crate) use peel::{
+    Level, SHARES, level_starts, levels, peel_limit, told, value_help, value_name, values,
+};
 pub(crate) use summary::grouped;
 
 use vulcan_cmd::engine::Engine;

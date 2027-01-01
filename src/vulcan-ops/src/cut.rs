@@ -41,7 +41,7 @@ impl Cut {
             options: vec![
                 option("this", "This side"),
                 option("other", "Other side"),
-                option("both", "Both"),
+                option("both", "Keep both"),
             ],
         };
         let defs = vec![
@@ -51,21 +51,21 @@ impl Cut {
                 "At",
                 ParamType::Point3,
                 Value::Point3(DVec3::ZERO),
-                "A point of the plane, in the model's own coordinates.",
+                "A point the cut goes through.",
             ),
             made::def(
                 "normal",
                 "Normal",
                 ParamType::Point3,
                 Value::Point3(DVec3::Z),
-                "The direction square to the plane, of length 1.",
+                "The direction the cut faces.",
             ),
             made::def(
                 "keep",
                 "Keep",
                 sides,
                 Value::Choice("both".to_owned()),
-                "This side is the one the normal points away from.",
+                "Which side of the cut stays. This side is behind the direction the cut faces.",
             ),
         ];
         Cut {

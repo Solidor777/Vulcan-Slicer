@@ -59,7 +59,7 @@ use crate::settings_file::{SETTINGS_VERSION, SettingsFile, SettingsLoad};
 use crate::shape::fills::chosen_fill;
 use crate::shell_mod::{self, Bus, CMD_AUTO_SLICE, WindowRequest};
 use crate::shell_ui_mod::ShellUiMod;
-use crate::shortcuts::{plain, press_of, take_escape_claim};
+use crate::shortcuts::{escape_claimed, plain, press_of};
 use crate::status::{self, file_title};
 use crate::strings::define_texts;
 use crate::support::{SupportUiMod, supports_line};
@@ -396,7 +396,7 @@ impl ShellApp {
             memory_limit_bytes: preferences.memory_limit_bytes,
             mods,
             steps: Vec::new(),
-            pictures: Some(Arc::new(ViewPictures::default())),
+            pictures: Some(Arc::new(ViewPictures)),
         })?;
         let registry = Arc::clone(engine.session().registry());
         preferences.keymap.apply(engine.keymap_mut(), &registry);
@@ -1249,7 +1249,7 @@ impl ShellApp {
     /// Starts the actions of the keys pressed this frame. A plain Space goes to a focused widget
     /// and a plain arrow key to an open menu.
     fn dispatch_shortcuts(&mut self, ctx: &egui::Context) {
-        let escape_claimed = take_escape_claim(ctx);
+        let escape_taken = escape_claimed(ctx);
         self.picked_hole = keep_picked_hole(ctx, self.core.engine.session());
         self.chosen_fill = chosen_fill(ctx, self.core.engine.session());
         if self.keys_blocked() || ctx.text_edit_focused() {
@@ -1263,7 +1263,7 @@ impl ShellApp {
             let Some(chord) = press_of(event, platform) else {
                 continue;
             };
-            if chord == plain(Key::Escape) && escape_claimed {
+            if chord == plain(Key::Escape) && escape_taken {
                 continue;
             }
             if chord == plain(Key::Space) && ctx.memory(|memory| memory.focused().is_some()) {

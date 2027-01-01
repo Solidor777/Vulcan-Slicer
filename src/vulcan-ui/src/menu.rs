@@ -293,7 +293,10 @@ impl MenuBar<'_> {
             // The name sets the button apart from a panel tab of the same word.
             let strings = self.env.strings;
             let name = strings.format(Text::MenuWorkspace, &[("name", &option.label)]);
-            let button = ui.selectable_label(on, &option.label).accessible_name(name);
+            let mut button = ui.selectable_label(on, &option.label).accessible_name(name);
+            if let Some(help) = workspace_help(&option.id) {
+                button = button.on_hover_text(strings.text(help));
+            }
             if button.clicked() && !on {
                 effects.extend(choice_effect(session, &command, &option.id));
             }
@@ -309,7 +312,8 @@ impl MenuBar<'_> {
         if let Some(key) = labels::shortcut_text(session, &action, self.env.platform) {
             button = button.shortcut_text(key);
         }
-        if ui.add(button).clicked() {
+        let help = self.env.strings.text(Text::MenuFindHelp);
+        if ui.add(button).on_hover_text(help).clicked() {
             chosen.push(command);
         }
     }
@@ -587,6 +591,17 @@ impl MenuBar<'_> {
         }
         groups
     }
+}
+
+/// The hover text of the button of the workspace `id`; none for a workspace without one.
+fn workspace_help(id: &str) -> Option<Text> {
+    Some(match id {
+        "prepare" => Text::PrepareHelp,
+        "support" => Text::SupportHelp,
+        "preview" => Text::PreviewHelp,
+        "graph" => Text::GraphHelp,
+        _ => return None,
+    })
 }
 
 /// Whether the skeleton of the menus names `command`.

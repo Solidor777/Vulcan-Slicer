@@ -29,7 +29,7 @@ pub(crate) fn serve(data: &Path, project: Option<PathBuf>) -> Result<(), String>
         memory_limit_bytes: None,
         mods: Vec::new(),
         steps: Vec::new(),
-        pictures: Some(Arc::new(ViewPictures::default())),
+        pictures: Some(Arc::new(ViewPictures)),
     })
     .map_err(|error| error.to_string())?;
     let wake = Arc::new(Notify::new());

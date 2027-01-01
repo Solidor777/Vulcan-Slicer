@@ -186,7 +186,7 @@ pub(crate) fn fill_command() -> CommandDef {
             "Rotate models",
             ParamType::Bool,
             Some(Value::Bool(true)),
-            "Allow quarter turns about the vertical.",
+            "Lets models turn a quarter circle to fit closer together.",
         ),
         setting(
             "most",

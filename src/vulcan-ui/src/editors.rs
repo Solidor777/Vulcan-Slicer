@@ -10,7 +10,6 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use egui::color_picker::{Alpha, color_edit_button_srgba, color_picker_color32};
-use egui::emath::round_to_decimals;
 use egui::text::{CCursor, CCursorRange};
 use egui::{Checkbox, Color32, ComboBox, DragValue, Id, Key, Response, TextEdit, Ui};
 use glam::DVec3;
@@ -19,7 +18,7 @@ use vulcan_graph::{Catalog, ChoiceOption, GestureId, Object, ParamDef, ParamType
 use crate::arithmetic::{evaluate, evaluate_whole};
 use crate::shortcuts::claim_escape;
 use crate::theme::{self, Role};
-use crate::units::{DECIMALS, display_number, from_display, suffix, to_display};
+use crate::units::{self, display_number, from_display, rounded, suffix, to_display};
 use crate::{Strings, Text};
 
 #[cfg(test)]
@@ -232,8 +231,14 @@ pub(crate) fn show_field_axes(
             number_editor(ui, name, *unit, *min..=*max, value, false, env)
         }
         ParamType::Int { min, max } => int_editor(ui, name, *min..=*max, value, env),
-        ParamType::Point3 => point3_editor(ui, name, value, env, Fields { suffix, open }),
-        ParamType::Rotation => rotation_editor(ui, name, value, env, Fields { suffix, open }),
+        ParamType::Point3 => {
+            let help = &def.help;
+            point3_editor(ui, name, value, env, Fields { suffix, open, help })
+        }
+        ParamType::Rotation => {
+            let help = &def.help;
+            rotation_editor(ui, name, value, env, Fields { suffix, open, help })
+        }
         ParamType::Bool => bool_editor(ui, name, value),
         ParamType::Text { .. } if def.name.as_str() == "colour" => {
             colour_editor(ui, name, value, env)
@@ -478,6 +483,29 @@ pub(crate) fn take_cancelled_gestures(ctx: &egui::Context) -> Vec<GestureId> {
     })
 }
 
+/// Takes back a drag of a number field whose value is no part of the project, such as the width
+/// of a brush. Call it after the field, with a `field` of its own, the value the field showed and
+/// the gesture of its change in this frame. Gives the value from before the drag in the frame in
+/// which Escape cuts that drag short.
+pub(crate) fn taken_back<T: Clone + Send + Sync + 'static>(
+    ctx: &egui::Context,
+    field: Id,
+    shown: T,
+    gesture: Option<GestureId>,
+) -> Option<T> {
+    if let Some(gesture) = gesture {
+        ctx.data_mut(|data| {
+            let held = data.get_temp::<(GestureId, T)>(field);
+            if held.is_none_or(|(known, _)| known != gesture) {
+                data.insert_temp(field, (gesture, shown));
+            }
+        });
+    }
+    let cancelled = take_cancelled_gestures(ctx);
+    let (gesture, before) = ctx.data(|data| data.get_temp::<(GestureId, T)>(field))?;
+    cancelled.contains(&gesture).then_some(before)
+}
+
 /// What a drag field reports after a frame: the new value in the stored unit and the drag it
 /// belongs to.
 struct NumberChange {
@@ -494,7 +522,7 @@ struct NumberChange {
 /// removed on the first frame after that, so every change of one drag carries the same id and a
 /// typed change carries none, even when a drag ended without the field seeing its stop.
 ///
-/// While the field is dragged it claims Escape for the drag. A drag that the toolkit stops with an
+/// While the field is typed in or dragged it claims Escape. A drag that the toolkit stops with an
 /// Escape press in the same frame is cut short: its gesture is kept for `take_cancelled_gestures`,
 /// so the panel that applies the changes can take the steps of the drag back.
 fn track_gesture(ui: &Ui, response: &Response) -> Option<GestureId> {
@@ -504,7 +532,7 @@ fn track_gesture(ui: &Ui, response: &Response) -> Option<GestureId> {
     let gesture = (response.dragged() || response.drag_stopped())
         .then(|| ui.data(|data| data.get_temp::<GestureId>(response.id)))
         .flatten();
-    if response.dragged() {
+    if response.dragged() || holds_focus(response) {
         claim_escape(ui.ctx());
     }
     if response.drag_stopped()
@@ -604,6 +632,9 @@ fn refused_field(
         .min_size(ui.spacing().interact_size);
     let response = ui.add(edit);
     choose_all_on_click(ui, &response);
+    if holds_focus(&response) {
+        claim_escape(ui.ctx());
+    }
     let escaped = ui.input(|input| input.key_pressed(Key::Escape));
     if escaped && (holds_focus(&response) || response.lost_focus()) {
         ui.data_mut(|data| data.remove_temp::<String>(id));
@@ -674,7 +705,7 @@ fn drag_number(
         let (typed, response) = refused_field(ui, id, text, &parse);
         let change = typed.and_then(|typed| {
             let typed = typed.clamp(*range.start(), *range.end());
-            (mixed || typed != round_to_decimals(old, DECIMALS)).then(|| NumberChange {
+            (mixed || typed != rounded(old)).then(|| NumberChange {
                 value: from_display(unit, typed).clamp(*bounds.start(), *bounds.end()),
                 gesture: None,
             })
@@ -689,13 +720,12 @@ fn drag_number(
         .clamp_existing_to_range(false)
         .update_while_editing(false)
         .custom_formatter(|number, _| {
-            // Adding zero takes the sign off a value that rounds to nothing.
-            let number = round_to_decimals(number, DECIMALS) + 0.0;
+            let number = rounded(number);
             if look.blank_at_zero && number == 0.0 {
                 return String::new();
             }
             match (mixed, look.suffix) {
-                (false, Suffix::Hidden) => format!("{number:.*}", DECIMALS),
+                (false, Suffix::Hidden) => units::number(number),
                 _ => {
                     let stored = (!mixed).then(|| from_display(unit, number));
                     number_text(stored, unit, env.strings)
@@ -706,7 +736,7 @@ fn drag_number(
     let response = ui.add_enabled(!look.closed, field);
     choose_all_on_click(ui, &response);
     remember_refusal(ui, id, &refused);
-    let differs = display != round_to_decimals(old, DECIMALS);
+    let differs = display != rounded(old);
     let gesture = track_gesture(ui, &response);
     let change = (response.changed() && (mixed || differs)).then(|| NumberChange {
         // The round trip through the display unit can land one step above a bound; the clamp
@@ -867,10 +897,12 @@ type Axis = (Text, fn(f64) -> ParamEdit);
 
 /// How the three fields of a point or a rotation show.
 #[derive(Clone, Copy)]
-struct Fields {
+struct Fields<'a> {
     suffix: Suffix,
     /// Which of the three fields can be edited.
     open: [bool; 3],
+    /// The hover text of each field; empty for none.
+    help: &'a str,
 }
 
 /// The editor of a parameter of three components of the stored unit `unit`: one drag field for
@@ -885,7 +917,7 @@ fn triple_editor(
     env: &EditorEnv<'_>,
     fields: Fields,
 ) -> (Option<ParamChange>, Response) {
-    let Fields { suffix, open } = fields;
+    let Fields { suffix, open, help } = fields;
     let parts: [(f64, bool); 3] = match value {
         FieldValue::Single(Value::Point3(vector) | Value::Rotation(vector)) => {
             vector.to_array().map(|component| (component, false))
@@ -913,7 +945,7 @@ fn triple_editor(
             let (axis_change, response) =
                 drag_number(ui, unit, shown, mixed, unbounded.clone(), look, env);
             let axis_name = env.strings.format(text, &[("param", name)]);
-            responses.push(response.accessible_name(axis_name));
+            responses.push(with_help(response.accessible_name(axis_name), help));
             change = change.or_else(|| {
                 axis_change.map(|axis_change| ParamChange {
                     edit: edit(axis_change.value),

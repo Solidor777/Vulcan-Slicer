@@ -44,6 +44,48 @@ pub struct LayerColours {
     /// object its own colour. A height below the first layer takes the first colour, one above the
     /// last layer the last.
     pub colours: Vec<[u8; 4]>,
+    /// What the colours tell beyond the height.
+    pub detail: Detail,
+}
+
+/// What the colours by layer tell beyond the height.
+#[derive(Clone, Debug, Default)]
+pub enum Detail {
+    /// Nothing: every face has the colour of its height.
+    #[default]
+    None,
+    /// Where the colour of a layer has no opacity, each place has the colour of its own cell.
+    Parts(PartColours),
+    /// Faces that look down have colours of their own near the plate.
+    Undersides(UndersideColours),
+}
+
+/// A number for each cell of the space over the plate, and the colours the numbers blend through.
+#[derive(Clone, Debug)]
+pub struct PartColours {
+    /// The width, depth and height of one cell, millimetres. The first cell starts at the corner
+    /// of the plate at the origin.
+    pub cell_mm: [f64; 3],
+    /// How many cells there are along x, y and z.
+    pub size: [u32; 3],
+    /// The numbers, along x first, then y, then z. A cell of 0 leaves an object its own colour.
+    pub cells: Arc<Vec<u16>>,
+    /// The number that stands at 1 among the stops of `ramp`.
+    pub whole: f64,
+    /// Colours and the shares of `whole` they stand at, rising. A share between two has a blend
+    /// of their colours, one past an end the colour of that end.
+    pub ramp: [([u8; 3], f32); 4],
+}
+
+/// The colours of faces that look down.
+#[derive(Clone, Copy, Debug)]
+pub struct UndersideColours {
+    /// Of a face that lies on the plate.
+    pub on_plate: [u8; 3],
+    /// Of a face of a model without supports that is above the plate by no more than `low_mm`.
+    pub low: [u8; 3],
+    /// How high above the plate a face counts as low, millimetres.
+    pub low_mm: f64,
 }
 
 /// The table of layer colours a renderer has on the graphics card.
@@ -52,6 +94,8 @@ pub(super) struct LayerTable {
     held: Option<Arc<LayerColours>>,
     /// The texture the shaders read.
     pub view: wgpu::TextureView,
+    /// The texture of the cells of the parts that the shaders read.
+    pub cells: wgpu::TextureView,
 }
 
 impl LayerTable {
@@ -60,11 +104,12 @@ impl LayerTable {
         LayerTable {
             held: None,
             view: upload(device, queue, &[]),
+            cells: upload_cells(device, queue, [1; 3], &[0]),
         }
     }
 
-    /// Uploads the table of `colours`, unless it is held already or there is none. Whether
-    /// `view` is a new one.
+    /// Uploads the table of `colours` and its cells, unless they are held already or there is
+    /// none. Whether `view` and `cells` may be new ones.
     pub(super) fn hold(
         &mut self,
         device: &wgpu::Device,
@@ -82,6 +127,9 @@ impl LayerTable {
             return false;
         }
         self.view = upload(device, queue, &layers.colours);
+        if let Detail::Parts(parts) = &layers.detail {
+            self.cells = upload_cells(device, queue, parts.size, &parts.cells);
+        }
         self.held = Some(Arc::clone(layers));
         true
     }
@@ -105,6 +153,36 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, colours: &[[u8; 4]]) -> wg
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &bytes,
+    );
+    texture.create_view(&Default::default())
+}
+
+/// A texture of the numbers `cells`, `size` of them along x, y and z.
+fn upload_cells(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    [width, height, depth]: [u32; 3],
+    cells: &[u16],
+) -> wgpu::TextureView {
+    let bytes: Vec<u8> = cells.iter().flat_map(|cell| cell.to_le_bytes()).collect();
+    let texture = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("part cells"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: depth,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::R16Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         },

@@ -14,6 +14,7 @@ use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions, WgpuConfiguratio
 use egui_kittest::kittest::{NodeT, Queryable};
 use glam::{DAffine3, DQuat, DVec2, DVec3, Vec3};
 use vulcan_cmd::engine::Engine;
+use vulcan_cmd::slice::SliceState;
 use vulcan_cmd::supports::ghost::GhostAsk;
 use vulcan_cmd::{Action, KeyChord, Mod, Value};
 use vulcan_geom::Mesh;
@@ -1825,16 +1826,16 @@ fn every_control_added_for_looks_and_issues_says_what_it_does() {
                 ("Model", "Each model in its own colour."),
                 (
                     "Overhang",
-                    "Faces that look down: yellow within 60 degrees of flat, red within 45.",
+                    "Marks faces that look down, the flatter ones more strongly. They may need supports.",
                 ),
                 (
                     "Exposure zones",
-                    "Blue marks the bottom layers, light blue the transition layers. \
+                    "Marks the bottom layers and the transition layers after them. \
                      Needs a printer and a resin.",
                 ),
                 (
                     "Plate contact",
-                    "Orange marks what the first layer cures. Needs a printer and a resin.",
+                    "Whether the print will stay on the build plate: the more of it that lies on the plate, the better. Needs a printer and a resin.",
                 ),
             ],
         ),
@@ -1846,7 +1847,7 @@ fn every_control_added_for_looks_and_issues_says_what_it_does() {
                 ("Size box", "A box round the model with its sizes."),
                 (
                     "Balance",
-                    "Shows where the weight falls; red means it may need a wider foot.",
+                    "Shows where the weight falls. Stable: the weight is over the part that sticks to the plate. Likely to tip: it is beside it, so widen the foot or add supports.",
                 ),
                 ("Cut part", "Draws what is cut away faintly."),
                 ("Light", "Where the light comes from."),
@@ -1980,6 +1981,27 @@ fn an_unstable_plate_is_red() {
 }
 
 #[test]
+fn balance_says_its_verdict_and_the_contact_area() {
+    let (mut bench, _ui_mod) = view_with_commands();
+    bench.import_boxes(&[[[0.0, 0.0, 0.0], [10.0, 10.0, 5.0]]]);
+    bench.pick_resin();
+    show(&mut bench, "balance");
+    let plate = bench.first_of(scene::PLATE);
+    bench.wait_until("the model is weighed", |engine| {
+        engine.balance(plate).is_some()
+    });
+    bench.draw();
+    bench.harness.get_by_label("Stable");
+
+    bench.run("slice.run", &[]);
+    bench.wait_until("the plate is sliced", |engine| {
+        engine.slice(plate).state == SliceState::Ready
+    });
+    bench.draw();
+    bench.harness.get_by_label("Stable, 100 mm\u{b2} on plate");
+}
+
+#[test]
 fn the_cut_part_needs_a_cut() {
     let (mut bench, ui_mod) = view_with_commands();
     bench.import();
@@ -2042,7 +2064,7 @@ fn two_clicks_measure_a_known_edge() {
     let registry = bench.engine().session().registry();
     let said = bench.engine().session().said();
     let said: Vec<String> = said.iter().map(|said| registry.text(said)).collect();
-    assert_eq!(said, ["13.00 mm (x 3.00, y 4.00, z 12.00)"]);
+    assert_eq!(said, ["13.00 mm (across 3.00, deep 4.00, up 12.00)"]);
 }
 
 #[test]
@@ -2086,7 +2108,7 @@ fn a_face_of_the_cube_sets_the_side() {
 }
 
 #[test]
-fn a_double_click_goes_to_the_layer_at_that_height() {
+fn a_click_goes_to_the_layer_at_that_height_in_preview_only() {
     let (mut bench, ui_mod) = view_with_commands();
     bench.harness.state_mut().gpu = Some(graphics());
     let model = bench.import_boxes(&[[[0.0, 0.0, 0.0], [10.0, 20.0, 5.0]]]);
@@ -2099,17 +2121,19 @@ fn a_double_click_goes_to_the_layer_at_that_height() {
     bench.run("view.layer", &[("layer", Value::Int(10))]);
     look_from(&mut bench, "front");
 
-    // The two clicks may take any time on a busy computer.
-    bench.harness.ctx.options_mut(|options| {
-        options.input_options.max_double_click_delay = 10.0;
-    });
     let at = on_screen(&ui_mod, placed(&bench, model, DVec3::new(5.0, 0.0, 0.28)));
-    click(&mut bench, at);
     click(&mut bench, at);
     settle(&mut bench);
 
     // With layers of 0.05 mm, the height 0.28 mm is in the sixth.
     assert_eq!(bench.engine().session().view_state().layer, 5);
+
+    ui_mod.set_in_preview(false);
+    bench.run("view.layer", &[("layer", Value::Int(10))]);
+    settle(&mut bench);
+    click(&mut bench, at);
+    settle(&mut bench);
+    assert_eq!(bench.engine().session().view_state().layer, 10);
 }
 
 #[test]

@@ -34,7 +34,8 @@ use eframe::egui::{self, Pos2, Rect};
 pub(crate) use self::bars::View3dText;
 pub(crate) use self::holes::{HoleRef, keep_picked_hole, pick_hole, picked_hole};
 pub(crate) use self::supports::spot_value;
-use crate::TextKey;
+use crate::shortcuts::escape_claimed;
+use crate::{PanelContext, TextKey};
 use glam::{DVec2, DVec3};
 use vulcan_cmd::{
     CommandDef, DockSide, Key, KeyChord, MessageDef, Mod, Modifiers, PanelDef, PanelId, Registrar,
@@ -276,6 +277,8 @@ struct Shared {
     tool: Tool,
     /// What the brush was last told to paint; none until it is chosen.
     paint_target: Option<paint::PaintTarget>,
+    /// Where `paint_target` was chosen; none until the view has seen the choice.
+    paint_for: Option<paint::ChosenFor>,
     /// Whether a turned or scaled model that stood on the plate is to stand on it again.
     keep_on_plate: bool,
     /// The workspace the tool was started in; `None` until one is shown with it on.
@@ -333,6 +336,7 @@ impl Default for Shared {
         Shared {
             tool: Tool::default(),
             paint_target: None,
+            paint_for: None,
             keep_on_plate: true,
             tool_in: None,
             told: ViewTold::default(),
@@ -472,6 +476,14 @@ fn paints_supports(shared: &Mutex<Shared>, session: &Session) -> bool {
     let step = selected.and_then(|step| session.editor().document().object(step));
     lock(shared).tool == Tool::Paint
         && step.is_some_and(|step| step.kind().to_string() == vulcan_graph::scene::SUPPORTS)
+}
+
+/// Whether an Escape press is free for the view: no field, menu or dialog takes it.
+fn escape_free(ctx: &eframe::egui::Context, cx: &PanelContext<'_>) -> bool {
+    !cx.keys_blocked()
+        && !ctx.text_edit_focused()
+        && !escape_claimed(ctx)
+        && !eframe::egui::Popup::is_any_open(ctx)
 }
 
 fn panel_id() -> PanelId {

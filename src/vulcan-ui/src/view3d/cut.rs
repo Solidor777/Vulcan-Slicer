@@ -275,8 +275,10 @@ impl CutTool {
         }
         let button = egui::Button::new(cx.strings().text(View3dText::CutNow));
         let button = ui.add_enabled(view.set, button);
+        let help = cx.strings().text(View3dText::CutNowHelp);
         if button
-            .on_hover_text(cx.strings().text(View3dText::CutNowHelp))
+            .on_hover_text(help)
+            .on_disabled_hover_text(help)
             .clicked()
         {
             let inverse = view.frame.inverse();

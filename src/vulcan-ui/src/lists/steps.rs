@@ -184,6 +184,7 @@ impl StepsPanel {
             );
             let grip_name = cx.strings().format(ListText::Drag, &args);
             grip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &grip_name));
+            let grip = grip.on_hover_text(cx.strings().text(ListText::DragHelp));
             grip.dnd_set_drag_payload(Dragged(step));
             cell(ui, NUMBER_WIDTH, egui::Align::Max, |ui| {
                 ui.label(&number_text);
@@ -262,13 +263,19 @@ impl StepsPanel {
             } else {
                 ListText::TurnOn
             };
-            let label = if import {
+            let label = cx.strings().format(key, &args);
+            let help = if import {
                 message(cx, "step.import_on")
             } else {
-                cx.strings().format(key, &args)
+                cx.strings().text(ListText::TurnHelp).to_owned()
             };
             ui.add_enabled_ui(!import, |ui| {
-                if switch(ui, glyph::POWER, &label, Some(on), !on || hovered).clicked() {
+                let power = switch(ui, glyph::POWER, &label, Some(on), !on || hovered);
+                if power
+                    .on_hover_text(&help)
+                    .on_disabled_hover_text(&help)
+                    .clicked()
+                {
                     let settings = [("step", Value::Ref(Some(step))), ("on", Value::Bool(!on))];
                     run(cx, "step.set_on", &settings);
                 }
@@ -282,18 +289,25 @@ impl StepsPanel {
             };
             let label = cx.strings().format(key, &args);
             let shown = frozen || hovered;
-            if switch(ui, glyph::SNOWFLAKE, &label, Some(frozen), shown).clicked() {
+            let freeze = switch(ui, glyph::SNOWFLAKE, &label, Some(frozen), shown);
+            if freeze
+                .on_hover_text(cx.strings().text(ListText::FreezeHelp))
+                .clicked()
+            {
                 run(cx, command, &[("step", Value::Ref(Some(step)))]);
             }
 
             let previewed = session.shown().get(&model) == Some(&step);
-            let label = if previewed {
-                cx.strings().text(ListText::ShowFinal).to_owned()
+            let (label, help) = if previewed {
+                let label = cx.strings().text(ListText::ShowFinal).to_owned();
+                (label, ListText::ShowFinalHelp)
             } else {
-                cx.strings().format(ListText::Preview, &args)
+                let label = cx.strings().format(ListText::Preview, &args);
+                (label, ListText::PreviewHelp)
             };
             let shown = previewed || hovered;
-            if switch(ui, glyph::EYE, &label, Some(previewed), shown).clicked() {
+            let eye = switch(ui, glyph::EYE, &label, Some(previewed), shown);
+            if eye.on_hover_text(cx.strings().text(help)).clicked() {
                 let settings = [
                     ("model", Value::Ref(Some(model))),
                     ("step", Value::Ref((!previewed).then_some(step))),
@@ -467,7 +481,8 @@ fn cell<R>(
 fn add_step(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
     let catalog = cx.session().editor().catalog();
     let text = cx.strings().text(ListText::AddStep);
-    ui.menu_button(text, |ui| {
+    let help = cx.strings().text(ListText::AddStepHelp).to_owned();
+    let menu = ui.menu_button(text, |ui| {
         for kind in addable_kinds(catalog) {
             // Join, Subtract and Intersect stand before Skin; each asks for the other model.
             if kind.id.to_string() == scene::SKIN {
@@ -482,6 +497,7 @@ fn add_step(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, model: ObjectId) {
             }
         }
     });
+    menu.response.on_hover_text(help);
 }
 
 /// The entries of the three commands that add a Boolean step.

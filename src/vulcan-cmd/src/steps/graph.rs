@@ -156,7 +156,7 @@ fn commands() -> Vec<CommandDef> {
                 QualifiedName::parse("graph.nothing_folded")
                     .expect("a built-in message key is valid"),
             ),
-        command("graph.open_fold", "Open or close fold", open_fold)
+        command("graph.open_fold", "Toggle fold", open_fold)
             .with_params(schema(vec![
                 def(
                     "fold",

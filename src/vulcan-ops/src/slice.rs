@@ -85,25 +85,25 @@ fn layer_fixes() -> [ParamDef; 3] {
     [
         setting(
             "remove_specks",
-            "Remove specks",
+            "Skip tiny islands",
             area,
             none,
-            "Leaves out loose specks up to this size; 0 keeps all.",
+            "Leaves out tiny dots up to this size that nothing holds up (islands); 0 keeps all.",
         ),
         setting(
             "join_gaps",
             "Close gaps",
             ParamType::Int { min: 0, max: 2 },
             Value::Int(0),
-            "Fills gaps of up to this many layers, 2 at most; 0 closes none. Moving parts may \
-             fuse.",
+            "Fills breaks in the print that are up to this many layers high, 2 at most; 0 closes \
+             none. Moving parts may stick together.",
         ),
         setting(
             "skip_empty",
             "Skip empty",
             ParamType::Bool,
             Value::Bool(false),
-            "Leaves empty layers out of the file; what is above moves down.",
+            "Leaves layers with nothing in them out of the print file; what is above moves down.",
         ),
     ]
 }

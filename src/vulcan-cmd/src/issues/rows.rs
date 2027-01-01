@@ -15,7 +15,7 @@ use crate::slice::strays;
 use crate::{IssueView, Problem, plate};
 
 /// Overhangs smaller than this are folded into one row, mm^2.
-const SMALL_MM2: f64 = 1.0;
+pub(crate) const SMALL_MM2: f64 = 1.0;
 
 /// One row of the list of what is wrong.
 #[derive(Debug, Clone, PartialEq)]

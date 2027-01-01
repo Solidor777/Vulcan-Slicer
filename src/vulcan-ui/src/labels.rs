@@ -6,16 +6,15 @@
 
 use std::collections::BTreeMap;
 
-use egui::emath::round_to_decimals;
 use vulcan_cmd::{Action, CommandDef, CommandId, PanelId, Platform, Registry, Session};
 use vulcan_graph::copies::own_place;
 use vulcan_graph::scene::{self, PLACE, SUPPORTS};
 use vulcan_graph::{Catalog, Document, Object, ObjectId, ParamType, Unit, Value, built_in_name};
 
 use crate::asks::opens_question;
-use crate::lists::{is_kind, model_of};
+use crate::lists::{ListText, is_kind, model_of};
 use crate::strings::define_texts;
-use crate::units::{DECIMALS, to_display};
+use crate::units::{rounded, to_display};
 use crate::{Strings, Text};
 
 #[cfg(test)]
@@ -29,7 +28,6 @@ define_texts! {
         Position => "step_name.position" = "Position",
         PositionHelp => "step_name.position_help"
             = "Where the model stands on the plate, with its supports.",
-        Unknown => "step_name.unknown" = "Unknown step",
     }
 }
 
@@ -73,7 +71,7 @@ pub(crate) fn step_name(
     object
         .and_then(|object| catalog.kind(object.kind()))
         .map_or_else(
-            || strings.text(StepText::Unknown).to_owned(),
+            || strings.text(ListText::Unknown).to_owned(),
             |kind| kind.label.clone(),
         )
 }
@@ -91,7 +89,7 @@ pub(crate) fn step_hint<'a>(
 /// millimetres, degrees and percent.
 pub(crate) fn placement_text(strings: &Strings, step: &Object) -> String {
     let value = |name: &str| step.value(&built_in_name(name));
-    let shown = |unit, number| round_to_decimals(to_display(unit, number), DECIMALS) + 0.0;
+    let shown = |unit, number| rounded(to_display(unit, number));
     let mut parts = Vec::new();
     for (name, unit, text) in [
         ("move", Unit::Millimetre, Text::PlaceMove),

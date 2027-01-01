@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Tests for the parallel loops.
 
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
+use std::time::Duration;
 
 use crate::{Pool, PoolConfig, Queue, TaskEnd};
 
@@ -41,6 +44,44 @@ fn a_loop_inside_a_task_finishes_on_one_worker() {
         context.map_chunks(&items, 3, |_, part| part.iter().sum::<u32>())
     });
     assert_eq!(task.wait(), TaskEnd::Done(Ok(vec![6, 6, 6, 2])));
+}
+
+#[test]
+fn a_live_task_runs_while_every_worker_is_in_one_long_loop() {
+    let pool = pool(3);
+    let ran = Arc::new(AtomicUsize::new(0));
+    let (started, busy) = channel();
+    let slicing = {
+        let ran = Arc::clone(&ran);
+        pool.submit(Queue::Slicing, "slice", move |context| {
+            context.map_chunks(&[1u32; 2000], 1, |at, part| {
+                // The send fails once the test stops listening.
+                started.send(std::thread::current().id()).ok();
+                std::thread::sleep(Duration::from_millis(1));
+                ran.fetch_add(1, Ordering::Relaxed);
+                (at, part[0])
+            })
+        })
+    };
+    let mut inside = HashSet::new();
+    while inside.len() < 3 {
+        inside.insert(busy.recv().expect("all workers join the loop"));
+    }
+    let live = {
+        let ran = Arc::clone(&ran);
+        pool.submit(Queue::LivePreview, "look", move |_| {
+            ran.load(Ordering::Relaxed)
+        })
+    };
+    let TaskEnd::Done(before) = live.wait() else {
+        panic!("the live task ends");
+    };
+    assert!(before < 1000, "the live task waited for {before} chunks");
+    let TaskEnd::Done(Ok(results)) = slicing.wait() else {
+        panic!("the loop ends");
+    };
+    assert!(results.into_iter().eq((0..2000).map(|at| (at, 1))));
+    assert_eq!(ran.load(Ordering::Relaxed), 2000);
 }
 
 #[test]

@@ -13,7 +13,30 @@ mod tests;
 
 /// The number of decimal places a value is shown with: about a hundredth of a millimetre, of a
 /// degree or of a percent.
-pub(crate) const DECIMALS: usize = 2;
+const DECIMALS: usize = 2;
+
+/// The number of decimal places of `shown`, a number in its display unit: one more than
+/// [`DECIMALS`] below 1 where that one is not 0, as in a layer height of 0.025 mm.
+fn decimals(shown: f64) -> usize {
+    let thousandths = (shown.abs() * 1000.0).round();
+    if thousandths < 1000.0 && thousandths % 10.0 != 0.0 {
+        DECIMALS + 1
+    } else {
+        DECIMALS
+    }
+}
+
+/// `shown`, a number in its display unit, rounded to the decimals it is shown with.
+pub(crate) fn rounded(shown: f64) -> f64 {
+    // Adding zero takes the sign off a value that rounds to nothing.
+    round_to_decimals(shown, decimals(shown)) + 0.0
+}
+
+/// `shown`, a number in its display unit, as text with its decimals.
+pub(crate) fn number(shown: f64) -> String {
+    let shown = rounded(shown);
+    format!("{shown:.*}", decimals(shown))
+}
 
 /// How many shown units one stored unit of `unit` makes.
 fn shown_per_stored(unit: Unit) -> f64 {
@@ -61,9 +84,7 @@ pub(crate) fn suffix(unit: Unit) -> &'static str {
 /// The stored `value` of `unit` as the interface shows it: converted to the display unit, with
 /// its decimals, then a space and the suffix where the unit has one.
 pub(crate) fn display_number(unit: Unit, value: f64) -> String {
-    // Adding zero takes the sign off a value that rounds to nothing.
-    let shown = round_to_decimals(to_display(unit, value), DECIMALS) + 0.0;
-    let number = format!("{shown:.*}", DECIMALS);
+    let number = number(to_display(unit, value));
     match suffix(unit) {
         "" => number,
         suffix => format!("{number} {suffix}"),

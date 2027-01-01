@@ -69,6 +69,6 @@ pub use vulcan_io::Format;
 pub use vulcan_io::{recycle, write_beside};
 pub use vulcan_ops::paint_marks;
 /// What the layers of a slice weigh on the film, and how much they change from one to the next.
-pub use vulcan_resin::checks::{Changes, LayerFigure, RiskLevel, changes, risk_level};
+pub use vulcan_resin::checks::{Changes, LayerFigure, PullVolume, RiskLevel, changes, risk_level};
 /// Whether a print file states how its printer moves.
 pub use vulcan_resin::print::states_movement;

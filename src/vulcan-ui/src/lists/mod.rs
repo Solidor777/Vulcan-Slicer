@@ -25,7 +25,7 @@ const MODEL: &str = "scene.model";
 const GROUP: &str = "scene.group";
 
 define_texts! {
-    enum ListText {
+    pub(crate) enum ListText {
         /// The empty Objects panel.
         DropFiles => "lists.drop_files" = "Drop model files here",
         /// A file being read. Placeholders: `name`, `percent`.
@@ -43,6 +43,27 @@ define_texts! {
         /// Placeholder: `name`.
         StepsOf => "lists.steps_of" = "Steps of {name}",
         AddStep => "lists.add_step" = "Add step",
+        /// Hover text of Add step.
+        AddStepHelp => "lists.add_step_help"
+            = "Adds something done to the model, such as hollowing it or giving it supports.",
+        /// Hover text of the switch that turns a step on or off.
+        TurnHelp => "lists.turn_help"
+            = "A step that is off is skipped, as if it were not there. You can turn it on again.",
+        /// Hover text of the switch that freezes a step.
+        FreezeHelp => "lists.freeze_help"
+            = "A frozen step keeps its result, even when something before it changes.",
+        /// Hover text of the switch that shows the model at one step.
+        PreviewHelp => "lists.preview_help" = "Shows the model as it is after this step.",
+        /// Hover text of the switch that goes back to the finished model.
+        ShowFinalHelp => "lists.show_final_help" = "Shows the finished model again.",
+        /// Hover text of the handle that drags a step.
+        DragHelp => "lists.drag_help"
+            = "Drag up or down to move the step. The order of steps changes the result.",
+        /// Hover text of the switch that hides a model.
+        HideHelp => "lists.hide_help"
+            = "Takes the model out of view. A hidden model is not printed either.",
+        /// Hover text of the switch that shows a hidden model.
+        ShowHelp => "lists.show_help" = "Puts the model back in view, and into the print.",
         /// Beside a model that another one is cut with.
         Tool => "lists.tool" = "tool",
         /// Placeholder: `number`.

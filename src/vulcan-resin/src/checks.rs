@@ -17,6 +17,7 @@ mod overhangs;
 mod pieces;
 mod pockets;
 mod pull;
+mod volume;
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -24,9 +25,10 @@ use std::ops::Range;
 pub use cups::Cup;
 pub use extent::{CellRun, Cells, Extent};
 pub use outline::{PieceOutline, borders, outlines, triangles};
-pub use overhangs::{Beyond, Overhang};
+pub use overhangs::{Beyond, Contacts, Overhang};
 pub use pieces::{Cured, cure};
 pub use pockets::Pocket;
+pub use volume::{Grip, PullVolume};
 
 pub(crate) use contact::{Rest, gaps, rests};
 use cups::Cups;
@@ -115,6 +117,11 @@ impl Climb {
     /// The layer last taken, which the next one lies on.
     pub fn newest(&self) -> Option<&Cured> {
         self.below.front().map(|(layer, _)| layer)
+    }
+
+    /// How many layers have been taken.
+    pub fn taken(&self) -> u32 {
+        self.lit.len() as u32
     }
 
     /// Takes the next layer, `thickness_mm` millimetres thick, and what it cures beyond the reach

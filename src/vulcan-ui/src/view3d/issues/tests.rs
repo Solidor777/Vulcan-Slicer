@@ -79,6 +79,25 @@ fn the_box_is_never_thinner_than_its_least_size() {
 }
 
 #[test]
+fn every_cup_and_trap_but_the_chosen_one_has_a_box_with_a_cross() {
+    let around = Box3 {
+        min: DVec3::ZERO,
+        max: DVec3::ONE,
+    };
+    let rows = [
+        issue(IssueKind::Island, 10, around),
+        issue(IssueKind::Cup, 20, around),
+        issue(IssueKind::Trap, 30, around),
+    ];
+    let ctx = eframe::egui::Context::default();
+    let count = |chosen: Option<&str>| hollow_lines(&ctx, &rows, chosen, 0.05).count();
+
+    // Twelve edges and three lines across.
+    assert_eq!(count(None), 2 * 15);
+    assert_eq!(count(Some(&rows[1].key)), 15);
+}
+
+#[test]
 fn ticks_of_one_point_show_the_strongest_kind() {
     let around = Box3 {
         min: DVec3::ZERO,

@@ -18,13 +18,15 @@ use vulcan_render::{
 #[cfg(test)]
 mod tests;
 
-/// Draws the preview pictures of print files on a graphics device of its own, opened when the
-/// first picture is asked for. It needs no window.
-#[derive(Debug, Default)]
-pub struct ViewPictures {
-    /// The device, once asked for; `None` when there is none to be had.
-    device: OnceLock<Option<(wgpu::Device, wgpu::Queue)>>,
-}
+/// The device of the pictures, opened when the first one is asked for; `None` when there is none
+/// to be had. The program has one, since a graphics driver can crash while several are opened at
+/// once.
+static DEVICE: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new();
+
+/// Draws the preview pictures of print files on a graphics device apart from the window's. It
+/// needs no window.
+#[derive(Debug)]
+pub struct ViewPictures;
 
 impl PlatePictures for ViewPictures {
     /// The plate and the bodies from the direction of a new 3D view, framed to fill the picture.
@@ -34,7 +36,7 @@ impl PlatePictures for ViewPictures {
         plate_mm: DVec3,
         size: [u32; 2],
     ) -> Option<Vec<u8>> {
-        let (device, queue) = self.device.get_or_init(open).as_ref()?;
+        let (device, queue) = DEVICE.get_or_init(open).as_ref()?;
         let items: Vec<SceneItem> = bodies
             .iter()
             .zip(0..)

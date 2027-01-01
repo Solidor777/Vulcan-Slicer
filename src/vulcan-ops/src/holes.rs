@@ -89,7 +89,7 @@ fn holes_setting() -> ParamDef {
             "Width",
             width,
             Value::mm(WIDTH_MM),
-            "Wider holes drain faster.",
+            "Wider holes let resin run out faster.",
         ),
         made::def(
             "round",
@@ -110,7 +110,7 @@ fn holes_setting() -> ParamDef {
             "Plug",
             ParamType::Bool,
             Value::Bool(false),
-            "Whether a plug that closes the hole is made.",
+            "Also makes a plug that closes the hole.",
         ),
     ];
     let kind = ItemKind {
@@ -126,7 +126,7 @@ fn holes_setting() -> ParamDef {
             max_len: MOST,
         },
         Value::Items(Vec::new()),
-        "Where resin can leave the hollow.",
+        "Holes that let resin run out of the hollow model (drain holes).",
     )
 }
 

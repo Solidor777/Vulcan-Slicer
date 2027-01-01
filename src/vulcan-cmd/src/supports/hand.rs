@@ -479,14 +479,14 @@ pub(super) fn tried_types(
 
 /// Records the edits `new`, each a kind with its values, for `model` in one history entry, with the
 /// steps that are needed to hold them. The step gets a copy of each of the types `copied`. A
-/// Supports step that is added holds the model `lift_mm` off the plate, or as high as such a step
-/// starts.
+/// Supports step that is added lifts the model as such a step starts, or, with `on_plate`, leaves
+/// it standing on the plate with no raft, for which there is no room.
 pub(super) fn push_edits(
     context: &mut CommandContext<'_>,
     model: ObjectId,
     new: Vec<(&str, ParamValues)>,
     copied: Vec<ParamValues>,
-    lift_mm: Option<f64>,
+    on_plate: bool,
 ) -> Result<(), CommandError> {
     let edits_ty = edit_setting(context.session(), "edits");
     let types_ty = edit_setting(context.session(), "types");
@@ -496,8 +496,9 @@ pub(super) fn push_edits(
         if !chain.iter().any(|&step| is_kind(document, step, SUPPORTS)) {
             let layer = Value::mm(layer_mm(document, model));
             let mut settings = ParamValues::from([(name("layer"), layer)]);
-            if let Some(lift_mm) = lift_mm {
-                settings.insert(name("lift"), Value::mm(lift_mm));
+            if on_plate {
+                settings.insert(name("lift"), Value::mm(0.0));
+                settings.insert(name("raft"), Value::Choice("none".to_owned()));
             }
             copies::add_supports(edit, model, settings)?;
         }
@@ -602,7 +603,7 @@ fn record(
                 if kind == "move_fin" && moved_again(context, model, &item.values)? {
                     return Ok(());
                 }
-                push_edits(context, model, vec![(kind, item.values)], copied, None)
+                push_edits(context, model, vec![(kind, item.values)], copied, false)
             });
             Ok(finish)
         }),
@@ -933,7 +934,7 @@ fn mirror(
                 if adds.is_empty() {
                     return Ok(());
                 }
-                push_edits(context, model, adds, copied, None)
+                push_edits(context, model, adds, copied, false)
             });
             Ok(finish)
         }),

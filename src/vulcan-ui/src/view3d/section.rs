@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{Painter, Pos2, Rect, Stroke, Ui};
+use eframe::egui::{Id, Painter, Pos2, Rect, Stroke, Ui};
 use glam::{DVec2, DVec3};
 use vulcan_cmd::slice::SliceInfo;
 use vulcan_cmd::{CommandDef, KeyChord, ParamValues, Registrar, RegistryError, Value};
@@ -15,7 +15,7 @@ use vulcan_render::{Camera, CutPlane};
 
 use super::bars::View3dText;
 use super::{Shared, chosen, command_id, lock, name};
-use crate::editors::show_field;
+use crate::editors::{show_field, taken_back};
 use crate::theme::{self, Role};
 use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit};
 
@@ -314,7 +314,9 @@ pub(super) fn shown(cx: &PanelContext<'_>, shared: &Shared) -> Option<Section> {
 /// The switch of the cross-section.
 pub(super) fn section_switch(ui: &mut Ui, cx: &mut PanelContext<'_>, held: Option<Section>) {
     let label = cx.strings().text(View3dText::Section);
-    if ui.selectable_label(held.is_some(), label).clicked() {
+    let help = cx.strings().text(View3dText::SectionHelp);
+    let switch = ui.selectable_label(held.is_some(), label);
+    if switch.on_hover_text(help).clicked() {
         cx.run_command(command_id("view.section"), ParamValues::new(), None);
     }
 }
@@ -331,13 +333,15 @@ pub(super) fn axis_choice(
         return;
     };
     for (axis, id) in AXES {
-        let label = match axis {
-            SectionAxis::Layers => View3dText::Layers,
-            SectionAxis::X => View3dText::AxisX,
-            SectionAxis::Y => View3dText::AxisY,
+        let (label, help) = match axis {
+            SectionAxis::Layers => (View3dText::Layers, View3dText::LayersHelp),
+            SectionAxis::X => (View3dText::AxisX, View3dText::AxisXHelp),
+            SectionAxis::Y => (View3dText::AxisY, View3dText::AxisYHelp),
         };
         let label = cx.strings().text(label);
-        if ui.selectable_label(held.axis == axis, label).clicked() {
+        let help = cx.strings().text(help);
+        let button = ui.selectable_label(held.axis == axis, label);
+        if button.on_hover_text(help).clicked() {
             let values = ParamValues::from([(name("axis"), choice(id))]);
             cx.run_command(command_id("view.section"), values, None);
         }
@@ -377,7 +381,12 @@ fn thickness_field(ui: &mut Ui, cx: &mut PanelContext<'_>, held: f64) {
     };
     let (typed, field) = show_field(ui, &def, &value, &env);
     field.on_hover_text(cx.strings().text(View3dText::ThicknessHelp));
-    if let Some(typed) = typed
+    let gesture = typed.as_ref().and_then(|typed| typed.gesture);
+    if let Some(before) = taken_back(ui.ctx(), Id::unique("slab_thickness"), held, gesture) {
+        let value = Value::List(vec![Value::mm(before)]);
+        let values = ParamValues::from([(name("thickness"), value)]);
+        cx.run_command(command_id("view.section"), values, None);
+    } else if let Some(typed) = typed
         && let ParamEdit::Set(value @ Value::Number { .. }) = typed.edit
     {
         let values = ParamValues::from([(name("thickness"), Value::List(vec![value]))]);

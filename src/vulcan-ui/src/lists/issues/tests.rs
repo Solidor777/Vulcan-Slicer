@@ -143,8 +143,8 @@ fn a_cup_that_pulls_too_hard_is_marked_in_its_row() {
     bench.harness.get_by_label(row);
     bench.harness.get_by_label("68 N").hover();
     bench.draw();
-    let help = "Pulls harder than your printer allows and can tear the print. \
-                An estimate, not calibrated.";
+    let help = "Pulls harder than your printer should take and can tear the print. \
+                A guess, not tested.";
     bench.harness.get_by_label(help);
 }
 

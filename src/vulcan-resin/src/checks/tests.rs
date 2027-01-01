@@ -53,7 +53,7 @@ fn layer(rings: &[Vec<Vec2>]) -> Cured {
 
 /// Gives `climb` the next layer as a check does, with what it reaches beyond the one under it.
 fn take(climb: &mut Climb, layer: Cured, thickness_mm: f64) {
-    let beyond = Beyond::of(&layer, climb.newest());
+    let beyond = Beyond::of(&layer, climb.newest(), &Default::default(), 0.0);
     climb.push(layer, beyond, thickness_mm);
 }
 

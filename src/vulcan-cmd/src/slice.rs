@@ -25,7 +25,7 @@ use vulcan_graph::{
 };
 use vulcan_io::MeshStore;
 use vulcan_profile::file_endings;
-use vulcan_resin::checks::LayerFigure;
+use vulcan_resin::checks::{LayerFigure, PullVolume};
 use vulcan_resin::estimate::{layer_times_s, resin_ml};
 use vulcan_resin::print::{Format, Layers, layer_png, narrowed};
 use vulcan_support::EditState;
@@ -230,6 +230,8 @@ pub struct SliceInfo {
     /// The height of one layer of `figures`, millimetres. It differs from `layer_mm` from a change
     /// of the layer height until the plate is sliced again.
     pub figures_layer_mm: f64,
+    /// Where the plate is pulled, cell by cell, in the last slice.
+    pub volume: Option<Arc<PullVolume>>,
     /// What the layer fixes changed in the last slice.
     pub repaired: RepairSum,
     /// How long each layer of `figures` takes with the values in use now; none for a layer that
@@ -432,6 +434,8 @@ struct Made {
     gaps: Vec<LayerGaps>,
     /// What each layer cures, from the bottom, skipped layers too.
     figures: Arc<Vec<LayerFigure>>,
+    /// Where the plate is pulled.
+    volume: Arc<PullVolume>,
     /// What the fixes changed, by layer.
     repairs: BTreeMap<u32, LayerRepair>,
     repaired: RepairSum,
@@ -547,6 +551,8 @@ struct PlateSlice {
     /// What the plate holds now.
     now: Input,
     made: Option<Arc<Made>>,
+    /// The slice `made` took the place of, until `poll` hands it to a worker to drop.
+    replaced: Option<Arc<Made>>,
     /// The run a command has just made, before its job has a number.
     starting: Option<Running>,
     run: Option<Running>,
@@ -584,6 +590,7 @@ impl PlateSlice {
             names: now.names.clone(),
             now,
             made: None,
+            replaced: None,
             starting: None,
             run: None,
             stopped: None,
@@ -992,6 +999,10 @@ impl Slices {
                     changed = true;
                 }
             }
+            if let Some(old) = held.replaced.take() {
+                // Its file of layers is large, and deleting it takes longer than a frame.
+                pool.discard(old);
+            }
             changed |= held.take_picture(pool);
             changed |= held.take_near(pool);
         }
@@ -1123,6 +1134,7 @@ impl Slices {
                 gaps: Vec::new(),
                 figures: Arc::default(),
                 figures_layer_mm: 0.0,
+                volume: None,
                 repaired: RepairSum::default(),
                 times: Arc::default(),
                 pictures: Arc::default(),
@@ -1168,6 +1180,7 @@ impl Slices {
                 .made
                 .as_ref()
                 .map_or_else(Arc::default, |made| Arc::clone(&made.figures)),
+            volume: held.made.as_ref().map(|made| Arc::clone(&made.volume)),
             figures_layer_mm: held
                 .made
                 .as_ref()

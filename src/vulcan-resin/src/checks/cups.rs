@@ -13,7 +13,7 @@ use super::extent::{Cells, Extent};
 use super::pieces::{Cured, Roots, Span};
 
 /// What a full vacuum pulls on a square millimetre, newtons: one atmosphere.
-const VACUUM_N_PER_MM2: f64 = 0.101;
+pub(super) const VACUUM_N_PER_MM2: f64 = 0.101;
 /// A sealed hole holding less resin than this is too shallow to name, mm^3: 0.02 ml, the
 /// pocket under a letter's counter or a pin's socket.
 const MIN_CUP_MM3: f64 = 20.0;
@@ -159,6 +159,22 @@ impl Cups {
     /// The cup that each hole of the layer read last is part of.
     pub(super) fn of_holes(&self) -> impl Iterator<Item = Option<u32>> {
         self.below_holes.iter().map(|&(_, cup)| cup)
+    }
+
+    /// The cup that each hole of the layer read last is part of; none for a hole that air
+    /// reaches from below.
+    pub(super) fn open_below(&self) -> impl Iterator<Item = Option<u32>> {
+        let holes = self.below_holes.iter();
+        holes.map(|&(vented, cup)| cup.filter(|_| !vented))
+    }
+
+    /// The numbers of the cups that [`found`](Cups::found) gives.
+    pub(super) fn kept(&self, closed: &HashSet<u32>) -> HashSet<u32> {
+        (0..)
+            .zip(&self.traced)
+            .filter(|(number, cup)| !closed.contains(number) && cup.volume_mm3 >= MIN_CUP_MM3)
+            .map(|(number, _)| number)
+            .collect()
     }
 
     /// Every sealed hole deep enough to name, without the cups numbered in `closed`.

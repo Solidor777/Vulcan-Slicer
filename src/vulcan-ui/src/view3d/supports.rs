@@ -22,6 +22,7 @@ use vulcan_support::{Maker, Shape};
 use self::fins::{Begun, handle_under};
 use self::kept::{Chosen, Kept, Marked};
 use super::bars::{View3dText, named};
+use super::escape_free;
 use super::picture::{Extra, Hit};
 use super::scene::Model;
 use super::view::plate_point;
@@ -1057,8 +1058,7 @@ impl SupportView {
     pub(super) fn leave(&mut self, ui: &Ui, cx: &mut PanelContext<'_>, tool: SupportTool) {
         let waiting = asked_re_place(ui.ctx()).is_some();
         if (waiting || tool != SupportTool::Select)
-            && !cx.keys_blocked()
-            && !ui.ctx().text_edit_focused()
+            && escape_free(ui.ctx(), cx)
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
             let drawing = self.drawing_fin();

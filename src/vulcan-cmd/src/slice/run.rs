@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use vulcan_geom::outlines::{CutPlan, Outlines};
 use vulcan_graph::{ObjectId, ParamValues};
-use vulcan_resin::checks::{Cured, LayerFigure, cure};
+use vulcan_resin::checks::{Cured, Grip, LayerFigure, cure};
 use vulcan_resin::print::{LayerFile, PackedLayer, PrintError, pack};
 use vulcan_resin::raster::{LayerRuns, Rings, draw};
 use vulcan_resin::repair::{LayerRepair, Repaired, Repairer, apply};
@@ -146,7 +146,7 @@ pub(super) fn start(slices: &SharedSlices, params: &ParamValues) -> Result<JobWo
                         .is_some_and(|run| Arc::ptr_eq(&run.done, &done))
                 {
                     plate.run = None;
-                    plate.made = Some(Arc::new(made));
+                    plate.replaced = plate.made.replace(Arc::new(made));
                 }
                 Ok(())
             });
@@ -161,6 +161,7 @@ struct Drawn {
     packed: Option<PackedLayer>,
     gaps: BTreeMap<ObjectId, usize>,
     figure: LayerFigure,
+    cured: Cured,
 }
 
 /// How many of the layers of a slice cure each square of the screen, counted as they are drawn.
@@ -230,6 +231,8 @@ struct Writer {
     gaps: BTreeMap<ObjectId, LayerGaps>,
     /// The figure of each layer taken in.
     figures: Vec<LayerFigure>,
+    /// Where the layers taken in are pulled.
+    grip: Grip,
 }
 
 impl Writer {
@@ -241,6 +244,10 @@ impl Writer {
         {
             self.fault = drawn.packed.and_then(|packed| self.file.add(packed).err());
             self.figures.push(drawn.figure);
+            {
+                vulcan_prof::scope!(crate::CMD, "slice.grip");
+                self.grip.push(drawn.cured);
+            }
             for (model, count) in drawn.gaps {
                 let held = self.gaps.entry(model).or_insert(LayerGaps {
                     model,
@@ -260,9 +267,10 @@ fn measure(prepared: &Prepared, runs: &LayerRuns) -> Cured {
     cure(runs, prepared.screen.pixels, pixel_mm(prepared))
 }
 
-fn figure(prepared: &Prepared, runs: &LayerRuns) -> LayerFigure {
+fn figure(prepared: &Prepared, runs: &LayerRuns) -> (LayerFigure, Cured) {
     vulcan_prof::scope!(crate::CMD, "slice.measure");
-    measure(prepared, runs).figure()
+    let cured = measure(prepared, runs);
+    (cured.figure(), cured)
 }
 
 fn packed(prepared: &Prepared, index: u32, runs: &LayerRuns) -> PackedLayer {
@@ -287,7 +295,7 @@ fn write_as_drawn(
                 return;
             }
             let (runs, gaps) = drawn(prepared, plan, layer);
-            let figure = figure(prepared, &runs);
+            let (figure, cured) = figure(prepared, &runs);
             let packed = Some(packed(prepared, layer, &runs));
             coverage.add(prepared, &runs);
             let mut writer = writing();
@@ -295,6 +303,7 @@ fn write_as_drawn(
                 packed,
                 gaps,
                 figure,
+                cured,
             };
             writer.take(layer, drawn);
             done.store(writer.next, Ordering::Relaxed);
@@ -334,7 +343,7 @@ fn write_repaired(
                 (number, layer)
             })
             .collect();
-        let made: Vec<(LayerFigure, Option<PackedLayer>)> = task
+        let made: Vec<((LayerFigure, Cured), Option<PackedLayer>)> = task
             .map_chunks(&numbered, 1, |_, chunk| {
                 let made = chunk.iter().map(|(number, layer)| {
                     let packed = number.map(|number| packed(prepared, number, &layer.runs));
@@ -349,12 +358,13 @@ fn write_repaired(
             .flatten()
             .collect();
         let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-        for ((_, layer), (figure, packed)) in numbered.into_iter().zip(made) {
+        for ((_, layer), ((figure, cured), packed)) in numbered.into_iter().zip(made) {
             let gaps = held_gaps.pop_front().unwrap_or_default();
             let drawn = Drawn {
                 packed,
                 gaps,
                 figure,
+                cured,
             };
             writer.take(layer.layer, drawn);
             if layer.repair != LayerRepair::default() {
@@ -438,6 +448,13 @@ fn slice(
         fault: None,
         gaps: BTreeMap::new(),
         figures: Vec::new(),
+        grip: Grip::new(
+            prepared.screen.size_mm,
+            pixel_mm(&prepared),
+            prepared.screen.mirrored,
+            prepared.layer_mm,
+            prepared.layers,
+        ),
     });
     let coverage = Coverage::new(&prepared);
     let repairs = if prepared.key.repairs.is_off() {
@@ -456,6 +473,7 @@ fn slice(
         layers: writer.file.finish().map_err(failed)?,
         gaps: writer.gaps.into_values().collect(),
         figures: Arc::new(writer.figures),
+        volume: Arc::new(writer.grip.finish()),
         all_layers: Arc::new(coverage.picture(printed, prepared.screen.mirrored)),
         pictures: Arc::default(),
         repaired,

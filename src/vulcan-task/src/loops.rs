@@ -2,7 +2,8 @@
 //! Parallel loops over fixed chunks. The caller claims chunks from an atomic counter and works on
 //! them itself, helped by whichever workers come free, so a loop never waits for a free worker
 //! (self-scheduling: Tang and Yew, "Processor self-scheduling for multiple nested parallel loops",
-//! 1986).
+//! 1986). Between chunks, a helper leaves the loop while work of an earlier queue waits, and comes
+//! back to it through the queue of the loop. The caller stays to the end.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -10,14 +11,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
-use crate::pool::{Job, lock};
-use crate::{Cancelled, TaskContext};
+use crate::pool::{Job, Shared, lock};
+use crate::{Cancelled, Queue, TaskContext};
 
 #[cfg(test)]
 mod tests;
 
-/// The work of one loop, borrowed from the stack of its caller.
-type Work = &'static (dyn Fn() + Sync);
+/// The work of one loop, borrowed from the stack of its caller. A helper passes true, and gets true
+/// back when it left chunks behind for more urgent work.
+type Work = &'static (dyn Fn(bool) -> bool + Sync);
 
 /// What the caller of a loop and its helpers share.
 struct Gate {
@@ -35,22 +37,27 @@ struct GateState {
 }
 
 impl Gate {
-    fn help(&self) {
+    /// Works on the loop until it has no chunk left to claim. True when it stopped before that.
+    fn help(&self) -> bool {
         let work = {
             let mut state = lock(&self.state);
             let Some(work) = state.work else {
-                return;
+                return false;
             };
             state.helpers += 1;
             work
         };
-        let ended = catch_unwind(AssertUnwindSafe(work));
+        let ended = catch_unwind(AssertUnwindSafe(|| work(true)));
         let mut state = lock(&self.state);
-        if let Err(payload) = ended {
-            state.panic.get_or_insert(payload);
-        }
         state.helpers -= 1;
         self.left.notify_all();
+        match ended {
+            Ok(left) => left,
+            Err(payload) => {
+                state.panic.get_or_insert(payload);
+                false
+            }
+        }
     }
 
     /// Lets no further helper in, waits for those inside and returns the panic of one.
@@ -64,6 +71,24 @@ impl Gate {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         state.panic.take()
+    }
+}
+
+/// The queue entry that brings a worker into the loop behind `gate`.
+fn helper(pool: &Arc<Shared>, gate: Arc<Gate>, queue: Queue, name: &'static str) -> Job {
+    let pool = Arc::clone(pool);
+    Job {
+        queue,
+        name,
+        counted: false,
+        submitted: Instant::now(),
+        run: Box::new(move || {
+            if gate.help() {
+                // Ahead of the tasks that have not started: this loop has.
+                pool.push_first(helper(&pool, gate, queue, name));
+            }
+            None
+        }),
     }
 }
 
@@ -111,20 +136,27 @@ impl TaskContext {
     fn run_chunks(&self, count: usize, run: &(dyn Fn(usize) + Sync)) -> Result<(), Cancelled> {
         self.check()?;
         let next = AtomicUsize::new(0);
-        let claim = || {
+        let claim = |helper: bool| {
             while self.check().is_ok() {
+                if helper
+                    && self.pool.waits_before(self.queue)
+                    && next.load(Ordering::Relaxed) < count
+                {
+                    return true;
+                }
                 let at = next.fetch_add(1, Ordering::Relaxed);
                 if at >= count {
                     break;
                 }
                 run(at);
             }
+            false
         };
-        let work: &(dyn Fn() + Sync) = &claim;
+        let work: &(dyn Fn(bool) -> bool + Sync) = &claim;
         // SAFETY: only the lifetime changes. A helper reaches `work` through the gate alone, and
         // this function neither returns nor passes on a panic before `Gate::close` has removed
         // the reference and waited for every helper that took it.
-        let work = unsafe { std::mem::transmute::<&(dyn Fn() + Sync), Work>(work) };
+        let work = unsafe { std::mem::transmute::<&(dyn Fn(bool) -> bool + Sync), Work>(work) };
         let gate = Arc::new(Gate {
             state: Mutex::new(GateState {
                 work: Some(work),
@@ -135,18 +167,10 @@ impl TaskContext {
         });
         for _ in 1..count.min(self.pool.workers) {
             let gate = Arc::clone(&gate);
-            self.pool.push(Job {
-                queue: self.queue,
-                name: self.name,
-                counted: false,
-                submitted: Instant::now(),
-                run: Box::new(move || {
-                    gate.help();
-                    None
-                }),
-            });
+            self.pool
+                .push(helper(&self.pool, gate, self.queue, self.name));
         }
-        let own = catch_unwind(AssertUnwindSafe(&claim));
+        let own = catch_unwind(AssertUnwindSafe(|| claim(false)));
         let helper = gate.close();
         if let Some(payload) = own.err().or(helper) {
             resume_unwind(payload);

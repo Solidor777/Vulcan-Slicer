@@ -122,7 +122,6 @@ impl Appearance {
                 if own {
                     reset_all(ui, strings, &shown, answer);
                 } else {
-                    ui.label(strings.text(PrefsText::CopyToChange));
                     let button = ui.button(strings.text(PrefsText::CopyTheme));
                     let button = button.on_hover_text(strings.text(PrefsText::CopyHelp));
                     let button = button.accessible_name(strings.text(PrefsText::CopyThisName));

@@ -11,7 +11,7 @@ mod tests;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use eframe::egui::{self, Pos2, Ui};
+use eframe::egui::{self, Id, Pos2, Ui};
 use glam::{DAffine3, DVec3};
 use vulcan_cmd::ghosts::HoleAsk;
 use vulcan_cmd::{ParamValues, Session, Value};
@@ -30,9 +30,9 @@ use super::scene::Model;
 use super::supports::{Sight, cut_away};
 use super::{command_id, name};
 use crate::control::input_unanswered;
-use crate::editors::take_cancelled_gestures;
+use crate::editors::{show_field, take_cancelled_gestures, taken_back, with_help};
 use crate::theme::{self, Role};
-use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit, param_field};
+use crate::{EditorEnv, FieldValue, PanelContext, ParamEdit};
 
 /// The key of the warning of a hole that meets no cavity.
 const MEETS_NONE: &str = "ops.hole_meets_no_cavity";
@@ -839,9 +839,22 @@ impl HoleTool {
             let salt = ("hole", chosen.map(|(hole, _)| hole.item));
             let typed = named(ui, &[&def.label], |ui| {
                 ui.push_id(salt, |ui| {
-                    param_field(ui, &def, &FieldValue::Single(value.clone()), &env)
+                    let value = FieldValue::Single(value.clone());
+                    let (typed, field) = show_field(ui, &def, &value, &env);
+                    with_help(field, &def.help);
+                    typed
                 })
             });
+            if chosen.is_none() {
+                // The shape of the next hole is no part of the project.
+                let gesture = typed.as_ref().and_then(|typed| typed.gesture);
+                let field = Id::unique(("hole", def.name.as_str()));
+                if let Some(before) = taken_back(ui.ctx(), field, shape, gesture) {
+                    shape = before;
+                    self.shape = before;
+                    continue;
+                }
+            }
             let Some(typed) = typed else {
                 continue;
             };

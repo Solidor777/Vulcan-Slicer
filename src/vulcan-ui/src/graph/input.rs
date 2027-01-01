@@ -87,6 +87,7 @@ pub(super) fn node(
             .strings()
             .format(GraphText::Output, &[("name", &node.name)]);
         port.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &name));
+        let port = port.on_hover_text(cx.strings().text(GraphText::OutputHelp));
         if port.drag_started_by(PointerButton::Primary) {
             view.canvas.drag = Some(Drag::Wire { from: node.id });
         }

@@ -32,17 +32,17 @@ define_texts! {
     pub(crate) enum PeelText {
         Show => "peel.show" = "Show",
         ShowHelp => "peel.show_help"
-            = "What the graph draws. Red is near your printer's limit for Pull, else near this print's peak.",
+            = "What the graph draws. Points near your printer's limit for Pull, or else near this print's highest, stand out.",
         Pull => "peel.pull" = "Pull",
         Area => "peel.area" = "Area",
-        AreaHelp => "peel.area_help" = "The cured area of each layer.",
+        AreaHelp => "peel.area_help" = "How large the hardened part of each layer is.",
         Change => "peel.change" = "Area change",
         ChangeHelp => "peel.change_help" = "How much the area differs from the layer below.",
         Shift => "peel.shift" = "Centre shift",
         ShiftHelp => "peel.shift_help" = "How far the middle of the layer moves.",
         Risk => "peel.risk" = "Risk",
         RiskHelp => "peel.risk_help"
-            = "Sudden changes of area and centre, compared within this print.",
+            = "Layers that suddenly grow or move, compared with the rest of this print.",
         /// Placeholder: `layer`.
         Layer => "peel.layer" = "Layer {layer}",
         /// Placeholders: `layer`, `value`.
@@ -61,7 +61,7 @@ define_texts! {
         ShortLift => "peel.short_lift" = "Short lift on a large layer.",
         Unsliced => "peel.unsliced" = "Slice to see the pull.",
         Slice => "peel.slice" = "Slice",
-        SliceHelp => "peel.slice_help" = "Slices the plate.",
+        SliceHelp => "peel.slice_help" = "Cuts the models into the layers the printer needs.",
     }
 }
 
@@ -75,7 +75,7 @@ const SHORT_LIFT_MM: f64 = 2.5;
 const SHORT_LIFT_SHARE: f64 = 0.45;
 /// The shares of the whole from which a value is [`Level::Middle`], [`Level::High`] and
 /// [`Level::Top`].
-const SHARES: [f64; 3] = [0.25, 0.55, 0.80];
+pub(crate) const SHARES: [f64; 3] = [0.25, 0.55, 0.80];
 
 /// The room beside and below the plot for the marks of the axes, in logical pixels.
 const LEFT: f32 = 76.0;
@@ -149,7 +149,7 @@ pub(crate) fn level_starts(
 }
 
 /// The number of each layer that `value` names.
-fn values(value: PeelValue, figures: &[LayerFigure], changes: &Changes) -> Vec<f64> {
+pub(crate) fn values(value: PeelValue, figures: &[LayerFigure], changes: &Changes) -> Vec<f64> {
     match value {
         PeelValue::Pull => figures.iter().map(|figure| figure.pull_n).collect(),
         PeelValue::Area => figures.iter().map(|figure| figure.area_mm2).collect(),

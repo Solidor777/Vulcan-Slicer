@@ -11,12 +11,16 @@
 //! from zero, and a value above 0 stays at least one step above it; the rest before exposure is at
 //! least 1 s there. A form without a light power gets full light; no one is shown the setting
 //! for such a file, so nothing names it.
+//!
+//! A setting the form has no place for is named as left out only where its value takes part in
+//! what is written, as one that is added to another does. Where a join takes the slower of two
+//! speeds, a speed of 0 asks for nothing.
 
 use std::collections::BTreeSet;
 
 use super::form::{Holds, Moving, Resting, form_of};
 use super::times::SAME_TIME_S;
-use super::{FileKind, Moves, PrintSettings, TimesWay};
+use super::{FileKind, Format, Moves, PrintSettings, TimesWay};
 
 #[cfg(test)]
 mod tests;
@@ -66,6 +70,45 @@ pub enum LeftOut {
     },
     /// The faintest grey, raised to the least one the file holds.
     FaintestGrey,
+    /// The light power of the normal layers, which only [`without_place`] names.
+    LightPower,
+    /// The light power of the bottom layers, which only [`without_place`] names.
+    BottomLightPower,
+    /// The temperature of the vat, which only [`without_place`] names.
+    VatTemperature,
+    /// The film in the vat, which only [`without_place`] names.
+    Film,
+}
+
+impl MoveSetting {
+    const ALL: [MoveSetting; 9] = [
+        MoveSetting::Lift1,
+        MoveSetting::Lift1Speed,
+        MoveSetting::Lift2,
+        MoveSetting::Lift2Speed,
+        MoveSetting::Return1Speed,
+        MoveSetting::Return2Speed,
+        MoveSetting::RestBeforeExposure,
+        MoveSetting::RestBeforeLift,
+        MoveSetting::RestAfterLift,
+    ];
+
+    /// The value of this setting in `moves`.
+    fn of(self, moves: &mut Moves) -> &mut f64 {
+        let [first, second] = &mut moves.lift;
+        let [down, last_down] = &mut moves.down_speed_mm_s;
+        match self {
+            MoveSetting::Lift1 => &mut first.height_mm,
+            MoveSetting::Lift1Speed => &mut first.speed_mm_s,
+            MoveSetting::Lift2 => &mut second.height_mm,
+            MoveSetting::Lift2Speed => &mut second.speed_mm_s,
+            MoveSetting::Return1Speed => down,
+            MoveSetting::Return2Speed => last_down,
+            MoveSetting::RestBeforeExposure => &mut moves.rest_before_exposure_s,
+            MoveSetting::RestBeforeLift => &mut moves.rest_before_lift_s,
+            MoveSetting::RestAfterLift => &mut moves.rest_after_lift_s,
+        }
+    }
 }
 
 /// Settings fitted to a form of print file.
@@ -88,10 +131,105 @@ pub fn states_movement(file: &FileKind) -> bool {
     form_of(file).holds().moving != Moving::Nothing
 }
 
-/// Whether files of this kind state how strong the light is. Where they do not, no setting of the
-/// light power changes what is written.
-pub fn states_light_power(file: &FileKind) -> bool {
-    form_of(file).holds().light_power
+/// The settings that files of this kind have no place for, whatever their values: the light
+/// power, the vat's temperature and film, the number of bottom or transition layers and settings
+/// of the movement.
+pub fn without_place(file: &FileKind) -> Vec<LeftOut> {
+    let holds = form_of(file).holds();
+    let mut without = Vec::new();
+    if !holds.light_power {
+        without.extend([LeftOut::LightPower, LeftOut::BottomLightPower]);
+    }
+    if holds.fades_from_first {
+        without.push(LeftOut::BottomLayers);
+    }
+    if !holds.transitions {
+        without.push(LeftOut::TransitionLayers);
+    }
+    // Only the ZIP of the Anycubic printers states these two.
+    if file.format != Format::Pwsz {
+        without.extend([LeftOut::VatTemperature, LeftOut::Film]);
+    }
+    let moves = unheld_moves(holds).into_iter();
+    without.extend(moves.map(|(bottom, setting)| LeftOut::Move { bottom, setting }));
+    without
+}
+
+/// The settings of the movement that a form has no place for, bottom layers first.
+fn unheld_moves(holds: Holds) -> Vec<(bool, MoveSetting)> {
+    let moving = holds.moving != Moving::Nothing;
+    let second = moving && holds.second_stage;
+    let held = |bottom: bool, setting| match setting {
+        MoveSetting::Lift1 | MoveSetting::Lift1Speed => moving,
+        MoveSetting::Lift2 | MoveSetting::Lift2Speed | MoveSetting::Return2Speed => second,
+        // The one speed of the way down and the one rest of all layers are those of the normal
+        // layers.
+        MoveSetting::Return1Speed => {
+            holds.moving == Moving::Full || (holds.moving == Moving::BottomLift && !bottom)
+        }
+        MoveSetting::RestBeforeExposure => match holds.resting {
+            Resting::Each | Resting::OnePause => true,
+            Resting::OneBeforeExposure => !bottom,
+            Resting::Nothing => false,
+        },
+        MoveSetting::RestBeforeLift | MoveSetting::RestAfterLift => holds.resting == Resting::Each,
+    };
+    [true, false]
+        .into_iter()
+        .flat_map(|bottom| MoveSetting::ALL.map(|setting| (bottom, setting)))
+        .filter(|&(bottom, setting)| !held(bottom, setting))
+        .collect()
+}
+
+/// `settings` with each value that the form of their file adds to another, or takes the place of
+/// another with, moved into the setting the file holds, which leaves nothing in the one it has no
+/// place for. Nothing is rounded, and a value that the file drops stays as it is. Where layers
+/// are lit again, the rests round the lift stay apart, as the second light uses them.
+pub fn joined(settings: &PrintSettings) -> PrintSettings {
+    let holds = form_of(&settings.file).holds();
+    let mut out = settings.clone();
+    // The joins are those of writing; what they change is not named here.
+    let mut gone = Gone::default();
+    if !holds.second_stage && holds.moving != Moving::Nothing {
+        one_stage(&mut out.bottom, true, &mut gone);
+        one_stage(&mut out.normal, false, &mut gone);
+    }
+    if holds.moving == Moving::BottomLift {
+        out.normal.down_speed_mm_s[0] =
+            slower(out.bottom.down_speed_mm_s[0], out.normal.down_speed_mm_s[0]);
+        out.bottom.down_speed_mm_s[0] = 0.0;
+    }
+    match holds.resting {
+        Resting::Each | Resting::Nothing => {}
+        Resting::OnePause => {
+            let again = settings.exposures.way == TimesWay::Again;
+            one_pause(&mut out.bottom, true, again, &mut gone);
+            one_pause(&mut out.normal, false, again, &mut gone);
+        }
+        Resting::OneBeforeExposure => {
+            out.normal.rest_before_exposure_s = out
+                .bottom
+                .rest_before_exposure_s
+                .max(out.normal.rest_before_exposure_s);
+            out.bottom.rest_before_exposure_s = 0.0;
+        }
+    }
+    if holds.fades_from_first {
+        out.transition_layers = (out.bottom_layers + out.transition_layers).saturating_sub(1);
+        out.bottom_layers = 1;
+    }
+    out
+}
+
+/// The slower of two speeds, one of 0 asking for nothing.
+fn slower(a: f64, b: f64) -> f64 {
+    if a == 0.0 {
+        b
+    } else if b == 0.0 {
+        a
+    } else {
+        a.min(b)
+    }
 }
 
 /// The settings of the movement that gave way. The order is that of [`LeftOut`] values: bottom
@@ -110,6 +248,46 @@ impl Gone {
 }
 
 pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
+    let mut narrowed = fitted(settings, holds);
+    // Of the movement the file has no place for, only what takes part is named.
+    let unheld = unheld_moves(holds);
+    narrowed.left_out.retain(|of| match *of {
+        LeftOut::Move { bottom, setting } => !unheld.contains(&(bottom, setting)),
+        _ => true,
+    });
+    for &(bottom, setting) in &unheld {
+        // The values the other layers hide are set aside, as two alike would cover each other.
+        let mut with = settings.clone();
+        for &(other, of) in unheld.iter().filter(|&&(other, _)| other != bottom) {
+            *of.of(layers(&mut with, other)) = 0.0;
+        }
+        let mut without = with.clone();
+        if std::mem::take(setting.of(layers(&mut without, bottom))) != 0.0
+            && fitted(&without, holds).settings != fitted(&with, holds).settings
+        {
+            narrowed.left_out.push(LeftOut::Move { bottom, setting });
+        }
+    }
+    // The order of the resin's settings: the movement stands before the faintest grey.
+    narrowed.left_out.sort_by_key(|of| match *of {
+        LeftOut::Move { bottom, setting } => (1, !bottom, Some(setting)),
+        LeftOut::FaintestGrey => (2, false, None),
+        _ => (0, false, None),
+    });
+    narrowed
+}
+
+/// The movement of the bottom or of the normal layers of `settings`.
+fn layers(settings: &mut PrintSettings, bottom: bool) -> &mut Moves {
+    if bottom {
+        &mut settings.bottom
+    } else {
+        &mut settings.normal
+    }
+}
+
+/// `settings` as a form that holds `holds` writes them, with every setting that gave way.
+fn fitted(settings: &PrintSettings, holds: Holds) -> Narrowed {
     let mut out = settings.clone();
     let mut gone = Gone::default();
     if !holds.second_stage {
@@ -120,11 +298,11 @@ pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
         Moving::Full => {}
         Moving::BottomLift => {
             let (bottom, normal) = (&mut out.bottom, &mut out.normal);
-            let slower = bottom.down_speed_mm_s[0].min(normal.down_speed_mm_s[0]);
+            let shared = slower(bottom.down_speed_mm_s[0], normal.down_speed_mm_s[0]);
             for (moves, is_bottom) in [(bottom, true), (normal, false)] {
                 let set = moves.down_speed_mm_s[0];
-                gone.note(is_bottom, MoveSetting::Return1Speed, set, slower);
-                moves.down_speed_mm_s[0] = slower;
+                gone.note(is_bottom, MoveSetting::Return1Speed, set, shared);
+                moves.down_speed_mm_s[0] = shared;
             }
         }
         Moving::Nothing => {
@@ -193,13 +371,12 @@ pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
         out.transition_layers =
             (settings.bottom_layers + settings.transition_layers).saturating_sub(1);
         out.bottom_layers = 1;
-        if settings.bottom_layers != 1 {
+        if settings.bottom_layers > 1 {
             left_out.push(LeftOut::BottomLayers);
         }
     }
-    if !holds.transitions && settings.transition_layers != 0 {
+    if !holds.transitions {
         out.transition_layers = 0;
-        left_out.push(LeftOut::TransitionLayers);
     }
     left_out.extend(gone.0.into_iter().map(|(normal, setting)| LeftOut::Move {
         bottom: !normal,
@@ -253,6 +430,9 @@ fn whole_moves(moves: &mut Moves, set: &Moves, bottom: bool, gone: &mut Gone) {
 fn one_stage(moves: &mut Moves, bottom: bool, gone: &mut Gone) {
     let [first, second] = moves.lift;
     if second.height_mm <= 0.0 {
+        // No second stage moves, so its speeds say nothing.
+        moves.lift[1].speed_mm_s = 0.0;
+        moves.down_speed_mm_s[1] = 0.0;
         return;
     }
     let [down, last_down] = moves.down_speed_mm_s;
@@ -260,10 +440,10 @@ fn one_stage(moves: &mut Moves, bottom: bool, gone: &mut Gone) {
     gone.note(bottom, MoveSetting::Lift2Speed, second.speed_mm_s, 0.0);
     gone.note(bottom, MoveSetting::Return2Speed, last_down, 0.0);
     moves.lift[0].height_mm = first.height_mm + second.height_mm;
-    moves.lift[0].speed_mm_s = first.speed_mm_s.min(second.speed_mm_s);
+    moves.lift[0].speed_mm_s = slower(first.speed_mm_s, second.speed_mm_s);
     moves.lift[1].height_mm = 0.0;
     moves.lift[1].speed_mm_s = 0.0;
-    moves.down_speed_mm_s = [down.min(last_down), 0.0];
+    moves.down_speed_mm_s = [slower(down, last_down), 0.0];
 }
 
 fn no_moves(moves: &mut Moves, bottom: bool, gone: &mut Gone) {

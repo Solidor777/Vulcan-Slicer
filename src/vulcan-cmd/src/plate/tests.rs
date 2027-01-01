@@ -4,15 +4,15 @@ use std::time::{Duration, Instant};
 
 use vulcan_graph::scene::MODEL;
 use vulcan_graph::{KindId, ParamName, Unit, Value};
-use vulcan_profile::{Kind, Library, Profile, photon_p1_max};
+use vulcan_profile::{Kind, Library, MachineValues, Profile, photon_p1_max};
 use vulcan_resin::print::{
-    LayerFile, Picture, PrintFile, TimesWay, pack, picture_sizes, write_print,
+    Format, LayerFile, Picture, PrintFile, TimesWay, pack, picture_sizes, write_print,
 };
 use vulcan_resin::raster::{Rings, draw};
 
 use super::{
-    changes, left_out, left_out_of, machine, missing, no_place_for, picked_resin, print_settings,
-    times_way, tried, ways,
+    changes, file_kind, left_out, left_out_of, machine, missing, no_place_for, picked_resin,
+    print_settings, shown, times_way, tried, ways, written,
 };
 use crate::engine::Ran;
 use crate::fixtures::cmd;
@@ -430,20 +430,20 @@ fn the_first_printer_takes_the_models_to_the_middle_of_its_plate() {
 }
 
 #[test]
-fn a_ctb_printer_asks_for_the_speed_of_a_second_lift() {
-    let bench = Bench::new("ctb-second-lift");
-    let ctb = lock(&bench.library)
-        .get(Kind::Machine, "Elegoo Saturn")
-        .cloned();
+fn a_printer_with_two_lift_stages_asks_for_the_speed_of_the_second() {
+    let bench = Bench::new("second-lift");
+    let machine = |name: &str| lock(&bench.library).get(Kind::Machine, name).cloned();
     let mut resin = Profile::new(Kind::Resin, "Half a lift");
     let setting = ParamName::new("normal_lift_2").unwrap();
     resin.set(&setting, Value::mm(3.0)).unwrap();
 
-    let asked = missing(ctb.as_ref(), &resin);
+    for (printer, asks) in [("Elegoo Saturn 3", true), ("Elegoo Saturn", false)] {
+        let asked = missing(machine(printer).as_ref(), &resin);
 
-    let asked: Vec<&str> = asked.iter().map(|field| field.def.name.as_str()).collect();
-    for speed in ["normal_lift_2_speed", "normal_return_2_speed"] {
-        assert!(asked.contains(&speed), "{speed}: {asked:?}");
+        let asked: Vec<&str> = asked.iter().map(|field| field.def.name.as_str()).collect();
+        for speed in ["normal_lift_2_speed", "normal_return_2_speed"] {
+            assert_eq!(asked.contains(&speed), asks, "{printer} {speed}: {asked:?}");
+        }
     }
 }
 
@@ -550,32 +550,281 @@ fn a_new_project_takes_no_resin_of_another_printer() {
     assert!(picked_resin(document, bench.plate()).is_none());
 }
 
+/// The settings of a resin that the files of the printer called `name` have no place for, in the
+/// order of the resin's settings.
+fn unheld(bench: &Bench, name: &str) -> Vec<String> {
+    let library = lock(&bench.library);
+    let machine = library.get(Kind::Machine, name).unwrap();
+    (vulcan_profile::fields(Kind::Resin).iter())
+        .map(|field| field.def.name.as_str())
+        .filter(|setting| no_place_for(machine, setting))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The movement settings of both kinds of layer that end in one of `ends`.
+fn of_layers(ends: &[&str]) -> Vec<String> {
+    (["bottom", "normal"].iter())
+        .flat_map(|layers| ends.iter().map(move |end| format!("{layers}_{end}")))
+        .collect()
+}
+
 #[test]
-fn light_power_has_no_place_in_the_files_of_some_printers() {
-    let mut bench = Bench::new("light-power");
-    bench.resin("My grey", 2.4, 30.0);
-    bench.pick_resin("My grey");
-    let absent = |bench: &Bench| {
+fn a_printer_has_no_place_for_the_settings_its_files_cannot_hold() {
+    let bench = Bench::new("unheld");
+    let light = ["light_power", "bottom_light_power"].map(str::to_owned);
+    // Only the Anycubic ZIP files state these two.
+    let vat = ["vat_temperature", "film"].map(str::to_owned);
+    let stage = ["lift_2", "lift_2_speed", "return_2_speed"];
+    let round = ["rest_before_lift", "rest_after_lift"];
+    let half = "half_grey".to_owned();
+    let movement = [
+        "lift_1",
+        "lift_1_speed",
+        "lift_2",
+        "lift_2_speed",
+        "return_1_speed",
+        "return_2_speed",
+        "rest_before_exposure",
+        "rest_before_lift",
+        "rest_after_lift",
+    ];
+    let expect = |names: &[&[String]]| {
+        let mut all = names.concat();
+        all.sort();
+        all
+    };
+    for (printer, expected) in [
+        (
+            "Photon P1 Max",
+            expect(&[&light, std::slice::from_ref(&half)]),
+        ),
+        (
+            "Elegoo Saturn",
+            expect(&[
+                &vat,
+                &of_layers(&stage),
+                &of_layers(&round),
+                &["bottom_return_1_speed".to_owned(), half.clone()],
+            ]),
+        ),
+        (
+            "Anycubic Photon Mono",
+            expect(&[
+                &vat,
+                &light,
+                &of_layers(&round),
+                &["bottom_rest_before_exposure".to_owned(), half.clone()],
+            ]),
+        ),
+        (
+            "Prusa SL1",
+            expect(&[
+                &vat,
+                &light,
+                &of_layers(&movement),
+                &["bottom_layers".to_owned(), half.clone()],
+            ]),
+        ),
+        (
+            "Elegoo Saturn 3",
+            expect(&[&vat, std::slice::from_ref(&half)]),
+        ),
+    ] {
+        let mut found = unheld(&bench, printer);
+        found.sort();
+        assert_eq!(found, expected, "{printer}");
+    }
+}
+
+#[test]
+fn half_time_grey_has_a_place_where_parts_get_their_times_by_grey() {
+    let mut own = photon_p1_max();
+    assert!(no_place_for(&own, "half_grey"));
+    let way = ParamName::new("times_in_layer").unwrap();
+    own.set(&way, Value::Choice("grey".to_owned())).unwrap();
+    assert!(!no_place_for(&own, "half_grey"));
+    assert!(!no_place_for(&own, "support_exposure"));
+}
+
+#[test]
+fn a_hidden_needed_setting_is_not_missing() {
+    let bench = Bench::new("hidden-needed");
+    let saturn = lock(&bench.library)
+        .get(Kind::Machine, "Elegoo Saturn")
+        .cloned();
+    let resin = Profile::new(Kind::Resin, "Empty");
+
+    let asked = missing(saturn.as_ref(), &resin);
+
+    let asked: Vec<&str> = asked.iter().map(|field| field.def.name.as_str()).collect();
+    assert!(!asked.contains(&"bottom_return_1_speed"), "{asked:?}");
+    assert!(asked.contains(&"normal_return_1_speed"), "{asked:?}");
+}
+
+#[test]
+fn a_resin_copied_to_a_printer_with_one_lift_stage_holds_the_joined_values() {
+    let mut bench = Bench::new("joined-copy");
+    bench.resin("Two stages", 2.4, 30.0);
+    let values = r#"{"normal_lift_1": 3.0, "normal_lift_1_speed": 2.0, "normal_lift_2": 4.0,
+        "normal_lift_2_speed": 3.0, "normal_return_2_speed": 1.5}"#
+        .to_owned();
+    let settings = [
+        ("kind", Value::Choice("resin".to_owned())),
+        ("name", Value::Text("Two stages".to_owned())),
+        ("values", Value::Text(values)),
+    ];
+    bench.run("profile.set", &settings);
+    let settings = [
+        ("kind", Value::Choice("resin".to_owned())),
+        ("name", Value::Text("Two stages".to_owned())),
+        ("machine", Value::Text("Elegoo Saturn".to_owned())),
+        ("to", Value::Text("Joined".to_owned())),
+    ];
+
+    bench.run("profile.copy_to", &settings);
+
+    let copy = lock(&bench.library)
+        .get(Kind::Resin, "Joined")
+        .cloned()
+        .unwrap();
+    let held = |setting: &str| {
+        let name = ParamName::new(setting).unwrap();
+        let Value::Number { value, .. } = copy.values[&name] else {
+            panic!("{setting} is a number");
+        };
+        (value, copy.to_check.contains(&name))
+    };
+    assert_eq!(held("normal_lift_1"), (7.0, true));
+    assert_eq!(held("normal_lift_1_speed"), (2.0, true));
+    for hidden in [
+        "normal_lift_2",
+        "normal_lift_2_speed",
+        "normal_return_2_speed",
+    ] {
+        assert_eq!(held(hidden).0, 0.0, "{hidden}");
+    }
+}
+
+#[test]
+fn a_hidden_value_shows_as_long_as_it_takes_part_in_what_is_written() {
+    let mut bench = Bench::new("takes-part");
+    let text = |text: &str| Value::Text(text.to_owned());
+    let resin = || Value::Choice("resin".to_owned());
+    let plate = Value::Ref(Some(bench.plate()));
+    let on_saturn = [("plate", plate.clone()), ("name", text("Elegoo Saturn"))];
+    bench.run("plate.set_machine", &on_saturn);
+    bench.run("profile.new", &[("kind", resin()), ("name", text("Old"))]);
+    let hidden = ParamName::new("bottom_return_1_speed").unwrap();
+    // The plate holds the values of the resin as it is saved, and the file takes the slower one.
+    for (bottom, normal, takes_part) in [(1.667, 2.5, true), (1.667, 3.0, true), (3.0, 3.0, false)]
+    {
+        let values =
+            format!(r#"{{"bottom_return_1_speed": {bottom}, "normal_return_1_speed": {normal}}}"#);
+        let values = [
+            ("kind", resin()),
+            ("name", text("Old")),
+            ("values", text(&values)),
+        ];
+        bench.run("profile.set", &values);
+        bench.run(
+            "plate.set_resin",
+            &[("plate", plate.clone()), ("name", text("Old"))],
+        );
         let document = bench.engine.session().editor().document();
         let machine = machine(document, bench.plate()).unwrap();
-        ["light_power", "bottom_light_power", "exposure"]
-            .map(|setting| no_place_for(&machine, setting))
-    };
-    bench.change("light_power", 0.5);
-    bench.change("bottom_light_power", 0.8);
+        let named = left_out(document, bench.plate());
 
-    assert_eq!(absent(&bench), [true, true, false]);
-    let document = bench.engine.session().editor().document();
-    let named = left_out(document, bench.plate());
-    assert!(
-        named
-            .iter()
-            .all(|name| !name.as_str().contains("light_power"))
+        assert_eq!(
+            shown(&machine, hidden.as_str(), &named),
+            takes_part,
+            "{bottom} {normal}"
+        );
+        let stated = written(document, bench.plate());
+        let normal_speed = ParamName::new("normal_return_1_speed").unwrap();
+        let Some((_, Value::Number { value, .. })) =
+            stated.iter().find(|(name, _)| *name == normal_speed)
+        else {
+            panic!("the file states a return speed");
+        };
+        assert_eq!(*value, f64::min(bottom, normal));
+    }
+}
+
+#[test]
+fn a_copy_for_a_printer_that_lights_again_keeps_the_rests_round_the_lift() {
+    let mut bench = Bench::new("rests-again");
+    bench.resin("Rests", 2.4, 30.0);
+    let values = r#"{"bottom_rest_before_lift": 1.0, "normal_rest_after_lift": 2.0}"#;
+    let settings = [
+        ("kind", Value::Choice("resin".to_owned())),
+        ("name", Value::Text("Rests".to_owned())),
+        ("values", Value::Text(values.to_owned())),
+    ];
+    bench.run("profile.set", &settings);
+    let settings = [
+        ("kind", Value::Choice("resin".to_owned())),
+        ("name", Value::Text("Rests".to_owned())),
+        ("machine", Value::Text("Elegoo Saturn".to_owned())),
+        ("to", Value::Text("Copy".to_owned())),
+    ];
+
+    bench.run("profile.copy_to", &settings);
+
+    let library = lock(&bench.library);
+    let copy = library.get(Kind::Resin, "Copy").unwrap();
+    let saturn = library.get(Kind::Machine, "Elegoo Saturn").unwrap();
+    for (setting, seconds) in [
+        ("bottom_rest_before_lift", 1.0),
+        ("normal_rest_after_lift", 2.0),
+    ] {
+        let name = ParamName::new(setting).unwrap();
+        assert!(
+            matches!(copy.values[&name], Value::Number { value, .. } if value == seconds),
+            "{setting}"
+        );
+        assert!(shown(saturn, setting, &[]), "{setting}");
+    }
+}
+
+#[test]
+fn start_values_for_the_sl1_name_nothing_as_left_out() {
+    let mut bench = Bench::new("sl1-start");
+    let plate = Value::Ref(Some(bench.plate()));
+    let printer = Value::Text("Prusa SL1".to_owned());
+    bench.run("plate.set_machine", &[("plate", plate), ("name", printer)]);
+
+    bench.run(
+        "profile.new_from_start",
+        &[("name", Value::Text("Grey".to_owned()))],
     );
 
-    let plate = Value::Ref(Some(bench.plate()));
-    let name = Value::Text("Elegoo Saturn".to_owned());
-    bench.run("plate.set_machine", &[("plate", plate), ("name", name)]);
+    let document = bench.engine.session().editor().document();
+    assert_eq!(left_out(document, bench.plate()), Vec::<ParamName>::new());
+    let resin = picked_resin(document, bench.plate()).unwrap();
+    let layers = ParamName::new("bottom_layers").unwrap();
+    assert_eq!(resin.values[&layers], Value::Int(1));
+}
 
-    assert_eq!(absent(&bench), [false; 3]);
+#[test]
+fn a_printer_of_ones_own_writes_crealitys_files_by_its_type_and_screen() {
+    let text = |text: &str| Value::Choice(text.to_owned());
+    for (kind, pixels, format) in [
+        ("cxdlp", [15120, 6230], Format::Cxdlp),
+        ("cxdlpv4", [7680, 4320], Format::CxdlpV4 { pairs: false }),
+        ("cxdlpv4", [15120, 6230], Format::CxdlpV4 { pairs: true }),
+    ] {
+        let mut own = photon_p1_max();
+        own.name = "Mine".to_owned();
+        for (setting, value) in [
+            ("file_type", text(kind)),
+            ("pixels_x", Value::Int(pixels[0])),
+            ("pixels_y", Value::Int(pixels[1])),
+        ] {
+            let setting = ParamName::new(setting).unwrap();
+            own.set(&setting, value).unwrap();
+        }
+
+        assert_eq!(file_kind(&MachineValues::of(&own)).format, format, "{kind}");
+    }
 }

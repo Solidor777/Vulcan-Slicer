@@ -13,7 +13,8 @@ pub(super) const LINE_BYTES: usize = 6;
 /// An upright run: its column, first row, last row and grey.
 type Line = (u32, u32, u32, u8);
 
-/// The lit pixels of the largest piece of `runs`, the number of runs, the runs and a delimiter.
+/// The area of the largest piece of `runs` in pixels, the number of runs, the runs and a
+/// delimiter.
 pub(super) fn encode(runs: &LayerRuns) -> Vec<u8> {
     let largest = largest_piece(runs);
     let lines = lines(runs);

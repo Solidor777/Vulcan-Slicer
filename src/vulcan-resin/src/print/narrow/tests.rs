@@ -107,10 +107,11 @@ fn what_a_form_cannot_hold_gives_way_to_the_safer_side() {
                 written.bottom = moves([[8.0, 1.0], [0.0, 0.0]], [2.0, 0.0], [0.5, 1.0, 2.0]);
                 written.normal = moves([[6.0, 2.0], [0.0, 0.0]], [3.0, 0.0], [0.2, 0.4, 0.8]);
             },
-            [Lift2, Lift2Speed, Return2Speed]
+            // A second lift speed above the first one takes no part.
+            [Lift2, Return2Speed]
                 .map(bottom)
                 .into_iter()
-                .chain([Lift2, Lift2Speed, Return2Speed].map(normal))
+                .chain([Lift2, Return2Speed].map(normal))
                 .collect(),
         ),
         (
@@ -119,7 +120,7 @@ fn what_a_form_cannot_hold_gives_way_to_the_safer_side() {
                 ..all
             },
             |written| written.normal.down_speed_mm_s[0] = 4.0,
-            vec![normal(Return1Speed)],
+            vec![bottom(Return1Speed), normal(Return1Speed)],
         ),
         (
             Holds {
@@ -146,13 +147,8 @@ fn what_a_form_cannot_hold_gives_way_to_the_safer_side() {
                 written.bottom = moves([[3.0, 1.0], [5.0, 3.0]], [4.0, 2.0], [0.5, 0.0, 0.0]);
                 written.normal = moves([[2.0, 2.0], [4.0, 5.0]], [5.0, 3.0], [0.5, 0.0, 0.0]);
             },
-            vec![
-                bottom(RestBeforeLift),
-                bottom(RestAfterLift),
-                normal(RestBeforeExposure),
-                normal(RestBeforeLift),
-                normal(RestAfterLift),
-            ],
+            // The rests round the lift are not written at all, so they are not named.
+            vec![bottom(RestBeforeExposure), normal(RestBeforeExposure)],
         ),
         (
             Holds {
@@ -163,20 +159,7 @@ fn what_a_form_cannot_hold_gives_way_to_the_safer_side() {
                 written.bottom = moves([[0.0; 2]; 2], [0.0; 2], [0.5, 1.0, 2.0]);
                 written.normal = moves([[0.0; 2]; 2], [0.0; 2], [0.2, 0.4, 0.8]);
             },
-            {
-                let each = [
-                    Lift1,
-                    Lift1Speed,
-                    Lift2,
-                    Lift2Speed,
-                    Return1Speed,
-                    Return2Speed,
-                ];
-                each.map(bottom)
-                    .into_iter()
-                    .chain(each.map(normal))
-                    .collect()
-            },
+            Vec::new(),
         ),
         (
             Holds {
@@ -187,13 +170,7 @@ fn what_a_form_cannot_hold_gives_way_to_the_safer_side() {
                 written.bottom = moves([[3.0, 1.0], [5.0, 3.0]], [4.0, 2.0], [0.0; 3]);
                 written.normal = moves([[2.0, 2.0], [4.0, 5.0]], [5.0, 3.0], [0.0; 3]);
             },
-            {
-                let each = [RestBeforeExposure, RestBeforeLift, RestAfterLift];
-                each.map(bottom)
-                    .into_iter()
-                    .chain(each.map(normal))
-                    .collect()
-            },
+            Vec::new(),
         ),
         (
             Holds {
@@ -244,14 +221,12 @@ fn whole_numbers_are_rounded_named_and_counted_in_the_print_time() {
     let moved = |bottom, setting| LeftOut::Move { bottom, setting };
     assert_eq!(
         left_out,
+        // The one speed down is that of both, so the bottom layers' takes no part.
         [
             LeftOut::Exposure,
             LeftOut::BottomExposure,
-            LeftOut::TransitionLayers,
             moved(true, Lift1),
             moved(true, Lift1Speed),
-            moved(true, Return1Speed),
-            moved(true, RestBeforeExposure),
             moved(false, Lift1),
             moved(false, Lift1Speed),
             moved(false, Return1Speed),
@@ -312,7 +287,8 @@ fn a_file_without_a_place_for_light_power_states_full_light_and_names_nothing() 
 
         let narrowed = narrowed(&set);
 
-        assert_eq!(states_light_power(&set.file), held, "{ending}");
+        let lacks = without_place(&set.file).contains(&LeftOut::LightPower);
+        assert_eq!(!lacks, held, "{ending}");
         let written = &narrowed.settings;
         let powers = [written.light_power, written.bottom_light_power];
         let full_or_set = if held { [0.5, 0.8] } else { [1.0, 1.0] };
@@ -328,4 +304,183 @@ fn a_file_without_a_place_for_light_power_states_full_light_and_names_nothing() 
             "{ending}"
         );
     }
+}
+
+/// A form of each kind of file, by its ending.
+fn kinds() -> [(Format, &'static str); 7] {
+    [
+        (Format::Pwsz, "pp1m"),
+        (Format::Anycubic { version: 517 }, "px6s"),
+        (Format::Anycubic { version: 515 }, "pw0"),
+        (Format::Ctb, "ctb"),
+        (Format::Cxdlp, "cxdlp"),
+        (Format::Goo, "goo"),
+        (Format::Sl1, "sl1"),
+    ]
+}
+
+/// The settings that the files of `format` have no place for.
+fn hidden(format: Format) -> Vec<LeftOut> {
+    without_place(&FileKind {
+        format,
+        ending: String::new(),
+    })
+}
+
+#[test]
+fn each_form_names_the_settings_it_has_no_place_for() {
+    use LeftOut::{
+        BottomLayers, BottomLightPower, Film, LightPower, TransitionLayers, VatTemperature,
+    };
+    use MoveSetting::*;
+    let moved = |bottom, setting| LeftOut::Move { bottom, setting };
+    let both = |settings: &[MoveSetting]| -> Vec<LeftOut> {
+        let of = |bottom| settings.iter().map(move |&setting| moved(bottom, setting));
+        of(true).chain(of(false)).collect()
+    };
+    let light = [LightPower, BottomLightPower];
+    let stage = [Lift2, Lift2Speed, Return2Speed];
+    let round = [RestBeforeLift, RestAfterLift];
+    for (format, ending) in kinds() {
+        let mut expected: Vec<LeftOut> = match ending {
+            "pp1m" => light.to_vec(),
+            "px6s" => [
+                &light[..],
+                &both(&round),
+                &[moved(true, RestBeforeExposure)],
+            ]
+            .concat(),
+            "pw0" => [
+                &light[..],
+                &both(&stage),
+                &both(&round),
+                &[moved(true, Return1Speed), moved(true, RestBeforeExposure)],
+            ]
+            .concat(),
+            "ctb" => [
+                &both(&stage)[..],
+                &both(&round),
+                &[moved(true, Return1Speed)],
+            ]
+            .concat(),
+            "cxdlp" => [
+                &[TransitionLayers][..],
+                &both(&stage),
+                &both(&round),
+                &[moved(true, Return1Speed), moved(true, RestBeforeExposure)],
+            ]
+            .concat(),
+            "goo" => Vec::new(),
+            _ => [
+                &light[..],
+                &[BottomLayers],
+                &both(&[
+                    Lift1,
+                    Lift1Speed,
+                    Lift2,
+                    Lift2Speed,
+                    Return1Speed,
+                    Return2Speed,
+                    RestBeforeExposure,
+                    RestBeforeLift,
+                    RestAfterLift,
+                ]),
+            ]
+            .concat(),
+        };
+        if ending != "pp1m" {
+            expected.extend([VatTemperature, Film]);
+        }
+        let mut found = hidden(format);
+        let order = |all: &mut Vec<LeftOut>| all.sort_by_key(|of| format!("{of:?}"));
+        order(&mut expected);
+        order(&mut found);
+        assert_eq!(found, expected, "{ending}");
+    }
+}
+
+#[test]
+fn joined_settings_write_the_same_file_and_leave_nothing_in_the_hidden_ones() {
+    for (format, ending) in kinds() {
+        let mut set = settings();
+        set.file = FileKind {
+            format,
+            ending: ending.to_owned(),
+        };
+
+        let joined = joined(&set);
+
+        let (before, after) = (narrowed(&set), narrowed(&joined));
+        assert_eq!(
+            rounded(after.settings),
+            rounded(before.settings),
+            "{ending}"
+        );
+        let hidden = hidden(format);
+        let named: Vec<&LeftOut> = (after.left_out.iter())
+            .filter(|of| hidden.contains(of))
+            .collect();
+        assert_eq!(named, Vec::<&LeftOut>::new(), "{ending}");
+    }
+}
+
+#[test]
+fn joining_puts_what_takes_part_into_the_setting_the_file_holds() {
+    let mut set = settings();
+    set.file = FileKind {
+        format: Format::Anycubic { version: 515 },
+        ending: "pw0".to_owned(),
+    };
+    let joined_pw0 = rounded(joined(&set));
+    let bottom = moves([[8.0, 1.0], [0.0, 0.0]], [0.0, 0.0], [0.0, 1.0, 2.0]);
+    let normal = moves([[6.0, 2.0], [0.0, 0.0]], [2.0, 0.0], [0.5, 0.4, 0.8]);
+    assert_eq!((joined_pw0.bottom, joined_pw0.normal), (bottom, normal));
+
+    set.file = FileKind {
+        format: Format::Sl1,
+        ending: "sl1".to_owned(),
+    };
+    let joined_sl1 = joined(&set);
+    assert_eq!(
+        (joined_sl1.bottom_layers, joined_sl1.transition_layers),
+        (1, 9)
+    );
+    // The printer moves by itself: no movement setting takes part, so none is touched.
+    assert_eq!(joined_sl1.bottom, set.bottom);
+}
+
+#[test]
+fn joining_keeps_the_rests_round_the_lift_where_layers_are_lit_again() {
+    let mut set = settings();
+    set.file = FileKind {
+        format: Format::Ctb,
+        ending: "ctb".to_owned(),
+    };
+    set.exposures.way = TimesWay::Again;
+
+    let joined = joined(&set);
+
+    let rests = |moves: &Moves| {
+        [
+            moves.rest_before_exposure_s,
+            moves.rest_before_lift_s,
+            moves.rest_after_lift_s,
+        ]
+    };
+    assert_eq!(rests(&joined.bottom), rests(&set.bottom));
+    assert_eq!(rests(&joined.normal), rests(&set.normal));
+}
+
+#[test]
+fn a_hidden_value_of_no_effect_changes_nothing_the_file_states() {
+    let mut set = settings();
+    set.file = FileKind {
+        format: Format::Cxdlp,
+        ending: "cxdlp".to_owned(),
+    };
+    let mut other = set.clone();
+    other.transition_layers = 9;
+    other.bottom.rest_after_lift_s = 30.0;
+
+    assert_eq!(narrowed(&other), narrowed(&set));
 }

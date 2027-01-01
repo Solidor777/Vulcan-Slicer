@@ -7,13 +7,13 @@ use std::sync::Arc;
 use vulcan_graph::built_in_name as name;
 use vulcan_graph::scene::{self, PLATE, SLICE};
 use vulcan_graph::{
-    Document, KindId, Message, Object, ObjectId, ParamName, ParamValues, QualifiedName,
+    Document, KindId, Message, Object, ObjectId, ParamName, ParamType, ParamValues, QualifiedName,
     Transaction, Value,
 };
-use vulcan_profile::{Field, Group, Kind, MachineValues, Profile, photon_p1_max};
+use vulcan_profile::{Field, Kind, MachineValues, Profile, fields, photon_p1_max};
 use vulcan_resin::print::{
     Exposures, FileKind, Format, LeftOut, MoveSetting, Moves, PrintSettings, TimesWay, Travel,
-    narrowed, plan_times, states_light_power, states_movement, ways_of,
+    joined, narrowed, plan_times, ways_of, without_place,
 };
 use vulcan_resin::raster::{Edges, Screen};
 
@@ -159,22 +159,161 @@ pub fn raised_grey(machine: &Profile, resin: &Profile) -> Option<u8> {
     raised.then_some(narrowed.settings.edges.faintest_grey)
 }
 
-/// The settings of `resin` that have to be filled in for `machine` and are not. Those of the
-/// movement are not among them for a machine that moves by itself. Without a machine, all that a
-/// resin needs is.
+/// The settings of `resin` that have to be filled in for `machine` and are not. Those the files of
+/// the machine have no place for are not among them. Without a machine, all that a resin needs is.
 pub fn missing(machine: Option<&Profile>, resin: &Profile) -> Vec<&'static Field> {
     let mut missing = resin.missing();
-    if machine.is_some_and(|machine| !states_movement(&file_kind(&MachineValues::of(machine)))) {
-        missing.retain(|field| field.group != Some(Group::Movement));
+    if let Some(machine) = machine {
+        missing.retain(|field| !no_place_for(machine, field.def.name.as_str()));
     }
     missing
 }
 
-/// Whether the files of `machine` have no place for the resin setting called `setting`, so that
-/// it is not shown for that printer.
+/// Whether the files of `machine` have no place for the resin setting called `setting`. Half-time
+/// grey has one only where parts get their times by darker grey.
 pub fn no_place_for(machine: &Profile, setting: &str) -> bool {
-    matches!(setting, "light_power" | "bottom_light_power")
-        && !states_light_power(&file_kind(&MachineValues::of(machine)))
+    let machine = MachineValues::of(machine);
+    names_without(&file_kind(&machine), times_way_of(&machine))
+        .iter()
+        .any(|without| without.as_str() == setting)
+}
+
+/// Whether the resin setting called `setting` is shown for `machine`, `left_out` being the
+/// settings that its file writes with another value or adds to another. One that the files have no
+/// place for is shown while its value takes part in what is written, or while the second light of
+/// a layer uses it.
+pub fn shown(machine: &Profile, setting: &str, left_out: &[ParamName]) -> bool {
+    !no_place_for(machine, setting)
+        || left_out.iter().any(|name| name.as_str() == setting)
+        || used_by_second_light(times_way(machine), setting)
+}
+
+/// Whether lighting a layer again, as `way` says, uses the resin setting called `setting` though
+/// no file states it on its own: the rests round the lift.
+fn used_by_second_light(way: TimesWay, setting: &str) -> bool {
+    way == TimesWay::Again
+        && (setting.ends_with("_rest_before_lift") || setting.ends_with("_rest_after_lift"))
+}
+
+/// The resin settings that files of the kind `file` have no place for, where parts get their times
+/// `way`.
+fn names_without(file: &FileKind, way: TimesWay) -> Vec<ParamName> {
+    let mut names: Vec<ParamName> = without_place(file).into_iter().map(setting_name).collect();
+    if way != TimesWay::Grey {
+        names.push(name("half_grey"));
+    }
+    names
+}
+
+/// The settings of `resin` that are marked to be checked and are shown for `machine`.
+pub fn to_check(machine: Option<&Profile>, resin: &Profile) -> Vec<ParamName> {
+    let left_out = machine.map_or_else(Vec::new, |machine| left_out_of(machine, resin));
+    (resin.to_check.iter())
+        .filter(|setting| machine.is_none_or(|machine| shown(machine, setting.as_str(), &left_out)))
+        .cloned()
+        .collect()
+}
+
+/// The values that a print file of `plate` states for the resin settings in use, by name.
+pub fn written(document: &Document, plate: ObjectId) -> Vec<(ParamName, Value)> {
+    let Some((settings, step)) = print_settings(document, plate).zip(slice_step(document, plate))
+    else {
+        return Vec::new();
+    };
+    stated(&settings, |setting| step.value(setting))
+}
+
+/// The values that a file of `machine` states for the settings of `resin`, as it is saved.
+pub fn written_of(machine: &Profile, resin: &Profile) -> Vec<(ParamName, Value)> {
+    let value = |setting: &str| resin.values.get(&name(setting));
+    settings_of(machine, resin.name.clone(), value).map_or_else(Vec::new, |settings| {
+        stated(&settings, |setting| resin.values.get(setting))
+    })
+}
+
+/// What the file of `settings` states, each number in the unit of the value that `held` has for it.
+fn stated<'a>(
+    settings: &PrintSettings,
+    held: impl Fn(&ParamName) -> Option<&'a Value>,
+) -> Vec<(ParamName, Value)> {
+    by_name(&narrowed(settings).settings)
+        .into_iter()
+        .filter_map(|(setting, value)| {
+            let value = match (value, held(&setting)?) {
+                (Value::Number { value, .. }, &Value::Number { unit, .. }) => {
+                    Value::Number { value, unit }
+                }
+                (value, _) => value,
+            };
+            Some((setting, value))
+        })
+        .collect()
+}
+
+/// The resin settings that describe the exposures, layers and movement of `settings`.
+fn by_name(settings: &PrintSettings) -> Vec<(ParamName, Value)> {
+    let mut values = vec![
+        ("exposure".to_owned(), Value::number(settings.exposure_s)),
+        (
+            "bottom_exposure".to_owned(),
+            Value::number(settings.bottom_exposure_s),
+        ),
+        (
+            "bottom_layers".to_owned(),
+            Value::Int(settings.bottom_layers.into()),
+        ),
+        (
+            "transition_layers".to_owned(),
+            Value::Int(settings.transition_layers.into()),
+        ),
+        (
+            "faintest_grey".to_owned(),
+            Value::Int(settings.edges.faintest_grey.into()),
+        ),
+    ];
+    for (prefix, moves) in [("bottom", &settings.bottom), ("normal", &settings.normal)] {
+        values.extend(crate::profiles::movement(prefix, moves));
+    }
+    values
+        .into_iter()
+        .map(|(setting, value)| (name(&setting), value))
+        .collect()
+}
+
+/// Moves each value of `resin` that the files of `machine` add to another, or take the place of
+/// another with, into the setting they hold, and marks what changes there to be checked.
+pub(crate) fn join_for(machine: &Profile, resin: &mut Profile) {
+    let value = |setting: &str| resin.values.get(&name(setting));
+    let Some(settings) = settings_of(machine, resin.name.clone(), value) else {
+        return;
+    };
+    for (setting, value) in by_name(&joined(&settings)) {
+        let field = (fields(Kind::Resin).iter())
+            .find(|field| field.def.name == setting)
+            .expect("a resin has every setting of the movement");
+        let Some(held) = resin.values.get(&field.def.name) else {
+            continue;
+        };
+        // A sum can pass the most the setting takes.
+        let value = match (value, held, &field.def.ty) {
+            (
+                Value::Number { value, .. },
+                &Value::Number { unit, .. },
+                &ParamType::Number { max, .. },
+            ) => Value::Number {
+                value: value.min(max),
+                unit,
+            },
+            (Value::Int(value), _, &ParamType::Int { max, .. }) => Value::Int(value.min(max)),
+            (value, _, _) => value,
+        };
+        if *held != value {
+            resin.values.insert(field.def.name.clone(), value);
+            if !no_place_for(machine, setting.as_str()) {
+                resin.to_check.insert(field.def.name.clone());
+            }
+        }
+    }
 }
 
 /// The first setting that `machine` lacks to stand on a plate. A missing ending only keeps a
@@ -189,31 +328,49 @@ pub(crate) fn lacking(machine: &Profile) -> Option<&'static Field> {
 /// The names of the resin settings that give way when `settings` are written to their file.
 pub(crate) fn names_left_out(settings: &PrintSettings) -> Vec<ParamName> {
     let left_out = narrowed(settings).left_out.into_iter();
-    left_out
-        .map(|gone| match gone {
-            LeftOut::Exposure => name("exposure"),
-            LeftOut::BottomExposure => name("bottom_exposure"),
-            LeftOut::SupportExposure => name("support_exposure"),
-            LeftOut::BottomLayers => name("bottom_layers"),
-            LeftOut::TransitionLayers => name("transition_layers"),
-            LeftOut::FaintestGrey => name("faintest_grey"),
-            LeftOut::Move { bottom, setting } => {
-                let prefix = if bottom { "bottom" } else { "normal" };
-                let setting = match setting {
-                    MoveSetting::Lift1 => "lift_1",
-                    MoveSetting::Lift1Speed => "lift_1_speed",
-                    MoveSetting::Lift2 => "lift_2",
-                    MoveSetting::Lift2Speed => "lift_2_speed",
-                    MoveSetting::Return1Speed => "return_1_speed",
-                    MoveSetting::Return2Speed => "return_2_speed",
-                    MoveSetting::RestBeforeExposure => "rest_before_exposure",
-                    MoveSetting::RestBeforeLift => "rest_before_lift",
-                    MoveSetting::RestAfterLift => "rest_after_lift",
-                };
-                name(&format!("{prefix}_{setting}"))
-            }
+    left_out.map(setting_name).collect()
+}
+
+/// The resin settings that a file written with `settings` has no place for and that are not shown.
+pub(crate) fn names_not_used(settings: &PrintSettings) -> Vec<ParamName> {
+    let way = settings.exposures.way;
+    let left_out = names_left_out(settings);
+    (names_without(&settings.file, way).into_iter())
+        .filter(|setting| {
+            !left_out.contains(setting) && !used_by_second_light(way, setting.as_str())
         })
         .collect()
+}
+
+/// The name of the resin setting that `of` stands for.
+fn setting_name(of: LeftOut) -> ParamName {
+    match of {
+        LeftOut::Exposure => name("exposure"),
+        LeftOut::BottomExposure => name("bottom_exposure"),
+        LeftOut::SupportExposure => name("support_exposure"),
+        LeftOut::BottomLayers => name("bottom_layers"),
+        LeftOut::TransitionLayers => name("transition_layers"),
+        LeftOut::FaintestGrey => name("faintest_grey"),
+        LeftOut::LightPower => name("light_power"),
+        LeftOut::BottomLightPower => name("bottom_light_power"),
+        LeftOut::VatTemperature => name("vat_temperature"),
+        LeftOut::Film => name("film"),
+        LeftOut::Move { bottom, setting } => {
+            let prefix = if bottom { "bottom" } else { "normal" };
+            let setting = match setting {
+                MoveSetting::Lift1 => "lift_1",
+                MoveSetting::Lift1Speed => "lift_1_speed",
+                MoveSetting::Lift2 => "lift_2",
+                MoveSetting::Lift2Speed => "lift_2_speed",
+                MoveSetting::Return1Speed => "return_1_speed",
+                MoveSetting::Return2Speed => "return_2_speed",
+                MoveSetting::RestBeforeExposure => "rest_before_exposure",
+                MoveSetting::RestBeforeLift => "rest_before_lift",
+                MoveSetting::RestAfterLift => "rest_after_lift",
+            };
+            name(&format!("{prefix}_{setting}"))
+        }
+    }
 }
 
 /// The ending of the print files of the machine of `plate`, without the point; none while it is
@@ -239,12 +396,6 @@ pub fn times_way(machine: &Profile) -> TimesWay {
 /// The ways the print files for `machine` can give parts of a layer different times.
 pub fn ways(machine: &Profile) -> &'static [TimesWay] {
     ways_of(&file_kind(&MachineValues::of(machine)))
-}
-
-/// Whether the print files for `machine` can give parts of a layer different times in some way,
-/// whatever the machine names.
-pub fn knows_other_way(machine: &Profile) -> bool {
-    ways(machine).iter().any(|&way| way != TimesWay::One)
 }
 
 fn times_way_of(machine: &MachineValues) -> TimesWay {
@@ -280,6 +431,11 @@ fn file_kind(machine: &MachineValues) -> FileKind {
         "goo" => Format::Goo,
         "ctb" => Format::Ctb,
         "sl1" => Format::Sl1,
+        "cxdlp" => Format::Cxdlp,
+        // The screen of the HALOT-X1, which reads pairs of pixels.
+        "cxdlpv4" => Format::CxdlpV4 {
+            pairs: machine.pixels == [15120, 6230],
+        },
         _ => Format::Pwsz,
     };
     FileKind {

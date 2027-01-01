@@ -5,12 +5,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::Ui;
-use vulcan_cmd::plate::{missing, no_place_for, tried, ways};
+use vulcan_cmd::plate::{missing, no_place_for, shown, tried, ways};
 use vulcan_cmd::slice::TimesWay;
 use vulcan_graph::{ParamDef, ParamName, ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Field, Group, Kind, Profile, fields};
 
-use super::{ProfileText, Than, time_difference};
+use super::{ProfileText, Than, file_mark, time_difference};
 use crate::editors::{Suffix, show_choice_closed, show_field_with, show_number_blank_at_zero};
 use crate::icons::{ICON_FAMILY, Icon};
 use crate::invoke::{attach_label, edited};
@@ -67,6 +67,8 @@ pub(super) struct Marks {
     /// The ending of those files, without the point.
     pub(super) ending: String,
     pub(super) settings: Vec<ParamName>,
+    /// The values those files state.
+    pub(super) written: Vec<(ParamName, Value)>,
     /// The grey that the faintest grey, one of `settings`, is raised to.
     pub(super) raised: Option<u8>,
     /// Whether those files give every part of a layer the same time.
@@ -75,18 +77,18 @@ pub(super) struct Marks {
     pub(super) supports_same: bool,
 }
 
-/// What the plate's printer means for the rows.
+/// What the printer of the profile shown means for the rows.
 pub(super) struct Plate<'a> {
     /// The marks of a resin's settings.
     pub(super) marks: Option<&'a Marks>,
-    /// The plate's machine, whose files say which settings of a resin are needed.
+    /// The resin's machine, whose files say which settings are shown and needed.
     pub(super) machine: Option<&'a Profile>,
     /// Whether the machine shown is the plate's and the plate's parts have two times on it.
     pub(super) second_time: bool,
 }
 
 /// Draws the rows of `saved` under `edits` and takes the person's changes into `edits`. A resin's
-/// needed settings are those that the files of the plate's machine have room for.
+/// needed settings are those that the files of its machine have room for.
 pub(super) fn rows(
     ui: &mut Ui,
     strings: &Strings,
@@ -122,9 +124,10 @@ pub(super) fn rows(
             || !field.def.label.to_lowercase().contains(&wanted)
             || (filter.changed_only && !edits.values.contains_key(name))
             || (name.as_str() == "file_version" && !versioned)
-            || plate
-                .machine
-                .is_some_and(|machine| no_place_for(machine, name.as_str()))
+            || plate.machine.is_some_and(|machine| {
+                let left_out = plate.marks.map_or(&[][..], |marks| &marks.settings);
+                !shown(machine, name.as_str(), left_out)
+            })
         {
             continue;
         }
@@ -142,6 +145,9 @@ pub(super) fn rows(
             needed: missing.iter().any(|missing| missing.def.name == *name),
             off: off_without_tines(&draft.values, name),
             left_out: plate.marks.filter(|marks| marks.settings.contains(name)),
+            no_place: plate
+                .machine
+                .is_some_and(|machine| no_place_for(machine, name.as_str())),
             one_time: plate.marks.and_then(|marks| marks.one_time),
             supports_same: plate.marks.is_some_and(|marks| marks.supports_same),
         };
@@ -202,6 +208,8 @@ struct State<'a> {
     off: bool,
     /// The files of the plate's machine cannot hold the value as it is.
     left_out: Option<&'a Marks>,
+    /// The files of the machine have no place for the setting.
+    no_place: bool,
     /// Why the files of the plate's machine give every part the same time, if they do.
     one_time: Option<ProfileText>,
     /// The files of the plate's machine light the supports as long as the model.
@@ -329,9 +337,9 @@ fn row(
                     (ProfileText::Raised, hint)
                 }
                 None => {
-                    let args = [("ending", marks.ending.as_str())];
-                    let hint = strings.format(ProfileText::NotInEnding, &args);
-                    (ProfileText::NotInFile, hint)
+                    let written = marks.written.iter().find(|(name, _)| *name == def.name);
+                    let written = written.map(|(_, value)| value);
+                    file_mark(strings, &marks.ending, def, state.no_place, written)
                 }
             };
             ui.weak(strings.text(mark)).on_hover_text(hint);

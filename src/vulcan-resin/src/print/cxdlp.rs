@@ -17,7 +17,7 @@ use super::bytes::{Summed, ending_of, light_byte, light_power, rgb565, u16s, u32
 use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
 use super::scene::micron;
 use super::{Exposures, FileKind, Format, Moves, PrintError, PrintSettings, TimesWay, Travel};
-use crate::checks::cure;
+use crate::checks::{cure, outlines};
 use crate::raster::{Edges, LayerRuns, Run, Screen};
 
 /// The sizes of the three preview pictures.
@@ -67,7 +67,7 @@ impl Form for Cxdlp {
         &[TimesWay::One, TimesWay::Grey]
     }
 
-    /// The layer's entry, with the lit pixels of its largest piece where the file has its area.
+    /// The layer's entry, with the area of its largest piece, in pixels, where the file has it.
     fn code(&self, runs: &LayerRuns) -> Vec<u8> {
         code::encode(runs)
     }
@@ -104,7 +104,7 @@ impl Form for Cxdlp {
 }
 
 /// The area of each picture's largest piece, square millimetres times 1000. Each picture's code
-/// starts with the lit pixels of that piece, four bytes, the high one first.
+/// starts with that area in pixels, four bytes, the high one first.
 pub(super) fn areas(job: &Job<'_>) -> io::Result<Vec<u32>> {
     let screen = &job.settings.screen;
     let pixel_mm2 = (screen.size_mm[0] / f64::from(screen.pixels[0]))
@@ -119,15 +119,20 @@ pub(super) fn areas(job: &Job<'_>) -> io::Result<Vec<u32>> {
         .collect()
 }
 
-/// The lit pixels of the largest piece of `runs`.
+/// The pixels inside the outer outline of the largest piece of `runs`, its hollows among them.
 pub(super) fn largest_piece(runs: &LayerRuns) -> u32 {
     let pixels = [runs.width(), runs.height()];
-    let largest = cure(runs, pixels, [1.0, 1.0])
-        .pieces()
-        .iter()
-        .map(|piece| piece.lit_pixels)
-        .max()
-        .unwrap_or(0);
+    let (mut largest, mut inside) = (0.0_f64, 0.0);
+    // With pixels of 1 mm an area is a number of pixels. Each piece's outline is followed by
+    // those of its hollows.
+    for outline in outlines(&cure(runs, pixels, [1.0, 1.0])) {
+        inside = if outline.hollow {
+            inside + outline.area_mm2
+        } else {
+            outline.area_mm2
+        };
+        largest = largest.max(inside);
+    }
     largest as u32
 }
 

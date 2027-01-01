@@ -6,7 +6,9 @@
 
 use vulcan_cmd::CommandId;
 use vulcan_cmd::objects::{PlaceTarget, place_target};
-use vulcan_cmd::plate::{changes, machine, no_place_for, picked_resin};
+use vulcan_cmd::plate::{
+    changes, left_out, machine, no_place_for, picked_resin, shown as shown_for, written,
+};
 use vulcan_cmd::slice::SliceInfo;
 use vulcan_graph::frames::keeps_upright;
 use vulcan_graph::scene::{
@@ -16,6 +18,7 @@ use vulcan_graph::{
     Document, GestureId, KindId, Object, ObjectId, ParamDef, ParamName, ParamType, ParamValues,
     Unit, Value, built_in_name,
 };
+use vulcan_profile::MachineValues;
 
 use crate::dock::Workspace;
 use crate::editors::{
@@ -27,7 +30,7 @@ use crate::invoke::attach_label;
 use crate::lists::{is_kind, kind_is, model_of};
 use crate::panel_context::{follow_focus, scrolled_rows};
 use crate::profiles::{
-    ProfileText, Than, keeps_resin_time, one_time_help, setting_names, time_difference,
+    ProfileText, Than, file_mark, keeps_resin_time, one_time_help, setting_names, time_difference,
 };
 use crate::property_heading::{group_rows, movement_heading, movement_row, rows_by_property};
 use crate::shape::{self, fills, holes, paint};
@@ -636,6 +639,10 @@ pub(crate) fn setting_rows(
         on_supports.is_some_and(|model| !keeps_upright(cx.evaluator().frames().start(model)));
     let slice = slice_step(document).filter(|&(_, step)| existing == [step]);
     let printer = slice.and_then(|(plate, _)| machine(document, plate));
+    // The settings in use that the file writes otherwise, and what it writes.
+    let (changed_in_file, in_file) = slice.map_or_else(Default::default, |(plate, _)| {
+        (left_out(document, plate), written(document, plate))
+    });
     let shown: Vec<&ParamDef> = common_params(&objects, catalog)
         .into_iter()
         .filter(|def| {
@@ -648,9 +655,9 @@ pub(crate) fn setting_rows(
                 && !(later && OF_FIRST_SUPPORTS.contains(&name))
                 && !(on_supports.is_some() && SCALE_OF_PLACE.contains(&name))
                 && !(objects.len() == 1 && shape::unused(first, name))
-                && !printer
+                && printer
                     .as_ref()
-                    .is_some_and(|printer| no_place_for(printer, name))
+                    .is_none_or(|printer| shown_for(printer, name, &changed_in_file))
         })
         .collect();
     let properties = kind
@@ -785,6 +792,18 @@ pub(crate) fn setting_rows(
                                 };
                                 ui.weak(strings.text(instead)).on_hover_text(why);
                             }
+                        }
+                        // A time of its own says what it means above.
+                        if own_time.is_none()
+                            && changed_in_file.contains(&def.name)
+                            && let Some(printer) = &printer
+                        {
+                            let ending = MachineValues::of(printer).file_ending;
+                            let no_place = no_place_for(printer, def.name.as_str());
+                            let value = in_file.iter().find(|(name, _)| *name == def.name);
+                            let value = value.map(|(_, value)| value);
+                            let (mark, hint) = file_mark(strings, &ending, def, no_place, value);
+                            ui.weak(strings.text(mark)).on_hover_text(hint);
                         }
                         if let Some(default) = default {
                             let of_resin = held.is_some();

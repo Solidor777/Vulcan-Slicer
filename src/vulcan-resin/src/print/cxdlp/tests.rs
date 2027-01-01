@@ -136,6 +136,24 @@ fn a_column_of_pixels_is_one_run_of_six_bytes() {
 }
 
 #[test]
+fn the_area_of_a_layer_is_all_inside_the_outline_of_its_largest_piece() {
+    // A ring of 20 by 20 pixels round a hollow of 10 by 10, and a solid square of 18 by 18 that
+    // has more lit pixels than the ring.
+    let lit = |x: u32, y: u32| {
+        let ring = x < 20 && y < 20 && !((5..15).contains(&x) && (5..15).contains(&y));
+        let square = (30..48).contains(&x) && y < 18;
+        if ring || square { 255 } else { 0 }
+    };
+    let runs: Vec<(u32, u8)> = (0..PIXELS[1])
+        .flat_map(|y| (0..PIXELS[0]).map(move |x| (1, lit(x, y))))
+        .collect();
+
+    let code = Cxdlp.code(&layer(&runs));
+
+    assert_eq!(code[..4], 400_u32.to_be_bytes());
+}
+
+#[test]
 fn the_checksum_is_that_of_the_format() {
     assert_eq!(checksum(0, b"123456789"), 0x2DFD_2D88);
     assert_eq!(checksum(checksum(0, b"1234"), b"56789"), 0x2DFD_2D88);

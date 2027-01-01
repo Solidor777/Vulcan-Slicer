@@ -37,7 +37,7 @@ Produces `Format::CxdlpV4` with whether it uses the pixel-pair code.
 
 ## Task 3: Light power
 
-- [ ] Tests: 50 percent gives 128 in `.ctb`, `.goo` and `.cxdlp`, for bottom and normal layers; a file read back gives the setting; with Anycubic and `.sl1` files it is named as left out when it is not 100; the bytes of a file at 100 percent are those of today.
+- [ ] Tests: 50 percent gives 128 in `.ctb`, `.goo` and `.cxdlp`, for bottom and normal layers; a file read back gives the setting; with Anycubic and `.sl1` files it is not shown and not named; the bytes of a file at 100 percent are those of today.
 - [ ] Two fields after Bottom exposure: "Light power", "Bottom light power", percent, 1 to 100, start 100.
 
 ## Task 3b: Only the settings a printer can use

@@ -16,7 +16,7 @@ use vulcan_graph::{
 };
 use vulcan_io::{read_stl, write_stl};
 use vulcan_profile::{Kind, Library, Profile, photon_p1_max, start_values};
-use vulcan_resin::print::{Exposures, LayerFile, PrintFile, pack};
+use vulcan_resin::print::{Exposures, Format, LayerFile, PrintFile, pack};
 use vulcan_resin::raster::{Edges, LayerRuns, Rings, Screen, draw};
 use vulcan_resin::repair::LayerRepair;
 use vulcan_task::{Pool, PoolConfig, Queue, TaskContext};
@@ -1929,4 +1929,37 @@ fn the_supports_time_is_kept_before_a_model_listed_ahead_of_them() {
     };
     assert_eq!(*added_s, 1.0);
     assert!(later.lit_px() > 0, "no support pixels");
+}
+
+#[test]
+fn a_plate_of_the_halot_x1_is_saved_in_pairs_of_pixels_and_read_back() {
+    let folder = Folder::new("halot-x1");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    let id = Value::Ref(Some(plate.plate));
+    let name = Value::Text("Creality Halot X1".to_owned());
+    plate.run("plate.set_machine", &[("plate", id), ("name", name)]);
+    plate.settle();
+    plate.slice();
+
+    let mut print = plate.saved(&folder, "x1.cxdlpv4");
+
+    assert_eq!(
+        print.settings().file.format,
+        Format::CxdlpV4 { pairs: true }
+    );
+    assert_eq!(print.settings().machine, "HALOT-X1");
+    assert_eq!(print.settings().screen.pixels, [15120, 6230]);
+    assert_eq!(print.layers(), 100);
+    assert!(print.layer(0).unwrap().runs().next().is_some());
+
+    // A resin read from the file names the printer the file was written for.
+    let path = Value::Path(folder.0.join("x1.cxdlpv4"));
+    let from = Value::Text("From X1".to_owned());
+    plate.run("profile.import", &[("path", path), ("name", from)]);
+    let library = plate.engine.library();
+    let read = library.get(Kind::Resin, "From X1").unwrap();
+    assert_eq!(
+        read.values.get(&ParamName::new("machine").unwrap()),
+        Some(&Value::Text("Creality Halot X1".to_owned()))
+    );
 }

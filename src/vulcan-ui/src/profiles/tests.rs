@@ -7,13 +7,14 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use vulcan_cmd::JobState;
 use vulcan_cmd::engine::{Engine, Ran};
 use vulcan_cmd::plate::{missing, picked_resin};
-use vulcan_graph::{Value, built_in_name};
+use vulcan_graph::{ParamType, Value, built_in_name};
 use vulcan_profile::{Kind, Library, Profile, maker};
 
 use super::machines::printer_name;
-use super::{OpenProfiles, ProfilesWindow, plate_bar};
+use super::{OpenProfiles, ProfileText, ProfilesWindow, plate_bar};
 use crate::fixtures::{PanelBench, pick_printer, scratch_dir};
 use crate::properties::{PropertiesView, slice_step};
+use crate::strings::TextKey;
 use crate::{
     AppDirs, FileDialogs, FileKind, PanelContext, PanelView, PendingPick, PickReply, ShellApp,
     ShellConfig,
@@ -178,7 +179,7 @@ fn a_support_time_shows_what_it_means_for_the_printer() {
     let shows = |bench: &PanelBench, text: &str| bench.harness.query_by_label(text).is_some();
     assert!(shows(&bench, "1 s more than Exposure"));
     assert!(!shows(&bench, "Same as the model"));
-    let left_out = "1 resin setting is not in";
+    let left_out = "1 setting changes in";
     assert!(bench.harness.query_by_label_contains(left_out).is_none());
 
     bench.run("plate.set_machine", &on_plate("Anycubic Photon Mono X 6Ks"));
@@ -408,7 +409,8 @@ fn the_bar_counts_what_a_file_leaves_out() {
         let name = Value::Text(name.to_owned());
         [("plate", Value::Ref(Some(plate))), ("name", name)]
     };
-    bench.run("plate.set_machine", &on_plate("Anycubic Photon Mono X 6Ks"));
+    // The files of this printer hold one pause, which the rests round the lift are added to.
+    bench.run("plate.set_machine", &on_plate("Elegoo Saturn"));
     let resin = || Value::Choice("resin".to_owned());
     let name = || Value::Text("Grey".to_owned());
     bench.run("profile.new", &[("kind", resin()), ("name", name())]);
@@ -421,11 +423,96 @@ fn the_bar_counts_what_a_file_leaves_out() {
     bench.run("plate.set_resin", &on_plate("Grey"));
     bench.harness.run();
 
-    let count = "2 resin settings are not in .px6s files";
+    let count = "2 settings change in .ctb files";
     bench.harness.get_by_label(count).hover();
     bench.harness.run();
-    let hint = "Bottom pre-lift rest, Normal post-lift rest";
-    bench.harness.get_by_label(hint);
+    bench
+        .harness
+        .get_by_label("Bottom pre-lift rest, Normal post-lift rest");
+}
+
+#[test]
+fn an_old_return_speed_that_still_sets_the_print_is_shown() {
+    let mut window = ProfilesWindow::default();
+    window.open(OpenProfiles::Show(Kind::Resin, "Grey".to_owned()));
+    let mut views = [
+        PanelBench::new(Box::new(window)),
+        PanelBench::new(Box::new(PropertiesView)),
+    ];
+    for bench in &mut views {
+        bench.harness.set_size(egui::vec2(900.0, 1600.0));
+        let document = bench.engine().session().editor().document();
+        let (plate, step) = slice_step(document).unwrap();
+        let on_plate = |name: &str| {
+            let name = Value::Text(name.to_owned());
+            [("plate", Value::Ref(Some(plate))), ("name", name)]
+        };
+        let resin = || Value::Choice("resin".to_owned());
+        let name = || Value::Text("Grey".to_owned());
+        bench.run("plate.set_machine", &on_plate("Elegoo Saturn"));
+        bench.run("profile.new", &[("kind", resin()), ("name", name())]);
+        let speeds = |bench: &mut PanelBench, bottom: f64, normal: f64| {
+            let values = format!(
+                r#"{{"bottom_return_1_speed": {bottom}, "normal_return_1_speed": {normal}}}"#
+            );
+            let values = [
+                ("kind", resin()),
+                ("name", name()),
+                ("values", Value::Text(values)),
+            ];
+            bench.run("profile.set", &values);
+            bench.run("plate.set_resin", &on_plate("Grey"));
+            bench.harness.run();
+        };
+        speeds(bench, 1.667, 2.5);
+        let ids = Value::RefList(vec![plate]);
+        bench.run(
+            "select.set",
+            &[("objects", ids), ("step", Value::Ref(Some(step)))],
+        );
+        bench.harness.run();
+        // The window was drawn before the resin was there.
+        if let Some(window) = bench.harness.query_by_label("Grey") {
+            window.click();
+            bench.harness.run();
+        }
+        let hidden = "Bottom return speed stage 1";
+        let shown = |bench: &PanelBench| bench.harness.query_all_by_label(hidden).next().is_some();
+        assert!(shown(bench));
+        assert!(bench.harness.query_by_label("not in file").is_some());
+        assert!(bench.harness.query_by_label("changed in file").is_some());
+
+        speeds(bench, 1.667, 3.0);
+        assert!(shown(bench));
+
+        speeds(bench, 3.0, 3.0);
+        assert!(!shown(bench));
+    }
+}
+
+#[test]
+fn a_resin_shows_the_settings_of_its_own_printer() {
+    let mut window = ProfilesWindow::default();
+    window.open(OpenProfiles::Show(Kind::Resin, "Grey".to_owned()));
+    let mut bench = PanelBench::new(Box::new(window));
+    bench.harness.set_size(egui::vec2(900.0, 1600.0));
+    let resin = || Value::Choice("resin".to_owned());
+    let name = || Value::Text("Grey".to_owned());
+    bench.run("profile.new", &[("kind", resin()), ("name", name())]);
+    // The plate's printer is another one, whose files hold light power and bottom layers.
+    let values = Value::Text(r#"{"machine": "Prusa SL1"}"#.to_owned());
+    bench.run(
+        "profile.set",
+        &[("kind", resin()), ("name", name()), ("values", values)],
+    );
+    bench.harness.get_by_label("Grey").click();
+    bench.harness.run();
+
+    let shown = |label| bench.harness.query_all_by_label(label).next().is_some();
+    assert!(shown("Exposure"));
+    for hidden in ["Bottom layers", "Light power", "Bottom light power"] {
+        assert!(!shown(hidden), "{hidden}");
+    }
 }
 
 #[test]
@@ -820,4 +907,22 @@ fn a_model_that_loses_its_time_is_counted_in_the_bar() {
     bench.harness.run();
     let why = "This printer gives every part the same time.";
     assert!(bench.harness.query_by_label_contains(why).is_some());
+}
+
+#[test]
+fn the_text_that_lists_the_kinds_of_file_names_crealitys() {
+    let listed = ProfileText::NoMachineKinds.english();
+    let machine = vulcan_profile::fields(Kind::Machine);
+    let kind = machine
+        .iter()
+        .find(|field| field.def.name.as_str() == "file_type")
+        .expect("a printer has a type of file");
+    let ParamType::Choice { options } = &kind.def.ty else {
+        panic!("the type of file is a choice");
+    };
+    for id in ["cxdlp", "cxdlpv4"] {
+        let option = options.iter().find(|option| option.id == id);
+        let option = option.unwrap_or_else(|| panic!("{id} cannot be chosen"));
+        assert!(listed.contains(&option.label), "{listed}");
+    }
 }

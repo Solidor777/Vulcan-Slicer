@@ -9,8 +9,8 @@ use vulcan_profile::{Kind, MachineValues, Profile, fields};
 
 use super::machines::{LIST_HEIGHT, first_listed, machine_list, printer_name};
 use super::{
-    OpenProfiles, ProfileText, invoke, keeps_resin_time, one_time_help, resin_entry, run, untested,
-    warning_mark,
+    OpenProfiles, ProfileText, invoke, keeps_resin_time, one_time_help, printer_of, resin_entry,
+    run, untested, warning_mark,
 };
 use crate::graph::name_of;
 use crate::properties::slice_step;
@@ -65,7 +65,10 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk
     let printer = machine;
     let machine = printer.as_ref().map(|profile| profile.name.clone());
     let held_resin = picked_resin(document, plate);
-    let start = held_resin.as_ref().and_then(untested);
+    let start = held_resin.as_ref().and_then(|resin| {
+        let own = printer_of(&cx.library(), resin, printer.as_ref());
+        untested(resin, own.as_ref())
+    });
     let resin = held_resin.map(|profile| profile.name);
     let changed = changes(document, plate).len();
     let info = cx.slice();
@@ -274,7 +277,8 @@ fn picker(
         let mut choice = |ui: &mut Ui, profile: &Profile| {
             let selected = picked == Some(profile.name.as_str());
             // Choosing the resin already named takes its saved values into the project.
-            if resin_entry(ui, strings, profile, machine, selected).clicked() {
+            let own = printer_of(&cx.library(), profile, machine);
+            if resin_entry(ui, strings, profile, own.as_ref(), selected).clicked() {
                 chosen = Some(profile.name.clone());
             }
         };

@@ -12,16 +12,17 @@ pub(crate) use rows::off_without_tines;
 pub(crate) use window::ProfilesWindow;
 
 use egui::{Label, Response, RichText, Ui};
-use vulcan_cmd::plate::{knows_other_way, missing, times_way};
+use vulcan_cmd::plate::{missing, times_way, to_check};
 use vulcan_cmd::slice::{SAME_TIME_S, TimesWay};
 use vulcan_graph::{
-    Message, ObjectId, ParamName, ParamValues, QualifiedName, Value, built_in_name,
+    Message, ObjectId, ParamDef, ParamName, ParamValues, QualifiedName, Value, built_in_name,
 };
-use vulcan_profile::{Kind, Profile, start_values};
+use vulcan_profile::{Kind, Library, Profile, start_values};
 
 use crate::PanelContext;
 use crate::Strings;
 use crate::graph::name_of;
+use crate::properties::default_text;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
 use crate::units;
@@ -100,11 +101,11 @@ define_texts! {
         FindMachine => "profiles.find_machine" = "Find a printer",
         NoMachine => "profiles.no_machine" = "Not here? Make it with New.",
         NoMachineKinds => "profiles.no_machine_kinds" =
-            "Files of Anycubic, .goo, .ctb and .sl1 printers are supported. Encrypted files are not.",
+            "Files of Anycubic, .goo, .ctb, .cxdlp, .cxdlpv4 and .sl1 printers are supported. Encrypted files are not.",
         /// Placeholders: `count`, `ending`.
-        LeftOut => "profiles.left_out" = "{count} resin settings are not in .{ending} files",
+        LeftOut => "profiles.left_out" = "{count} settings change in .{ending} files",
         /// Placeholder: `ending`.
-        LeftOutOne => "profiles.left_out_one" = "1 resin setting is not in .{ending} files",
+        LeftOutOne => "profiles.left_out_one" = "1 setting changes in .{ending} files",
         /// Placeholder: `setting`.
         NormalOf => "profiles.normal_of" = "Normal {setting}",
         OwnMoves => "profiles.own_moves" =
@@ -114,7 +115,13 @@ define_texts! {
         /// Placeholder: `value`.
         RaisedHint => "profiles.raised_hint" = "Files for this printer cannot hold edge grey fainter than {value}, so that is used.",
         /// Placeholder: `ending`.
-        NotInEnding => "profiles.not_in_ending" = "Not in .{ending} files",
+        NotOnItsOwn => "profiles.not_on_its_own"
+            = ".{ending} files have no place for this. It changes another setting in the file.",
+        ChangedInFile => "profiles.changed_in_file" = "changed in file",
+        /// Placeholders: `ending`, `value`.
+        FileHolds => "profiles.file_holds" = "The .{ending} file holds {value}.",
+        /// Placeholder: `ending`.
+        ChangedInEnding => "profiles.changed_in_ending" = "Changed in .{ending} files",
         Untried => "profiles.untried" = "Files for this printer have not been tried on a real one.",
         FinUntried => "profiles.fin_untried" = "Sizes not yet tried in resin",
         TinesOff => "profiles.tines_off" = "Switch Tines on to use this.",
@@ -129,7 +136,6 @@ define_texts! {
         /// Placeholder: `seconds`.
         LessThanResin => "profiles.less_than_resin" = "{seconds} s less than the resin",
         UsesResinTime => "profiles.uses_resin_time" = "Uses the resin's time",
-        NotUsedHelp => "profiles.not_used_help" = "This printer gives every part the same time.",
         NotUsedWhereHelp => "profiles.not_used_where_help"
             = "This printer gives every part the same time. See Times per layer in the printer settings.",
         TimeUnused => "profiles.time_unused" = "1 time unused",
@@ -189,15 +195,50 @@ define_texts! {
     }
 }
 
+/// The mark of a setting that the file with the ending `ending` does not state as it is set, and
+/// the line that says what the file does with it. `no_place` is whether the file has no place for
+/// the setting, and `written` the value it holds.
+pub(crate) fn file_mark(
+    strings: &Strings,
+    ending: &str,
+    def: &ParamDef,
+    no_place: bool,
+    written: Option<&Value>,
+) -> (ProfileText, String) {
+    let ending = ("ending", ending);
+    if no_place {
+        let hint = strings.format(ProfileText::NotOnItsOwn, &[ending]);
+        return (ProfileText::NotInFile, hint);
+    }
+    let hint = match written {
+        Some(value) => {
+            let value = default_text(def, value, strings);
+            strings.format(ProfileText::FileHolds, &[ending, ("value", &value)])
+        }
+        None => strings.format(ProfileText::ChangedInEnding, &[ending]),
+    };
+    (ProfileText::ChangedInFile, hint)
+}
+
 /// Why the printer `machine` gives every part one time; none when it does not.
 pub(crate) fn one_time_help(machine: &Profile) -> Option<ProfileText> {
-    (times_way(machine) == TimesWay::One).then(|| {
-        if knows_other_way(machine) {
-            ProfileText::NotUsedWhereHelp
-        } else {
-            ProfileText::NotUsedHelp
-        }
-    })
+    (times_way(machine) == TimesWay::One).then_some(ProfileText::NotUsedWhereHelp)
+}
+
+/// The printer that `resin` belongs to, among those of `library`; `plate`, the plate's, for a resin
+/// that names none of them.
+pub(crate) fn printer_of(
+    library: &Library,
+    resin: &Profile,
+    plate: Option<&Profile>,
+) -> Option<Profile> {
+    let own = match resin.values.get(&built_in_name("machine")) {
+        Some(Value::Text(own)) => library.get(Kind::Machine, own),
+        _ => None,
+    };
+    // The plate holds its printer as it is used, which the saved one may differ from.
+    let used = |own: &&Profile| plate.is_some_and(|plate| plate.name == own.name);
+    own.filter(|own| !used(own)).or(plate).cloned()
 }
 
 /// That the printer can use two times in a layer and `model` keeps the resin's.
@@ -242,13 +283,13 @@ pub(crate) fn time_difference(
 }
 
 /// The words that say `resin` holds start values that no print has tested; none once they are
-/// changed or confirmed.
-fn untested(resin: &Profile) -> Option<String> {
+/// changed or confirmed. `machine` is the resin's printer.
+fn untested(resin: &Profile, machine: Option<&Profile>) -> Option<String> {
     let from = built_in_name("values_from");
     let mut start = start_values(&Profile::new(Kind::Machine, ""));
     match start.values.remove(&from) {
         Some(Value::Text(text))
-            if !resin.to_check.is_empty()
+            if !to_check(machine, resin).is_empty()
                 && resin.values.get(&from) == Some(&Value::Text(text.clone())) =>
         {
             Some(text)
@@ -267,7 +308,7 @@ fn warning_mark(ui: &mut Ui, hint: Option<&str>) {
 }
 
 /// A resin as a list shows it: its name, a warning mark while its start values are untested or
-/// it lacks what `machine` needs, and the line that names all it lacks.
+/// it lacks what `machine`, its printer, needs, and the line that names all it lacks.
 fn resin_entry(
     ui: &mut Ui,
     strings: &Strings,
@@ -275,16 +316,17 @@ fn resin_entry(
     machine: Option<&Profile>,
     selected: bool,
 ) -> Response {
-    let untested = untested(resin);
+    let untested = untested(resin, machine);
+    let marked = to_check(machine, resin).len();
     let lacks: Vec<ParamName> = missing(machine, resin)
         .iter()
         .map(|field| field.def.name.clone())
         .collect();
     // The mark says what a count would.
-    let text = if resin.to_check.is_empty() || untested.is_some() {
+    let text = if marked == 0 || untested.is_some() {
         resin.name.clone()
     } else {
-        let count = resin.to_check.len().to_string();
+        let count = marked.to_string();
         let args = [("name", resin.name.as_str()), ("count", count.as_str())];
         strings.format(ProfileText::ListToCheck, &args)
     };

@@ -462,7 +462,8 @@ fn copy_to(
     let mut saved = lock(library);
     let resin = found(&saved, Kind::Resin, text(params, "name"))?;
     let machine = found(&saved, Kind::Machine, text(params, "machine"))?;
-    let copy = resin.for_machine(&machine, to);
+    let mut copy = resin.for_machine(&machine, to);
+    plate::join_for(&machine, &mut copy);
     save_new(&mut saved, copy.clone())?;
     drop(saved);
     match params.get(&name("plate")) {
@@ -488,6 +489,7 @@ fn new_from_start(
         plate::machine(document, at).ok_or_else(|| CommandError::Failed(message(NO_MACHINE)))?;
     let mut resin = start_values(&machine);
     wanted.clone_into(&mut resin.name);
+    plate::join_for(&machine, &mut resin);
     save_new(&mut lock(library), resin)?;
     let mut picked = params.clone();
     picked.insert(name("plate"), Value::Ref(Some(at)));
@@ -711,7 +713,7 @@ pub(crate) fn resin_from_print(file: &Path, name: &str) -> Result<Profile, Messa
 }
 
 /// The movement settings, by name, that describe `moves`.
-fn movement(prefix: &str, moves: &Moves) -> Vec<(String, Value)> {
+pub(crate) fn movement(prefix: &str, moves: &Moves) -> Vec<(String, Value)> {
     let mut values = Vec::new();
     for (stage, travel) in (1..).zip(&moves.lift) {
         let setting = format!("{prefix}_lift_{stage}");

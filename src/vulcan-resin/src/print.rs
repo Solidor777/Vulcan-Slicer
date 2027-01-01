@@ -28,7 +28,9 @@ use vulcan_io::{file_name, io_failure};
 
 pub use code::{grey_png, layer_png, picture_png};
 pub use layers::{LayerFacts, LayerFile, Layers, PackedLayer, Row, pack, write_print};
-pub use narrow::{LeftOut, MoveSetting, Narrowed, narrowed, states_light_power, states_movement};
+pub use narrow::{
+    LeftOut, MoveSetting, Narrowed, joined, narrowed, states_movement, without_place,
+};
 pub use reader::PrintFile;
 pub use times::{Exposures, SAME_TIME_S, TimePlan, TimesWay, plan_times};
 

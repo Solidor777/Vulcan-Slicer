@@ -38,7 +38,6 @@ use crate::{
 pub(super) const FULL: &str = "object.exposure_full";
 pub(super) const TIMES: &str = "object.exposure_times";
 pub(super) const ONE_TIME: &str = "object.exposure_one_time";
-pub(super) const ONLY_ONE_TIME: &str = "object.exposure_only_one_time";
 pub(super) const DONE: &str = "object.exposure_done";
 pub(super) const SAME: &str = "object.exposure_same";
 pub(super) const DONE_MINUTES: &str = "object.exposure_done_minutes";
@@ -191,15 +190,7 @@ fn planned(
                 let most = Value::Int(most as i64);
                 CommandError::Failed(key.with_arg(name("count"), most))
             }
-            _ => refusal(
-                if plate::machine(document, plate_id)
-                    .is_some_and(|machine| plate::knows_other_way(&machine))
-                {
-                    ONE_TIME
-                } else {
-                    ONLY_ONE_TIME
-                },
-            ),
+            _ => refusal(ONE_TIME),
         });
     }
     // Copies whose times the file draws in one grey share a rank.

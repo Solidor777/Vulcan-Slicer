@@ -282,6 +282,8 @@ fn machine_fields() -> Vec<Field> {
                 ("goo", ".goo"),
                 ("ctb", ".ctb"),
                 ("sl1", ".sl1"),
+                ("cxdlp", ".cxdlp"),
+                ("cxdlpv4", ".cxdlpv4"),
             ],
             "The kind of print file the printer reads.",
         ))),

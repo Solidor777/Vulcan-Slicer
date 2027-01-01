@@ -18,7 +18,7 @@ fn built_in(kind: Kind) -> Vec<Profile> {
 }
 
 /// The endings of the files of each file type.
-const ENDINGS: [(&str, &[&str]); 5] = [
+const ENDINGS: [(&str, &[&str]); 7] = [
     ("pwsz", &["pp1m", "pp1", "pm4u", "pm7", "pm7m", "pwsz"]),
     (
         "anycubic",
@@ -30,16 +30,19 @@ const ENDINGS: [(&str, &[&str]); 5] = [
     ("goo", &["goo", "prz"]),
     ("ctb", &["ctb"]),
     ("sl1", &["sl1", "sl1s"]),
+    ("cxdlp", &["cxdlp"]),
+    ("cxdlpv4", &["cxdlpv4"]),
 ];
 
 /// The machines whose pixels both of the source's lists give as longer in depth than in width.
-const LONG_PIXELS: [&str; 9] = [
+const LONG_PIXELS: [&str; 10] = [
     "Anycubic Photon Mono M5",
     "Anycubic Photon Mono M5s",
     "Anycubic Photon Mono M5s Pro",
     "Anycubic Photon Mono M7",
     "Anycubic Photon Mono M7 Pro",
     "Anycubic Photon P1",
+    "Creality Halot X1",
     "Elegoo Saturn 3",
     "Elegoo Saturn 3 Ultra",
     "Elegoo Saturn 4",
@@ -48,7 +51,7 @@ const LONG_PIXELS: [&str; 9] = [
 #[test]
 fn every_machine_is_a_valid_profile_and_only_the_listed_have_long_pixels() {
     let machines = built_in(Kind::Machine);
-    assert_eq!(machines.len(), 65);
+    assert_eq!(machines.len(), 78);
     let names: BTreeSet<&str> = machines
         .iter()
         .map(|machine| machine.name.as_str())
@@ -132,5 +135,60 @@ fn a_type_starts_with_tines_and_a_gap() {
         assert_eq!(support_type.value("tines"), Some(&Value::Bool(true)));
         assert_eq!(support_type.value("gap"), Some(&Value::mm(0.6)));
         assert_eq!(support_type.value("tine_distance"), Some(&Value::mm(4.0)));
+    }
+}
+
+/// One printer of Creality: the model, the name in print files, the kind of file, the pixels, the
+/// size and whether the image is mirrored.
+type Halot = (
+    &'static str,
+    &'static str,
+    &'static str,
+    [u32; 2],
+    [f64; 3],
+    bool,
+);
+
+/// Creality's printers that read `.cxdlp` and `.cxdlpv4` files. The kind of file is also its
+/// ending; the size is in millimetres.
+#[rustfmt::skip]
+const HALOTS: [Halot; 13] = [
+    ("CT-005 Pro", "CT-005", "cxdlp", [3840, 2400], [192.0, 120.0, 250.0], false),
+    ("CT-133 Pro", "CT133", "cxdlp", [3840, 2160], [293.76, 165.24, 300.0], false),
+    ("Halot Lite", "CL-89L", "cxdlp", [3840, 2400], [192.0, 120.0, 200.0], false),
+    ("Halot Mage", "CL-103L", "cxdlpv4", [7680, 4320], [228.096, 128.304, 230.0], true),
+    ("Halot Mage Pro", "CL-103", "cxdlpv4", [7680, 4320], [228.096, 128.304, 230.0], true),
+    ("Halot Max", "CL-133", "cxdlp", [3840, 2160], [293.76, 165.24, 300.0], false),
+    ("Halot One", "CL-60", "cxdlp", [1620, 2560], [81.0, 128.0, 160.0], false),
+    ("Halot One Plus", "CL-79", "cxdlp", [4320, 2560], [172.8, 102.4, 160.0], false),
+    ("Halot One Pro", "CL-70", "cxdlp", [2560, 2400], [130.56, 122.4, 160.0], false),
+    ("Halot Ray", "CL925", "cxdlp", [5760, 3600], [198.14, 123.84, 210.0], false),
+    ("Halot Sky", "CL-89", "cxdlp", [3840, 2400], [192.0, 120.0, 200.0], false),
+    ("Halot Sky Plus", "CL-92", "cxdlp", [5760, 3600], [198.14, 123.84, 210.0], false),
+    ("Halot X1", "HALOT-X1", "cxdlpv4", [15120, 6230], [211.68, 118.37, 200.0], false),
+];
+
+#[test]
+fn crealitys_printers_have_their_screens_and_files() {
+    let machines = built_in(Kind::Machine);
+    for (model, print_name, kind, pixels, size_mm, mirrored) in HALOTS {
+        let name = format!("Creality {model}");
+        let found = machines.iter().find(|machine| machine.name == name);
+        let machine = found.unwrap_or_else(|| panic!("{name} is not built in"));
+        let values = MachineValues::of(machine);
+        assert_eq!(maker(&name), Some("Creality"), "{name}");
+        assert_eq!(values.print_name, print_name, "{name}");
+        assert_eq!(values.file_type, kind, "{name}");
+        assert_eq!(values.file_ending, kind, "{name}");
+        assert_eq!(values.pixels, pixels, "{name}");
+        assert_eq!(values.size_mm.to_array(), size_mm, "{name}");
+        assert_eq!(values.mirrored, mirrored, "{name}");
+        assert_eq!(machine.value("layer_min"), Some(&Value::mm(0.01)), "{name}");
+        assert_eq!(machine.value("layer_max"), Some(&Value::mm(0.2)), "{name}");
+        // A file states this name only, so no other machine may share it.
+        let named = machines
+            .iter()
+            .filter(|machine| MachineValues::of(machine).print_name == print_name);
+        assert_eq!(named.count(), 1, "{name}");
     }
 }

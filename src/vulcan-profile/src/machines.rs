@@ -35,9 +35,13 @@ enum FileType {
     Ctb,
     /// The `.sl1` format.
     Sl1,
+    /// Creality's `.cxdlp` format.
+    Cxdlp,
+    /// Creality's `.cxdlpv4` format.
+    CxdlpV4,
 }
 
-use FileType::{Anycubic, Ctb, Goo, Pwsz, Sl1};
+use FileType::{Anycubic, Ctb, Cxdlp, CxdlpV4, Goo, Pwsz, Sl1};
 
 /// One machine of the table.
 struct Machine {
@@ -53,6 +57,8 @@ struct Machine {
     pixels: [u32; 2],
     /// The width and depth of the screen and the height that can be printed, in millimetres.
     size_mm: [f64; 3],
+    /// Whether the image is mirrored.
+    mirrored: bool,
     /// What its resins start with.
     start: &'static Start,
 }
@@ -62,9 +68,17 @@ impl Machine {
     const fn starting(self, start: &'static Start) -> Machine {
         Machine { start, ..self }
     }
+
+    /// The machine, its image not mirrored.
+    const fn unmirrored(self) -> Machine {
+        Machine {
+            mirrored: false,
+            ..self
+        }
+    }
 }
 
-/// One line of the table, without its own start of a resin.
+/// One line of the table: a machine that mirrors the image, without its own start of a resin.
 const fn row(
     maker: &'static str,
     name: &'static str,
@@ -82,11 +96,12 @@ const fn row(
         file_type,
         pixels,
         size_mm,
+        mirrored: true,
         start: &OTHER_PRINTER,
     }
 }
 
-/// The machines beside the Photon P1 Max, by maker, then name. All mirror the image.
+/// The machines beside the Photon P1 Max, by maker, then name.
 ///
 /// Sources: the printer definitions of PrusaSlicer that UVtools ships, `PrusaSlicer/printer/*.ini`,
 /// for the screen, the height and, where they give one, the version of the file; UVtools' machine list,
@@ -99,9 +114,12 @@ const fn row(
 /// Neither list gives the version of the Photon Mono 4; it is taken to be that of the Mono 2. The
 /// screen of the Mars 4 DLP is the one on the maker's specification page,
 /// wiki.elegoo.com/mars/spec, not the one of UVtools.
+/// Of Creality's `.cxdlp` and `.cxdlpv4` machines the name in print files is the one UVtools
+/// writes for the machine's definition, as the `MachineName` setters of `CrealityCXDLPFile.cs`
+/// and `CrealityCXDLPv4File.cs` cut it.
 /// No value of this table has been tried on a printer.
 #[rustfmt::skip]
-const MACHINES: [Machine; 64] = [
+const MACHINES: [Machine; 77] = [
     row("Anycubic", "Anycubic Photon D2", "Photon D2", "dl2p", Anycubic(517), [2560, 1440], [130.56, 73.44, 165.0]).starting(&ANYCUBIC_HIGH_QUICK),
     row("Anycubic", "Anycubic Photon M3", "Photon M3", "pm3", Anycubic(516), [4096, 2560], [163.84, 102.4, 180.0]).starting(&ANYCUBIC_HIGH),
     row("Anycubic", "Anycubic Photon M3 Max", "Photon M3 Max", "pm3m", Anycubic(516), [6480, 3600], [298.08, 165.6, 300.0]).starting(&ANYCUBIC_HIGH),
@@ -129,6 +147,19 @@ const MACHINES: [Machine; 64] = [
     row("Anycubic", "Anycubic Photon Ultra", "Photon Ultra", "dlp", Anycubic(516), [1280, 720], [102.4, 57.6, 165.0]).starting(&PHOTON_ULTRA),
     row("Anycubic", "Anycubic Photon X", "Photon X", "pwx", Anycubic(1), [2560, 1600], [192.0, 120.0, 245.0]).starting(&ANYCUBIC_HIGH_QUICK),
     row("Anycubic", "Anycubic Photon Zero", "Photon Zero", "pw0", Anycubic(1), [480, 854], [55.4, 98.63, 150.0]).starting(&PHOTON_S),
+    row("Creality", "Creality CT-005 Pro", "CT-005", "cxdlp", Cxdlp, [3840, 2400], [192.0, 120.0, 250.0]).unmirrored(),
+    row("Creality", "Creality CT-133 Pro", "CT133", "cxdlp", Cxdlp, [3840, 2160], [293.76, 165.24, 300.0]).unmirrored(),
+    row("Creality", "Creality Halot Lite", "CL-89L", "cxdlp", Cxdlp, [3840, 2400], [192.0, 120.0, 200.0]).unmirrored(),
+    row("Creality", "Creality Halot Mage", "CL-103L", "cxdlpv4", CxdlpV4, [7680, 4320], [228.096, 128.304, 230.0]),
+    row("Creality", "Creality Halot Mage Pro", "CL-103", "cxdlpv4", CxdlpV4, [7680, 4320], [228.096, 128.304, 230.0]),
+    row("Creality", "Creality Halot Max", "CL-133", "cxdlp", Cxdlp, [3840, 2160], [293.76, 165.24, 300.0]).unmirrored(),
+    row("Creality", "Creality Halot One", "CL-60", "cxdlp", Cxdlp, [1620, 2560], [81.0, 128.0, 160.0]).unmirrored(),
+    row("Creality", "Creality Halot One Plus", "CL-79", "cxdlp", Cxdlp, [4320, 2560], [172.8, 102.4, 160.0]).unmirrored(),
+    row("Creality", "Creality Halot One Pro", "CL-70", "cxdlp", Cxdlp, [2560, 2400], [130.56, 122.4, 160.0]).unmirrored(),
+    row("Creality", "Creality Halot Ray", "CL925", "cxdlp", Cxdlp, [5760, 3600], [198.14, 123.84, 210.0]).unmirrored(),
+    row("Creality", "Creality Halot Sky", "CL-89", "cxdlp", Cxdlp, [3840, 2400], [192.0, 120.0, 200.0]).unmirrored(),
+    row("Creality", "Creality Halot Sky Plus", "CL-92", "cxdlp", Cxdlp, [5760, 3600], [198.14, 123.84, 210.0]).unmirrored(),
+    row("Creality", "Creality Halot X1", "HALOT-X1", "cxdlpv4", CxdlpV4, [15120, 6230], [211.68, 118.37, 200.0]).unmirrored(),
     row("Creality", "Creality LD-002H", "Creality LD-002H", "ctb", Ctb, [1620, 2560], [82.62, 130.56, 160.0]).starting(&CREALITY_LD_002H),
     row("Creality", "Creality LD-002R", "Creality LD-002R", "ctb", Ctb, [1440, 2560], [68.04, 120.96, 160.0]).starting(&CREALITY_LD_002R),
     row("Creality", "Creality LD-006", "Creality LD-006", "ctb", Ctb, [3840, 2400], [192.0, 120.0, 245.0]).starting(&CREALITY_LD_006),
@@ -226,13 +257,15 @@ fn profile(machine: &Machine) -> Profile {
         Goo => ("goo", None),
         Ctb => ("ctb", None),
         Sl1 => ("sl1", None),
+        Cxdlp => ("cxdlp", None),
+        CxdlpV4 => ("cxdlpv4", None),
     };
     let mut values = vec![
         ("print_name", text(machine.print_name)),
         ("size", Value::Point3(machine.size_mm.into())),
         ("pixels_x", Value::Int(machine.pixels[0].into())),
         ("pixels_y", Value::Int(machine.pixels[1].into())),
-        ("mirrored", Value::Bool(true)),
+        ("mirrored", Value::Bool(machine.mirrored)),
         ("layer_min", Value::mm(LAYER_MM[0])),
         ("layer_max", Value::mm(LAYER_MM[1])),
         ("file_type", choice(file_type)),

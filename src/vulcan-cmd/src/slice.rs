@@ -58,7 +58,7 @@ use self::input::{Input, Prepared, Unplanned};
 use self::run::Looked;
 use crate::control::Picture;
 use crate::engine::Engine;
-use crate::plate::names_left_out;
+use crate::plate::{names_left_out, names_not_used};
 use crate::problems::{gaps_closed, lost_support, message, named, peels_hard, run_on, strayed};
 use crate::profiles::{command_id, schema};
 use crate::steps::register_messages;
@@ -260,6 +260,9 @@ pub struct SliceInfo {
     /// The resin settings in use that the machine's files cannot hold as they are, in the order of
     /// the settings.
     pub left_out: Vec<ParamName>,
+    /// The resin settings the files have no place for, which are not shown; empty until the plate
+    /// has a printer and a resin.
+    pub not_used: Vec<ParamName>,
     /// The gaps of broken meshes that slicing closed.
     pub gaps: Vec<LayerGaps>,
     /// How each model that stands on the plate by itself is held on it in the last slice; empty
@@ -1343,6 +1346,7 @@ impl Slices {
                 same_times: Vec::new(),
                 supports_same: false,
                 left_out: Vec::new(),
+                not_used: Vec::new(),
                 gaps: Vec::new(),
                 stands: Arc::default(),
                 figures: Arc::default(),
@@ -1390,6 +1394,11 @@ impl Slices {
         if held.now.times.supports_same {
             left_out.insert(0, name("support_exposure"));
         }
+        let not_used = held
+            .now
+            .print
+            .as_ref()
+            .map_or_else(Vec::new, names_not_used);
         let (numbers, times) = held.numbers();
         SliceInfo {
             layers,
@@ -1419,6 +1428,7 @@ impl Slices {
             supports_same: held.now.times.supports_same,
             slice_names,
             left_out,
+            not_used,
             gaps: held
                 .current()
                 .map_or_else(Vec::new, |made| made.gaps.clone()),

@@ -4,14 +4,17 @@
 use egui::{Button, ComboBox, Modifiers, PopupCloseBehavior, TextEdit, Ui};
 use serde_json::{Map, Value as Json};
 use vulcan_cmd::plate::{
-    left_out_of, machine, picked_resin, raised_grey, supports_come_out_same, tried,
+    left_out_of, machine, picked_resin, raised_grey, supports_come_out_same, to_check, tried,
+    written_of,
 };
 use vulcan_graph::{ObjectId, ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Kind, MachineValues, Profile, ProfileError, fields};
 
 use super::machines::{LIST_HEIGHT, first_listed, machine_list, printer_name};
 use super::rows::{Edits, Filter, Marks, Plate, rows};
-use super::{OpenProfiles, ProfileText, invoke, kind_value, one_time_help, resin_entry, run};
+use super::{
+    OpenProfiles, ProfileText, invoke, kind_value, one_time_help, printer_of, resin_entry, run,
+};
 use crate::PanelContext;
 use crate::properties::slice_step;
 use crate::recovery_ui::{DialogAnswer, show_dialog};
@@ -293,12 +296,14 @@ impl ProfilesWindow {
                 }
                 continue;
             }
-            for profile in cx.library().all(kind) {
+            let profiles = cx.library().all(kind).to_vec();
+            for profile in &profiles {
                 let shown = profile.kind == saved.kind && profile.name == saved.name;
                 let response = if kind == Kind::Resin {
                     let used = saved.kind != kind
                         && resin.as_ref().is_some_and(|used| used.name == profile.name);
-                    resin_entry(ui, strings, profile, printer.as_ref(), shown || used)
+                    let own = printer_of(&cx.library(), profile, printer.as_ref());
+                    resin_entry(ui, strings, profile, own.as_ref(), shown || used)
                 } else if profile.to_check.is_empty() {
                     ui.selectable_label(shown, &profile.name)
                 } else {
@@ -397,15 +402,22 @@ impl ProfilesWindow {
             }
         });
         let draft = self.edits.draft(saved);
+        let document = cx.session().editor().document();
+        let held = slice_step(document).and_then(|(plate, _)| machine(document, plate));
+        // A resin's rows are those of the printer it belongs to.
+        let printer = (saved.kind == Kind::Resin)
+            .then(|| printer_of(&cx.library(), &draft, held.as_ref()))
+            .flatten();
+        let unchecked = to_check(printer.as_ref(), &draft);
         ui.horizontal_wrapped(|ui| {
             if let Some(source) = &saved.copied_from {
                 ui.label(strings.format(ProfileText::CopiedFrom, &[("name", source)]));
             }
-            if !draft.to_check.is_empty() {
-                let count = draft.to_check.len().to_string();
+            if !unchecked.is_empty() {
+                let count = unchecked.len().to_string();
                 ui.label(strings.format(ProfileText::ToCheck, &[("count", &count)]));
                 if ui.button(strings.text(ProfileText::ConfirmAll)).clicked() {
-                    self.edits.confirmed.extend(draft.to_check.iter().cloned());
+                    self.edits.confirmed.extend(unchecked.iter().cloned());
                 }
             }
         });
@@ -430,19 +442,17 @@ impl ProfilesWindow {
             ui.checkbox(&mut self.changed_only, text);
         });
         ui.separator();
-        // A resin's rows say what the files of the plate's machine leave out.
-        let document = cx.session().editor().document();
-        let held = slice_step(document).and_then(|(plate, _)| machine(document, plate));
         // The slice tells of a second time where its printer counts as tried with one.
         let second_time = saved.kind == Kind::Machine
             && tried(&draft)
             && held.as_ref().is_some_and(tried)
             && !cx.slice().tried;
-        let printer = held.filter(|_| saved.kind == Kind::Resin);
+        // A resin's rows say what the files of its printer leave out.
         let marks = printer.as_ref().map(|machine| Marks {
             one_time: one_time_help(machine),
             ending: MachineValues::of(machine).file_ending,
             settings: left_out_of(machine, &draft),
+            written: written_of(machine, &draft),
             raised: raised_grey(machine, &draft),
             supports_same: supports_come_out_same(machine, &draft),
         });

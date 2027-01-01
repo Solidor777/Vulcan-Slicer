@@ -11,7 +11,7 @@ Facts about the files: `docs/research/creality-files-and-light-power.md`.
 ## What a person gets
 
 1. Thirteen more printers in the list, all of Creality: ten that read `.cxdlp` and three that read `.cxdlpv4` (Halot Mage, Mage Pro, X1). They can make a printer of their own with these files too.
-2. Two resin settings beside Exposure: "Light power" and "Bottom light power", in percent, 100 at the start. Where a printer's files have no place for it, the bar names it with the other settings that are left out.
+2. Two resin settings beside Exposure: "Light power" and "Bottom light power", in percent, 100 at the start. A printer whose files have no place for it does not show it.
 3. Files of every kind compared with those of another slicer, pixel by pixel.
 
 ## Approaches
@@ -31,7 +31,7 @@ Facts about the files: `docs/research/creality-files-and-light-power.md`.
 - **Exposure of parts.** `.cxdlp` holds no height of a layer, so Darker grey is its only way. `.cxdlpv4` can hold the same height twice: Light again is offered. Automatic stays at one time for both, as nobody has tried either on such a printer.
 - **The printer's name inside the file** is the one UVtools would write. Which name each printer accepts is not known; it is a setting of the printer's profile already, so an owner can change it.
 - **Light power in percent,** because a person thinks of full and half. The files hold 0 to 255; the value is rounded to the nearest step. It is the share of time the light is on, not a measured brightness, and the hover text says so in plain words. Lowest 1 percent.
-- **A printer shows only the resin settings it can use.** (The owner's words of 2027-01-01.) What its files have no place for is not shown in the Slice settings or the Profiles window, and the bar does not name it. The value stays in the resin. A setting that only the chosen way of Times per layer needs (Half-time grey) shows with that way; Support exposure and a model's Exposure stay where another way of the printer would give them, as the text there says where to look. Where a file joins two settings into one, as a lift in two stages into one, a copy of the resin for that printer is joined once and marked to check, so that no hidden value changes a print. The bar still names a setting that is shown and written with another value, such as a rounded one.
+- **A printer shows only the resin settings it can use.** (The owner's words of 2027-01-01.) What its files have no place for is not shown in the Slice settings or the Profiles window, and the bar does not name it. The value stays in the resin. A setting that only the chosen way of Times per layer needs (Half-time grey) shows with that way; Support exposure and a model's Exposure stay where another way of the printer would give them, as the text there says where to look. Where a file joins two settings into one, as a lift in two stages into one, a copy of the resin for that printer is joined once and marked to check, so that a new resin has no hidden value that changes a print. In an older resin such a value shows for as long as it takes part in what is written. The bar counts the settings that the file changes, such as rounded ones.
 - **No light power for supports or single models.** A time of their own does that job.
 
 ## Not in this milestone

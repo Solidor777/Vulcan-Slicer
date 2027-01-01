@@ -82,6 +82,11 @@ winresource = "0.1.34"
 zip = { version = "9.10", default-features = false }
 zstd = "0.14"
 
+# The released program leaves out the table of function names, which only a debugger reads. Linux
+# keeps it inside the program, where it takes about a third of the file.
+[profile.release]
+strip = "symbols"
+
 # Optimised hashing and compression in the dev profile, so large meshes do not slow the tests.
 [profile.dev.package.blake3]
 opt-level = 3

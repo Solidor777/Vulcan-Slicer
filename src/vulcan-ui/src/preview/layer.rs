@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use egui::{Color32, CursorIcon, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
 use vulcan_cmd::plate::machine;
-use vulcan_cmd::slice::{LayerRuns, SeenLayer, SliceInfo, TimesWay, seen_greys as read};
+use vulcan_cmd::slice::{
+    LayerRuns, SeenLayer, SliceInfo, TimesWay, darker_parts, seen_greys as read,
+};
 use vulcan_cmd::{
     IssueKind, IssueList, LayerFilter, LayerHeights, LayerView, ParamValues, Registrar,
     RegistryError,
@@ -1114,10 +1116,16 @@ fn exposure_line(cx: &PanelContext<'_>, info: &SliceInfo, seen: &SeenLayer) -> O
     let strings = cx.strings();
     let (first, later) = info.slice_exposures.split_first()?;
     let greys = info.slice_way == TimesWay::Grey;
-    // Each later picture with the one that holds it.
-    let pictures = std::iter::once(&seen.runs)
-        .chain(&seen.later)
-        .zip(&seen.later);
+    // For each later exposure, whether the layer has parts of it. With greys they are those of its
+    // shorter time.
+    let there: Vec<bool> = if greys {
+        darker_parts(&seen.runs, &seen.later).collect()
+    } else {
+        let later = seen.later.iter();
+        later
+            .map(|picture| picture.lit_bounds().is_some())
+            .collect()
+    };
     // How long each later exposure lights its parts: with greys it states that, else it adds to
     // those before it.
     let lit_for = later.iter().scan(first.seconds, |total, of| {
@@ -1125,21 +1133,16 @@ fn exposure_line(cx: &PanelContext<'_>, info: &SliceInfo, seen: &SeenLayer) -> O
         Some((of, if greys { of.seconds } else { *total }))
     });
     let mut lit = lit_for
-        .zip(pictures)
-        .filter(|(_, (outer, picture))| {
-            if greys {
-                // The parts of this shorter time are those the later picture leaves.
-                outer.lit_px() > picture.lit_px()
-            } else {
-                picture.lit_bounds().is_some()
-            }
-        })
+        .zip(there)
+        .filter_map(|(of, there)| there.then_some(of))
         .peekable();
     lit.peek()?;
     let seconds = lit_seconds(first.seconds);
     let start = strings.format(LayerText::ExposureFirst, &[("seconds", &seconds)]);
-    Some(lit.fold(start, |line, ((of, seconds), _)| {
-        let models = match of.models[..] {
+    Some(lit.fold(start, |line, (of, seconds)| {
+        let here = of.models.iter().copied();
+        let here: Vec<_> = here.filter(|model| seen.models.contains(model)).collect();
+        let models = match here[..] {
             [] => None,
             [model] => {
                 // A slice out of date can hold a model that has been deleted.
@@ -1150,7 +1153,7 @@ fn exposure_line(cx: &PanelContext<'_>, info: &SliceInfo, seen: &SeenLayer) -> O
                 })
             }
             _ => {
-                let count = of.models.len().to_string();
+                let count = here.len().to_string();
                 Some(strings.format(LayerText::Models, &[("count", &count)]))
             }
         };

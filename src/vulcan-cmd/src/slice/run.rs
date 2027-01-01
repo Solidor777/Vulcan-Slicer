@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Cutting, drawing and packing the layers of a plate: all of them as a job, or one to look at.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,7 +18,7 @@ use super::input::{Prepared, Unplanned};
 use super::save::preview_pictures;
 use super::{
     ALL_LAYERS_SIDE, AllLayers, LayerGaps, LayerPath, Made, NOTHING, RepairSum, Running, SeenLayer,
-    SharedSlices, Stand, Written, lock, plate_in, square_greys,
+    SharedSlices, Stand, Written, darker_parts, lock, plate_in, square_greys,
 };
 use crate::command::plain;
 use crate::problems::message;
@@ -43,7 +43,10 @@ pub(super) fn look(
     let plan = prepared.plan(task)?;
     task.check()?;
     let DrawnLayer {
-        runs, mut later, ..
+        runs,
+        mut later,
+        models,
+        ..
     } = drawn(&prepared, &plan, layer);
     if number < prepared.key.split_from {
         later.clear();
@@ -58,6 +61,7 @@ pub(super) fn look(
         area_mm2: runs.area_px() * pixel_mm2,
         runs,
         later,
+        models,
         repair,
         old: false,
     };
@@ -82,6 +86,8 @@ pub(super) struct DrawnLayer {
     /// The later pictures, each the pixels of `runs` that are lit longer; none on a layer with
     /// one time.
     later: Vec<LayerRuns>,
+    /// The models that have an outline on the layer.
+    models: BTreeSet<ObjectId>,
     /// The gaps closed in the outlines of each model.
     gaps: BTreeMap<ObjectId, usize>,
     /// Left empty where one model stands on the plate, whose area is that of the layer.
@@ -120,11 +126,19 @@ pub(super) fn drawn(prepared: &Prepared, plan: &CutPlan, layer: u32) -> DrawnLay
             }
         }
     }
+    let models = cuts
+        .iter()
+        .flat_map(|cut| &cut.ring_parts)
+        .map(|part| part.map(|number| number as usize))
+        .filter(|&[solid, place]| !prepared.supports[solid][place])
+        .map(|[solid, place]| prepared.owners[solid][place])
+        .collect();
     let runs = picture(prepared, &cuts);
     let later = later_pictures(prepared, &cuts, layer, &runs);
     DrawnLayer {
         runs,
         later,
+        models,
         gaps,
         areas,
     }
@@ -256,6 +270,16 @@ struct Drawn {
     areas: Areas,
     figure: LayerFigure,
     cured: Cured,
+    /// As [`Made::darker`] holds it for the layer.
+    darker: Vec<bool>,
+}
+
+/// As [`Made::darker`] holds it for a layer of `prepared` with the pictures `runs` and `later`.
+fn darker(prepared: &Prepared, runs: &LayerRuns, later: &[LayerRuns]) -> Vec<bool> {
+    if prepared.exposures.shades.is_empty() {
+        return Vec::new();
+    }
+    darker_parts(runs, later).collect()
 }
 
 /// How many of the layers of a slice cure each square of the screen, counted as they are drawn.
@@ -345,6 +369,8 @@ struct Writer {
     figures: Vec<LayerFigure>,
     /// Where the layers taken in are pulled.
     grip: Grip,
+    /// As [`Made::darker`] holds it, for each layer taken in.
+    darker: Vec<Vec<bool>>,
 }
 
 impl Writer {
@@ -356,6 +382,7 @@ impl Writer {
         {
             self.fault = drawn.packed.and_then(|packed| self.file.add(packed).err());
             self.figures.push(drawn.figure);
+            self.darker.push(drawn.darker);
             {
                 vulcan_prof::scope!(crate::CMD, "slice.grip");
                 self.grip.push(drawn.cured);
@@ -423,7 +450,9 @@ fn write_as_drawn(
                 later,
                 gaps,
                 areas,
+                ..
             } = drawn(prepared, plan, layer);
+            let darker = darker(prepared, &runs, &later);
             let (figure, cured) = figure(prepared, &runs);
             let packed = Some(packed(prepared, &runs, &later));
             coverage.add(prepared, &runs);
@@ -434,6 +463,7 @@ fn write_as_drawn(
                 areas,
                 figure,
                 cured,
+                darker,
             };
             writer.take(layer, drawn);
             done.store(writer.next, Ordering::Relaxed);
@@ -499,6 +529,7 @@ fn write_repaired(
                 areas,
                 figure,
                 cured,
+                darker: darker(prepared, &layer.runs, &layer.later),
             };
             writer.take(layer.layer, drawn);
             if layer.repair != LayerRepair::default() {
@@ -527,6 +558,7 @@ fn write_repaired(
                         later,
                         gaps,
                         areas,
+                        ..
                     } = drawn(prepared, plan, layer);
                     let pieces = reads_pieces.then(|| measure(prepared, &runs));
                     (runs, later, pieces, (gaps, areas))
@@ -589,6 +621,7 @@ fn slice(
         gaps: BTreeMap::new(),
         stands: BTreeMap::new(),
         figures: Vec::new(),
+        darker: Vec::new(),
         grip: Grip::new(
             prepared.screen.size_mm,
             pixel_mm(&prepared),
@@ -616,6 +649,7 @@ fn slice(
         stands: Arc::new(writer.stands.into_values().collect()),
         figures: Arc::new(writer.figures),
         volume: Arc::new(writer.grip.finish()),
+        darker: writer.darker,
         all_layers: Arc::new(coverage.picture(printed, &prepared.screen)),
         pictures: Arc::default(),
         written: Mutex::new(written),

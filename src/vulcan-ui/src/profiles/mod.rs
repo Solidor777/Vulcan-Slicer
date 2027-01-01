@@ -12,12 +12,16 @@ pub(crate) use rows::off_without_tines;
 pub(crate) use window::ProfilesWindow;
 
 use egui::{Label, Response, RichText, Ui};
-use vulcan_cmd::plate::missing;
-use vulcan_graph::{ParamName, ParamValues, Value, built_in_name};
+use vulcan_cmd::plate::{knows_other_way, missing, times_way};
+use vulcan_cmd::slice::{SAME_TIME_S, TimesWay};
+use vulcan_graph::{
+    Message, ObjectId, ParamName, ParamValues, QualifiedName, Value, built_in_name,
+};
 use vulcan_profile::{Kind, Profile, start_values};
 
 use crate::PanelContext;
 use crate::Strings;
+use crate::graph::name_of;
 use crate::shell_mod::command_id;
 use crate::strings::define_texts;
 use crate::units;
@@ -124,8 +128,15 @@ define_texts! {
         MoreThanResin => "profiles.more_than_resin" = "{seconds} s more than the resin",
         /// Placeholder: `seconds`.
         LessThanResin => "profiles.less_than_resin" = "{seconds} s less than the resin",
-        NotUsed => "profiles.not_used" = "Not used",
+        UsesResinTime => "profiles.uses_resin_time" = "Uses the resin's time",
         NotUsedHelp => "profiles.not_used_help" = "This printer gives every part the same time.",
+        NotUsedWhereHelp => "profiles.not_used_where_help"
+            = "This printer gives every part the same time. See Times per layer in the printer settings.",
+        TimeUnused => "profiles.time_unused" = "1 time unused",
+        /// Placeholder: `count`.
+        TimesUnused => "profiles.times_unused" = "{count} times unused",
+        /// Placeholders: `model`, `reason`.
+        OfModel => "profiles.of_model" = "{model}: {reason}",
         ComesOutAsModel => "profiles.comes_out_as_model"
             = "Comes out the same as the model on this printer.",
         ComesOutAsPart => "profiles.comes_out_as_part"
@@ -178,8 +189,25 @@ define_texts! {
     }
 }
 
-/// Times closer than this are equal, seconds.
-const SAME_TIME_S: f64 = 0.001;
+/// Why the printer `machine` gives every part one time; none when it does not.
+pub(crate) fn one_time_help(machine: &Profile) -> Option<ProfileText> {
+    (times_way(machine) == TimesWay::One).then(|| {
+        if knows_other_way(machine) {
+            ProfileText::NotUsedWhereHelp
+        } else {
+            ProfileText::NotUsedHelp
+        }
+    })
+}
+
+/// That the printer can use two times in a layer and `model` keeps the resin's.
+pub(crate) fn keeps_resin_time(cx: &PanelContext<'_>, model: ObjectId) -> String {
+    let key =
+        QualifiedName::parse("slice.keeps_resin_time").expect("a built-in message key is valid");
+    let model = Value::Text(name_of(cx.session(), model));
+    let message = Message::new(key).with_arg(built_in_name("model"), model);
+    cx.strings().message(&message)
+}
 
 /// What a time of its own is compared with.
 #[derive(Clone, Copy)]
@@ -199,7 +227,7 @@ pub(crate) fn time_difference(
     than: Than,
 ) -> Option<String> {
     let difference = seconds - than_s;
-    if seconds == 0.0 || than_s == 0.0 || difference.abs() < SAME_TIME_S {
+    if seconds == 0.0 || than_s == 0.0 || difference.abs() <= SAME_TIME_S {
         return None;
     }
     let text = match (than, difference > 0.0) {

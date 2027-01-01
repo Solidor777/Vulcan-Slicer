@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use egui::{Align2, Rect, Sense, TextStyle};
 use vulcan_cmd::IssueSize;
-use vulcan_cmd::slice::{Moves, SliceInfo};
+use vulcan_cmd::slice::{Moves, SliceInfo, TimesWay};
 use vulcan_graph::{Unit, built_in_name as name};
 use vulcan_profile::{Field, Kind, fields};
 
@@ -35,7 +35,8 @@ define_texts! {
         TimeHelp => "preview.table_time_help"
             = "How long the layer takes: lighting, waiting and moving the plate.",
         Exposure => "preview.table_exposure" = "Exposure",
-        ExposureHelp => "preview.table_exposure_help" = "How long the layer is lit.",
+        ExposureHelp => "preview.table_exposure_help"
+            = "How long the layer is lit. After a slash: parts drawn darker, for less time.",
         RowHelp => "preview.table_row_help" = "Goes to this layer.",
         Copy => "preview.table_copy" = "Copy",
         CopyHelp => "preview.table_copy_help" = "Copies the table, ready to paste into a spreadsheet.",
@@ -134,15 +135,18 @@ fn time_s(info: &SliceInfo, layer: usize) -> Option<f64> {
     Some(info.times.get(layer)?.as_ref()?.time_s)
 }
 
-/// How long each exposure of layer `layer` adds, in seconds, such as "2.0 + 0.25"; none where the
-/// layer has no time.
+/// How long each exposure of layer `layer` adds, in seconds, such as "2.0 + 0.25", or, where less
+/// time is drawn darker, the layer's time and then each shorter one, such as "3.0 / 1.96"; none
+/// where the layer has no time.
 fn exposures(info: &SliceInfo, layer: usize) -> Option<String> {
     let of = info.times.get(layer)?.as_ref()?;
     let each: Vec<String> = std::iter::once(&of.exposure_s)
         .chain(&of.added_s)
         .map(|&seconds| lit_seconds(seconds))
         .collect();
-    Some(each.join(" + "))
+    let darker = of.darker_s.iter().map(|&seconds| lit_seconds(seconds));
+    let lit = std::iter::once(each.join(" + ")).chain(darker);
+    Some(lit.collect::<Vec<_>>().join(" / "))
 }
 
 /// The movement of layer `layer`; none where the layer has no time.
@@ -264,16 +268,22 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut PanelContext<'_>, info: &SliceInf
         )
         .collect();
     let font = TextStyle::Body.resolve(ui.style());
-    let least: Vec<f32> = heads
+    let wide = |text: String| {
+        let colour = ui.visuals().text_color();
+        let galley = ui.painter().layout_no_wrap(text, font.clone(), colour);
+        (galley.size().x + HEAD_ROOM).max(LEAST_COLUMN)
+    };
+    let mut least: Vec<f32> = heads
         .iter()
-        .map(|&(label, _)| {
-            let colour = ui.visuals().text_color();
-            let galley = ui
-                .painter()
-                .layout_no_wrap(label.to_owned(), font.clone(), colour);
-            (galley.size().x + HEAD_ROOM).max(LEAST_COLUMN)
-        })
+        .map(|&(label, _)| wide(label.to_owned()))
         .collect();
+    // A layer with darker parts states every time in one cell.
+    if info.slice_way == TimesWay::Grey {
+        let times = info.slice_exposures.iter();
+        let times: Vec<String> = times.map(|of| lit_seconds(of.seconds)).collect();
+        let exposure = &mut least[5];
+        *exposure = exposure.max(wide(format!("{} s", times.join(" / "))));
+    }
     let width = ui.available_width().max(least.iter().sum());
     let height = ui.spacing().interact_size.y;
     egui::ScrollArea::horizontal().show(ui, |ui| {

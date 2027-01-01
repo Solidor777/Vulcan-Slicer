@@ -70,7 +70,7 @@ pub(super) struct Marks {
     /// The grey that the faintest grey, one of `settings`, is raised to.
     pub(super) raised: Option<u8>,
     /// Whether those files give every part of a layer the same time.
-    pub(super) one_time: bool,
+    pub(super) one_time: Option<ProfileText>,
     /// Whether they light the supports as long as the model though the two times differ.
     pub(super) supports_same: bool,
 }
@@ -139,7 +139,7 @@ pub(super) fn rows(
             needed: missing.iter().any(|missing| missing.def.name == *name),
             off: off_without_tines(&draft.values, name),
             left_out: plate.marks.filter(|marks| marks.settings.contains(name)),
-            one_time: plate.marks.is_some_and(|marks| marks.one_time),
+            one_time: plate.marks.and_then(|marks| marks.one_time),
             supports_same: plate.marks.is_some_and(|marks| marks.supports_same),
         };
         row(ui, strings, field, column, (saved, &draft), &state, edits);
@@ -199,8 +199,8 @@ struct State<'a> {
     off: bool,
     /// The files of the plate's machine cannot hold the value as it is.
     left_out: Option<&'a Marks>,
-    /// The files of the plate's machine give every part the same time.
-    one_time: bool,
+    /// Why the files of the plate's machine give every part the same time, if they do.
+    one_time: Option<ProfileText>,
     /// The files of the plate's machine light the supports as long as the model.
     supports_same: bool,
 }
@@ -312,9 +312,9 @@ fn row(
         } else if let Some(difference) = time_difference(strings, typed, resin_s, Than::Exposure) {
             ui.weak(difference);
         }
-        if state.one_time && typed > 0.0 {
-            ui.weak(strings.text(ProfileText::NotUsed))
-                .on_hover_text(strings.text(ProfileText::NotUsedHelp));
+        if let Some(help) = state.one_time.filter(|_| typed > 0.0) {
+            ui.weak(strings.text(ProfileText::SameAsModel))
+                .on_hover_text(strings.text(help));
         } else if let Some(marks) = state.left_out {
             let raised = marks
                 .raised

@@ -303,7 +303,6 @@ fn an_exposure_test_gives_each_copy_its_time_and_tag() {
 
     let said = scene.engine.jobs().iter().flat_map(|job| &job.said).last();
     let said = scene.engine.session().registry().text(said.unwrap());
-    println!("{said}");
     assert!(said.starts_with("4 copies from 1.5 s to 3 s. The print takes about "));
     let (tags, mut copies): (Vec<ObjectId>, Vec<ObjectId>) =
         scene.all().into_iter().partition(|&id| is_tag(&scene, id));
@@ -338,7 +337,6 @@ fn an_exposure_test_gives_each_copy_its_time_and_tag() {
             tag.min.z.abs() < 1e-6 && (tag.max.z - 0.3).abs() < 1e-6,
             "{tag:?}"
         );
-        println!("{title}: copy at {:?}, tag {:?}", copy.min, tag.size());
     }
 
     scene.run("edit.undo", &[]);
@@ -380,7 +378,6 @@ fn a_printer_with_two_times_refuses_three_copies() {
         panic!("three times were not refused: {refused:?}");
     };
     let why = scene.engine.session().registry().text(&why);
-    println!("{why}");
     assert_eq!(
         why,
         "This printer can use 2 times in a layer. Supports and other models count too."
@@ -449,4 +446,74 @@ fn a_test_with_times_of_one_grey_is_refused() {
         "This printer cannot tell 2.9 s from 3.4 s. Use a longer time step."
     );
     assert_eq!(scene.all(), [model]);
+}
+
+/// Attaches the second box of `scene` to the first, and returns both.
+fn attached(scene: &mut Scene) -> [ObjectId; 2] {
+    let [host, part] = scene.models[..] else {
+        panic!("two boxes");
+    };
+    let place = |at: DVec3, facing: DVec3| Value::Spot {
+        at,
+        facing,
+        origin: 0,
+    };
+    scene.run(
+        "object.attach",
+        &[
+            ("model", Value::Ref(Some(part))),
+            ("here", place(DVec3::new(2.5, 2.5, 0.0), DVec3::NEG_Z)),
+            ("to", Value::Ref(Some(host))),
+            ("there", place(DVec3::new(5.0, 5.0, 10.0), DVec3::Z)),
+        ],
+    );
+    [host, part]
+}
+
+#[test]
+fn an_exposure_test_gives_attached_parts_the_time_of_their_copy() {
+    let sizes = [Vec3::splat(10.0), Vec3::splat(5.0)];
+    let mut scene = scene_of("exposure-attached", &sizes);
+    reads_ctb(&mut scene);
+    let [host, _] = attached(&mut scene);
+
+    scene.run("plate.exposure_test", &test_of(host, 1.5, 3));
+
+    let models: Vec<ObjectId> = scene.all();
+    let parts: Vec<ObjectId> = models
+        .iter()
+        .copied()
+        .filter(|&id| !is_tag(&scene, id))
+        .filter(|&id| box_of(&scene, id).size().x < 6.0)
+        .collect();
+    assert_eq!(parts.len(), 3);
+    for part in parts {
+        let Value::Ref(Some(copy)) = value(&scene, part, "parent") else {
+            panic!("{part} is not attached");
+        };
+        assert_ne!(value(&scene, copy, "exposure"), seconds(0.0));
+        assert_eq!(
+            value(&scene, part, "exposure"),
+            value(&scene, copy, "exposure")
+        );
+    }
+}
+
+#[test]
+fn an_exposure_test_refuses_an_attached_model() {
+    let sizes = [Vec3::splat(10.0), Vec3::splat(5.0)];
+    let mut scene = scene_of("exposure-of-attached", &sizes);
+    reads_ctb(&mut scene);
+    let [host, part] = attached(&mut scene);
+
+    scene.run("plate.exposure_test", &test_of(part, 1.5, 3));
+
+    let failed = scene.engine.jobs().iter().last().unwrap();
+    assert!(
+        matches!(failed.state, crate::JobState::Failed(_)),
+        "{:?}",
+        failed.state
+    );
+    assert_eq!(scene.all(), [host, part]);
+    assert_eq!(value(&scene, part, "parent"), Value::Ref(Some(host)));
 }

@@ -44,7 +44,7 @@ pub use vulcan_resin::checks::{Cured, PieceOutline, borders, cure, outlines, tri
 pub use vulcan_resin::print::Moves;
 pub use vulcan_resin::print::Picture as PreviewPicture;
 /// How a print file gives parts of a layer different times.
-pub use vulcan_resin::print::TimesWay;
+pub use vulcan_resin::print::{SAME_TIME_S, TimesWay};
 /// What the pixels of a [`SeenLayer`] are made of.
 pub use vulcan_resin::raster::{LayerRuns, Run};
 /// What the layer fixes changed on a [`SeenLayer`].
@@ -314,6 +314,9 @@ pub struct LayerTime {
     pub exposure_s: f64,
     /// The time each later picture adds, seconds, in the order they are lit.
     pub added_s: Vec<f64>,
+    /// Where less time is drawn darker, each shorter time that parts of this layer get, seconds,
+    /// shortest first.
+    pub darker_s: Vec<f64>,
     /// How the plate moves and rests around the exposure, as it goes into the print file; none for
     /// a kind of file that states no movement.
     pub moves: Option<Moves>,
@@ -477,11 +480,25 @@ pub struct SeenLayer {
     /// The later pictures, each the pixels of `runs` that are lit longer; none on a layer with
     /// one time. With [`TimesWay::Grey`] they are not lit: they shade the one picture.
     pub later: Vec<LayerRuns>,
+    /// The models that have an outline on this layer.
+    pub models: BTreeSet<ObjectId>,
     /// What the layer fixes of the slice changed on this layer; nothing before the plate is
     /// sliced.
     pub repair: LayerRepair,
     /// Whether the plate has changed since what the picture shows.
     pub old: bool,
+}
+
+/// Where less time is drawn darker, whether the layer with the pictures `runs` and `later` has
+/// parts of each shorter time, shortest first: those that the next later picture leaves.
+pub fn darker_parts<'a>(
+    runs: &'a LayerRuns,
+    later: &'a [LayerRuns],
+) -> impl Iterator<Item = bool> + 'a {
+    std::iter::once(runs)
+        .chain(later)
+        .zip(later)
+        .map(|(outer, inner)| outer.lit_px() > inner.lit_px())
 }
 
 /// What draws the preview pictures of a print file.
@@ -522,6 +539,8 @@ struct Made {
     figures: Arc<Vec<LayerFigure>>,
     /// Where the plate is pulled.
     volume: Arc<PullVolume>,
+    /// For each layer, as [`darker_parts`] tells of its pictures; empty where no layer is shaded.
+    darker: Vec<Vec<bool>>,
     /// What the fixes changed, by layer.
     repairs: BTreeMap<u32, LayerRepair>,
     repaired: RepairSum,
@@ -815,9 +834,13 @@ impl PlateSlice {
         };
         let ml = resin_ml(&made.layers.facts, made.prepared.layer_mm);
         // A slice out of date shows what its file holds.
-        let (print, complete) = match self.written_out_of_date() {
-            Some(written) => (written.settings, written.complete),
-            None => (settings.clone(), self.now.incomplete.is_none()),
+        let (print, complete, exposures) = match self.written_out_of_date() {
+            Some(written) => (written.settings, written.complete, written.exposures),
+            None => (
+                settings.clone(),
+                self.now.incomplete.is_none(),
+                self.now.times.exposures.clone(),
+            ),
         };
         let complete = complete.then(|| narrowed(&print).settings);
         let file_times = complete
@@ -834,7 +857,16 @@ impl PlateSlice {
                             .get(&layer)
                             .is_some_and(|repair| repair.skipped);
                         let (index, timing) = (!skipped).then(|| in_file.next()).flatten()?;
+                        let darker = made.darker.get(layer as usize).into_iter().flatten();
+                        let darker_s = exposures
+                            .iter()
+                            .skip(1)
+                            .zip(darker)
+                            .filter(|&(_, &there)| there)
+                            .map(|(of, _)| of.seconds)
+                            .collect();
                         Some(LayerTime {
+                            darker_s,
                             time_s: timing.time_s,
                             exposure_s: of.exposure_of_layer_s(index),
                             added_s: timing.added_s.clone(),

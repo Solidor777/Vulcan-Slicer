@@ -177,13 +177,13 @@ fn a_support_time_shows_what_it_means_for_the_printer() {
     );
     let shows = |bench: &PanelBench, text: &str| bench.harness.query_by_label(text).is_some();
     assert!(shows(&bench, "1 s more than Exposure"));
-    assert!(!shows(&bench, "Not used"));
+    assert!(!shows(&bench, "Same as the model"));
     let left_out = "1 resin setting is not in";
     assert!(bench.harness.query_by_label_contains(left_out).is_none());
 
     bench.run("plate.set_machine", &on_plate("Anycubic Photon Mono X 6Ks"));
     bench.harness.run();
-    assert!(shows(&bench, "Not used"));
+    assert!(shows(&bench, "Same as the model"));
     assert!(bench.harness.query_by_label_contains(left_out).is_some());
 }
 
@@ -735,4 +735,45 @@ fn each_printer_name_has_its_maker() {
         assert!(shown.starts_with(maker), "{shown}");
         assert_eq!(shown.matches(maker).count(), 1, "{shown}");
     }
+}
+
+#[test]
+fn a_model_that_loses_its_time_is_counted_in_the_bar() {
+    let mut bench = PanelBench::new(Box::new(Bar));
+    let model = bench.import_boxes(&[[[0.0, 0.0, 0.0], [10.0, 10.0, 6.0]]]);
+    let document = bench.engine().session().editor().document();
+    let (plate, _) = slice_step(document).unwrap();
+    let on_plate = |name: &str| {
+        let name = Value::Text(name.to_owned());
+        [("plate", Value::Ref(Some(plate))), ("name", name)]
+    };
+    let resin = || Value::Choice("resin".to_owned());
+    let name = || Value::Text("Grey".to_owned());
+    bench.run("profile.new", &[("kind", resin()), ("name", name())]);
+    let values = Value::Text(r#"{"exposure": 2.0}"#.to_owned());
+    bench.run(
+        "profile.set",
+        &[("kind", resin()), ("name", name()), ("values", values)],
+    );
+    bench.run("plate.set_resin", &on_plate("Grey"));
+    bench.run("plate.set_machine", &on_plate("Anycubic Photon Mono X 6Ks"));
+    bench.harness.run();
+    assert!(bench.harness.query_by_label_contains("unused").is_none());
+
+    let time = Value::Number {
+        value: 3.0,
+        unit: vulcan_graph::Unit::Second,
+    };
+    let set = [
+        ("objects", Value::RefList(vec![model])),
+        ("name", Value::Text("exposure".to_owned())),
+        ("value", time),
+    ];
+    bench.run("object.set", &set);
+    bench.harness.run();
+    let count = bench.harness.get_by_label("1 time unused");
+    count.hover();
+    bench.harness.run();
+    let why = "This printer gives every part the same time.";
+    assert!(bench.harness.query_by_label_contains(why).is_some());
 }

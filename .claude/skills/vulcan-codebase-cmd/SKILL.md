@@ -73,6 +73,13 @@ Headless: no egui. Load `vulcan-codebase-graph` for the records that commands ed
 - `plate::left_out` names the resin settings the form cannot hold; `plate::tried` is false for machines whose files have not been compared, and `read_slice` answers it as `tried`.
 - The format is part of the slice: layers are coded for it on the workers, so another format means slicing again.
 
+## Exposures by part
+
+- Times are planned in `slice/input.rs`: `part_times` (a model's `exposure`, else the resin's; a support `support_exposure`, else its model's; supports first) and `give_times`. `plate::print_settings` gives only the way (`times_way`).
+- `SliceKey` holds the order of the times (ranks), greys and `split_from`, not the seconds.
+- `SliceInfo::exposures` and `way` are the plate as it is now; `slice_exposures` and `slice_way` are what is shown, those of the file when the slice is out of date.
+- `plate.exposure_test` (`objects/exposure_test.rs`) plans with the same `part_times`, and its tags state the time the file gives. It knows its groups by the name "Test ... s".
+
 ## Clip, folds and templates
 
 - The clip keeps records as values, apart from the project, so it pastes into another project. A paste of an unchanged model makes a linked copy; of a changed or removed one it inserts the records anew. Frozen and kept results are dropped.

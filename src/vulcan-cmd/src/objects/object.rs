@@ -37,7 +37,7 @@ const NOT_SETTABLE: &str = "object.not_settable";
 const PLATE_SIZE: &str = "object.plate_size";
 const NO_GROUP: &str = "object.no_group";
 
-const TEXTS: [(&str, &str); 26] = [
+const TEXTS: [(&str, &str); 27] = [
     (NOTHING, "Select a model or group first."),
     (NO_NAME, "A name needs at least one character."),
     (BAD_COLOUR, "A colour is written as #rrggbb."),
@@ -75,6 +75,10 @@ const TEXTS: [(&str, &str); 26] = [
     (
         exposure_test::ONE_TIME,
         "This printer gives every part the same time. See Times per layer in the printer settings.",
+    ),
+    (
+        exposure_test::ONLY_ONE_TIME,
+        "This printer gives every part the same time.",
     ),
     (
         exposure_test::SAME,

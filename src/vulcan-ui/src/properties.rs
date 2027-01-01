@@ -6,15 +6,15 @@
 
 use vulcan_cmd::CommandId;
 use vulcan_cmd::objects::{PlaceTarget, place_target};
-use vulcan_cmd::plate::{changes, machine, picked_resin, times_way};
-use vulcan_cmd::slice::{SliceInfo, TimesWay};
+use vulcan_cmd::plate::{changes, machine, picked_resin};
+use vulcan_cmd::slice::SliceInfo;
 use vulcan_graph::frames::keeps_upright;
 use vulcan_graph::scene::{
     self, BOOLEAN, CUT, EDIT_SUPPORTS, FILL, HOLES, MODEL, PLACE, PLATE, SKIN, SLICE, SUPPORTS,
 };
 use vulcan_graph::{
-    Document, GestureId, KindId, Message, Object, ObjectId, ParamDef, ParamName, ParamType,
-    ParamValues, QualifiedName, Unit, Value, built_in_name,
+    Document, GestureId, KindId, Object, ObjectId, ParamDef, ParamName, ParamType, ParamValues,
+    Unit, Value, built_in_name,
 };
 
 use crate::dock::Workspace;
@@ -22,12 +22,13 @@ use crate::editors::{
     EditorEnv, FieldValue, ParamEdit, Suffix, common_params, is_editable, show_field_axes,
     show_number_blank_at_zero, take_cancelled_gestures,
 };
-use crate::graph::name_of;
 use crate::icons::ICON_FAMILY;
 use crate::invoke::attach_label;
 use crate::lists::{is_kind, kind_is, model_of};
 use crate::panel_context::{follow_focus, scrolled_rows};
-use crate::profiles::{ProfileText, Than, setting_names, time_difference};
+use crate::profiles::{
+    ProfileText, Than, keeps_resin_time, one_time_help, setting_names, time_difference,
+};
 use crate::property_heading::{group_rows, movement_heading, movement_row, rows_by_property};
 use crate::shape::{self, fills, holes, paint};
 use crate::shell_mod::{command_id, panel_id};
@@ -537,8 +538,8 @@ impl OwnTime {
 struct PartTimes {
     /// The time of the resin, seconds; 0 where none is set.
     resin_s: f64,
-    /// Whether the printer gives every part the same time.
-    one_time: bool,
+    /// Why the printer gives every part the same time, if it does.
+    one_time: Option<ProfileText>,
     slice: SliceInfo,
 }
 
@@ -550,8 +551,7 @@ impl PartTimes {
             Some(&Value::Number { value, .. }) => value,
             _ => 0.0,
         };
-        let one_time =
-            machine(document, plate).is_some_and(|machine| times_way(&machine) == TimesWay::One);
+        let one_time = machine(document, plate).and_then(|machine| one_time_help(&machine));
         Some(PartTimes {
             resin_s,
             one_time,
@@ -588,18 +588,14 @@ impl PartTimes {
             return None;
         }
         let strings = cx.strings();
-        if self.one_time {
-            return Some(strings.text(ProfileText::NotUsedHelp).to_owned());
+        if let Some(help) = self.one_time {
+            return Some(strings.text(help).to_owned());
         }
         if !matches!(of, OwnTime::Model) {
             return None;
         }
         let lost = ids.iter().find(|id| self.slice.lost_times.contains(id))?;
-        let key = QualifiedName::parse("slice.keeps_resin_time")
-            .expect("a built-in message key is valid");
-        let model = Value::Text(name_of(cx.session(), *lost));
-        let message = Message::new(key).with_arg(built_in_name("model"), model);
-        Some(strings.message(&message))
+        Some(keeps_resin_time(cx, *lost))
     }
 }
 
@@ -779,8 +775,11 @@ pub(crate) fn setting_rows(
                                 ui.weak(difference);
                             }
                             if let Some(why) = times.not_used(cx, of, &existing, &values) {
-                                ui.weak(strings.text(ProfileText::NotUsed))
-                                    .on_hover_text(why);
+                                let instead = match of {
+                                    OwnTime::Supports => ProfileText::SameAsModel,
+                                    OwnTime::Model => ProfileText::UsesResinTime,
+                                };
+                                ui.weak(strings.text(instead)).on_hover_text(why);
                             }
                         }
                         if let Some(default) = default {

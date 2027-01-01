@@ -28,6 +28,7 @@ Remove an entry when it is done.
 
 ## Printers and print files
 
+- **Layers lit twice in `.ctb` and `.goo` files, and Darker grey, are untried on a printer.** Ask owners of such printers.
 - **Opening files of other slicers has low priority,** as you said on 2026-12-31. What works today stays. Later: a print file another slicer made becomes a model like any other, and print files saved by Photon Workshop for the newest Anycubic printers can be read.
 - **No print file of Vulcan has been tried on a printer yet.** Those for the Photon P1 Max were compared with files of another slicer, those for nine more printers opened with UVtools. Whether the machine names inside them match what other programs write is not checked either; an import that finds no machine of that name keeps the name as it is.
 - **The built-in machines added with the other formats have a layer height range of our own,** 0.01 to 0.2 mm, not the maker's.
@@ -88,6 +89,7 @@ Remove an entry when it is done.
 
 ## Use and looks
 
+- **A copy of an Exposure test that is moved alone leaves its tag behind.** The two are a group, but a click on the copy chooses the model alone.
 - **In a Rules panel narrower than about 170 points some fields reach past the edge:** "Lift", "Raft thickness", "Braces from" and "Layer read".
 - **With shape Fin, the hint of "Fin to fin" speaks of tips.**
 - **The handles of a fin do not light up under the pointer,** and one hidden by the model gives no sign that it can be taken.
@@ -130,6 +132,7 @@ Remove an entry when it is done.
 
 ## Outside control
 
+- **`object.set` of a plate's `machine` from outside may leave the plate's `size` as it was,** so Arrange would work on the old size. Read in the code, not run.
 - **An error about a setting names its type, not the word to write:** it says `ref_list` where the call needs `{"refs": [5]}`. `list_commands` shows the right form for every setting.
 - **A drawn fin that is not found again reads as `no_support`** over control, the word used for a tip.
 

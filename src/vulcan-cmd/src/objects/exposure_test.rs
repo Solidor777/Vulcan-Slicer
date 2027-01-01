@@ -27,7 +27,7 @@ use super::copy::{duplicate, plan_at};
 use super::fill::CHANGED;
 use super::object::{NOTHING, apply_links, kept_offset, reference, refusal, relink};
 use super::place::{Motion, Transform, models_under, transform};
-use super::{command_id, given_ref, is_attached, is_kind, link, name, schema, setting};
+use super::{command_id, given_ref, is_kind, link, name, schema, setting};
 use crate::slice::{
     beside_plate, cuts_of, hours_and_minutes, layers_of, own_time_s, part_times, plate_models,
 };
@@ -38,6 +38,7 @@ use crate::{
 pub(super) const FULL: &str = "object.exposure_full";
 pub(super) const TIMES: &str = "object.exposure_times";
 pub(super) const ONE_TIME: &str = "object.exposure_one_time";
+pub(super) const ONLY_ONE_TIME: &str = "object.exposure_only_one_time";
 pub(super) const DONE: &str = "object.exposure_done";
 pub(super) const SAME: &str = "object.exposure_same";
 pub(super) const DONE_MINUTES: &str = "object.exposure_done_minutes";
@@ -137,13 +138,15 @@ fn planned(
         .map(|machine| vulcan_profile::MachineValues::of(&machine).size_mm);
     let tools = start.shapes.tools();
     let cuts = cuts_of(&print);
+    // The chosen model and those attached to it, which every copy takes along.
+    let copied = models_under(document, &[object]);
     // For each printed body, its role with its model's own time, and the layers it is in.
     let mut parts: Vec<(BodyRole, Option<f64>)> = Vec::new();
     let mut layers: Vec<Range<u32>> = Vec::new();
     for model in plate_models(document, plate_id) {
         let id = model.id();
-        // The chosen model is placed on the plate.
-        let beside = id != object
+        // The copies are placed on the plate.
+        let beside = !copied.contains(&id)
             && start
                 .shapes
                 .world_box(id)
@@ -167,7 +170,7 @@ fn planned(
                 parts.push((body.role, own_s));
                 layers.push(within.clone());
             };
-            if id == object {
+            if copied.contains(&id) {
                 (0..steps.count).for_each(|at| add(Some(steps.of_copy(at))));
             } else {
                 add(own_time_s(model));
@@ -188,7 +191,15 @@ fn planned(
                 let most = Value::Int(most as i64);
                 CommandError::Failed(key.with_arg(name("count"), most))
             }
-            _ => refusal(ONE_TIME),
+            _ => refusal(
+                if plate::machine(document, plate_id)
+                    .is_some_and(|machine| plate::knows_other_way(&machine))
+                {
+                    ONE_TIME
+                } else {
+                    ONLY_ONE_TIME
+                },
+            ),
         });
     }
     // Copies whose times the file draws in one grey share a rank.
@@ -343,18 +354,15 @@ fn is_test_group(document: &Document, node: ObjectId) -> bool {
     })
 }
 
-/// Takes `object` out of the group of an earlier test and ends its attachment, without moving it.
+/// Takes `object` out of the group of an earlier test, without moving it.
 fn set_free(context: &mut CommandContext<'_>, object: ObjectId) -> Result<(), CommandError> {
     let document = context.session().editor().document();
     let parent = link(document, object, "parent");
     let group = parent.filter(|&parent| is_test_group(document, parent));
-    if group.is_none() && !is_attached(document, object) {
+    let Some(group) = group else {
         return Ok(());
-    }
-    let parent = match group {
-        Some(group) => link(document, group, "parent"),
-        None => parent,
     };
+    let parent = link(document, group, "parent");
     let links = [relink(context, object, parent)];
     context.edit(|edit| apply_links(edit, &links))
 }
@@ -393,7 +401,9 @@ fn add(
                 value: steps.of_copy(at),
                 unit: Unit::Second,
             };
-            edit.set(copy, &name("exposure"), exposure.clone())?;
+            for model in models_under(edit.document(), &[copy]) {
+                edit.set(model, &name("exposure"), exposure.clone())?;
+            }
             // The tag mesh stands where the model stood, so the copy's shift moves it along.
             let by = tag.in_front_of(bounds) + shift;
             let made = add_tag(edit, tag, plate_id, by)?;

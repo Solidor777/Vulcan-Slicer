@@ -28,7 +28,7 @@ pub use code::{grey_png, layer_png, picture_png};
 pub use layers::{LayerFacts, LayerFile, Layers, PackedLayer, Row, pack, write_print};
 pub use narrow::{LeftOut, MoveSetting, Narrowed, narrowed, states_movement};
 pub use reader::PrintFile;
-pub use times::{Exposures, TimePlan, TimesWay, plan_times};
+pub use times::{Exposures, SAME_TIME_S, TimePlan, TimesWay, plan_times};
 
 use crate::raster::{Edges, Screen};
 

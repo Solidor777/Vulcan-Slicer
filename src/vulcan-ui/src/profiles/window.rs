@@ -4,15 +4,14 @@
 use egui::{Button, ComboBox, Modifiers, PopupCloseBehavior, TextEdit, Ui};
 use serde_json::{Map, Value as Json};
 use vulcan_cmd::plate::{
-    left_out_of, machine, picked_resin, raised_grey, supports_come_out_same, times_way, tried,
+    left_out_of, machine, picked_resin, raised_grey, supports_come_out_same, tried,
 };
-use vulcan_cmd::slice::TimesWay;
 use vulcan_graph::{ObjectId, ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Kind, MachineValues, Profile, ProfileError, fields};
 
 use super::machines::{LIST_HEIGHT, first_listed, machine_list, printer_name};
 use super::rows::{Edits, Filter, Marks, Plate, rows};
-use super::{OpenProfiles, ProfileText, invoke, kind_value, resin_entry, run};
+use super::{OpenProfiles, ProfileText, invoke, kind_value, one_time_help, resin_entry, run};
 use crate::PanelContext;
 use crate::properties::slice_step;
 use crate::recovery_ui::{DialogAnswer, show_dialog};
@@ -441,7 +440,7 @@ impl ProfilesWindow {
             && !cx.slice().tried;
         let printer = held.filter(|_| saved.kind == Kind::Resin);
         let marks = printer.as_ref().map(|machine| Marks {
-            one_time: times_way(machine) == TimesWay::One,
+            one_time: one_time_help(machine),
             ending: MachineValues::of(machine).file_ending,
             settings: left_out_of(machine, &draft),
             raised: raised_grey(machine, &draft),

@@ -1,6 +1,6 @@
 # Exposure of parts: design
 
-**Status: answered by the owner on 2026-12-30 (section 11). Nothing is built.** Parent: `2026-12-22-vulcan-slicer-design.md` ("the approved design"), sections 6 and 8. Study: `docs/research/exposure-zones.md` ("the study").
+**Status: answered by the owner on 2026-12-30 (section 11). Built; nothing is tried on a printer.** Parent: `2026-12-22-vulcan-slicer-design.md` ("the approved design"), sections 6 and 8. Study: `docs/research/exposure-zones.md` ("the study").
 
 Labels: *measured*, *read* (in code, a file or a page), *computed*, *inferred*, *my call* (no source settles it). UVtools is at commit `7793720b` (AGPL-3.0). Prusa's printer program is sla-fw at commit `410b115c`. "Reports" are what people wrote on UVtools' pages; nobody here checked them on a printer.
 
@@ -21,7 +21,7 @@ You set a time for the supports. The model keeps its own time, also where a supp
 
 **Any part, not only supports.** Two models on one plate can have two times, with or without supports. Every way below carries that, Anycubic's too: its second picture can hold any pixels, though Anycubic uses it for supports only (*inferred*; a print has to show that the printer does not care).
 
-**Chosen:** UVtools' way is the main one, used wherever UVtools allows it. Anycubic's way stands in on the six newer Anycubic machines, the P1 Max among them. That serves 32 of 65 without a switch, and 41 with one. The other 24 take one exposure in each layer. For those that can print grey, a third way is planned: the part that needs less light is drawn in a darker grey (section 6).
+**Chosen:** UVtools' way is the main one, used wherever UVtools allows it. Anycubic's way stands in on the six newer Anycubic machines, the P1 Max among them. That serves 32 of 65 without a switch, and 41 with one. The other 24 take one exposure in each layer. A third way, off until chosen, draws the part that needs less light in a darker grey (section 6).
 
 ## 2. What the owner asked for
 
@@ -53,33 +53,34 @@ UVtools allows a repeated height when the file form has a height, a lift and a t
 
 ## 4. What the person sees
 
-**Support exposure**, a new setting of each resin, beside Exposure. In seconds. It can be changed for one plate in the slice settings like every other resin setting.
+**Support exposure**, a setting of each resin, beside Exposure. In seconds. It can be changed for one plate in the slice settings like every other resin setting.
 
-- **It starts as "Same as the model".** No source gives a value or a ratio (the study), and the approved design forbids invented exposure values. Until you type a number, files stay as they are today.
-- **It shows the whole time, not the extra.** You type 3 s; beside it stands "1 s more than the model". The same number then means the same on every printer, and changing the model's time does not change the supports'. Vulcan works out the extra time that Anycubic's form wants (*my call*).
+- **It starts empty and reads "Same as the model".** No source gives a value or a ratio (the study), and the approved design forbids invented exposure values. Until you type a number, supports are lit as long as their model.
+- **It shows the whole time, not the extra.** You type 3 s; beside it stands "1 s more than Exposure". The same number then means the same on every printer, and changing the model's time does not change the supports'. Vulcan works out the extra time that Anycubic's form wants (*my call*).
 - It covers tips, trunks, braces, fins and the raft. Supports that are part of an imported file count as model, because the file does not tell them apart.
 
-**Exposure of a model**, a new setting of each model: "Same as the resin", or a number. Its supports use Support exposure; if that is empty, they use the model's own time.
+**Exposure of a model**, a setting of each model: "Same as the resin", or a number, beside which stands how much more or less than the resin it is. Several models chosen at once take one number. Its supports use Support exposure; if that is empty, they use the model's own time.
 
-**Times per layer**, a new setting of each machine, under Print file:
+**Times per layer**, a setting of each machine, under Print file. It starts at "Automatic":
 
-| Choice | Offered for | Starts on for |
+| Choice | Offered for | Automatic takes it for |
 |---|---|---|
+| Automatic | all | |
 | One time only | all | `.goo`, `.prz`, older Anycubic, `.sl1` |
-| Light the same height again | `.ctb`, `.goo`, `.prz` | `.ctb` |
-| Second picture with extra time | newer Anycubic | newer Anycubic |
-| Darker grey for less light | machines whose files and screens hold grey | none |
+| Light again | `.ctb`, `.goo`, `.prz` | `.ctb` |
+| Second picture | newer Anycubic | newer Anycubic |
+| Darker grey | all | none |
 
-Someone who knows their Elegoo can do it switches it on in their own machine profile, with the warning from section 3 beside it. A choice the file form cannot hold is greyed and says why. A later form of file adds a row here and nothing else for the person to learn.
+Someone who knows their Elegoo can do it chooses Light again in their own machine profile, with the warning from section 3 beside it. A choice the file form cannot hold is greyed and says why. A later form of file adds a row here and nothing else for the person to learn.
 
 **What it says when it cannot:**
 
-- One time only: the bar counts it with the other settings that do not fit ("1 resin setting is not in .goo files"), as today for bottom layers and lifts. The field says "This printer gives every part the same time."
-- Less time for supports, on Anycubic's way: "This printer can only give supports more time."
-- Three or more times, on Anycubic's way: "This printer can use two times in a layer. The model *name* keeps the resin's time."
-- Vulcan has tried none of this on a printer. The note the bar already has for untried printers covers it; the P1 Max gets the same note as soon as a second time is set.
+- One time only: the bar counts Support exposure with the other settings that do not fit ("1 resin setting is not in .goo files"), and a typed time is marked "Not used": "This printer gives every part the same time."
+- Three or more times, on Anycubic's way: the supports keep theirs first, then the models in turn. A model that loses its time says "This printer can use two times in a layer. The model *name* keeps the resin's time."
+- Darker grey, two times on one grey: "Comes out the same as the model on this printer." or "... as another part ...".
+- Vulcan has tried none of this on a printer. Once parts have different times, the note for untried printers shows, for the P1 Max too.
 
-**Preview** tints what gets another time and lists the exposures of the layer: "2.0 s everything, then 1.0 s supports". Print time counts every exposure.
+**Preview** tints what gets more light and lists the times of the layer: "2.0 s everything, then supports to 3.0 s", or with Darker grey "3.0 s everything, supports darker for 1.5 s". Print time counts every exposure. A slice that is out of date keeps showing the times and print time of the settings its file was written with.
 
 ## 5. The rule for each pixel
 
@@ -95,7 +96,7 @@ Someone who knows their Elegoo can do it switches it on in their own machine pro
 
 Inferred: light in two parts cures like light in one. The study found no measurement. It matters only when supports get less.
 
-**Bottom and transition layers get one time for everything,** by the numbers and times you set. The other times begin in the first layer after them. Three reasons: these layers already get far more light; some printers fade by themselves by counting layers, and a repeated height would upset the count; and Photon Workshop does the same, by its stated print time (*inferred* in the study). A raft that ends within them gets no extra time.
+**Bottom and transition layers get one time for everything,** by the numbers and times you set. The other times begin in the first layer after them. Transition layers step down to the time of the first picture. Three reasons: these layers already get far more light; some printers fade by themselves by counting layers, and a repeated height would upset the count; and Photon Workshop does the same, by its stated print time (*inferred* in the study). A raft that ends within them gets no extra time.
 
 **Anycubic's own slicer leaves the overlap in:** a tip inside the model gets the extra time (*measured*, the study). Vulcan takes the model's pixels out of the second picture, as you asked. The form allows it.
 
@@ -109,7 +110,7 @@ Workshop adds the extra time to all 315 layers after the transition, also those 
 
 **Older Anycubic and Prusa.** One exposure.
 
-**Grey for less light: the way for printers with one exposure in a layer** (22 older Anycubic, 2 Prusa, and `.goo` while its switch is off). The layer is lit for the longest time, and what needs less is drawn darker. This is how a printer without any other way can still give two objects different times, and supports more than the model. It starts switched off and is marked as not tried, because grey does not cure in proportion (the study): the person enters, for each resin, which grey cures like which part of the time, found with the exposure test. It cannot work where the file or the printer holds no grey; those keep one time, and the program says so. It is built last, after the two exact ways.
+**Darker grey: the way for printers with one exposure in a layer** (22 older Anycubic, 2 Prusa, and `.goo` without Light again); every form of file offers it. The layer is lit once, for the longest time, and what needs less is drawn darker. Automatic never picks it, and it is marked as not tried, because grey does not cure in proportion (the study). One number of the resin, **Half-time grey**, says which grey hardens as much as white does in half the time. It starts at 202, the grey for half the light at the gamma of 3 that UVtools' dose model starts with. A file holds only some greys: the times shown are those of the greys it holds, and times that fall on one grey become one.
 
 **What others offer:** Elegoo's Mars 5 Ultra has "Section-based Exposure" to find the best time [8]; its files are encrypted and Vulcan does not write them. Prusa's printers can make a calibration plate themselves: `calibrateRegions` and `calibrateTime` in `config.ini` make the printer copy one object into up to ten fields, each lit longer than the last (*read* in sla-fw, `project.py`). For Creality's, EPAX', Peopoly's, Phrozen's and QIDI's printers no way of the maker's own was found in the sources read.
 
@@ -125,14 +126,14 @@ Workshop adds the extra time to all 315 layers after the transition, also those 
 
 ## 7. Calibration plates
 
-**One command, "Exposure test".** Choose a model. Give the first time, the step and the number of copies. It makes the copies, gives each its time, arranges them in order and puts a flat tag with the time beside each. One undo entry. It works from the window, a script and MCP.
+**One command, "Exposure test".** Choose a model. Give the Shortest time, the Time step and the number of Copies (2 to 20). It makes linked copies, gives each its time, places them in order of their times and lays a flat tag in front of each. One undo entry. It works from the window, a script and MCP.
 
-- After that they are normal models: change a time, remove one, slice again. The time is a setting of the model, not a step, because copies share their steps.
-- The tag lies on the plate within the bottom layers, so it prints readable even where the copy's time is too short. Vulcan has no text shapes; the digits are built from seven bars each.
-- It works where a layer can have many times: `.ctb`, and `.goo` when switched on. **On the P1 Max it can test only two times at once,** the first and one longer. The command says so before it runs.
-- A layer with eight copies needs eight exposures, so such a plate prints slowly. The command shows the print time.
+- After that they are normal models: change a time, remove one, slice again. The time is a setting of the model, not a step, because copies share their steps. Each copy and its tag are a group, such as "Test 2.5 s".
+- The tag states the time the file gives its copy. It lies within the bottom layers, so it prints readable even where the copy's time is too short. Vulcan has no text shapes; the digits are built from seven bars each.
+- It works where a layer can have many times: Light again and Darker grey. **On the P1 Max, with its second picture, it can test only two times at once.** The prompt says so, and a test with more is refused. So is one on a printer with one time, one whose times fall on one grey, and one whose copies do not all fit.
+- Where the plate is lit again, eight copies mean eight exposures in a layer, so such a plate prints slowly. The command says the print time.
 
-**Left out:** a library of test objects (bring your own model), Anycubic's test file with eight fixed copies, grey plates, Prusa's own calibration, a time for painted areas, separate times for tips, raft or fins. None is in your words; each can be added later on the same base.
+**Left out:** a library of test objects (bring your own model), Anycubic's test file with eight fixed copies, a plate of greys that finds Half-time grey, Prusa's own calibration, a time for painted areas, separate times for tips, raft or fins. None is in your words; each can be added later on the same base.
 
 ## 8. Approaches
 
@@ -145,17 +146,17 @@ Workshop adds the extra time to all 315 layers after the transition, also those 
 
 A, because both uses you named come from one mechanism, and because Anycubic's way and UVtools' way are then two ways to write one list.
 
-## 9. What changes in the code
+## 9. Where it lives in the code
 
-- **`vulcan-profile`:** `support_exposure` in `resin_fields()`; it then appears in the slice settings, the Profiles window, the commands and MCP by itself. A machine field for the way, with its start by `file_type`.
-- **`vulcan-graph`:** `exposure` on the model kind. Projects gain a setting, so the project version goes up.
-- **`vulcan-cmd`, `slice/input.rs`:** `Body` keeps its `BodyRole` and time. Equal meshes are merged into one `Solid` with several places, so the time is kept per place. `SliceKey` gains the order of the times and the first layer that can be split, not the times themselves: changing 3 s to 4 s needs no new slice.
+- **`vulcan-profile`:** `support_exposure` and `half_grey` among the resin settings, `times_in_layer` among the machine's.
+- **`vulcan-graph`:** `exposure` on the model kind. The project version went up.
+- **`vulcan-resin`:** `plan_times` says which time each part gets. A layer has one whole picture and later pictures of what needs more light; each form of file writes them its own way. `print_time_s` adds all exposures; `resin_ml` counts a height once.
 - **`vulcan-geom`, `outlines.rs`:** the outlines say which solid and place each ring belongs to, so parts are drawn apart without cutting twice.
-- **`vulcan-resin`:** `LayerRuns` gains "keep only where another picture is dark". The layer store holds a list of exposures per height. `Form::code` loses the layer number, because `.ctb` scrambles by row number and the ZIP names files by it, and the row is known only when writing. `Holds` says what a form can carry, `LeftOut` gains the lost time. `print_time_s` adds all exposures; `resin_ml` does not change. Size limits count all pictures.
-- **Reading back:** `PrintFile` groups rows of one height and gives the brightest of them as the layer, so Preview and `compare` work as today; the single exposures can be asked for. It reads `support_images/` too.
+- **`vulcan-cmd`, `slice/input.rs`:** the times of the bodies are planned here. `SliceKey` holds their order, the greys and the first layer that can be split, not the seconds: changing 3 s to 4 s needs no new slice, unless the order changes.
+- **Reading back:** `PrintFile` joins rows of one height and gives the brightest of them as the layer; the single exposures can be asked for. It reads `support_images/` too.
 - **MCP:** `read_slice` lists the times and the way; `read_layer` can return one exposure.
 
-Models and supports are drawn apart only when there is a second time. Otherwise slicing costs what it costs today.
+Parts are drawn apart only when there is a second time. Otherwise slicing costs what it did without this.
 
 ## 10. How it is proven without a print
 

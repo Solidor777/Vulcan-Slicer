@@ -20,7 +20,7 @@ pub enum TimesWay {
 }
 
 /// Two times no farther apart than this count as one, seconds.
-pub(super) const SAME_TIME_S: f64 = 0.001;
+pub const SAME_TIME_S: f64 = 0.001;
 
 impl TimesWay {
     /// How many different times the parts of a layer can have this way; none when any number.
@@ -69,9 +69,7 @@ impl TimePlan {
             .map(|pair| pair[1] - pair[0])
             .collect()
     }
-}
 
-impl TimePlan {
     /// Whether the part `part` is drawn in one grey with a part that asks for another time,
     /// `asked_s` being the times the parts ask for, seconds. Only a file of greys joins them.
     pub fn joined(&self, asked_s: &[f64], part: usize) -> bool {

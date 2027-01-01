@@ -12,17 +12,6 @@ Rules for every milestone:
 - We walk through its design together, then a task-by-task plan is written for that milestone only.
 - Copied code gets its `docs/PROVENANCE.md` line in the same commit.
 
-## Milestone 6b: Exposure of parts
-
-The design is `docs/superpowers/specs/2026-12-30-exposure-of-parts-design.md`. You answered its questions on 2026-12-30.
-
-- Supports get an exposure time of their own. Where a support reaches into the model, the model's time counts. Bottom and transition layers keep one time. (Your words of 2026-12-30.)
-- Any part can have a time of its own, not only supports: two models on one plate can be lit for two different times. (Your words of 2026-12-30.)
-- One command makes the plate for calibration: copies with rising times and number tags. (Your words of 2026-12-30.)
-- As many printers as possible. The machine's profile says how: the same height lit again (`.ctb`; `.goo` with a switch), Anycubic's second picture, or a darker grey where a printer takes only one exposure in a layer. The last is off at the start and needs a test with each resin. (Your words of 2026-12-30.)
-
-**Done when:** with no second time set, every file is the same byte for byte as before; with one set, each pixel of the model gets the model's time and each other support pixel the supports'; UVtools opens the files with repeated heights.
-
 ## Milestone 6c: More resin printers
 
 From the audit you asked for on 2026-12-30: 65 of the 154 printers UVtools knows are served.

@@ -78,6 +78,12 @@ Load the desktop UI skills for design (`desktop-ui:desktop-ux-design`, `desktop-
 - The machine list (`profiles/machines.rs`) serves the bar and the Profiles window: grouped by `maker`, with search, each with its ending. "Files for this printer have not been tried on a real one." shows where `vulcan_cmd`'s `tried` is false.
 - Preview draws long pixels at their true shape, from `MachineValues::pixel_mm`.
 
+## Exposures by part
+
+- Support exposure and a model's Exposure are drawn by the settings form (`properties.rs`, `PartTimes`, `OwnTime`); Support exposure also by the Profiles window (`profiles/rows.rs`). Both use `time_difference`; a sentence about Support exposure belongs in both.
+- The form writes them by the usual commands; 0 reads as empty ("Same as the model" or "resin").
+- The line under the layer (`exposure_line` in `preview/layer.rs`) reads `slice_exposures` and `slice_way`, never `exposures`.
+
 ## Add a panel
 
 1. In the mod of its namespace, register a `PanelDef` (`id`, `label`, `default_dock`) with `Registrar::panel`. `ListsUiMod` and its `PANELS` table are the pattern.

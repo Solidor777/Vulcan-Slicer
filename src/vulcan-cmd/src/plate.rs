@@ -231,6 +231,12 @@ pub fn ways(machine: &Profile) -> &'static [TimesWay] {
     ways_of(&file_kind(&MachineValues::of(machine)))
 }
 
+/// Whether the print files for `machine` can give parts of a layer different times in some way,
+/// whatever the machine names.
+pub fn knows_other_way(machine: &Profile) -> bool {
+    ways(machine).iter().any(|&way| way != TimesWay::One)
+}
+
 fn times_way_of(machine: &MachineValues) -> TimesWay {
     let file = file_kind(machine);
     let way = match machine.times_in_layer.as_str() {

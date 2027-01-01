@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 use egui::epaint::Shape;
@@ -274,6 +275,7 @@ fn layer(lit: &[u32], removed: Vec<PixelRun>) -> Arc<SeenLayer> {
         area_mm2: 0.0,
         runs: LayerRuns::from_runs(8, 4, runs),
         later: Vec::new(),
+        models: BTreeSet::new(),
         repair: LayerRepair {
             removed,
             ..LayerRepair::default()
@@ -1017,5 +1019,59 @@ fn the_tint_is_the_same_for_every_number_of_later_pictures() {
         assert_ne!(tinted[0], Color32::WHITE);
         assert_eq!(tinted, [tinted[0]; 3]);
         assert!(contrast_ratio(tinted[0], Color32::BLACK) >= 3.0);
+    }
+}
+
+#[test]
+fn the_line_counts_only_the_models_on_its_layer() {
+    let commands: Vec<Box<dyn Mod>> =
+        vec![Box::new(PreviewUiMod), Box::new(View3dUiMod::default())];
+    let mut bench = PanelBench::with_mods(Box::<LayerPanel>::default(), commands);
+    let tall = bench.import_boxes(&[[[0.0, 0.0, 0.0], [10.0, 10.0, 6.0]]]);
+    let low = bench.import_boxes(&[[[20.0, 0.0, 0.0], [30.0, 10.0, 1.0]]]);
+    // One that keeps the resin's time, which the first picture is lit for.
+    bench.import_boxes(&[[[40.0, 0.0, 0.0], [50.0, 10.0, 6.0]]]);
+    bench.pick_resin();
+    let seconds = |value| Value::Number {
+        value,
+        unit: vulcan_graph::Unit::Second,
+    };
+    let step = Value::Ref(Some(bench.first_of(SLICE)));
+    for (name, value) in [
+        ("bottom_layers", Value::Int(3)),
+        ("transition_layers", Value::Int(0)),
+        ("exposure", seconds(2.0)),
+    ] {
+        let set = [
+            ("step", step.clone()),
+            ("name", Value::Text(name.to_owned())),
+            ("value", value),
+        ];
+        bench.run("step.set", &set);
+    }
+    let set = [
+        ("objects", Value::RefList(vec![tall, low])),
+        ("name", Value::Text("exposure".to_owned())),
+        ("value", seconds(3.0)),
+    ];
+    bench.run("object.set", &set);
+    let called = crate::graph::name_of(bench.engine().session(), tall);
+    let plate = first(&bench, PLATE);
+    bench.wait_until("the layers are counted", |engine| {
+        engine.is_settled() && engine.slice(plate).layers > 100
+    });
+    job(&mut bench, "slice.run", &[]);
+
+    for (index, lit) in [(10, "2 models".to_owned()), (50, called)] {
+        bench.run("view.layer", &[("layer", Value::Int(index.into()))]);
+        bench.harness.state_mut().engine_mut().look_at(plate, index);
+        bench.wait_until("the layer is drawn", |engine| {
+            engine
+                .seen_layer(plate)
+                .is_some_and(|seen| seen.index == index)
+        });
+        bench.draw();
+        let line = format!("2.0 s everything, then {lit} to 3.0 s");
+        assert!(bench.harness.query_by_label(&line).is_some(), "{line}");
     }
 }

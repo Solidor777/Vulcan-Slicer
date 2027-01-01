@@ -251,7 +251,7 @@ fn parameters(job: &Job<'_>) -> Vec<u8> {
 
 /// The slicer's table. The machine's name follows it, at `name_at`.
 fn slicer(settings: &PrintSettings, name_at: u32) -> Vec<u8> {
-    // Without smooth or blurred edges, a layer holds no greys.
+    // Without smooth or blurred edges a layer holds no greys.
     let greys = settings.edges.smooth || settings.edges.blur_mm > 0.0;
     let mut table = Table::default();
     // No second stages and no rest at the top of the lift.

@@ -91,7 +91,7 @@ impl Form for Anycubic {
     ) -> io::Result<bool> {
         let (settings, layers, version) = (job.settings, job.layers, self.version);
         let count = layers.facts.len() as u32;
-        // Without smooth or blurred edges, a layer holds no greys, which the format states as 1.
+        // Without smooth or blurred edges a layer holds no greys, which the format states as 1.
         let greys = settings.edges.smooth || settings.edges.blur_mm > 0.0;
         let anti_aliasing = match (self.on_off, greys) {
             (true, _) => u32::from(planes::PLANES),

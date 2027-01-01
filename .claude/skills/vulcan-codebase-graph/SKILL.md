@@ -72,6 +72,12 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
 - **Add a form:** a `Format` variant, its `Form` and its arm in `form_of`, its reader and arm in `PrintFile`, then the `file_type` choice in `fields`, its mapping in `vulcan-cmd` (`plate.rs`), and a test that writes and reads it back.
 - **Add a machine:** one row of `MACHINES` in `vulcan-profile/src/machines.rs`. `Screen::pixels` is in the order the form takes (see its doc comment). A machine holds no exposures. The resin to start from is a row of `vulcan-profile/src/start_values.rs`, looked up by `machines::start` with the machine's print name; a printer without a row gets `OTHER_PRINTER`. `start_values` marks every value it sets to be checked and names its origin "Start values, not tested". A test lists the machines with long pixels by name.
 
+## Exposures by part
+
+- `print/times.rs`: `plan_times` gives each part its time for a `TimesWay` (`Second` holds two, kept in the order the parts come in); `TimePlan::hold_greys` turns `Grey` times into those of the greys the file holds. `Form::ways` says what a form can do.
+- A layer has one whole picture and later pictures of what needs more light (`raster::later_picture`; `dimmed` for greys). Checks, figures, x-ray and the 3D body take the whole picture.
+- Layers below `first_full_layer` (bottom and transition) are lit once. With no second time a file must not change: `every_form_is_written_as_it_was`.
+
 ## Rules that bite
 
 - The cutting library (`manifold-csg`) answers a failed operation with a solid that carries a bad status, not with an error. Ask the status of every answer, as `evaluate` in `solid` does (it also honours a cancel), and turn an error into `ShapeError`.

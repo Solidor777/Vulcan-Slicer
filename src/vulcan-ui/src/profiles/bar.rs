@@ -3,12 +3,16 @@
 
 use egui::{Button, ComboBox, Id, PopupCloseBehavior, Ui};
 use vulcan_cmd::plate::{PlateProfile, changes, machine, picked_resin};
-use vulcan_cmd::slice::Refusal;
+use vulcan_cmd::slice::{Refusal, SliceInfo};
 use vulcan_graph::{ObjectId, ParamName, Value, built_in_name};
 use vulcan_profile::{Kind, MachineValues, Profile, fields};
 
 use super::machines::{LIST_HEIGHT, first_listed, machine_list, printer_name};
-use super::{OpenProfiles, ProfileText, invoke, resin_entry, run, untested, warning_mark};
+use super::{
+    OpenProfiles, ProfileText, invoke, keeps_resin_time, one_time_help, resin_entry, run, untested,
+    warning_mark,
+};
+use crate::graph::name_of;
 use crate::properties::slice_step;
 use crate::{PanelContext, Strings};
 
@@ -129,6 +133,7 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk
             }
             ui.label(strings.format(text, &args)).on_hover_text(hint);
         }
+        unused_times(ui, cx, &info, of);
         ui.add_space(ui.spacing().item_spacing.x * 2.0);
         for (text, command, refusal) in [
             (ProfileText::Slice, "slice.run", &info.cannot_slice),
@@ -145,6 +150,35 @@ pub(crate) fn plate_bar(ui: &mut Ui, cx: &mut PanelContext<'_>) -> Option<BarAsk
         }
     });
     open
+}
+
+/// Counts the models that are not lit for their own time, with why as the hover text.
+fn unused_times(ui: &mut Ui, cx: &PanelContext<'_>, info: &SliceInfo, printer: Option<&Profile>) {
+    let strings = cx.strings();
+    let one_time = printer.and_then(one_time_help);
+    let reason = |model: ObjectId, why: ProfileText| {
+        let name = name_of(cx.session(), model);
+        let args = [("model", name.as_str()), ("reason", strings.text(why))];
+        strings.format(ProfileText::OfModel, &args)
+    };
+    let lost = info.lost_times.iter().map(|&model| match one_time {
+        Some(help) => reason(model, help),
+        None => keeps_resin_time(cx, model),
+    });
+    let same = info.same_times.iter();
+    let same = same.map(|&model| reason(model, ProfileText::ComesOutAsPart));
+    let why: Vec<String> = lost.chain(same).collect();
+    if why.is_empty() {
+        return;
+    }
+    let count = why.len().to_string();
+    let text = if why.len() == 1 {
+        ProfileText::TimeUnused
+    } else {
+        ProfileText::TimesUnused
+    };
+    ui.label(strings.format(text, &[("count", &count)]))
+        .on_hover_text(why.join("\n"));
 }
 
 /// The labels of the resin settings `names`, the normal layers' ones saying so as the bottom

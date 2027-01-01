@@ -40,6 +40,11 @@ Produces `Format::CxdlpV4` with whether it uses the pixel-pair code.
 - [ ] Tests: 50 percent gives 128 in `.ctb`, `.goo` and `.cxdlp`, for bottom and normal layers; a file read back gives the setting; with Anycubic and `.sl1` files it is named as left out when it is not 100; the bytes of a file at 100 percent are those of today.
 - [ ] Two fields after Bottom exposure: "Light power", "Bottom light power", percent, 1 to 100, start 100.
 
+## Task 3b: Only the settings a printer can use
+
+Files: vulcan-resin narrow.rs; vulcan-profile profile.rs; vulcan-ui profiles and properties; vulcan-cmd plate.rs, json.rs. Waits on 3; runs beside 4.
+- [ ] Tests: for one printer of each kind of file, the settings shown are those its file holds; a resin with a lift in two stages copied to a printer with one stage has the sum in stage 1, marked to check, and nothing in stage 2; a hidden value changes no byte of the file; the bar names rounded settings only.
+
 ## Task 4: Printers
 
 - [ ] The 13 rows of part A8 with a layer height range as the other machines have, `.cxdlp` and `.cxdlpv4` as kinds of file for a printer of one's own, the pair code for a screen of 15120 by 6230.

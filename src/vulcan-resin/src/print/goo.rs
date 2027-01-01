@@ -12,7 +12,10 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use super::bytes::{density, ending_of, field_text, rgb565, shortest, text_field, u16s, u32s};
+use super::bytes::{
+    density, ending_of, field_text, light_byte, light_power, rgb565, shortest, text_field, u16s,
+    u32s,
+};
 use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
 use super::reader::Heights;
 use super::scene::micron;
@@ -42,9 +45,6 @@ const FOOTER_BYTES: usize = 3 + MAGIC.len();
 /// A date that does not change, so that equal prints give equal files.
 const CREATE_TIME: &str = "2000-01-01 00:00:00";
 
-/// Full power of the light.
-const LIGHT_POWER: u16 = 255;
-
 /// The delay mode in which each rest has its own field.
 const REST_TIMES: u8 = 1;
 
@@ -68,6 +68,7 @@ impl Form for Goo {
             least_grey: 1,
             transitions: true,
             whole_numbers: false,
+            light_power: true,
         }
     }
 
@@ -193,7 +194,8 @@ fn header(job: &Job<'_>) -> Vec<u8> {
         f32s(&mut out, &bottom[stage]);
         f32s(&mut out, &normal[stage]);
     }
-    u16s(&mut out, &[LIGHT_POWER, LIGHT_POWER]);
+    let powers = [settings.bottom_light_power, settings.light_power];
+    u16s(&mut out, &powers.map(light_byte));
     // Whether each layer's own entry counts instead of the settings of this header, which only a
     // height that repeats needs: UVtools warns that some printers start at a wrong height when the
     // entries count. Otherwise the printer works out the transition layers from their number.
@@ -237,7 +239,8 @@ fn entry(settings: &PrintSettings, row: Row, code_bytes: u32) -> Vec<u8> {
     for stage in stages(&moves) {
         f32s(&mut out, &stage);
     }
-    u16s(&mut out, &[LIGHT_POWER]);
+    let power = settings.light_power_of_layer(row.layer);
+    u16s(&mut out, &[light_byte(power)]);
     out.extend_from_slice(&DELIMITER);
     u32s(&mut out, &[code_bytes]);
     out
@@ -408,8 +411,10 @@ fn read_header(header: &[u8], name: &str) -> Option<(PrintSettings, u32, u32)> {
     let bottom_layers = fields.u32();
     // Sixteen numbers: by group, then bottom ahead of normal, then distance and speed.
     let moved = [0.0; 16].map(|_| fields.number());
-    // The light power, whether layers have their own settings and the print time.
-    fields.skip(2 + 2 + 1 + 4);
+    let powers = [fields.u16(), fields.u16()];
+    let [bottom_power, power] = powers.map(|byte| light_power(byte.into()));
+    // Whether layers have their own settings, and the print time.
+    fields.skip(1 + 4);
     let volume_mm3 = fields.number();
     let grams = fields.number();
     // The cost and its currency.
@@ -446,6 +451,8 @@ fn read_header(header: &[u8], name: &str) -> Option<(PrintSettings, u32, u32)> {
         exposures: Exposures::default(),
         support_exposure_s: None,
         bottom_exposure_s,
+        light_power: power,
+        bottom_light_power: bottom_power,
         bottom_layers,
         transition_layers,
         bottom: moves(0, &rests[..3]),

@@ -219,6 +219,8 @@ fn a_resin_reads_out_of_a_print_file() {
         exposures: Exposures::default(),
         support_exposure_s: None,
         bottom_exposure_s: 33.0,
+        light_power: 1.0,
+        bottom_light_power: 1.0,
         bottom_layers: 4,
         transition_layers: 3,
         bottom: moves,
@@ -411,6 +413,8 @@ fn a_resin_is_read_from_each_kind_of_file() {
             exposures: Exposures::default(),
             support_exposure_s: None,
             bottom_exposure_s: 33.0,
+            light_power: 1.0,
+            bottom_light_power: 1.0,
             bottom_layers: 4,
             transition_layers: 3,
             bottom: moves,
@@ -432,6 +436,12 @@ fn a_resin_is_read_from_each_kind_of_file() {
                 ending: ending.to_owned(),
             },
         };
+        let holds_power = matches!(format, Format::Ctb | Format::Goo);
+        let settings = PrintSettings {
+            light_power: 0.5,
+            bottom_light_power: 0.2,
+            ..settings
+        };
         let path = bench.folder.join(format!("{file}.{ending}"));
         fs::rename(print_file(&bench.folder, &settings), &path).unwrap();
 
@@ -445,6 +455,9 @@ fn a_resin_is_read_from_each_kind_of_file() {
         assert_eq!(number(&value("normal_lift_1")), 6.0, "{ending}");
         assert_eq!(number(&value("bottom_lift_1_speed")), 1.0, "{ending}");
         assert!((number(&value("density")) - 1.15).abs() < 0.01, "{ending}");
+        let powers = if holds_power { [0.5, 0.2] } else { [1.0, 1.0] };
+        let read = ["light_power", "bottom_light_power"].map(|setting| number(&value(setting)));
+        assert_eq!(read, powers, "{ending}");
         assert_eq!(value("film"), Value::Text(String::new()), "{ending}");
         assert_eq!(value("maker"), Value::Text(String::new()), "{ending}");
         assert_eq!(
@@ -486,6 +499,8 @@ fn a_later_picture_of_a_print_file_reads_as_the_support_exposure() {
         },
         support_exposure_s: Some(3.5),
         bottom_exposure_s: 33.0,
+        light_power: 1.0,
+        bottom_light_power: 1.0,
         bottom_layers: 1,
         transition_layers: 0,
         bottom: moves,

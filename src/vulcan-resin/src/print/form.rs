@@ -7,6 +7,7 @@ use std::io::{self, Seek, Write};
 use super::anycubic::Anycubic;
 use super::ctb::Ctb;
 use super::cxdlp::Cxdlp;
+use super::cxdlpv4::CxdlpV4;
 use super::goo::Goo;
 use super::pwsz::Pwsz;
 use super::sl1::Sl1;
@@ -55,6 +56,8 @@ pub(super) struct Holds {
     /// lifts in millimetres, speeds in millimetres per second and the rest before exposure in
     /// seconds, at least 1.
     pub(super) whole_numbers: bool,
+    /// The file states the light power of the bottom and of the other layers.
+    pub(super) light_power: bool,
 }
 
 /// Everything that goes into one print file.
@@ -111,6 +114,7 @@ pub(super) fn form_of(file: &FileKind) -> Box<dyn Form> {
         }),
         Format::Ctb => Box::new(Ctb),
         Format::Cxdlp => Box::new(Cxdlp),
+        Format::CxdlpV4 { pairs } => Box::new(CxdlpV4 { pairs }),
         Format::Goo => Box::new(Goo {
             differences: file.ending != "prz",
         }),

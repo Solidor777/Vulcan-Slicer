@@ -35,6 +35,8 @@ fn settings() -> PrintSettings {
         exposures: Exposures::default(),
         support_exposure_s: None,
         bottom_exposure_s: 32.0,
+        light_power: 1.0,
+        bottom_light_power: 1.0,
         bottom_layers: 6,
         transition_layers: 4,
         bottom: moves([[3.0, 1.0], [5.0, 3.0]], [4.0, 2.0], [0.5, 1.0, 2.0]),
@@ -83,6 +85,7 @@ fn what_a_form_cannot_hold_gives_way_to_the_safer_side() {
         least_grey: 1,
         transitions: true,
         whole_numbers: false,
+        light_power: true,
     };
     let bottom = |setting| LeftOut::Move {
         bottom: true,
@@ -273,6 +276,7 @@ fn a_job_with_one_time_has_one_rest_also_where_layers_are_lit_again() {
         least_grey: 1,
         transitions: true,
         whole_numbers: false,
+        light_power: true,
     };
 
     let narrowed = rounded(narrowed_to(&once, holds).settings);
@@ -284,5 +288,44 @@ fn a_job_with_one_time_has_one_rest_also_where_layers_are_lit_again() {
             moves.rest_after_lift_s,
         ];
         assert_eq!(rests_s, [rest_s, 0.0, 0.0]);
+    }
+}
+
+#[test]
+fn a_file_without_a_place_for_light_power_states_full_light_and_names_nothing() {
+    let mut set = settings();
+    set.transition_layers = 0;
+    set.light_power = 0.5;
+    set.bottom_light_power = 0.8;
+    for (format, ending, held) in [
+        (Format::Pwsz, "pp1m", false),
+        (Format::Anycubic { version: 517 }, "px6s", false),
+        (Format::Sl1, "sl1", false),
+        (Format::Ctb, "ctb", true),
+        (Format::Goo, "goo", true),
+        (Format::Cxdlp, "cxdlp", true),
+    ] {
+        set.file = FileKind {
+            format,
+            ending: ending.to_owned(),
+        };
+
+        let narrowed = narrowed(&set);
+
+        assert_eq!(states_light_power(&set.file), held, "{ending}");
+        let written = &narrowed.settings;
+        let powers = [written.light_power, written.bottom_light_power];
+        let full_or_set = if held { [0.5, 0.8] } else { [1.0, 1.0] };
+        assert_eq!(powers, full_or_set, "{ending}");
+        let full = PrintSettings {
+            light_power: 1.0,
+            bottom_light_power: 1.0,
+            ..set.clone()
+        };
+        assert_eq!(
+            narrowed.left_out,
+            super::narrowed(&full).left_out,
+            "{ending}"
+        );
     }
 }

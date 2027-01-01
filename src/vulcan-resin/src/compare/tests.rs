@@ -55,6 +55,8 @@ fn settings() -> PrintSettings {
         exposures: Exposures::default(),
         support_exposure_s: None,
         bottom_exposure_s: 30.0,
+        light_power: 1.0,
+        bottom_light_power: 1.0,
         bottom_layers: 1,
         transition_layers: 0,
         bottom: moves,

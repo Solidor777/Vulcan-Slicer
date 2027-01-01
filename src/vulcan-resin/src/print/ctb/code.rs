@@ -5,19 +5,20 @@
 //! scrambling over them (`LayerRleCryptBuffer` and `XorKeystream`) and the runs of a picture in
 //! 15-bit colours (`EncodeChituImageRGB15Rle`).
 
+use crate::print::bytes::Table;
 use crate::raster::{LayerRuns, Run};
 
 /// The longest run of a layer the code can state.
 const LONGEST_RUN: u32 = 0x0FFF_FFFF;
 
 /// The grey nearest to `grey` that reading a layer can give for a lit pixel: an odd one, from 3.
-pub(super) fn nearest_grey(grey: u8) -> u8 {
+pub(in crate::print) fn nearest_grey(grey: u8) -> u8 {
     (grey | 1).max(3)
 }
 
 /// Compresses a layer. A grey keeps its upper seven bits, and a lit one gets at least the lowest
 /// lit code, so that grey 1 is not written as dark.
-pub(super) fn encode(layer: &LayerRuns) -> Vec<u8> {
+pub(in crate::print) fn encode(layer: &LayerRuns) -> Vec<u8> {
     let mut data = Vec::new();
     let mut open: Option<(u8, u32)> = None;
     for run in layer.runs() {
@@ -57,7 +58,7 @@ fn push_run(data: &mut Vec<u8>, grey: u8, length: u32) {
 
 /// Expands the runs of a layer of `pixels` pixels. `None` when a run is cut short or a lit one
 /// reaches past the screen.
-pub(super) fn decode(data: &[u8], pixels: u32) -> Option<Vec<Run>> {
+pub(in crate::print) fn decode(data: &[u8], pixels: u32) -> Option<Vec<Run>> {
     let mut runs = Vec::new();
     let mut at = 0u64;
     let mut bytes = data.iter().copied();
@@ -88,7 +89,7 @@ pub(super) fn decode(data: &[u8], pixels: u32) -> Option<Vec<Run>> {
 /// Scrambles the code of layer `index`, counted from 0, or takes the scrambling off again: each
 /// word of four bytes is added to without carry, from a stream that the file's `key` and the
 /// layer start. A key of 0 stands for a file whose layers are not scrambled.
-pub(super) fn scramble(data: &mut [u8], key: u32, index: u32) {
+pub(in crate::print) fn scramble(data: &mut [u8], key: u32, index: u32) {
     if key == 0 {
         return;
     }
@@ -111,9 +112,25 @@ const REPEATS: u16 = 0x20;
 /// The longest run of a picture.
 const LONGEST_PICTURE_RUN: u16 = 0x0FFF;
 
+/// Bytes of the record ahead of a picture's data.
+const PICTURE_HEAD_BYTES: u32 = 32;
+
+/// A picture of `size` as it stands at `at` in a file: where its data is and how long, four words
+/// of no use, then the data.
+pub(in crate::print) fn picture_record(size: [u32; 2], rgba: &[u8], at: u32) -> Vec<u8> {
+    let data = picture(rgba);
+    let mut record = Table::default();
+    for word in [size[0], size[1], at + PICTURE_HEAD_BYTES, data.len() as u32] {
+        record.u32(word);
+    }
+    record.zeros(4 * 4);
+    record.0.extend_from_slice(&data);
+    record.0
+}
+
 /// Compresses a picture into 16-bit words of five bits each of red, green and blue. A run of one
 /// or two dots is written out; a longer one is the colour and the number of its further dots.
-pub(super) fn picture(rgba: &[u8]) -> Vec<u8> {
+fn picture(rgba: &[u8]) -> Vec<u8> {
     let mut data = Vec::new();
     let mut open: Option<(u16, u16)> = None;
     for &[red, green, blue, _] in rgba.as_chunks::<4>().0 {

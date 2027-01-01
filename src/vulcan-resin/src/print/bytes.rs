@@ -5,9 +5,11 @@
 //! What the readers and writers of the print files share: words and numbers, fields of text,
 //! tables of little-endian numbers, and what a file's name, weight and volume tell.
 
+use std::io::{self, Write};
 use std::path::Path;
 
 use super::Picture;
+use super::form::WriteSeek;
 
 /// The checksum of Creality's print files, carried on from `sum`, which is 0 at the start of a
 /// file, over `bytes`: a CRC-32 that starts at 0 and is not inverted at the end.
@@ -17,6 +19,24 @@ pub(super) fn checksum(sum: u32, bytes: &[u8]) -> u32 {
     !crc.finalize()
 }
 
+/// A file that keeps the [`checksum`] of what has gone into it.
+pub(super) struct Summed<'a> {
+    pub(super) out: &'a mut dyn WriteSeek,
+    pub(super) sum: u32,
+}
+
+impl Write for Summed<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.out.write(bytes)?;
+        self.sum = checksum(self.sum, &bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
 /// A picture in 16 bits a dot, five of red, six of green and five of blue, laid over black.
 pub(super) fn rgb565(out: &mut Vec<u8>, picture: &Picture) {
     for dot in picture.rgba.as_chunks::<4>().0 {
@@ -24,6 +44,17 @@ pub(super) fn rgb565(out: &mut Vec<u8>, picture: &Picture) {
             [0, 1, 2].map(|colour| u16::from(dot[colour]) * u16::from(dot[3]) / 255);
         u16s(out, &[(red >> 3) << 11 | (green >> 2) << 5 | blue >> 3]);
     }
+}
+
+/// A light power of 0 to 1 as the files hold it, 0 to 255.
+pub(super) fn light_byte(power: f64) -> u16 {
+    (power * 255.0).round() as u16
+}
+
+/// The light power of 0 to 1 that a file states as `byte`, to the nearest hundredth and at least
+/// one hundredth, the least a resin holds.
+pub(super) fn light_power(byte: f64) -> f64 {
+    (byte / 255.0 * 100.0).round().max(1.0) / 100.0
 }
 
 /// `values` with the high byte first.

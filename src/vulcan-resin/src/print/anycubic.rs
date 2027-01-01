@@ -50,6 +50,7 @@ impl Form for Anycubic {
             least_grey: if self.on_off { planes::LEAST_GREY } else { 1 },
             transitions: true,
             whole_numbers: false,
+            light_power: false,
         }
     }
 
@@ -475,6 +476,8 @@ fn read(
         exposures: Exposures::default(),
         support_exposure_s: None,
         bottom_exposure_s: number(&head, 4),
+        light_power: 1.0,
+        bottom_light_power: 1.0,
         bottom_layers: number(&head, 5) as u32,
         transition_layers: word(&head, 18),
         bottom,

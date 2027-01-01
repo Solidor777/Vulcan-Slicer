@@ -9,7 +9,8 @@
 //! of their own for supports is left out where every part of a layer gets the same time. A form
 //! without transition layers gets none. A form of whole numbers gets each value rounded, half away
 //! from zero, and a value above 0 stays at least one step above it; the rest before exposure is at
-//! least 1 s there.
+//! least 1 s there. A form without a light power gets full light; no one is shown the setting
+//! for such a file, so nothing names it.
 
 use std::collections::BTreeSet;
 
@@ -85,6 +86,12 @@ pub fn narrowed(settings: &PrintSettings) -> Narrowed {
 /// itself and no setting of the movement changes what is written.
 pub fn states_movement(file: &FileKind) -> bool {
     form_of(file).holds().moving != Moving::Nothing
+}
+
+/// Whether files of this kind state how strong the light is. Where they do not, no setting of the
+/// light power changes what is written.
+pub fn states_light_power(file: &FileKind) -> bool {
+    form_of(file).holds().light_power
 }
 
 /// The settings of the movement that gave way. The order is that of [`LeftOut`] values: bottom
@@ -170,6 +177,10 @@ pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
         ] {
             whole_moves(moves, set, bottom, &mut gone);
         }
+    }
+    if !holds.light_power {
+        out.light_power = 1.0;
+        out.bottom_light_power = 1.0;
     }
     if settings.exposures.way == TimesWay::One
         && settings

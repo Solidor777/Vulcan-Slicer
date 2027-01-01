@@ -462,6 +462,10 @@ fn resin_fields() -> Vec<Field> {
         number(name, label, Unit::Second, max, 0.0, help)
     };
     let layers = |name: &str, label: &str, help: &str| whole(name, label, 0, 200, 0, help);
+    // A share of full light, which the window shows as a percentage.
+    let light = |name: &str, label: &str, help: &str| {
+        ranged(name, label, Unit::Dimensionless, [0.01, 1.0], 1.0, help)
+    };
 
     let mut exposure = vec![
         needed(number(
@@ -484,6 +488,16 @@ fn resin_fields() -> Vec<Field> {
             600.0,
             "How long the first layers are lit. Longer makes the print stick to the plate.",
         )),
+        light(
+            "light_power",
+            "Light power",
+            "How much of the time the light is on while a normal layer is lit. Less than full needs a longer exposure. The printer switches the light on and off very quickly for this.",
+        ),
+        light(
+            "bottom_light_power",
+            "Bottom light power",
+            "How much of the time the light is on while a bottom layer is lit. Less than full needs a longer exposure. The printer switches the light on and off very quickly for this.",
+        ),
         Field {
             zero_is_empty: true,
             ..seconds(

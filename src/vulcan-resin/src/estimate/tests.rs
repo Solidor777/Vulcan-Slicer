@@ -23,6 +23,8 @@ fn settings() -> PrintSettings {
         exposures: Exposures::default(),
         support_exposure_s: None,
         bottom_exposure_s: 32.0,
+        light_power: 1.0,
+        bottom_light_power: 1.0,
         bottom_layers: 2,
         transition_layers: 2,
         // 3 + 2 s up, 1 + 3 s down and 8 s of rests: 17 s a layer besides its exposure.

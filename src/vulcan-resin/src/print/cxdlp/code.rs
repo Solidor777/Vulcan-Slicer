@@ -4,7 +4,7 @@
 //! column, each six bytes with the first row, the last row, the column and the grey. Translated
 //! from UVtools (AGPL-3.0), `CrealityCXDLPFile.cs`.
 
-use crate::checks::cure;
+use super::largest_piece;
 use crate::raster::{LayerRuns, Run};
 
 /// Bytes of one run.
@@ -15,16 +15,10 @@ type Line = (u32, u32, u32, u8);
 
 /// The lit pixels of the largest piece of `runs`, the number of runs, the runs and a delimiter.
 pub(super) fn encode(runs: &LayerRuns) -> Vec<u8> {
-    let pixels = [runs.width(), runs.height()];
-    let largest = cure(runs, pixels, [1.0, 1.0])
-        .pieces()
-        .iter()
-        .map(|piece| piece.lit_pixels)
-        .max()
-        .unwrap_or(0);
+    let largest = largest_piece(runs);
     let lines = lines(runs);
     let mut out = Vec::with_capacity(10 + lines.len() * LINE_BYTES);
-    out.extend_from_slice(&(largest as u32).to_be_bytes());
+    out.extend_from_slice(&largest.to_be_bytes());
     out.extend_from_slice(&(lines.len() as u32).to_be_bytes());
     for (x, first, last, grey) in lines {
         // 13 bits of the first row, 13 of the last and 14 of the column.

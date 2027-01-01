@@ -7,6 +7,7 @@ mod bytes;
 mod code;
 mod ctb;
 mod cxdlp;
+mod cxdlpv4;
 mod form;
 mod goo;
 mod layers;
@@ -27,7 +28,7 @@ use vulcan_io::{file_name, io_failure};
 
 pub use code::{grey_png, layer_png, picture_png};
 pub use layers::{LayerFacts, LayerFile, Layers, PackedLayer, Row, pack, write_print};
-pub use narrow::{LeftOut, MoveSetting, Narrowed, narrowed, states_movement};
+pub use narrow::{LeftOut, MoveSetting, Narrowed, narrowed, states_light_power, states_movement};
 pub use reader::PrintFile;
 pub use times::{Exposures, SAME_TIME_S, TimePlan, TimesWay, plan_times};
 
@@ -51,6 +52,11 @@ pub enum Format {
     Sl1,
     /// The file of Creality's printers, `.cxdlp`, version 3.
     Cxdlp,
+    /// The file of Creality's newer printers, `.cxdlpv4`, version 4.
+    CxdlpV4 {
+        /// Whether layers are coded in pairs of pixels in 8 greys, as the HALOT-X1 reads them.
+        pairs: bool,
+    },
 }
 
 /// What kind of file a machine reads.
@@ -189,6 +195,10 @@ pub struct PrintSettings {
     pub support_exposure_s: Option<f64>,
     /// How long a bottom layer is lit, seconds.
     pub bottom_exposure_s: f64,
+    /// The share of the time the light is on while a layer other than a bottom one is lit, 0 to 1.
+    pub light_power: f64,
+    /// The same for the bottom layers.
+    pub bottom_light_power: f64,
     /// How many first layers get the bottom values.
     pub bottom_layers: u32,
     /// How many layers step from the bottom exposure to the normal one.
@@ -247,6 +257,12 @@ pub enum PrintError {
         file: String,
         /// The version it states.
         version: u16,
+    },
+    /// The file holds its layers scrambled with a key.
+    #[error("{file} is encrypted, so it cannot be read.")]
+    Encrypted {
+        /// The file's name.
+        file: String,
     },
     /// The layers are larger than the file's form can address.
     #[error("This file would be larger than its format allows.")]

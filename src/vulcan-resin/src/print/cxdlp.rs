@@ -13,10 +13,11 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use super::bytes::{checksum, ending_of, rgb565, u16s, u32s};
+use super::bytes::{Summed, ending_of, light_byte, light_power, rgb565, u16s, u32s};
 use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
 use super::scene::micron;
 use super::{Exposures, FileKind, Format, Moves, PrintError, PrintSettings, TimesWay, Travel};
+use crate::checks::cure;
 use crate::raster::{Edges, LayerRuns, Run, Screen};
 
 /// The sizes of the three preview pictures.
@@ -37,9 +38,6 @@ const DELIMITER: [u8; 2] = [0x0D, 0x0A];
 /// Bytes of the header that are kept free.
 const RESERVED_BYTES: usize = 64;
 
-/// Full power of the light.
-const LIGHT_POWER: u16 = 255;
-
 /// The writer of the form.
 pub(super) struct Cxdlp;
 
@@ -53,6 +51,7 @@ impl Form for Cxdlp {
             least_grey: 1,
             transitions: false,
             whole_numbers: true,
+            light_power: true,
         }
     }
 
@@ -79,19 +78,7 @@ impl Form for Cxdlp {
         job: &Job<'_>,
         step: &mut dyn FnMut(f32) -> bool,
     ) -> io::Result<bool> {
-        let screen = &job.settings.screen;
-        let pixel_mm2 = (screen.size_mm[0] / f64::from(screen.pixels[0]))
-            * (screen.size_mm[1] / f64::from(screen.pixels[1]));
-        // The area of each layer's largest piece, square millimetres times 1000.
-        let areas = job
-            .layers
-            .codes()?
-            .map(|code| {
-                let code = code?;
-                let pixels = u32::from_be_bytes([code[0], code[1], code[2], code[3]]);
-                Ok((f64::from(pixels) * pixel_mm2 * 1000.0) as u32)
-            })
-            .collect::<io::Result<Vec<u32>>>()?;
+        let areas = areas(job)?;
 
         let mut out = Summed { out, sum: 0 };
         out.write_all(&header(job))?;
@@ -116,22 +103,32 @@ impl Form for Cxdlp {
     }
 }
 
-/// A file that keeps the checksum of what has gone into it.
-struct Summed<'a> {
-    out: &'a mut dyn WriteSeek,
-    sum: u32,
+/// The area of each picture's largest piece, square millimetres times 1000. Each picture's code
+/// starts with the lit pixels of that piece, four bytes, the high one first.
+pub(super) fn areas(job: &Job<'_>) -> io::Result<Vec<u32>> {
+    let screen = &job.settings.screen;
+    let pixel_mm2 = (screen.size_mm[0] / f64::from(screen.pixels[0]))
+        * (screen.size_mm[1] / f64::from(screen.pixels[1]));
+    job.layers
+        .codes()?
+        .map(|code| {
+            let code = code?;
+            let pixels = u32::from_be_bytes([code[0], code[1], code[2], code[3]]);
+            Ok((f64::from(pixels) * pixel_mm2 * 1000.0) as u32)
+        })
+        .collect()
 }
 
-impl Write for Summed<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let written = self.out.write(bytes)?;
-        self.sum = checksum(self.sum, &bytes[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.out.flush()
-    }
+/// The lit pixels of the largest piece of `runs`.
+pub(super) fn largest_piece(runs: &LayerRuns) -> u32 {
+    let pixels = [runs.width(), runs.height()];
+    let largest = cure(runs, pixels, [1.0, 1.0])
+        .pieces()
+        .iter()
+        .map(|piece| piece.lit_pixels)
+        .max()
+        .unwrap_or(0);
+    largest as u32
 }
 
 /// The header, the pictures and the settings, up to the table of areas.
@@ -179,8 +176,8 @@ fn header(job: &Job<'_>) -> Vec<u8> {
             whole(normal.lift[0].height_mm),
             whole(normal.lift[0].speed_mm_s),
             whole(normal.down_speed_mm_s[0]),
-            LIGHT_POWER,
-            LIGHT_POWER,
+            light_byte(settings.bottom_light_power),
+            light_byte(settings.light_power),
         ],
     );
     out
@@ -210,7 +207,7 @@ fn version_block(settings: &PrintSettings) -> Vec<u8> {
 }
 
 /// A text behind its length, ending in a zero that the length counts.
-fn string(out: &mut Vec<u8>, text: &str) {
+pub(super) fn string(out: &mut Vec<u8>, text: &str) {
     u32s(out, &[text.len() as u32 + 1]);
     out.extend_from_slice(text.as_bytes());
     out.push(0);
@@ -323,9 +320,8 @@ fn read_rest(
         lift_mm,
         lift_mm_s,
         down_mm_s,
-        // The light power of the bottom and of the other layers.
-        _,
-        _,
+        bottom_power,
+        power,
     ] = numbers;
     // The table of areas and its delimiter, the program's name, then the resin's.
     file.seek_relative(i64::from(layers) * 4 + DELIMITER.len() as i64)?;
@@ -380,6 +376,8 @@ fn read_rest(
         exposures: Exposures::default(),
         support_exposure_s: None,
         bottom_exposure_s,
+        light_power: light_power(power),
+        bottom_light_power: light_power(bottom_power),
         bottom_layers: bottom_layers as u32,
         transition_layers: 0,
         bottom: moves(bottom_lift_mm, bottom_lift_mm_s),
@@ -404,11 +402,11 @@ fn read_rest(
     Ok((settings, codes))
 }
 
-fn damaged() -> io::Error {
+pub(super) fn damaged() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
 
-fn read_u16(file: &mut impl Read) -> io::Result<u16> {
+pub(super) fn read_u16(file: &mut impl Read) -> io::Result<u16> {
     let mut bytes = [0; 2];
     file.read_exact(&mut bytes)?;
     Ok(u16::from_be_bytes(bytes))
@@ -431,7 +429,7 @@ fn read_bytes(file: &mut impl Read, length: u32) -> io::Result<Vec<u8>> {
 }
 
 /// A text as [`string`] writes it.
-fn read_string(file: &mut impl Read) -> io::Result<String> {
+pub(super) fn read_string(file: &mut impl Read) -> io::Result<String> {
     let length = read_u32(file)?;
     let bytes = read_bytes(file, length)?;
     let text = bytes.split(|&byte| byte == 0).next().unwrap_or_default();

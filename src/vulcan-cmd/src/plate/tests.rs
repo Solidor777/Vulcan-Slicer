@@ -11,8 +11,8 @@ use vulcan_resin::print::{
 use vulcan_resin::raster::{Rings, draw};
 
 use super::{
-    changes, left_out, left_out_of, machine, missing, picked_resin, print_settings, times_way,
-    tried, ways,
+    changes, left_out, left_out_of, machine, missing, no_place_for, picked_resin, print_settings,
+    times_way, tried, ways,
 };
 use crate::engine::Ran;
 use crate::fixtures::cmd;
@@ -548,4 +548,34 @@ fn a_new_project_takes_no_resin_of_another_printer() {
 
     let document = bench.engine.session().editor().document();
     assert!(picked_resin(document, bench.plate()).is_none());
+}
+
+#[test]
+fn light_power_has_no_place_in_the_files_of_some_printers() {
+    let mut bench = Bench::new("light-power");
+    bench.resin("My grey", 2.4, 30.0);
+    bench.pick_resin("My grey");
+    let absent = |bench: &Bench| {
+        let document = bench.engine.session().editor().document();
+        let machine = machine(document, bench.plate()).unwrap();
+        ["light_power", "bottom_light_power", "exposure"]
+            .map(|setting| no_place_for(&machine, setting))
+    };
+    bench.change("light_power", 0.5);
+    bench.change("bottom_light_power", 0.8);
+
+    assert_eq!(absent(&bench), [true, true, false]);
+    let document = bench.engine.session().editor().document();
+    let named = left_out(document, bench.plate());
+    assert!(
+        named
+            .iter()
+            .all(|name| !name.as_str().contains("light_power"))
+    );
+
+    let plate = Value::Ref(Some(bench.plate()));
+    let name = Value::Text("Elegoo Saturn".to_owned());
+    bench.run("plate.set_machine", &[("plate", plate), ("name", name)]);
+
+    assert_eq!(absent(&bench), [false; 3]);
 }

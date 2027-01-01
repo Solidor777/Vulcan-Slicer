@@ -67,6 +67,7 @@ impl Form for Sl1 {
             least_grey: 1,
             transitions: true,
             whole_numbers: false,
+            light_power: false,
         }
     }
 
@@ -476,6 +477,8 @@ pub(super) fn open(
         exposures: Exposures::default(),
         support_exposure_s: None,
         bottom_exposure_s: number(&config, "expTimeFirst"),
+        light_power: 1.0,
+        bottom_light_power: 1.0,
         // The printer lights the first layer alone at the full bottom exposure.
         bottom_layers: 1,
         transition_layers: (number(&config, "numFade") as u32).saturating_sub(FADE_ENDS),

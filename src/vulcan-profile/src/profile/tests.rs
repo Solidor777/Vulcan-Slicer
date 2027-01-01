@@ -109,3 +109,18 @@ fn a_profile_without_the_new_settings_starts_automatic() {
     );
     assert!(!resin.to_text().contains("support_exposure"));
 }
+
+#[test]
+fn a_resin_without_a_light_power_starts_at_full() {
+    let text = r#"{"vulcan": "resin", "version": 1, "name": "Old", "values": {}}"#;
+
+    let resin = Profile::from_text(text).unwrap();
+
+    let full = Value::Number {
+        value: 1.0,
+        unit: vulcan_graph::Unit::Dimensionless,
+    };
+    for setting in ["light_power", "bottom_light_power"] {
+        assert_eq!(resin.values.get(&name(setting)), Some(&full), "{setting}");
+    }
+}

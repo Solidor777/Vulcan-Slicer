@@ -9,7 +9,7 @@
 //! so covers the movement too. The pause written is the rest plus the time of the movement, by
 //! `LightOffDelayC` of UVtools' `OperationCalculator`.
 
-mod code;
+pub(super) mod code;
 #[cfg(test)]
 mod tests;
 
@@ -17,7 +17,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use super::bytes::{Table, density, ending_of, number, word};
+use super::bytes::{Table, density, ending_of, light_byte, light_power, number, word};
 use super::form::{Form, Holds, Job, Moving, Resting, WriteSeek};
 use super::reader::Heights;
 use super::{FileKind, Format, Moves, PrintError, PrintSettings, TimesWay, Travel};
@@ -40,7 +40,6 @@ const KEY: u32 = 0x5643_5342;
 const PICTURE_SIZES: [[u32; 2]; 2] = [[400, 300], [200, 125]];
 
 const HEADER_BYTES: u32 = 112;
-const PICTURE_HEAD_BYTES: u32 = 32;
 const PARAMETER_BYTES: u32 = 60;
 /// The slicer's table without the machine's name, which follows it.
 const SLICER_BYTES: u32 = 76;
@@ -52,9 +51,6 @@ const LONG_ROW_BYTES: u32 = 84;
 /// The bytes of one page. A row states where its data lies as a page and a place in it, which
 /// reaches past the 4 GB of a 32-bit place.
 const PAGE_BYTES: u64 = 1 << 32;
-
-/// The duty of the light source: full.
-const FULL_LIGHT: u16 = 255;
 
 /// The version of the program that the source's notes give for files of version 3.
 const SOFTWARE_VERSION: u32 = 0x0106_0300;
@@ -72,6 +68,7 @@ impl Form for Ctb {
             least_grey: 1,
             transitions: true,
             whole_numbers: false,
+            light_power: true,
         }
     }
 
@@ -108,15 +105,7 @@ impl Form for Ctb {
         let mut picture_at = [0; 2];
         for (at, picture) in picture_at.iter_mut().zip(job.pictures) {
             *at = position(out)?;
-            let data = code::picture(&picture.rgba);
-            let mut head = Table::default();
-            head.u32(picture.size[0]);
-            head.u32(picture.size[1]);
-            head.u32(*at + PICTURE_HEAD_BYTES);
-            head.u32(data.len() as u32);
-            head.zeros(4 * 4);
-            out.write_all(&head.0)?;
-            out.write_all(&data)?;
+            out.write_all(&code::picture_record(picture.size, &picture.rgba, *at))?;
         }
         let parameters_at = position(out)?;
         out.write_all(&parameters(job))?;
@@ -160,7 +149,7 @@ impl Form for Ctb {
             row.f32(moves.down_speed_mm_s[0] * 60.0);
             // No second stage of the way down and no rests of their own.
             row.zeros(5 * 4);
-            row.f32(FULL_LIGHT.into());
+            row.f32(light_byte(settings.light_power_of_layer(index)).into());
             out.write_all(&row.0)?;
             out.write_all(&data)?;
         }
@@ -193,8 +182,8 @@ impl Form for Ctb {
         header.u32(PARAMETER_BYTES);
         // Each row is in the file once; the greys are in its code.
         header.u32(1);
-        header.u16(FULL_LIGHT);
-        header.u16(FULL_LIGHT);
+        header.u16(light_byte(settings.light_power));
+        header.u16(light_byte(settings.bottom_light_power));
         header.u32(KEY);
         header.u32(slicer_at);
         header.u32(SLICER_BYTES);
@@ -389,6 +378,9 @@ pub(super) fn open(
         exposures: heights.exposures(),
         support_exposure_s: None,
         bottom_exposure_s: number(&header, 10),
+        // The two light powers share a word, that of the normal layers first.
+        light_power: light_power(f64::from(word(&header, 24) & 0xFFFF)),
+        bottom_light_power: light_power(f64::from(word(&header, 24) >> 16)),
         bottom_layers: word(&header, 12),
         transition_layers: word(&slicer, 15),
         bottom: moves(0, 1, 8),

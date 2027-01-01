@@ -48,6 +48,8 @@ fn settings() -> PrintSettings {
         exposures: Exposures::default(),
         support_exposure_s: None,
         bottom_exposure_s: 33.0,
+        light_power: 1.0,
+        bottom_light_power: 1.0,
         bottom_layers: 3,
         transition_layers: 4,
         bottom: Moves {
@@ -276,4 +278,35 @@ fn a_height_lit_twice_reads_back() {
     // of the way down.
     assert_eq!([30, 34].map(number_at), [0.1, 78.0]);
     assert_eq!([46, 50].map(number_at), [0.1, 54.0]);
+}
+
+#[test]
+fn the_light_power_is_in_the_header_and_in_every_layer() {
+    let folder = Folder::new("light-power");
+    let mut settings = settings();
+    settings.light_power = 0.5;
+    settings.bottom_light_power = 0.2;
+    let drawn: Vec<LayerRuns> = (0..4).map(greys).collect();
+
+    let target = written(&folder, &Goo { differences: true }, &settings, &drawn);
+
+    let bytes = fs::read(&target).unwrap();
+    // The bottom layers' power, then the normal ones', ahead of the mark of the entries.
+    let header = HEADER_BYTES as usize;
+    assert_eq!(bytes[header - 36..header - 32], [0, 51, 0, 128]);
+    let mut at = header;
+    let mut powers = Vec::new();
+    for _ in 0..4 {
+        powers.push(u16::from_be_bytes([
+            bytes[at + ENTRY_BYTES - 8],
+            bytes[at + ENTRY_BYTES - 7],
+        ]));
+        let length = &bytes[at + ENTRY_BYTES - 4..at + ENTRY_BYTES];
+        let length = u32::from_be_bytes(length.try_into().unwrap());
+        at += ENTRY_BYTES + length as usize + DELIMITER.len();
+    }
+    // Three bottom layers, then a transition layer.
+    assert_eq!(powers, [51, 51, 51, 128]);
+    let (read, _, _) = read(&target);
+    assert_eq!([read.light_power, read.bottom_light_power], [0.5, 0.2]);
 }

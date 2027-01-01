@@ -481,6 +481,22 @@ fn a_model_1_mm_over_the_edge_is_named_and_not_sliced() {
 }
 
 #[test]
+fn a_new_light_power_keeps_the_slice() {
+    let folder = Folder::new("light-power");
+    let mut plate = Plate::new(&folder, 2, &resin(""));
+    plate.slice();
+    let step = first(&plate.engine, SLICE);
+    let half = Value::Number {
+        value: 0.5,
+        unit: vulcan_graph::Unit::Dimensionless,
+    };
+
+    plate.set_step(step, "light_power", half);
+
+    assert_eq!(plate.info().state, SliceState::Ready);
+}
+
+#[test]
 fn a_missing_exposure_stops_the_save() {
     let folder = Folder::new("missing");
     let mut plate = Plate::new(&folder, 2, &resin("bottom_exposure"));

@@ -6,7 +6,7 @@
 
 use vulcan_cmd::CommandId;
 use vulcan_cmd::objects::{PlaceTarget, place_target};
-use vulcan_cmd::plate::{changes, machine, picked_resin};
+use vulcan_cmd::plate::{changes, machine, no_place_for, picked_resin};
 use vulcan_cmd::slice::SliceInfo;
 use vulcan_graph::frames::keeps_upright;
 use vulcan_graph::scene::{
@@ -634,6 +634,8 @@ pub(crate) fn setting_rows(
     // a step would be a tilt or a height.
     let tilted =
         on_supports.is_some_and(|model| !keeps_upright(cx.evaluator().frames().start(model)));
+    let slice = slice_step(document).filter(|&(_, step)| existing == [step]);
+    let printer = slice.and_then(|(plate, _)| machine(document, plate));
     let shown: Vec<&ParamDef> = common_params(&objects, catalog)
         .into_iter()
         .filter(|def| {
@@ -646,13 +648,15 @@ pub(crate) fn setting_rows(
                 && !(later && OF_FIRST_SUPPORTS.contains(&name))
                 && !(on_supports.is_some() && SCALE_OF_PLACE.contains(&name))
                 && !(objects.len() == 1 && shape::unused(first, name))
+                && !printer
+                    .as_ref()
+                    .is_some_and(|printer| no_place_for(printer, name))
         })
         .collect();
     let properties = kind
         .map(|schema| rows_by_property(&schema.params, &shown))
         .unwrap_or_default();
     let headed = properties.len() > 1;
-    let slice = slice_step(document).filter(|&(_, step)| existing == [step]);
     let resin = slice.and_then(|(plate, _)| picked_resin(document, plate));
     let fill: Option<ParamName> = slice.and_then(|_| ui.data(|data| data.get_temp(fill_in_id())));
     let columns = Columns::of(ui, strings, &properties);

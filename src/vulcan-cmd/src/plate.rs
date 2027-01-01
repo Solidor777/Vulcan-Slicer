@@ -13,7 +13,7 @@ use vulcan_graph::{
 use vulcan_profile::{Field, Group, Kind, MachineValues, Profile, photon_p1_max};
 use vulcan_resin::print::{
     Exposures, FileKind, Format, LeftOut, MoveSetting, Moves, PrintSettings, TimesWay, Travel,
-    narrowed, plan_times, states_movement, ways_of,
+    narrowed, plan_times, states_light_power, states_movement, ways_of,
 };
 use vulcan_resin::raster::{Edges, Screen};
 
@@ -170,6 +170,13 @@ pub fn missing(machine: Option<&Profile>, resin: &Profile) -> Vec<&'static Field
     missing
 }
 
+/// Whether the files of `machine` have no place for the resin setting called `setting`, so that
+/// it is not shown for that printer.
+pub fn no_place_for(machine: &Profile, setting: &str) -> bool {
+    matches!(setting, "light_power" | "bottom_light_power")
+        && !states_light_power(&file_kind(&MachineValues::of(machine)))
+}
+
 /// The first setting that `machine` lacks to stand on a plate. A missing ending only keeps a
 /// print file from being saved.
 pub(crate) fn lacking(machine: &Profile) -> Option<&'static Field> {
@@ -246,7 +253,11 @@ fn times_way_of(machine: &MachineValues) -> TimesWay {
         "automatic" => match file.format {
             Format::Ctb => TimesWay::Again,
             Format::Pwsz => TimesWay::Second,
-            Format::Anycubic { .. } | Format::Cxdlp | Format::Goo | Format::Sl1 => TimesWay::One,
+            Format::Anycubic { .. }
+            | Format::Cxdlp
+            | Format::CxdlpV4 { .. }
+            | Format::Goo
+            | Format::Sl1 => TimesWay::One,
         },
         "again" => TimesWay::Again,
         "second" => TimesWay::Second,
@@ -343,6 +354,8 @@ fn settings_of<'a>(
         // A resin that leaves it empty holds no value, or 0.
         support_exposure_s: number("support_exposure").filter(|&support_s| support_s > 0.0),
         bottom_exposure_s: number("bottom_exposure")?,
+        light_power: number("light_power")?,
+        bottom_light_power: number("bottom_light_power")?,
         bottom_layers: whole("bottom_layers")?,
         transition_layers: whole("transition_layers")?,
         bottom: moves("bottom")?,

@@ -29,6 +29,15 @@ impl PrintSettings {
         self.bottom_layers + self.transition_layers
     }
 
+    /// The light power of layer `index`, 0 to 1.
+    pub fn light_power_of_layer(&self, index: u32) -> f64 {
+        if index < self.bottom_layers {
+            self.bottom_light_power
+        } else {
+            self.light_power
+        }
+    }
+
     /// The movement of layer `index`.
     pub fn moves_of_layer(&self, index: u32) -> &Moves {
         if index < self.bottom_layers {

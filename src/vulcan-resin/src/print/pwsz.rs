@@ -37,6 +37,7 @@ impl Form for Pwsz {
             least_grey: 1,
             transitions: true,
             whole_numbers: false,
+            light_power: false,
         }
     }
 

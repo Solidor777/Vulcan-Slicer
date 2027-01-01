@@ -49,6 +49,8 @@ fn settings() -> PrintSettings {
         exposures: Exposures::default(),
         support_exposure_s: None,
         bottom_exposure_s: 33.0,
+        light_power: 1.0,
+        bottom_light_power: 1.0,
         bottom_layers: 2,
         transition_layers: 3,
         bottom: Moves {
@@ -284,4 +286,29 @@ fn a_height_lit_twice_reads_back() {
     assert_eq!([number_at(lift), number_at(lift + 4)], [0.1, 180.0]);
     // The way down, after two words that are empty.
     assert_eq!(number_at(lift + 4 * 4), 45.0);
+}
+
+#[test]
+fn the_light_power_is_in_the_header_and_in_every_layer() {
+    let folder = Folder::new("light-power");
+    let target = folder.0.join("print.ctb");
+    let mut settings = settings();
+    settings.light_power = 0.5;
+    settings.bottom_light_power = 0.2;
+
+    write(&target, &settings, &drawn());
+
+    let bytes = fs::read(&target).unwrap();
+    // The light of the normal layers, then that of the bottom ones.
+    assert_eq!(bytes[96..100], [128, 0, 51, 0]);
+    let table_at = word(&bytes, 16) as usize;
+    let layer_power = |layer: usize| {
+        let row = &bytes[table_at + layer * ROW_BYTES as usize..];
+        // The light is the last number of the long row, which ends where the data starts.
+        let data_at = word(row, 3) as usize;
+        number(&bytes[data_at - 4..], 0)
+    };
+    assert_eq!([0, 1, 2, 11].map(layer_power), [51.0, 51.0, 128.0, 128.0]);
+    let (read, _, _) = open_at(&target).unwrap();
+    assert_eq!([read.light_power, read.bottom_light_power], [0.5, 0.2]);
 }

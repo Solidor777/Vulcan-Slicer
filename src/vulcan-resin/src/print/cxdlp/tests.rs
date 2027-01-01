@@ -4,6 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::*;
+use crate::print::bytes::checksum;
 use crate::print::{
     Exposures, FileKind, LayerFile, Moves, Picture, PrintError, PrintFile, PrintSettings, TimesWay,
     Travel, pack, picture_sizes, plan_times, write_print,
@@ -61,6 +62,8 @@ fn settings() -> PrintSettings {
         exposures: Exposures::default(),
         support_exposure_s: None,
         bottom_exposure_s: 33.0,
+        light_power: 1.0,
+        bottom_light_power: 1.0,
         bottom_layers: 2,
         transition_layers: 0,
         bottom: moves(7.0, 1.0),
@@ -164,16 +167,38 @@ fn a_cxdlp_file_reads_back_unchanged() {
     let bytes = fs::read(&target).unwrap();
     let (body, sum) = bytes.split_at(bytes.len() - 4);
     assert_eq!(sum, checksum(0, body).to_be_bytes());
-    // The light power of the bottom and of the other layers, behind the three pictures, the
-    // sizes and nine numbers.
+    // Full light power, for the bottom and for the other layers.
+    let power = power_at();
+    assert_eq!(bytes[power..power + 4], [0, 255, 0, 255]);
+}
+
+#[test]
+fn the_light_power_of_bottom_and_of_other_layers_is_written() {
+    let folder = Folder::new("light-power");
+    let mut settings = settings();
+    settings.light_power = 0.5;
+    settings.bottom_light_power = 0.2;
+
+    let target = written(&folder, &settings, &[layer(&[])]);
+
+    // The bottom layers' power, then the normal ones'.
+    let bytes = fs::read(&target).unwrap();
+    let power = power_at();
+    assert_eq!(bytes[power..power + 4], [0, 51, 0, 128]);
+    let read = PrintFile::open(&target).unwrap();
+    assert_eq!(read.settings(), &settings);
+}
+
+/// Where the two light powers stand in a file of [`settings`]: behind the three pictures, the
+/// sizes and nine numbers.
+fn power_at() -> usize {
     let pictures: usize = [116, 290, 290].map(|side| side * side * 2 + 2).iter().sum();
     let header = 15 + 4 + "CL-60\0".len() + 6 + 64;
     let texts: usize = ["68.04", "51.5", "0.05"]
         .map(|text| 4 + 2 * text.len())
         .iter()
         .sum();
-    let power = header + pictures + texts + 9 * 2;
-    assert_eq!(bytes[power..power + 4], [0, 255, 0, 255]);
+    header + pictures + texts + 9 * 2
 }
 
 #[test]

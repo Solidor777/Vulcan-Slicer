@@ -49,6 +49,8 @@ fn settings() -> PrintSettings {
         exposures: Exposures::default(),
         support_exposure_s: None,
         bottom_exposure_s: 33.0,
+        light_power: 1.0,
+        bottom_light_power: 1.0,
         bottom_layers: 1,
         transition_layers: 1,
         bottom: Moves {
@@ -386,6 +388,7 @@ impl Form for Limited {
             least_grey: 1,
             transitions: true,
             whole_numbers: false,
+            light_power: true,
         }
     }
 

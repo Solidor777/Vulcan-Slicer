@@ -16,6 +16,7 @@ use super::anycubic::{self, AnycubicFile};
 use super::bytes::shortest;
 use super::ctb::{self, CtbFile};
 use super::cxdlp::{self, CxdlpFile};
+use super::cxdlpv4::{self, CxdlpV4File};
 use super::goo::{self, GooFile};
 use super::pwsz::{layer_name, support_name};
 use super::settings::{LAYERS, MACHINE, PLAIN_ANTI_COUNT};
@@ -34,7 +35,8 @@ use crate::raster::{Edges, LayerRuns, Screen};
 /// blur, the smoothing between layers, and the speeds of a second stage that is not there. Its
 /// screen reads as mirrored. The other forms lack more: the maker and the type of the resin, the
 /// film and the temperature, and an older Anycubic file the name of the resin too. A `.cxdlp` file
-/// states no height of the machine and no density, and its screen reads as not mirrored.
+/// states no height of the machine and no density, and its screen reads as not mirrored. A
+/// `.cxdlpv4` file states no name of the resin.
 pub struct PrintFile {
     path: PathBuf,
     open: Open,
@@ -107,6 +109,7 @@ enum Open {
     Anycubic(AnycubicFile),
     Ctb(CtbFile),
     Cxdlp(CxdlpFile),
+    CxdlpV4(CxdlpV4File),
     Goo(GooFile),
     Sl1(Sl1File),
 }
@@ -138,8 +141,17 @@ impl PrintFile {
             let (settings, layers, file) = ctb::open(BufReader::new(file), &name)?;
             Ok(opened((settings, layers, Open::Ctb(file))))
         } else if first == *cxdlp::FAMILY {
-            let (settings, layers, file) = cxdlp::open(BufReader::new(file), &name)?;
-            Ok(opened((settings, layers, Open::Cxdlp(file))))
+            // Both of Creality's forms open alike and state their version behind the mark.
+            let mut head = [0; cxdlp::MAGIC.len() + 2];
+            file.read_exact(&mut head).map_err(failed)?;
+            file.rewind().map_err(failed)?;
+            if head.ends_with(&cxdlpv4::VERSION.to_be_bytes()) {
+                let (settings, layers, file) = cxdlpv4::open(BufReader::new(file), &name)?;
+                Ok(opened((settings, layers, Open::CxdlpV4(file))))
+            } else {
+                let (settings, layers, file) = cxdlp::open(BufReader::new(file), &name)?;
+                Ok(opened((settings, layers, Open::Cxdlp(file))))
+            }
         } else if first.starts_with(b"V3.0") {
             let (settings, layers, file) = goo::open(BufReader::new(file), &name)?;
             Ok(opened((settings, layers, Open::Goo(file))))
@@ -199,6 +211,7 @@ impl PrintFile {
         let heights = match &self.open {
             Open::Ctb(file) => &file.heights,
             Open::Goo(file) => &file.heights,
+            Open::CxdlpV4(file) => &file.heights,
             Open::Pwsz(_) | Open::Anycubic(_) | Open::Cxdlp(_) | Open::Sl1(_) => {
                 return Ok(vec![(self.settings.exposure_of_layer_s(index), index)]);
             }
@@ -216,6 +229,7 @@ impl PrintFile {
             Open::Anycubic(file) => file.layer(number),
             Open::Ctb(file) => file.row(number),
             Open::Cxdlp(file) => file.layer(number),
+            Open::CxdlpV4(file) => file.row(number),
             Open::Goo(file) => file.row(number),
             Open::Sl1(file) => file.layer(number),
         };
@@ -295,6 +309,8 @@ fn settings_of(machine: &Value) -> Option<PrintSettings> {
         exposures: exposures_of(&resin["slice_extpara"]),
         support_exposure_s: None,
         bottom_exposure_s: number(&slice["bott_time"]),
+        light_power: 1.0,
+        bottom_light_power: 1.0,
         bottom_layers: whole(&slice["bott_layers"]).unwrap_or_default(),
         transition_layers: whole(&resin["slice_extpara"]["transition_layercount"])
             .unwrap_or_default(),

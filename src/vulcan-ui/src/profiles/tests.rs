@@ -315,6 +315,50 @@ fn the_profiles_window_says_when_a_support_time_comes_out_the_same() {
 }
 
 #[test]
+fn light_power_is_shown_only_for_a_printer_whose_files_hold_it() {
+    let mut window = ProfilesWindow::default();
+    window.open(OpenProfiles::Show(Kind::Resin, "Grey".to_owned()));
+    let mut views = [
+        PanelBench::new(Box::new(window)),
+        PanelBench::new(Box::new(PropertiesView)),
+    ];
+    for bench in &mut views {
+        bench.harness.set_size(egui::vec2(900.0, 1600.0));
+        let document = bench.engine().session().editor().document();
+        let (plate, step) = slice_step(document).unwrap();
+        let on_plate = |name: &str| {
+            let name = Value::Text(name.to_owned());
+            [("plate", Value::Ref(Some(plate))), ("name", name)]
+        };
+        let resin = Value::Choice("resin".to_owned());
+        let name = Value::Text("Grey".to_owned());
+        bench.run("profile.new", &[("kind", resin), ("name", name)]);
+        bench.run("plate.set_resin", &on_plate("Grey"));
+        let ids = Value::RefList(vec![plate]);
+        bench.run(
+            "select.set",
+            &[("objects", ids), ("step", Value::Ref(Some(step)))],
+        );
+        bench.harness.run();
+        // The window was drawn before the resin was there.
+        if let Some(window) = bench.harness.query_by_label("Grey") {
+            window.click();
+            bench.harness.run();
+        }
+        let shown =
+            |bench: &PanelBench, label| bench.harness.query_all_by_label(label).next().is_some();
+        assert!(shown(bench, "Bottom layers"));
+        assert!(!shown(bench, "Light power"));
+        assert!(!shown(bench, "Bottom light power"));
+
+        bench.run("plate.set_machine", &on_plate("Elegoo Saturn 3"));
+        bench.harness.run();
+        assert!(shown(bench, "Light power"));
+        assert!(shown(bench, "Bottom light power"));
+    }
+}
+
+#[test]
 fn closing_with_changes_offers_three_named_ways() {
     let mut bench = bench();
     type_exposure(&mut bench, "2.6");

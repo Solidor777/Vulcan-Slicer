@@ -646,6 +646,11 @@ pub(crate) fn resin_from_print(file: &Path, name: &str) -> Result<Profile, Messa
             "bottom_exposure".to_owned(),
             Value::number(held.bottom_exposure_s),
         ),
+        ("light_power".to_owned(), Value::number(held.light_power)),
+        (
+            "bottom_light_power".to_owned(),
+            Value::number(held.bottom_light_power),
+        ),
         (
             "bottom_layers".to_owned(),
             Value::Int(held.bottom_layers.into()),

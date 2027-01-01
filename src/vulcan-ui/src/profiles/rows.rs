@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::Ui;
-use vulcan_cmd::plate::{missing, tried, ways};
+use vulcan_cmd::plate::{missing, no_place_for, tried, ways};
 use vulcan_cmd::slice::TimesWay;
 use vulcan_graph::{ParamDef, ParamName, ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Field, Group, Kind, Profile, fields};
@@ -122,6 +122,9 @@ pub(super) fn rows(
             || !field.def.label.to_lowercase().contains(&wanted)
             || (filter.changed_only && !edits.values.contains_key(name))
             || (name.as_str() == "file_version" && !versioned)
+            || plate
+                .machine
+                .is_some_and(|machine| no_place_for(machine, name.as_str()))
         {
             continue;
         }

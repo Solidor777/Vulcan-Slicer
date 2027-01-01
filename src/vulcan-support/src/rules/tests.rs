@@ -522,3 +522,73 @@ fn a_bare_cell_without_a_stand_is_listed() {
     assert!(!set.fins.is_empty());
     assert!(!set.rules[0].unreached.is_empty(), "{:?}", set.rules[0]);
 }
+
+/// Adds to `set`, under a level face 30 mm up, a tip of `maker` at `x` with a support of `size`.
+fn add_tip(
+    set: &mut SupportSet,
+    x: f64,
+    size: SupportType,
+    maker: Maker,
+    model: &ModelParts,
+    placed: &Placed<'_>,
+    task: &TaskContext,
+) {
+    let spot = Spot {
+        at: DVec3::new(x, 0.0, 30.0),
+        facing: DVec3::NEG_Z,
+        origin: 0,
+    };
+    let group = rule(1, OVERHANGS, size, Shape::Tree, 4.0).group;
+    crate::edit::add(set, spot, group, maker, model, placed, task)
+        .expect("not cancelled")
+        .expect("room for a support");
+}
+
+#[test]
+fn a_rules_support_that_carries_another_stays_beside_one_added_by_hand() {
+    let pool = Pool::new(PoolConfig {
+        workers: 2,
+        screen_workers: 0,
+    });
+    let task = pool.submit(Queue::Background, "rules", |task| {
+        let mut mesh = Mesh::default();
+        add_box(&mut mesh, [-20.0, -20.0, 30.0], [20.0, 20.0, 32.0], false);
+        let mesh = Arc::new(mesh);
+        let tree = Arc::new(SurfaceTree::new(&mesh, task).expect("not cancelled"));
+        let model = ModelParts {
+            parts: vec![(mesh, tree, DAffine3::IDENTITY, true)],
+            frame: DAffine3::IDENTITY,
+        };
+        let clearances = Clearances::default();
+        let placed = Placed::new(&model, &clearances);
+        let mut set = SupportSet {
+            base: Base {
+                lift_mm: 5.0,
+                raft: Raft::None,
+                braces: Braces::None,
+                on_model: true,
+            },
+            passes: 1,
+            types: Vec::new(),
+            groups: Vec::new(),
+            tips: Vec::new(),
+            trees: Vec::new(),
+            braces: Vec::new(),
+            fins: Vec::new(),
+            rules: Vec::new(),
+            edits: Vec::new(),
+            tree_ends: Vec::new(),
+            fin_ends: Vec::new(),
+        };
+        let ruled = Maker::Rule { pass: 0, rule: 1 };
+        let hand = Maker::Hand { pass: 0, edit: 1 };
+        add_tip(&mut set, 0.0, heavy(), ruled, &model, &placed, task);
+        add_tip(&mut set, 1.5, heavy(), hand, &model, &placed, task);
+        assert_eq!(held_by_hand(&set, &[]), [0]);
+
+        add_tip(&mut set, -4.0, light(), ruled, &model, &placed, task);
+        assert!(set.trees[2].landing().on_support, "nothing is carried");
+        assert_eq!(held_by_hand(&set, &[]), [0; 0]);
+    });
+    assert!(matches!(task.wait(), TaskEnd::Done(())), "the test failed");
+}

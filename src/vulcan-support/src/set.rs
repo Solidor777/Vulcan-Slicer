@@ -97,6 +97,9 @@ pub struct Tip {
     pub spot: Spot,
     /// What put it there.
     pub maker: Maker,
+    /// Whether it stands on an island and so may be what holds it. Only a rule's tip says so.
+    #[serde(default)]
+    pub island: bool,
 }
 
 /// A brace put by hand: it joins the trunks of two tips.

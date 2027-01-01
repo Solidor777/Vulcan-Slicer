@@ -7,6 +7,7 @@
 //! stands. Every change is made in the coordinates of the description, and one that is refused
 //! leaves the set as it was.
 
+use std::collections::BTreeSet;
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use glam::{DAffine3, DVec3, Vec3};
@@ -116,6 +117,15 @@ fn follow_reach_mm(set: &SupportSet, tip: usize) -> f64 {
     let node = tree.nodes().iter().position(|node| node.point == Some(tip));
     let group = tree.head_group(node.expect("a tree has a node for each of its tips"));
     f64::from(set.groups[usize::from(group)].spacing_mm) * FRAC_1_SQRT_2
+}
+
+/// The trees of `set` that another support stands on, as indices into its trees.
+pub(crate) fn carrying(set: &SupportSet) -> BTreeSet<usize> {
+    let sizes = sizes(set);
+    let Some(profiles) = Profiles::new(&sizes) else {
+        return BTreeSet::new();
+    };
+    riders::carrying(&set.trees, profiles)
 }
 
 /// Removes `tips`, and each trunk with its last tip. A support that stood on one that is gone is

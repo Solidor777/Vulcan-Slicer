@@ -95,7 +95,7 @@ fn without_a_slice_the_panel_offers_to_slice() {
     assert!(
         bench
             .harness
-            .query_by_label("Slice to see the pull.")
+            .query_by_label("Slice to see the peel.")
             .is_some()
     );
     bench.harness.get_by_label("Slice").click();

@@ -58,7 +58,7 @@ define_texts! {
         Measures => "preview.measures"
             = "Z {height} mm   {area} mm²   {width} × {depth} mm   {zoom} %",
         MeasuresHelp => "preview.measures_help"
-            = "The height of this layer, the area that hardens, the width and depth of what hardens, and how large the picture is drawn: at 100 % one printer pixel is one dot on your screen.",
+            = "How high above the plate this layer ends, the area that hardens, the width and depth of what hardens, and how large the picture is drawn: at 100 % one printer pixel is one dot on your screen.",
         /// Placeholders: `x`, `y`, `grey`.
         Place => "preview.place" = "X {x}  Y {y} mm   grey {grey}",
         Fit => "preview.fit" = "Fit",

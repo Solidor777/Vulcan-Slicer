@@ -53,11 +53,11 @@ fn sliced(limit_n: u32) -> (PanelBench, ObjectId) {
 #[test]
 fn a_pull_over_the_limit_names_it() {
     let (bench, _) = sliced(5);
-    let over = "Peak pull: 98 N, limit 5 N, layer 1";
+    let over = "Peak peel: 98 N, limit 5 N, layer 1";
     assert!(bench.harness.query_by_label(over).is_some());
 
     let (bench, _) = sliced(500);
-    let under = "Peak pull: 98 N, layer 1";
+    let under = "Peak peel: 98 N, layer 1";
     assert!(bench.harness.query_by_label(under).is_some());
 }
 

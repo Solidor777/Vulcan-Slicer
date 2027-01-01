@@ -242,6 +242,87 @@ fn a_support_added_by_hand_takes_the_place_of_the_one_a_rule_puts_there() {
     });
 }
 
+/// `spot` moved 1.5 mm along X towards the middle: beside it, and within what a support holds.
+fn beside(spot: Spot) -> Spot {
+    Spot {
+        at: spot.at - DVec3::X * 1.5 * spot.at.x.signum(),
+        ..spot
+    }
+}
+
+/// How many tips of `bodies` rules put.
+fn ruled_tips(bodies: &Bodies) -> usize {
+    let tips = set_of(bodies).tips.iter();
+    tips.filter(|tip| matches!(tip.maker, Maker::Rule { .. }))
+        .count()
+}
+
+#[test]
+fn a_support_added_beside_the_support_of_an_island_leaves_it() {
+    on_worker(|task| {
+        let rules = one_rule("islands", 4.0);
+        let ruled = supported(&model(slab(false), DAffine3::IDENTITY), &rules, task);
+        let spot = set_of(&ruled).tips[0].spot;
+
+        let edited = after(&ruled, &[add_at(1, beside(spot))], task);
+
+        assert_eq!(states(&edited), [EditState::Held]);
+        assert_eq!(ruled_tips(&edited), ruled_tips(&ruled));
+    });
+}
+
+#[test]
+fn a_rules_support_given_another_type_stays_beside_one_added_by_hand() {
+    on_worker(|task| {
+        // A slab on a post has an underside that is no island.
+        let mut table = Mesh::default();
+        add_slab(&mut table);
+        add_box(
+            &mut table,
+            Vec3::new(-1.0, -1.0, 0.0),
+            Vec3::new(1.0, 1.0, 10.5),
+        );
+        let table = model(Arc::new(table), DAffine3::IDENTITY);
+        let ruled = supported(&table, &one_rule("overhangs", 4.0), task);
+        let tips = &set_of(&ruled).tips;
+        let far = tips
+            .iter()
+            .max_by(|a, b| a.spot.at.x.total_cmp(&b.spot.at.x))
+            .expect("the rule supports the slab");
+        let spot = far.spot;
+        let add = add_at(2, beside(spot));
+        let plain = after(&ruled, std::slice::from_ref(&add), task);
+        assert!(ruled_tips(&plain) < ruled_tips(&ruled));
+
+        let heavy = item(
+            &EditSupportsStep,
+            "types",
+            "type",
+            1,
+            vec![("name", Value::Text("Heavy".to_owned()))],
+        );
+        let retype = edit_of(
+            "set_type",
+            1,
+            vec![
+                ("spots", Value::List(vec![spot_value(spot)])),
+                ("type", Value::Text("Heavy".to_owned())),
+            ],
+        );
+        let settings = settings(
+            &EditSupportsStep,
+            vec![("edits", vec![retype, add]), ("types", vec![heavy])],
+        );
+        let edited = edited(&ruled, &settings, &SurfaceCache::default(), task)
+            .expect("the step works")
+            .bodies;
+
+        assert_eq!(states(&edited), [EditState::Held; 2]);
+        let kept = set_of(&edited).tips.iter().any(|tip| tip.spot == spot);
+        assert!(kept, "the retyped support is gone");
+    });
+}
+
 #[test]
 fn hand_edits_stay_when_an_earlier_step_changes() {
     on_worker(|task| {

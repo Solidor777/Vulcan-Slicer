@@ -118,7 +118,7 @@ impl StepType for SupportsStep {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn inputs(&self) -> &[InputDef] {

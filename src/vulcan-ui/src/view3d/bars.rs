@@ -122,7 +122,7 @@ define_texts! {
         ThicknessHelp => "view3d.thickness_help" = "How thick the slice is.",
         Look => "view3d.look" = "Look",
         LookHelp => "view3d.look_help"
-            = "How the models are drawn: solid, see-through or only their edges.",
+            = "How the models are drawn: solid, see-through or only their edges. Also switches between the models and the sliced layers.",
         Solid => "view3d.solid" = "Solid",
         SolidHelp => "view3d.solid_help" = "Shaded surfaces that hide what is behind them.",
         Xray => "view3d.xray" = "X-ray",

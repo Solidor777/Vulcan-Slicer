@@ -125,7 +125,7 @@ impl StepType for EditSupportsStep {
     }
 
     fn version(&self) -> u32 {
-        4
+        5
     }
 
     fn inputs(&self) -> &[InputDef] {
@@ -195,13 +195,8 @@ fn edited(
         .collect();
     let pass = begin(&mut set, &own);
     let mut walls = Walls::of(&set, task)?;
-    // The tips of rules as they come in: one that an edit moves is a person's own.
-    let ruled: Vec<Spot> = set
-        .tips
-        .iter()
-        .filter(|tip| matches!(tip.maker, Maker::Rule { .. }))
-        .map(|tip| tip.spot)
-        .collect();
+    // The spots of the tips whose supports the edits change.
+    let mut changed: Vec<Spot> = Vec::new();
     // What the edits so far chose, also those of an edit that is off or lost.
     let mut chosen = Chosen::default();
     for item in items(settings, "edits") {
@@ -217,6 +212,9 @@ fn edited(
             }
             .apply(item)?
             .map_err(StepError::Failed)?;
+            if matches!(item.kind.as_str(), "move_tip" | "move_foot" | "set_type") {
+                changed.extend(applied.changed.iter().map(|&tip| set.tips[tip].spot));
+            }
             set.edits.push(applied.result(item.number));
         }
         let values = &item.values;
@@ -228,17 +226,10 @@ fn edited(
             _ => {}
         }
     }
-    let doubled = rules::held_by_hand(&set, &ruled);
+    let doubled = rules::held_by_hand(&set, &changed);
     if !doubled.is_empty() {
-        Hand {
-            set: &mut set,
-            model: &model,
-            walls: &mut walls,
-            chosen: None,
-            pass,
-            task,
-        }
-        .remove(&doubled, &[])?;
+        // None of them carries another support, so none is left to stand on nothing.
+        edit::remove(&mut set, &doubled, &walls.placed(&model), task)?;
     }
     finished(input, &model, set, task)
 }

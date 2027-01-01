@@ -58,10 +58,10 @@ define_texts! {
         Beside => "preview.beside" = "{count} models beside the plate are not in this slice.",
         /// Placeholders: `layer`, `force`.
         StrongestPull => "preview.strongest_pull"
-            = "Peak pull: {force} N, layer {layer}",
+            = "Peak peel: {force} N, layer {layer}",
         /// Placeholders: `force`, `limit`, `layer`.
         PullOverLimit => "preview.pull_over_limit"
-            = "Peak pull: {force} N, limit {limit} N, layer {layer}",
+            = "Peak peel: {force} N, limit {limit} N, layer {layer}",
         /// Placeholder: `amount`.
         Price => "preview.price" = "Price: {amount}",
         StrongestPullHelp => "preview.strongest_pull_help"

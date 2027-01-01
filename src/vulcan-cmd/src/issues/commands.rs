@@ -456,14 +456,20 @@ impl Engine {
         }
         let plate = plate::first_plate(self.session().editor().document());
         let list = self.issues(plate);
-        // Only a list of checked models says that an issue is gone.
-        if list.state != CheckState::Ready {
-            return false;
-        }
+        let document = self.session.editor().document();
         let before = self.job_problems.len();
-        self.job_problems.retain(|(_, key, _)| {
-            key.as_ref()
-                .is_none_or(|key| list.issues.iter().any(|issue| issue.key == *key))
+        self.job_problems.retain(|(_, key, problem)| {
+            let Some(key) = key else {
+                return true;
+            };
+            // Without its model or without a resin there is no issue to mend. Else only a list of
+            // checked models says that the issue is gone.
+            problem
+                .model
+                .is_none_or(|model| document.object(model).is_some())
+                && list.state != CheckState::NoResin
+                && (list.state != CheckState::Ready
+                    || list.issues.iter().any(|issue| issue.key == *key))
         });
         before != self.job_problems.len()
     }

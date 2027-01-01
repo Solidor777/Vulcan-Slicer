@@ -4,6 +4,7 @@
 //! its walls under the surfaces first, and grows trees under the spots they leave and then under
 //! the parts of the surfaces that are still not held.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use glam::{DVec3, Vec3};
@@ -15,7 +16,7 @@ use vulcan_task::{Cancelled, TaskContext};
 use crate::SUPPORT;
 use crate::branch::{Grown, grow};
 use crate::column::SupportPoint;
-use crate::edit::{group_of, renamed, sizes, spot_at};
+use crate::edit::{carrying, group_of, renamed, sizes, spot_at};
 use crate::find::{Ask, Candidate, Finds, Island, SHEET_CELL_MM, Sheet, Solid, Where, find};
 use crate::fins::{self, Fin, SHORTEST_PIECE_MM};
 use crate::groups::{Group, Shape};
@@ -105,35 +106,70 @@ impl Standing {
     }
 }
 
-/// The spots among `ruled`, each that of a tip a rule put in `set`, that a tip put by hand holds: a
-/// rule puts no support where one stands that a person put, whichever of the two came first. A
-/// tip holds what is round it as a standing tip does for [`run`].
-pub fn held_by_hand(set: &SupportSet, ruled: &[Spot]) -> Vec<Spot> {
+/// The tips of rules in `set` that a support put by hand makes one too many, as indices into its
+/// tips: those within [`HELD_WITHIN`] of a hand tip's spacing of it. The tip of an island goes only
+/// for a hand tip that stands at it, as one beside it may not hold the island. A rule's support stays
+/// whole where another support stands on it, a hand brace ties it, or one of its tips is at a spot
+/// of `changed`, those that edits by hand have changed.
+pub fn held_by_hand(set: &SupportSet, changed: &[Spot]) -> Vec<usize> {
     let widest_mm = set
         .groups
         .iter()
         .fold(0.0, |widest: f32, group| widest.max(group.spacing_mm));
-    let mut standing = Standing {
+    let mut hand = Standing {
         balls: Buckets::new(HELD_WITHIN * widest_mm),
     };
-    let tips = || {
-        set.trees.iter().flat_map(|tree| {
-            let nodes = tree.nodes().iter().enumerate();
-            nodes.filter_map(move |(node, at)| Some((tree, node, at.position, at.point?)))
-        })
-    };
-    for (tree, node, at, tip) in tips() {
-        if matches!(set.tips[tip].maker, Maker::Hand { .. }) {
-            let group = &set.groups[usize::from(tree.head_group(node))];
-            standing.add(at, group.spacing_mm);
+    let mut any = false;
+    for tree in &set.trees {
+        for (node, at) in tree.nodes().iter().enumerate() {
+            if let Some(tip) = at.point
+                && matches!(set.tips[tip].maker, Maker::Hand { .. })
+            {
+                let group = &set.groups[usize::from(tree.head_group(node))];
+                hand.add(at.position, group.spacing_mm);
+                any = true;
+            }
         }
     }
-    tips()
-        .filter(|&(_, _, at, tip)| {
-            ruled.contains(&set.tips[tip].spot) && within(&standing.balls, at)
-        })
-        .map(|(.., tip)| set.tips[tip].spot)
-        .collect()
+    if !any {
+        return Vec::new();
+    }
+    let doubled = |tip: usize, at: Vec3| {
+        let Tip { maker, island, .. } = set.tips[tip];
+        matches!(maker, Maker::Rule { .. })
+            && if island {
+                let mut near = hand.balls.around(at.truncate());
+                near.any(|&(other, _)| other.distance(at) <= SAME_PLACE_MM)
+            } else {
+                within(&hand.balls, at)
+            }
+    };
+    let braced: BTreeSet<usize> = set
+        .braces
+        .iter()
+        .flat_map(|brace| [brace.first, brace.second])
+        .collect();
+    let theirs = |tip: usize| braced.contains(&tip) || changed.contains(&set.tips[tip].spot);
+    // Each with the tree it is on.
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    for (index, tree) in set.trees.iter().enumerate() {
+        let before = found.len();
+        for node in tree.nodes() {
+            if let Some(tip) = node.point
+                && doubled(tip, node.position)
+            {
+                found.push((index, tip));
+            }
+        }
+        if found.len() > before && tree.points().any(theirs) {
+            found.truncate(before);
+        }
+    }
+    if !found.is_empty() {
+        let carrying = carrying(set);
+        found.retain(|(tree, _)| !carrying.contains(tree));
+    }
+    found.into_iter().map(|(_, tip)| tip).collect()
 }
 
 /// Whether `at` lies in one of `balls`, none of which is wider than a bucket is.
@@ -300,8 +336,14 @@ fn grown_over(
                     pass,
                     rule: rules[reserved.rule].number,
                 };
-                reserved_tips[reserved.rule] +=
-                    take_in(&mut start, &mut standing, &grown, maker, model, &placed);
+                reserved_tips[reserved.rule] += take_in(
+                    &mut start,
+                    &mut standing,
+                    (&grown, maker),
+                    &finds.islands,
+                    model,
+                    &placed,
+                );
             }
             let maker = Maker::Rule {
                 pass,
@@ -390,7 +432,14 @@ fn grown_over(
                 pass,
                 rule: rule.number,
             };
-            tips += take_in(&mut start, &mut standing, &grown, maker, model, &placed);
+            tips += take_in(
+                &mut start,
+                &mut standing,
+                (&grown, maker),
+                &finds.islands,
+                model,
+                &placed,
+            );
             lost.extend(
                 grown
                     .failed
@@ -462,12 +511,13 @@ fn grown_over(
 }
 
 /// Adds to `set` the trees of `grown` with a tip of `maker` for each point that stands, in the
-/// points' order, and to `standing` what they hold. Answers how many tips that is.
+/// points' order, and to `standing` what they hold. Each tip says whether it holds one of
+/// `islands`. Answers how many tips that is.
 fn take_in(
     set: &mut SupportSet,
     standing: &mut Standing,
-    grown: &Grown,
-    maker: Maker,
+    (grown, maker): (&Grown, Maker),
+    islands: &[Island],
     model: &ModelParts,
     placed: &Placed<'_>,
 ) -> u32 {
@@ -489,6 +539,7 @@ fn take_in(
         set.tips.push(Tip {
             spot: tip_spot(model, placed, contact),
             maker,
+            island: islands.iter().any(|island| island.held_by(contact)),
         });
         standing.add(contact, set.groups[usize::from(head)].spacing_mm);
     }

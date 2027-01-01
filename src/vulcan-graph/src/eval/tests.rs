@@ -129,6 +129,7 @@ fn one_tree() -> SupportSet {
                 origin: 0,
             },
             maker: Maker::Rule { pass: 0, rule: 1 },
+            island: false,
         }],
         trees: vec![SupportTree::new(nodes, 0, Landing::on_part(Vec3::ZERO))],
         braces: Vec::new(),

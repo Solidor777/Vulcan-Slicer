@@ -62,6 +62,7 @@ pub fn add(
     set.tips.push(Tip {
         spot: spot_at(model, placed, stands, spot.facing, spot.origin),
         maker,
+        island: false,
     });
     set.trees.push(tree);
     Ok(Ok(tip))

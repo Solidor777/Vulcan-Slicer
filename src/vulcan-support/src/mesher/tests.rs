@@ -334,5 +334,6 @@ fn tip(number: u32) -> Tip {
             pass: 0,
             rule: number,
         },
+        island: false,
     }
 }

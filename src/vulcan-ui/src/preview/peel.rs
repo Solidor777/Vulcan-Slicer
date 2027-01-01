@@ -61,7 +61,7 @@ define_texts! {
         FastLift => "peel.fast_lift" = "Fast lift on a large layer.",
         ShortLift => "peel.short_lift" = "Short lift on a large layer.",
         CupColour => "peel.cup_colour" = "Suction cup",
-        Unsliced => "peel.unsliced" = "Slice to see the pull.",
+        Unsliced => "peel.unsliced" = "Slice to see the peel.",
         Slice => "peel.slice" = "Slice",
         SliceHelp => "peel.slice_help" = "Cuts the models into the layers the printer needs.",
     }

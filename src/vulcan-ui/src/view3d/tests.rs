@@ -1831,7 +1831,7 @@ fn every_control_added_for_looks_and_issues_says_what_it_does() {
     let menus: [Menu; 3] = [
         (
             "Look",
-            "How the models are drawn: solid, see-through or only their edges.",
+            "How the models are drawn: solid, see-through or only their edges. Also switches between the models and the sliced layers.",
             &[
                 (
                     "Solid",

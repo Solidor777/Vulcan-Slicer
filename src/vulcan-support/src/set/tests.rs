@@ -38,6 +38,7 @@ fn tip(x: f64) -> Tip {
             origin: 0,
         },
         maker: Maker::Rule { pass: 0, rule: 1 },
+        island: false,
     }
 }
 

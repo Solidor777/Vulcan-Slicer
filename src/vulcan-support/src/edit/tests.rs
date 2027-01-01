@@ -207,6 +207,7 @@ fn a_tip_is_not_found_from_the_other_side() {
     set.tips.push(Tip {
         spot: under(0.0, 0.0),
         maker: Maker::Hand { pass: 0, edit: 0 },
+        island: false,
     });
     let other_side = Spot {
         at: DVec3::new(0.0, 0.0, 30.3),

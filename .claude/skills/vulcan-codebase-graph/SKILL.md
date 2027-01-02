@@ -64,7 +64,7 @@ Dependencies point one way. `ALLOWED_WORKSPACE_DEPS` in `scripts/check-crate-dep
 
 ## Print files and machines
 
-- `PrintSettings` is the one description every writer takes. `narrowed` turns it into what a form holds (`Holds`), to the safer side, and names what gave way (`LeftOut`).
+- `PrintSettings` is the one description every writer takes. `narrowed` turns it into what a form holds (`Holds`), to the safer side, and names what gave way (`LeftOut`). `without_place` lists the settings a form never holds: both forms of settings hide them.
 - A writer implements `Form` (`print/form.rs`): `holds`, `picture_sizes`, `most_bytes`, `code` for one layer on a worker, `write`. Shared byte and field helpers are in `print/bytes.rs`.
 - The movement between layers has two stages (`Moves::stages`), the one next to the layer first. The settings are named by stage ("lift speed stage 2", `fields`), and a second lift distance of 0 makes the whole movement one stage.
 - `PrintFile::open` tells the form by the first bytes, never the ending. A broken file is an error, never a panic.

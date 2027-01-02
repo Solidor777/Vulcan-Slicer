@@ -12,24 +12,14 @@ Rules for every milestone:
 - We walk through its design together, then a task-by-task plan is written for that milestone only.
 - Copied code gets its `docs/PROVENANCE.md` line in the same commit.
 
-## Milestone 6c: More resin printers
-
-From the audit you asked for on 2026-12-30: 65 of the 154 printers UVtools knows are served.
-
-- Files for Creality's Halot printers (`.cxdlp`, `.cxdlpv4`): 13 more printers, the most any one family adds. Encrypted files stay out.
-- Light power as a setting of a resin. `.goo` and `.ctb` files get full power today.
-- For each kind of file, layers compared pixel by pixel with those of another slicer. Only files for the P1 Max were.
-
-**Done when:** each new kind of file reads back unchanged and opens in UVtools, and the comparison holds for every kind that another slicer here can write.
-
 ## Milestone 6d: Printers that read G-code in a ZIP
 
-Your yes of 2026-12-30. UVtools lists 25 resin printers that read such files (Nova3D, some Phrozen and others). They are said to be the only ones that can light a height twice without moving the plate.
+Your yes of 2026-12-30. 26 more entries in the list of printers: those of Phrozen, Wanhao, Kelant, Nova3D, UniFormation, Uniz and Zortrax that read `.zip`, `.cws`, `.jxs`, `.zcode` or `.zcodex` files. Most can light a height twice without moving the plate. Design: `docs/superpowers/specs/2027-01-01-gcode-in-zip-design.md`.
 
 - Write and read these files, with machine profiles for the printers.
 - Exposure of parts works with them from the start.
 
-**Done when:** the files read back unchanged and open in UVtools.
+**Done when:** the files read back unchanged, and the layers agree with those of another slicer wherever UVtools can read or write the form.
 
 ## Milestone 7: FDM core (experimental)
 

@@ -11,7 +11,7 @@ use vulcan_graph::{ObjectId, ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Kind, MachineValues, Profile, ProfileError, fields};
 
 use super::machines::{LIST_HEIGHT, first_listed, machine_list, printer_name};
-use super::rows::{Edits, Filter, Marks, Plate, rows};
+use super::rows::{Edits, Filter, Marks, Printer, rows};
 use super::{
     OpenProfiles, ProfileText, invoke, kind_value, one_time_help, printer_of, resin_entry, run,
 };
@@ -466,12 +466,12 @@ impl ProfilesWindow {
                         find: &self.find,
                         changed_only: self.changed_only,
                     };
-                    let plate = Plate {
+                    let of_printer = Printer {
                         marks: marks.as_ref(),
                         machine: printer.as_ref(),
                         second_time,
                     };
-                    rows(ui, strings, saved, &mut self.edits, &filter, &plate);
+                    rows(ui, strings, saved, &mut self.edits, &filter, &of_printer);
                 });
             });
         ui.separator();

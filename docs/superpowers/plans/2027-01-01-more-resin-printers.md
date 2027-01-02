@@ -43,7 +43,7 @@ Produces `Format::CxdlpV4` with whether it uses the pixel-pair code.
 ## Task 3b: Only the settings a printer can use
 
 Files: vulcan-resin narrow.rs; vulcan-profile profile.rs; vulcan-ui profiles and properties; vulcan-cmd plate.rs, json.rs. Waits on 3; runs beside 4.
-- [ ] Tests: for one printer of each kind of file, the settings shown are those its file holds; a resin with a lift in two stages copied to a printer with one stage has the sum in stage 1, marked to check, and nothing in stage 2; a hidden value changes no byte of the file; the bar names rounded settings only.
+- [ ] Tests: for one printer of each kind of file, the settings shown are those its file holds; a resin with a lift in two stages copied to a printer with one stage has the sum in stage 1, marked to check, and nothing in stage 2; a hidden value changes no byte of the file; the bar counts the settings that the file changes.
 
 ## Task 4: Printers
 

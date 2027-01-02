@@ -28,7 +28,7 @@ The owner: "want to support as many printers as possible", and on 2026-12-30 a y
 - **A second light without a move.** These forms state a repeated height with no lift and the rest before exposure, where other forms lift 0.1 mm.
 - **Automatic stays at one time per layer** until somebody has tried a file on such a printer.
 - **Three pixels in one.** Nova3D's single-colour screens take pictures a third as wide, with three pixels in the colours of one dot. The order of the colours follows UVtools.
-- **Mirrored top to bottom.** Some of these screens are. A machine's setting "Mirrored" becomes a choice: no, left to right, top to bottom. Profiles saved before keep their meaning.
+- **Mirrored top to bottom.** Some of these screens are, and it is the same for every printer of one form. Top to bottom is left to right and a half turn, so the writer of such a form turns the picture of a mirrored screen by half and states the mirroring as UVtools does. The setting "Image mirrored" stays as it is.
 - **Inkspire** has one time for bottom and one for normal layers and no rests of its own, so Darker grey is its only way.
 - **The same ending `.zip`** stands for two forms. The printer's profile says which; a file is told apart by its entries when it is opened.
 

@@ -7,7 +7,8 @@
 use vulcan_cmd::CommandId;
 use vulcan_cmd::objects::{PlaceTarget, place_target};
 use vulcan_cmd::plate::{
-    changes, left_out, machine, no_place_for, picked_resin, shown as shown_for, written,
+    changes, left_out, machine, no_place_for, picked_resin, second_light_uses, shown as shown_for,
+    written,
 };
 use vulcan_cmd::slice::SliceInfo;
 use vulcan_graph::frames::keeps_upright;
@@ -706,6 +707,7 @@ pub(crate) fn setting_rows(
                     .filter(|_| !shape::places_plane(first, def.name.as_str()))
                     .filter(|&default| enabled && values.iter().any(|&value| value != default));
                 let name = def.label.as_str();
+                let row_id = ui.make_persistent_id((cx.panel().to_string(), def.name.as_str()));
                 let own_time = match def.name.as_str() {
                     "support_exposure" if slice.is_some() => Some(OwnTime::Supports),
                     "exposure" if models => Some(OwnTime::Model),
@@ -800,9 +802,11 @@ pub(crate) fn setting_rows(
                         {
                             let ending = MachineValues::of(printer).file_ending;
                             let no_place = no_place_for(printer, def.name.as_str());
+                            let second = second_light_uses(printer, def.name.as_str());
                             let value = in_file.iter().find(|(name, _)| *name == def.name);
                             let value = value.map(|(_, value)| value);
-                            let (mark, hint) = file_mark(strings, &ending, def, no_place, value);
+                            let (mark, hint) =
+                                file_mark(strings, &ending, def, no_place, second, value);
                             ui.weak(strings.text(mark)).on_hover_text(hint);
                         }
                         if let Some(default) = default {
@@ -851,11 +855,16 @@ pub(crate) fn setting_rows(
                         }
                     }
                 };
-                if columns.stacked {
-                    ui.vertical(row);
-                } else {
-                    ui.horizontal_top(row);
-                }
+                // The widgets of a row are named by their panel and setting, so that a drag stays
+                // with its setting while rows above come and go.
+                let builder = egui::UiBuilder::new().scope_id(row_id);
+                ui.scope_builder(builder, |ui| {
+                    if columns.stacked {
+                        ui.vertical(row);
+                    } else {
+                        ui.horizontal_top(row);
+                    }
+                });
             }
         };
         if headed && slice.is_some() {

@@ -117,6 +117,10 @@ define_texts! {
         /// Placeholder: `ending`.
         NotOnItsOwn => "profiles.not_on_its_own"
             = ".{ending} files have no place for this. It changes another setting in the file.",
+        InPause => "profiles.in_pause" = "in the pause",
+        /// Placeholder: `ending`.
+        InPauseHint => "profiles.in_pause_hint"
+            = ".{ending} files add this to the pause of every light, also a second one.",
         ChangedInFile => "profiles.changed_in_file" = "changed in file",
         /// Placeholders: `ending`, `value`.
         FileHolds => "profiles.file_holds" = "The .{ending} file holds {value}.",
@@ -196,16 +200,22 @@ define_texts! {
 }
 
 /// The mark of a setting that the file with the ending `ending` does not state as it is set, and
-/// the line that says what the file does with it. `no_place` is whether the file has no place for
+/// the line that says what the file does with it. `second_light` is whether a second light of a
+/// layer rests by the setting, `no_place` is whether the file has no place for
 /// the setting, and `written` the value it holds.
 pub(crate) fn file_mark(
     strings: &Strings,
     ending: &str,
     def: &ParamDef,
     no_place: bool,
+    second_light: bool,
     written: Option<&Value>,
 ) -> (ProfileText, String) {
     let ending = ("ending", ending);
+    if second_light {
+        let hint = strings.format(ProfileText::InPauseHint, &[ending]);
+        return (ProfileText::InPause, hint);
+    }
     if no_place {
         let hint = strings.format(ProfileText::NotOnItsOwn, &[ending]);
         return (ProfileText::NotInFile, hint);

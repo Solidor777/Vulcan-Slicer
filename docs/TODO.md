@@ -41,7 +41,7 @@ Remove an entry when it is done.
 - **A `.goo` file in its light-off delay mode reads back with no rests,** so settings taken from such a file of another program lack the delay.
 - **A job just under 4 GB in an older Anycubic or `.ctb` file can fail late** saying that the file could not be used instead of "larger than its format allows": the check counts the layers only.
 - **After another machine is picked, the old layer in Preview is drawn with the new machine's pixel shape** until the plate is sliced again.
-- **Not built:** `.ctb` version 4 (Elegoo Mars 2 and 2 Pro, UniFormation GKtwo), `.photon` and `.cbddlp` (the first Anycubic Photon), and light power as a resin setting.
+- **Not built:** `.ctb` version 4 (Elegoo Mars 2 and 2 Pro, UniFormation GKtwo), `.photon` and `.cbddlp` (the first Anycubic Photon), and NanoDLP files (two Concepts3D Athena printers).
 
 ## Changing the shape
 

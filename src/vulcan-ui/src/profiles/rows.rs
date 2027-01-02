@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::Ui;
-use vulcan_cmd::plate::{missing, no_place_for, shown, tried, ways};
+use vulcan_cmd::plate::{missing, no_place_for, second_light_uses, shown, tried, ways};
 use vulcan_cmd::slice::TimesWay;
 use vulcan_graph::{ParamDef, ParamName, ParamType, ParamValues, Value, built_in_name};
 use vulcan_profile::{Field, Group, Kind, Profile, fields};
@@ -62,7 +62,7 @@ pub(super) struct Filter<'a> {
     pub(super) changed_only: bool,
 }
 
-/// The resin settings that the files of the plate's machine cannot hold as they are.
+/// The resin settings that the files of the resin's printer cannot hold as they are.
 pub(super) struct Marks {
     /// The ending of those files, without the point.
     pub(super) ending: String,
@@ -78,7 +78,7 @@ pub(super) struct Marks {
 }
 
 /// What the printer of the profile shown means for the rows.
-pub(super) struct Plate<'a> {
+pub(super) struct Printer<'a> {
     /// The marks of a resin's settings.
     pub(super) marks: Option<&'a Marks>,
     /// The resin's machine, whose files say which settings are shown and needed.
@@ -95,11 +95,11 @@ pub(super) fn rows(
     saved: &Profile,
     edits: &mut Edits,
     filter: &Filter<'_>,
-    plate: &Plate<'_>,
+    printer: &Printer<'_>,
 ) {
     let wanted = filter.find.to_lowercase();
     let draft = edits.draft(saved);
-    let missing = missing(plate.machine, &draft);
+    let missing = missing(printer.machine, &draft);
     let font = egui::TextStyle::Body.resolve(ui.style());
     // The names stand in a column as wide as the widest, so that the values line up.
     let column = fields(saved.kind)
@@ -124,15 +124,15 @@ pub(super) fn rows(
             || !field.def.label.to_lowercase().contains(&wanted)
             || (filter.changed_only && !edits.values.contains_key(name))
             || (name.as_str() == "file_version" && !versioned)
-            || plate.machine.is_some_and(|machine| {
-                let left_out = plate.marks.map_or(&[][..], |marks| &marks.settings);
+            || printer.machine.is_some_and(|machine| {
+                let left_out = printer.marks.map_or(&[][..], |marks| &marks.settings);
                 !shown(machine, name.as_str(), left_out)
             })
         {
             continue;
         }
         if field.group != group {
-            footer(ui, strings, group, &draft, plate.second_time);
+            footer(ui, strings, group, &draft, printer.second_time);
             group = field.group;
             if let Some(group) = group {
                 ui.weak(strings.text(group_text(group)));
@@ -144,12 +144,15 @@ pub(super) fn rows(
         let state = State {
             needed: missing.iter().any(|missing| missing.def.name == *name),
             off: off_without_tines(&draft.values, name),
-            left_out: plate.marks.filter(|marks| marks.settings.contains(name)),
-            no_place: plate
+            left_out: printer.marks.filter(|marks| marks.settings.contains(name)),
+            no_place: printer
                 .machine
                 .is_some_and(|machine| no_place_for(machine, name.as_str())),
-            one_time: plate.marks.and_then(|marks| marks.one_time),
-            supports_same: plate.marks.is_some_and(|marks| marks.supports_same),
+            second_light: printer
+                .machine
+                .is_some_and(|machine| second_light_uses(machine, name.as_str())),
+            one_time: printer.marks.and_then(|marks| marks.one_time),
+            supports_same: printer.marks.is_some_and(|marks| marks.supports_same),
         };
         row(ui, strings, field, column, (saved, &draft), &state, edits);
         if name.as_str() == "times_in_layer" && goo_lit_again(&draft.values) {
@@ -160,7 +163,7 @@ pub(super) fn rows(
             ui.weak(strings.text(ProfileText::GreyUntried));
         }
     }
-    footer(ui, strings, group, &draft, plate.second_time);
+    footer(ui, strings, group, &draft, printer.second_time);
 }
 
 /// The name of a setting as its row writes it.
@@ -206,13 +209,15 @@ struct State<'a> {
     needed: bool,
     /// The setting does nothing while the tines are off.
     off: bool,
-    /// The files of the plate's machine cannot hold the value as it is.
+    /// The files of the resin's printer cannot hold the value as it is.
     left_out: Option<&'a Marks>,
     /// The files of the machine have no place for the setting.
     no_place: bool,
-    /// Why the files of the plate's machine give every part the same time, if they do.
+    /// A second light of a layer rests by the setting, which the files have no place for.
+    second_light: bool,
+    /// Why the files of the resin's printer give every part the same time, if they do.
     one_time: Option<ProfileText>,
-    /// The files of the plate's machine light the supports as long as the model.
+    /// The files of the resin's printer light the supports as long as the model.
     supports_same: bool,
 }
 
@@ -247,7 +252,10 @@ fn row(
     let label_text = def.label.as_str();
     let args = [("name", label_text)];
     let changed = value != before;
-    ui.horizontal(|ui| {
+    // The widgets of a row are named by their setting, so that a drag stays with it while rows
+    // above come and go.
+    let builder = egui::UiBuilder::new().scope_id(ui.make_persistent_id(def.name.as_str()));
+    let line = |ui: &mut Ui| {
         let mut text = egui::RichText::new(shown_name(def));
         if changed {
             text = text.strong();
@@ -339,7 +347,8 @@ fn row(
                 None => {
                     let written = marks.written.iter().find(|(name, _)| *name == def.name);
                     let written = written.map(|(_, value)| value);
-                    file_mark(strings, &marks.ending, def, state.no_place, written)
+                    let (no_place, second) = (state.no_place, state.second_light);
+                    file_mark(strings, &marks.ending, def, no_place, second, written)
                 }
             };
             ui.weak(strings.text(mark)).on_hover_text(hint);
@@ -378,5 +387,6 @@ fn row(
                 edits.confirmed.insert(def.name.clone());
             }
         }
-    });
+    };
+    ui.scope_builder(builder, |ui| ui.horizontal(line));
 }

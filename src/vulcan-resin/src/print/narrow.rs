@@ -256,10 +256,20 @@ pub(super) fn narrowed_to(settings: &PrintSettings, holds: Holds) -> Narrowed {
         _ => true,
     });
     for &(bottom, setting) in &unheld {
-        // The values the other layers hide are set aside, as two alike would cover each other.
+        // The values the other layers hide are set aside, as two alike would cover each other. So
+        // is an alike speed of the other stage of the way down.
         let mut with = settings.clone();
-        for &(other, of) in unheld.iter().filter(|&&(other, _)| other != bottom) {
-            *of.of(layers(&mut with, other)) = 0.0;
+        let value = *setting.of(layers(&mut with, bottom));
+        let twin = match setting {
+            MoveSetting::Return1Speed => Some(MoveSetting::Return2Speed),
+            MoveSetting::Return2Speed => Some(MoveSetting::Return1Speed),
+            _ => None,
+        };
+        for &(other, of) in &unheld {
+            let held = of.of(layers(&mut with, other));
+            if other != bottom || (Some(of) == twin && *held == value) {
+                *held = 0.0;
+            }
         }
         let mut without = with.clone();
         if std::mem::take(setting.of(layers(&mut without, bottom))) != 0.0

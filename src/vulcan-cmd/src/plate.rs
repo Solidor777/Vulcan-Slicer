@@ -185,7 +185,13 @@ pub fn no_place_for(machine: &Profile, setting: &str) -> bool {
 pub fn shown(machine: &Profile, setting: &str, left_out: &[ParamName]) -> bool {
     !no_place_for(machine, setting)
         || left_out.iter().any(|name| name.as_str() == setting)
-        || used_by_second_light(times_way(machine), setting)
+        || second_light_uses(machine, setting)
+}
+
+/// Whether lighting a layer again on `machine` uses the resin setting called `setting` though its
+/// files have no place for it on its own.
+pub fn second_light_uses(machine: &Profile, setting: &str) -> bool {
+    no_place_for(machine, setting) && used_by_second_light(times_way(machine), setting)
 }
 
 /// Whether lighting a layer again, as `way` says, uses the resin setting called `setting` though

@@ -490,6 +490,92 @@ fn an_old_return_speed_that_still_sets_the_print_is_shown() {
     }
 }
 
+/// Drags the bottom return speed of a .ctb resin up past the normal one, where its row goes, and
+/// asserts that the rest below it keeps its value.
+fn drag_past_where_the_row_goes(view: Box<dyn PanelView>) {
+    let mut bench = PanelBench::new(view);
+    bench.harness.set_size(egui::vec2(900.0, 1600.0));
+    let document = bench.engine().session().editor().document();
+    let (plate, step) = slice_step(document).unwrap();
+    let on_plate = |name: &str| {
+        let name = Value::Text(name.to_owned());
+        [("plate", Value::Ref(Some(plate))), ("name", name)]
+    };
+    let resin = || Value::Choice("resin".to_owned());
+    let name = || Value::Text("Grey".to_owned());
+    bench.run("plate.set_machine", &on_plate("Elegoo Saturn"));
+    bench.run("profile.new", &[("kind", resin()), ("name", name())]);
+    let values = r#"{"bottom_return_1_speed": 1.667, "normal_return_1_speed": 2.5,
+        "bottom_rest_before_exposure": 1.0}"#;
+    let values = Value::Text(values.to_owned());
+    bench.run(
+        "profile.set",
+        &[("kind", resin()), ("name", name()), ("values", values)],
+    );
+    bench.run("plate.set_resin", &on_plate("Grey"));
+    // The Slice settings have their line of changes before the drag begins, which would otherwise
+    // come above the rows with the first change.
+    let layers = [
+        ("step", Value::Ref(Some(step))),
+        ("name", Value::Text("bottom_layers".to_owned())),
+        ("value", Value::Int(3)),
+    ];
+    bench.run("step.set", &layers);
+    let ids = Value::RefList(vec![plate]);
+    bench.run(
+        "select.set",
+        &[("objects", ids), ("step", Value::Ref(Some(step)))],
+    );
+    bench.harness.run();
+    // The window was drawn before the resin was there.
+    if let Some(window) = bench.harness.query_by_label("Grey") {
+        window.click();
+        bench.harness.run();
+    }
+    let speed = "Bottom return speed stage 1";
+    let rest = |bench: &PanelBench| {
+        let node = bench
+            .harness
+            .get_by_role_and_label(Role::SpinButton, "Bottom pre-exposure rest");
+        node.accesskit_node().numeric_value()
+    };
+    assert_eq!(rest(&bench), Some(1.0));
+
+    let speed_box = bench.harness.get_by_role_and_label(Role::SpinButton, speed);
+    let mut at = speed_box.rect().center();
+    bench.harness.drag_at(at);
+    bench.harness.step();
+    // The drag goes on well after the row has gone.
+    let mut after = 0;
+    for _ in 0..200 {
+        at.x += 10.0;
+        bench.harness.hover_at(at);
+        bench.harness.step();
+        let gone = bench.harness.query_all_by_label(speed).next().is_none();
+        after += u32::from(gone);
+        if after == 20 {
+            break;
+        }
+    }
+    bench.harness.drop_at(at);
+    bench.harness.run();
+
+    assert_eq!(after, 20, "the drag did not reach where the row goes");
+    assert_eq!(rest(&bench), Some(1.0));
+}
+
+#[test]
+fn a_drag_in_the_slice_settings_keeps_to_the_setting_it_began_on() {
+    drag_past_where_the_row_goes(Box::new(PropertiesView));
+}
+
+#[test]
+fn a_drag_in_the_profiles_window_keeps_to_the_setting_it_began_on() {
+    let mut window = ProfilesWindow::default();
+    window.open(OpenProfiles::Show(Kind::Resin, "Grey".to_owned()));
+    drag_past_where_the_row_goes(Box::new(window));
+}
+
 #[test]
 fn a_resin_shows_the_settings_of_its_own_printer() {
     let mut window = ProfilesWindow::default();

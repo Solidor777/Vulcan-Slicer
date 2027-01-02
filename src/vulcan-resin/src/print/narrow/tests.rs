@@ -472,6 +472,31 @@ fn joining_keeps_the_rests_round_the_lift_where_layers_are_lit_again() {
 }
 
 #[test]
+fn two_alike_return_speeds_of_the_bottom_layers_are_both_named() {
+    let mut set = settings();
+    set.file = FileKind {
+        format: Format::Ctb,
+        ending: "ctb".to_owned(),
+    };
+    set.bottom.down_speed_mm_s = [1.0, 1.0];
+    let named = |set: &PrintSettings| {
+        [MoveSetting::Return1Speed, MoveSetting::Return2Speed].map(|setting| {
+            let of = LeftOut::Move {
+                bottom: true,
+                setting,
+            };
+            narrowed(set).left_out.contains(&of)
+        })
+    };
+
+    assert_eq!(named(&set), [true, true]);
+
+    // Without a second stage its speed says nothing.
+    set.bottom.lift[1].height_mm = 0.0;
+    assert_eq!(named(&set), [true, false]);
+}
+
+#[test]
 fn a_hidden_value_of_no_effect_changes_nothing_the_file_states() {
     let mut set = settings();
     set.file = FileKind {
